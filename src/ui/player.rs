@@ -101,9 +101,14 @@ fn build_debug_report(
         &stats.pixel_format
     };
     let renderer = if stats.render_mode.is_empty() {
-        "Embedded SW Pipe"
+        "embedded (pipe)"
     } else {
         &stats.render_mode
+    };
+    let frame_copy = if stats.pipe_copy_us > 0 {
+        format!("{:.2} ms", stats.pipe_copy_us as f64 / 1000.0)
+    } else {
+        "—".into()
     };
     format!(
         "Lumenfin Playback Debug Report\n\
@@ -117,6 +122,7 @@ fn build_debug_report(
          mpv VO Drops: {}\n\
          Decoder Drops: {}\n\
          Frame Interval: avg {:.1} ms · max {:.1} ms\n\
+         Frame Copy: {}\n\
          A/V Sync: {:+.1} ms\n\
          Frames Presented / Received: {} / {}\n\
          Resolution: {}\n\
@@ -142,6 +148,7 @@ fn build_debug_report(
         stats.mpv_decoder_drops,
         metrics.frame_ms_avg,
         metrics.frame_ms_max,
+        frame_copy,
         stats.avsync_ms,
         metrics.presented_frames,
         stats.pipe_received,
@@ -791,12 +798,26 @@ impl Session {
             stats.pixel_format.clone()
         };
         let renderer = if stats.render_mode.is_empty() {
-            "Embedded SW Pipe".to_owned()
+            "embedded (pipe)".to_owned()
         } else {
             stats.render_mode.clone()
         };
-        let show_sw_hint =
-            renderer == "Embedded SW Pipe" && (stats.width >= 1920 || stats.pipe_drops > 0);
+        let frame_copy_label = if stats.pipe_copy_us > 0 {
+            format!("{:.2} ms", stats.pipe_copy_us as f64 / 1000.0)
+        } else {
+            "—".to_owned()
+        };
+        let pipe_tile_value = if stats.pipe_copy_us > 0 {
+            format!(
+                "{} · copy {:.1}ms",
+                stats.pipe_drops,
+                stats.pipe_copy_us as f64 / 1000.0
+            )
+        } else {
+            format!("{}", stats.pipe_drops)
+        };
+        let show_sw_hint = (renderer == "Embedded SW Pipe" || renderer == "embedded (pipe)")
+            && (stats.width >= 1920 || stats.pipe_drops > 0);
 
         let report_text = build_debug_report(
             entry,
@@ -918,7 +939,7 @@ impl Session {
                             .gap(sp(6.))
                             .child(stat_tile(
                                 "UI / Pipe",
-                                format!("{}", stats.pipe_drops),
+                                pipe_tile_value,
                                 ch(drop_color(stats.pipe_drops)),
                                 drop_alert_bg(stats.pipe_drops),
                             ))
@@ -1000,6 +1021,7 @@ impl Session {
                                 },
                             ))
                             .child(kv_row("Pixel Format", pixfmt, cha(FG_PRIMARY)))
+                            .child(kv_row("Frame Copy", frame_copy_label, cha(FG_PRIMARY)))
                             .child(kv_row("Renderer", renderer, cha(FG_SECONDARY))),
                     )
                     .when(show_sw_hint, |d| {

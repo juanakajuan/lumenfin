@@ -5,7 +5,7 @@ use crate::{
 use serde_json::json;
 use std::sync::{
     Arc,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc::Receiver,
 };
 
@@ -183,6 +183,7 @@ pub struct PlayerStats {
     pub mpv_decoder_drops: u64,
     pub pipe_drops: u64,
     pub pipe_received: u64,
+    pub pipe_copy_us: u64,
     pub avsync_ms: f64,
     pub cache_secs: f64,
     pub video_bitrate_kbps: f64,
@@ -194,12 +195,31 @@ pub struct PlayerStats {
 struct PipeCounters {
     received: AtomicU64,
     drops: AtomicU64,
+    copy_us: AtomicU64,
+    shm: AtomicBool,
 }
+
+impl PipeCounters {
+    fn record_copy_us(&self, elapsed_us: u64) {
+        let prev = self.copy_us.load(Ordering::Relaxed);
+        let smoothed = if prev == 0 {
+            elapsed_us
+        } else {
+            (prev * 3 + elapsed_us + 2) / 4
+        };
+        self.copy_us.store(smoothed, Ordering::Relaxed);
+    }
+}
+
 use std::{
+    fs::File,
     io::{self, BufRead, BufReader, Read, Write},
-    os::{fd::OwnedFd, unix::net::UnixStream},
+    os::{
+        fd::OwnedFd,
+        unix::{fs::FileExt, net::UnixStream},
+    },
     process::{Command, Stdio},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -214,43 +234,167 @@ pub enum Event {
 
 pub type VideoSink = async_channel::Sender<image::RgbaImage>;
 
-fn read_frame(output: &mut impl Read) -> io::Result<image::RgbaImage> {
-    let mut bytes = [0; 4];
-    output.read_exact(&mut bytes)?;
-    let width = u32::from_be_bytes(bytes);
-    output.read_exact(&mut bytes)?;
-    let height = u32::from_be_bytes(bytes);
-    if !(1..=8192).contains(&width) || !(1..=8192).contains(&height) || width * height > 8192 * 4320
-    {
+const SHM_SLOTS: u32 = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrameProtocol {
+    PipeLf2,
+    ShmLf3,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShmFrameDesc {
+    slot: u32,
+    width: u32,
+    height: u32,
+    offset: u64,
+    seq: u32,
+}
+
+fn valid_dimensions(width: u32, height: u32) -> bool {
+    (1..=8192).contains(&width)
+        && (1..=8192).contains(&height)
+        && u64::from(width) * u64::from(height) <= 8192 * 4320
+}
+
+fn create_shm_file() -> io::Result<tempfile::NamedTempFile> {
+    tempfile::Builder::new()
+        .prefix("lumenfin-shm-")
+        .tempfile_in("/dev/shm")
+        .or_else(|_| tempfile::Builder::new().prefix("lumenfin-shm-").tempfile())
+}
+
+fn embedded_render_mode(shm: bool, hwdec: &str) -> String {
+    if shm {
+        if !hwdec.is_empty() && !hwdec.eq_ignore_ascii_case("software") && hwdec != "no" {
+            "embedded (shm+hwdec)".into()
+        } else {
+            "embedded (shm)".into()
+        }
+    } else {
+        "embedded (pipe)".into()
+    }
+}
+
+fn read_frame_timed(output: &mut impl Read) -> io::Result<(image::RgbaImage, u64)> {
+    let mut header = [0u8; 8];
+    output.read_exact(&mut header)?;
+    let width = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+    let height = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
+    if !valid_dimensions(width, height) {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    let started = Instant::now();
     let mut frame = image::RgbaImage::new(width, height);
     output.read_exact(frame.as_mut())?;
+    let copy_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    Ok((frame, copy_us))
+}
+
+fn read_lf3_desc(output: &mut impl Read) -> io::Result<ShmFrameDesc> {
+    let mut buf = [0u8; 24];
+    output.read_exact(&mut buf)?;
+    let slot = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]);
+    let width = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
+    let height = u32::from_be_bytes([buf[8], buf[9], buf[10], buf[11]]);
+    let offset_lo = u32::from_be_bytes([buf[12], buf[13], buf[14], buf[15]]);
+    let offset_hi = u32::from_be_bytes([buf[16], buf[17], buf[18], buf[19]]);
+    let seq = u32::from_be_bytes([buf[20], buf[21], buf[22], buf[23]]);
+    if slot >= SHM_SLOTS || !valid_dimensions(width, height) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let offset = (u64::from(offset_hi) << 32) | u64::from(offset_lo);
+    Ok(ShmFrameDesc {
+        slot,
+        width,
+        height,
+        offset,
+        seq,
+    })
+}
+
+fn read_lf3_frame(shm: &File, desc: &ShmFrameDesc) -> io::Result<image::RgbaImage> {
+    let mut frame = image::RgbaImage::new(desc.width, desc.height);
+    shm.read_exact_at(frame.as_mut(), desc.offset)?;
     Ok(frame)
+}
+
+fn negotiate_protocol(output: &mut impl Read, has_shm: bool) -> io::Result<FrameProtocol> {
+    let mut header = [0u8; 4];
+    output.read_exact(&mut header)?;
+    match &header {
+        b"LF3\n" if has_shm => Ok(FrameProtocol::ShmLf3),
+        b"LF2\n" => Ok(FrameProtocol::PipeLf2),
+        _ => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
+fn pump_frames(
+    mut output: impl Read,
+    protocol: FrameProtocol,
+    shm: Option<&File>,
+    tx: &VideoSink,
+    counters: &PipeCounters,
+) {
+    match protocol {
+        FrameProtocol::ShmLf3 => {
+            let Some(shm_file) = shm else {
+                return;
+            };
+            while !tx.is_closed() {
+                let Ok(desc) = read_lf3_desc(&mut output) else {
+                    break;
+                };
+                counters.received.fetch_add(1, Ordering::Relaxed);
+                if tx.is_full() {
+                    counters.drops.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                let started = Instant::now();
+                let Ok(frame) = read_lf3_frame(shm_file, &desc) else {
+                    break;
+                };
+                let copy_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+                counters.record_copy_us(copy_us);
+                if let Err(async_channel::TrySendError::Full(_)) = tx.try_send(frame) {
+                    counters.drops.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+        FrameProtocol::PipeLf2 => {
+            while !tx.is_closed() {
+                let Ok((frame, copy_us)) = read_frame_timed(&mut output) else {
+                    break;
+                };
+                counters.record_copy_us(copy_us);
+                counters.received.fetch_add(1, Ordering::Relaxed);
+                if let Err(async_channel::TrySendError::Full(_)) = tx.try_send(frame) {
+                    counters.drops.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+    }
 }
 
 fn frames(
     mut output: std::process::ChildStdout,
+    shm: Option<tempfile::NamedTempFile>,
     tx: VideoSink,
     counters: Arc<PipeCounters>,
-) -> io::Result<()> {
-    let mut header = [0; 4];
-    output.read_exact(&mut header)?;
-    if &header != b"LF2\n" {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    std::thread::spawn(move || {
-        while !tx.is_closed() {
-            let Ok(frame) = read_frame(&mut output) else {
-                break;
-            };
-            counters.received.fetch_add(1, Ordering::Relaxed);
-            if let Err(async_channel::TrySendError::Full(_)) = tx.try_send(frame) {
-                counters.drops.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-    });
-    Ok(())
+) -> io::Result<std::thread::JoinHandle<()>> {
+    let protocol = negotiate_protocol(&mut output, shm.is_some())?;
+    counters
+        .shm
+        .store(protocol == FrameProtocol::ShmLf3, Ordering::Relaxed);
+    Ok(std::thread::spawn(move || {
+        pump_frames(
+            output,
+            protocol,
+            shm.as_ref().map(tempfile::NamedTempFile::as_file),
+            &tx,
+            &counters,
+        );
+    }))
 }
 
 pub fn play(
@@ -292,6 +436,7 @@ fn run(
     }
     let (mut ipc, child_socket) = UnixStream::pair()?;
     ipc.set_write_timeout(Some(Duration::from_secs(10)))?;
+    let mut shm_file = None;
     let mut command = if video.is_some() {
         let helper = std::env::current_exe()?.with_file_name("lumenfin-video");
         let mut child = if helper.is_file() {
@@ -299,6 +444,10 @@ fn run(
         } else {
             Command::new(env!("LUMENFIN_RENDERER"))
         };
+        if let Ok(file) = create_shm_file() {
+            child.arg("--shm").arg(file.path());
+            shm_file = Some(file);
+        }
         if cfg!(test) {
             child.arg("--no-audio");
             ipc.set_read_timeout(Some(Duration::from_secs(45)))?;
@@ -332,13 +481,15 @@ fn run(
     drop(command);
     let embedded = video.is_some();
     let counters = Arc::new(PipeCounters::default());
+    let mut reader_thread = None;
     let outcome = (|| {
         if let Some(sink) = video {
-            frames(
+            reader_thread = Some(frames(
                 child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?,
+                shm_file.take(),
                 sink,
                 counters.clone(),
-            )?;
+            )?);
         }
         session(
             &mut ipc, stream, start, config, headers, controls, embedded, counters, emit,
@@ -347,6 +498,9 @@ fn run(
     drop(ipc);
     let _ = child.kill();
     child.wait()?;
+    if let Some(handle) = reader_thread {
+        let _ = handle.join();
+    }
     outcome
 }
 
@@ -410,7 +564,7 @@ fn session(
     };
     let mut stats = PlayerStats {
         render_mode: if embedded {
-            "Embedded SW Pipe".into()
+            embedded_render_mode(counters.shm.load(Ordering::Relaxed), "")
         } else {
             "External mpv".into()
         },
@@ -503,6 +657,13 @@ fn session(
                             }
                             stats.pipe_received = counters.received.load(Ordering::Relaxed);
                             stats.pipe_drops = counters.drops.load(Ordering::Relaxed);
+                            stats.pipe_copy_us = counters.copy_us.load(Ordering::Relaxed);
+                            if embedded {
+                                stats.render_mode = embedded_render_mode(
+                                    counters.shm.load(Ordering::Relaxed),
+                                    &stats.hwdec,
+                                );
+                            }
                             emit(Event::Stats(stats.clone()));
                         }
                     }
@@ -594,6 +755,12 @@ fn session(
                             .filter(|s| !s.is_empty() && *s != "no")
                             .unwrap_or("software")
                             .to_owned();
+                        if embedded {
+                            stats.render_mode = embedded_render_mode(
+                                counters.shm.load(Ordering::Relaxed),
+                                &stats.hwdec,
+                            );
+                        }
                     }
                     Some("video-params/pixelformat") => {
                         if let Some(v) = data.as_str() {
@@ -972,6 +1139,374 @@ mod tests {
         assert!(
             matches!(last, Some(Event::Stopped | Event::Ended)),
             "{last:?}"
+        );
+    }
+
+    #[test]
+    fn render_mode_labels_transport_and_hwdec() {
+        assert_eq!(embedded_render_mode(true, ""), "embedded (shm)");
+        assert_eq!(embedded_render_mode(true, "software"), "embedded (shm)");
+        assert_eq!(embedded_render_mode(true, "no"), "embedded (shm)");
+        assert_eq!(
+            embedded_render_mode(true, "vaapi-copy"),
+            "embedded (shm+hwdec)"
+        );
+        assert_eq!(embedded_render_mode(false, ""), "embedded (pipe)");
+        assert_eq!(embedded_render_mode(false, "vaapi-copy"), "embedded (pipe)");
+    }
+
+    #[test]
+    fn lf2_frame_decode_reads_pixels() {
+        let mut wire = Vec::new();
+        wire.extend_from_slice(b"LF2\n");
+        let w = 4u32;
+        let h = 2u32;
+        for seq in 0u8..2 {
+            wire.extend_from_slice(&w.to_be_bytes());
+            wire.extend_from_slice(&h.to_be_bytes());
+            for px in 0..(w * h) {
+                wire.extend_from_slice(&[seq * 50 + px as u8, 100, 200, 255]);
+            }
+        }
+        let mut cursor = io::Cursor::new(wire);
+        let protocol = negotiate_protocol(&mut cursor, false).unwrap();
+        assert_eq!(protocol, FrameProtocol::PipeLf2);
+        let (tx, rx) = async_channel::bounded(4);
+        let counters = PipeCounters::default();
+        pump_frames(&mut cursor, protocol, None, &tx, &counters);
+        assert_eq!(counters.received.load(Ordering::Relaxed), 2);
+        assert_eq!(counters.drops.load(Ordering::Relaxed), 0);
+        let f0 = rx.recv_blocking().unwrap();
+        let f1 = rx.recv_blocking().unwrap();
+        assert_eq!(f0.dimensions(), (w, h));
+        assert_eq!(f0.get_pixel(0, 0).0, [0, 100, 200, 255]);
+        assert_eq!(f1.get_pixel(1, 0).0, [51, 100, 200, 255]);
+    }
+
+    #[test]
+    fn lf3_shm_decode_reads_triple_buffered_slots() {
+        use std::os::unix::fs::FileExt as _;
+
+        let w = 16u32;
+        let h = 8u32;
+        let frame_bytes = (w * h * 4) as usize;
+        let slot_bytes = (frame_bytes + 4095) & !4095;
+        let shm = create_shm_file().unwrap();
+        shm.as_file()
+            .set_len((slot_bytes * SHM_SLOTS as usize) as u64)
+            .unwrap();
+
+        let mut wire = Vec::new();
+        wire.extend_from_slice(b"LF3\n");
+        for seq in 0u32..4 {
+            let slot = seq % SHM_SLOTS;
+            let offset = (slot as u64) * (slot_bytes as u64);
+            let mut pixels = vec![0u8; frame_bytes];
+            for chunk in pixels.as_chunks_mut::<4>().0 {
+                *chunk = [(seq * 40) as u8, (slot * 70) as u8, 180, 255];
+            }
+            shm.as_file().write_all_at(&pixels, offset).unwrap();
+            wire.extend_from_slice(&slot.to_be_bytes());
+            wire.extend_from_slice(&w.to_be_bytes());
+            wire.extend_from_slice(&h.to_be_bytes());
+            wire.extend_from_slice(&(offset as u32).to_be_bytes());
+            wire.extend_from_slice(&((offset >> 32) as u32).to_be_bytes());
+            wire.extend_from_slice(&seq.to_be_bytes());
+        }
+
+        let mut cursor = io::Cursor::new(wire);
+        let protocol = negotiate_protocol(&mut cursor, true).unwrap();
+        assert_eq!(protocol, FrameProtocol::ShmLf3);
+        let (tx, rx) = async_channel::bounded(4);
+        let counters = PipeCounters::default();
+        pump_frames(&mut cursor, protocol, Some(shm.as_file()), &tx, &counters);
+        assert_eq!(counters.received.load(Ordering::Relaxed), 4);
+        assert_eq!(counters.drops.load(Ordering::Relaxed), 0);
+        // Slot 0 was overwritten by seq=3 before pump_frames ran on the pre-built buffer,
+        // while slots 1 and 2 hold seq=1 and seq=2.
+        let frames: Vec<_> = (0..4).map(|_| rx.recv_blocking().unwrap()).collect();
+        for f in &frames {
+            assert_eq!(f.dimensions(), (w, h));
+            assert!(f.pixels().all(|p| p[3] == 255));
+        }
+        assert_eq!(frames[1].get_pixel(0, 0).0, [40, 70, 180, 255]);
+        assert_eq!(frames[2].get_pixel(0, 0).0, [80, 140, 180, 255]);
+        assert_eq!(frames[3].get_pixel(0, 0).0, [120, 0, 180, 255]);
+    }
+
+    #[test]
+    fn lf3_skips_copy_when_channel_full() {
+        let shm = create_shm_file().unwrap();
+        assert_eq!(shm.as_file().metadata().unwrap().len(), 0);
+
+        let mut wire = Vec::new();
+        wire.extend_from_slice(b"LF3\n");
+        for seq in 0u32..10 {
+            let slot = seq % SHM_SLOTS;
+            let offset = (slot as u64) * 4096;
+            wire.extend_from_slice(&slot.to_be_bytes());
+            wire.extend_from_slice(&1920u32.to_be_bytes());
+            wire.extend_from_slice(&1080u32.to_be_bytes());
+            wire.extend_from_slice(&(offset as u32).to_be_bytes());
+            wire.extend_from_slice(&((offset >> 32) as u32).to_be_bytes());
+            wire.extend_from_slice(&seq.to_be_bytes());
+        }
+
+        let (tx, rx) = async_channel::bounded(1);
+        tx.try_send(image::RgbaImage::new(2, 2)).unwrap();
+
+        let mut cursor = io::Cursor::new(wire);
+        let protocol = negotiate_protocol(&mut cursor, true).unwrap();
+        let counters = PipeCounters::default();
+        pump_frames(&mut cursor, protocol, Some(shm.as_file()), &tx, &counters);
+
+        assert_eq!(counters.received.load(Ordering::Relaxed), 10);
+        assert_eq!(counters.drops.load(Ordering::Relaxed), 10);
+        assert_eq!(counters.copy_us.load(Ordering::Relaxed), 0);
+        assert_eq!(rx.recv_blocking().unwrap().dimensions(), (2, 2));
+    }
+
+    #[test]
+    fn bench_1080p_lf3_shm_vs_lf2_pipe() {
+        use std::os::unix::fs::FileExt as _;
+
+        let width = 1920u32;
+        let height = 1080u32;
+        let frame_bytes = (width as usize) * (height as usize) * 4;
+        let slot_bytes = (frame_bytes + 4095) & !4095;
+        let frame_count: usize = std::env::var("LUMENFIN_BENCH_FRAMES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(12);
+        let runs: usize = std::env::var("LUMENFIN_BENCH_RUNS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1);
+
+        let mut source = vec![0u8; frame_bytes];
+        for (i, chunk) in source.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            *chunk = [(i & 0xFF) as u8, ((i >> 8) & 0xFF) as u8, 0xAA, 0xFF];
+        }
+        let expected_frame_sum = u64::from(source[0])
+            + u64::from(source[frame_bytes / 2])
+            + u64::from(source[frame_bytes - 1]);
+        let expected_total_sum = expected_frame_sum * (frame_count as u64);
+
+        let shm = create_shm_file().unwrap();
+        shm.as_file()
+            .set_len((slot_bytes * SHM_SLOTS as usize) as u64)
+            .unwrap();
+        for slot in 0..SHM_SLOTS {
+            shm.as_file()
+                .write_all_at(&source, u64::from(slot) * (slot_bytes as u64))
+                .unwrap();
+        }
+
+        let run_lf2_delivered = || -> (Duration, u64, u64, u64) {
+            let (mut reader, mut writer) = io::pipe().unwrap();
+            let (tx, rx) = async_channel::bounded::<image::RgbaImage>(8);
+            let counters = Arc::new(PipeCounters::default());
+            let src = source.clone();
+
+            let producer = thread::spawn(move || {
+                writer.write_all(b"LF2\n").unwrap();
+                let mut hdr = [0u8; 8];
+                hdr[0..4].copy_from_slice(&width.to_be_bytes());
+                hdr[4..8].copy_from_slice(&height.to_be_bytes());
+                for _ in 0..frame_count {
+                    writer.write_all(&hdr).unwrap();
+                    writer.write_all(&src).unwrap();
+                }
+            });
+
+            let consumer = thread::spawn(move || {
+                let mut checksum = 0u64;
+                while let Ok(frame) = rx.recv_blocking() {
+                    let raw = frame.as_raw();
+                    checksum = checksum
+                        .wrapping_add(u64::from(raw[0]))
+                        .wrapping_add(u64::from(raw[raw.len() / 2]))
+                        .wrapping_add(u64::from(raw[raw.len() - 1]));
+                }
+                checksum
+            });
+
+            let started = Instant::now();
+            let protocol = negotiate_protocol(&mut reader, false).unwrap();
+            pump_frames(reader, protocol, None, &tx, &counters);
+            drop(tx);
+            producer.join().unwrap();
+            let checksum = consumer.join().unwrap();
+            (
+                started.elapsed(),
+                counters.received.load(Ordering::Relaxed),
+                counters.drops.load(Ordering::Relaxed),
+                checksum,
+            )
+        };
+
+        let run_lf3_delivered = || -> (Duration, u64, u64, u64) {
+            let (mut reader, mut writer) = io::pipe().unwrap();
+            let (tx, rx) = async_channel::bounded::<image::RgbaImage>(8);
+            let counters = Arc::new(PipeCounters::default());
+
+            let producer = thread::spawn(move || {
+                writer.write_all(b"LF3\n").unwrap();
+                for seq in 0..frame_count {
+                    let slot = (seq as u32) % SHM_SLOTS;
+                    let offset = u64::from(slot) * (slot_bytes as u64);
+                    let mut desc = [0u8; 24];
+                    desc[0..4].copy_from_slice(&slot.to_be_bytes());
+                    desc[4..8].copy_from_slice(&width.to_be_bytes());
+                    desc[8..12].copy_from_slice(&height.to_be_bytes());
+                    desc[12..16].copy_from_slice(&(offset as u32).to_be_bytes());
+                    desc[16..20].copy_from_slice(&((offset >> 32) as u32).to_be_bytes());
+                    desc[20..24].copy_from_slice(&(seq as u32).to_be_bytes());
+                    writer.write_all(&desc).unwrap();
+                }
+            });
+
+            let consumer = thread::spawn(move || {
+                let mut checksum = 0u64;
+                while let Ok(frame) = rx.recv_blocking() {
+                    let raw = frame.as_raw();
+                    checksum = checksum
+                        .wrapping_add(u64::from(raw[0]))
+                        .wrapping_add(u64::from(raw[raw.len() / 2]))
+                        .wrapping_add(u64::from(raw[raw.len() - 1]));
+                }
+                checksum
+            });
+
+            let started = Instant::now();
+            let protocol = negotiate_protocol(&mut reader, true).unwrap();
+            pump_frames(reader, protocol, Some(shm.as_file()), &tx, &counters);
+            drop(tx);
+            producer.join().unwrap();
+            let checksum = consumer.join().unwrap();
+            (
+                started.elapsed(),
+                counters.received.load(Ordering::Relaxed),
+                counters.drops.load(Ordering::Relaxed),
+                checksum,
+            )
+        };
+
+        let run_full_drop_lf2 = || -> (Duration, u64, u64) {
+            let (mut reader, mut writer) = io::pipe().unwrap();
+            let (tx, _rx) = async_channel::bounded(1);
+            tx.try_send(image::RgbaImage::new(1, 1)).unwrap();
+            let counters = Arc::new(PipeCounters::default());
+            let src = source.clone();
+
+            let producer = thread::spawn(move || {
+                writer.write_all(b"LF2\n").unwrap();
+                let mut hdr = [0u8; 8];
+                hdr[0..4].copy_from_slice(&width.to_be_bytes());
+                hdr[4..8].copy_from_slice(&height.to_be_bytes());
+                for _ in 0..frame_count {
+                    writer.write_all(&hdr).unwrap();
+                    writer.write_all(&src).unwrap();
+                }
+            });
+
+            let started = Instant::now();
+            let protocol = negotiate_protocol(&mut reader, false).unwrap();
+            pump_frames(reader, protocol, None, &tx, &counters);
+            producer.join().unwrap();
+            (
+                started.elapsed(),
+                counters.received.load(Ordering::Relaxed),
+                counters.drops.load(Ordering::Relaxed),
+            )
+        };
+
+        let run_full_drop_lf3 = || -> (Duration, u64, u64) {
+            let (mut reader, mut writer) = io::pipe().unwrap();
+            let (tx, _rx) = async_channel::bounded(1);
+            tx.try_send(image::RgbaImage::new(1, 1)).unwrap();
+            let counters = Arc::new(PipeCounters::default());
+
+            let producer = thread::spawn(move || {
+                writer.write_all(b"LF3\n").unwrap();
+                for seq in 0..frame_count {
+                    let slot = (seq as u32) % SHM_SLOTS;
+                    let offset = u64::from(slot) * (slot_bytes as u64);
+                    let mut desc = [0u8; 24];
+                    desc[0..4].copy_from_slice(&slot.to_be_bytes());
+                    desc[4..8].copy_from_slice(&width.to_be_bytes());
+                    desc[8..12].copy_from_slice(&height.to_be_bytes());
+                    desc[12..16].copy_from_slice(&(offset as u32).to_be_bytes());
+                    desc[16..20].copy_from_slice(&((offset >> 32) as u32).to_be_bytes());
+                    desc[20..24].copy_from_slice(&(seq as u32).to_be_bytes());
+                    writer.write_all(&desc).unwrap();
+                }
+            });
+
+            let started = Instant::now();
+            let protocol = negotiate_protocol(&mut reader, true).unwrap();
+            pump_frames(reader, protocol, Some(shm.as_file()), &tx, &counters);
+            producer.join().unwrap();
+            (
+                started.elapsed(),
+                counters.received.load(Ordering::Relaxed),
+                counters.drops.load(Ordering::Relaxed),
+            )
+        };
+
+        let mut lf2_ms = Vec::with_capacity(runs);
+        let mut lf3_ms = Vec::with_capacity(runs);
+        let mut drop2_ms = Vec::with_capacity(runs);
+        let mut drop3_ms = Vec::with_capacity(runs);
+        for run in 0..runs {
+            let (d2, r2, drops2, c2) = run_lf2_delivered();
+            let (d3, r3, drops3, c3) = run_lf3_delivered();
+            assert_eq!(r2, frame_count as u64);
+            assert_eq!(r3, frame_count as u64);
+            assert_eq!(drops2, 0);
+            assert_eq!(drops3, 0);
+            assert_eq!(c2, expected_total_sum);
+            assert_eq!(c3, expected_total_sum);
+
+            let (fd2, fr2, fdrops2) = run_full_drop_lf2();
+            let (fd3, fr3, fdrops3) = run_full_drop_lf3();
+            assert_eq!(fr2, frame_count as u64);
+            assert_eq!(fdrops2, frame_count as u64);
+            assert_eq!(fr3, frame_count as u64);
+            assert_eq!(fdrops3, frame_count as u64);
+
+            let ms2 = d2.as_secs_f64() * 1000.0 / (frame_count as f64);
+            let ms3 = d3.as_secs_f64() * 1000.0 / (frame_count as f64);
+            let dms2 = fd2.as_secs_f64() * 1000.0 / (frame_count as f64);
+            let dms3 = fd3.as_secs_f64() * 1000.0 / (frame_count as f64);
+            lf2_ms.push(ms2);
+            lf3_ms.push(ms3);
+            drop2_ms.push(dms2);
+            drop3_ms.push(dms3);
+            println!(
+                "run {}: delivered LF2={ms2:.2} ms/f ({:.1} fps) vs LF3={ms3:.2} ms/f ({:.1} fps) | full-drop LF2={dms2:.2} ms/f vs LF3={dms3:.4} ms/f",
+                run + 1,
+                1000.0 / ms2,
+                1000.0 / ms3,
+            );
+        }
+        lf2_ms.sort_by(f64::total_cmp);
+        lf3_ms.sort_by(f64::total_cmp);
+        drop2_ms.sort_by(f64::total_cmp);
+        drop3_ms.sort_by(f64::total_cmp);
+        let med2 = lf2_ms[lf2_ms.len() / 2];
+        let med3 = lf3_ms[lf3_ms.len() / 2];
+        let dmed2 = drop2_ms[drop2_ms.len() / 2];
+        let dmed3 = drop3_ms[drop3_ms.len() / 2];
+        println!(
+            "MEDIAN delivered ({runs} runs x {frame_count} 1080p): LF2={med2:.2} ms/f ({:.1} fps) vs LF3={med3:.2} ms/f ({:.1} fps), speedup={:.2}x",
+            1000.0 / med2,
+            1000.0 / med3,
+            med2 / med3
+        );
+        println!(
+            "MEDIAN full-drop ({runs} runs x {frame_count} 1080p): LF2={dmed2:.2} ms/f vs LF3={dmed3:.4} ms/f, speedup={:.1}x",
+            dmed2 / dmed3.max(1e-6)
         );
     }
 }
