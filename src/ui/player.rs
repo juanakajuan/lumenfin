@@ -942,7 +942,24 @@ impl Session {
                                     if state.muted { " (muted)" } else { "" }
                                 ),
                                 cha(FG_PRIMARY),
-                            )),
+                            ))
+                            .when(self.engine_stats.active_torrents > 0, |el| {
+                                let pct = self
+                                    .engine_stats
+                                    .active_progress_pct
+                                    .map(|p| format!(" · {p:.1}%"))
+                                    .unwrap_or_default();
+                                el.child(kv_row(
+                                    "P2P Engine",
+                                    format!(
+                                        "{} peers ({} seeds) · {:.2} MB/s{pct}",
+                                        self.engine_stats.peers_live,
+                                        self.engine_stats.peers_seeders,
+                                        self.engine_stats.download_mbps,
+                                    ),
+                                    ch(ACTION),
+                                ))
+                            }),
                     ),
             )
             // Footer Actions

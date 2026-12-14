@@ -15,6 +15,37 @@ pub enum NavStyle {
     Standard,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TorrentProfile {
+    #[default]
+    Default,
+    Soft,
+    Fast,
+    UltraFast,
+}
+
+impl TorrentProfile {
+    pub const ALL: [Self; 4] = [Self::Default, Self::Soft, Self::Fast, Self::UltraFast];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::Soft => "Soft",
+            Self::Fast => "Fast",
+            Self::UltraFast => "Ultra Fast",
+        }
+    }
+
+    pub fn peer_limit(self) -> usize {
+        match self {
+            Self::Soft => 35,
+            Self::Default => 60,
+            Self::Fast => 120,
+            Self::UltraFast => 220,
+        }
+    }
+}
+
 pub const UI_SCALE_MIN: u16 = 50;
 pub const UI_SCALE_MAX: u16 = 200;
 pub const UI_SCALE_STEP: u16 = 10;
@@ -79,6 +110,10 @@ fn default_ui_scale() -> u16 {
     UI_SCALE_DEFAULT
 }
 
+fn default_cache_size_gb() -> Option<u32> {
+    Some(2)
+}
+
 pub fn clamp_ui_scale(scale: u16) -> u16 {
     scale.clamp(UI_SCALE_MIN, UI_SCALE_MAX)
 }
@@ -116,6 +151,10 @@ pub struct Data {
     pub ui_scale: u16,
     #[serde(default)]
     pub window: WindowState,
+    #[serde(default)]
+    pub torrent_profile: TorrentProfile,
+    #[serde(default = "default_cache_size_gb")]
+    pub cache_size_gb: Option<u32>,
 }
 
 impl Default for Data {
@@ -139,6 +178,8 @@ impl Default for Data {
             theme_id: default_theme(),
             ui_scale: default_ui_scale(),
             window: WindowState::default(),
+            torrent_profile: TorrentProfile::Default,
+            cache_size_gb: default_cache_size_gb(),
         }
     }
 }

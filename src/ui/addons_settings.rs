@@ -1,6 +1,6 @@
 use crate::{
     ActiveInput, AddonDetailInfo, AddonsCatalog, Dropdown, Message, Modal, Page, Session,
-    SettingsSection, account, server,
+    SettingsSection, account,
     store::NavStyle,
     ui::{components::*, icons, theme::*},
 };
@@ -175,8 +175,8 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
     },
     SettingsSearchItem {
         title: "Streaming Server",
-        subtitle: "Local Stremio Service status, caching size, torrent & transcoding profiles",
-        keywords: "streaming server 11470 online offline reload https caching torrent transcoding",
+        subtitle: "Built-in Rust BitTorrent engine status, cache size, and torrent profile",
+        keywords: "streaming server rust engine torrent cache peers online offline reload",
         section: SettingsSection::Streaming,
     },
     SettingsSearchItem {
@@ -2542,10 +2542,11 @@ impl Session {
     }
 
     fn render_settings_streaming(&self, cx: &Context<Self>) -> Div {
+        let eng = &self.engine_stats;
         let (dot_color, status_text, status_color) = match self.server_online {
-            Some(true) => (c(ACTION), "Online", c(ACTION)),
+            Some(true) => (c(ACTION), "Online (Built-in Rust)", c(ACTION)),
             Some(false) => (c(DANGER), "Offline", c(DANGER)),
-            None => (ca(FG_TERTIARY), "Checking…", ca(FG_SECONDARY)),
+            None => (ca(FG_TERTIARY), "Starting…", ca(FG_SECONDARY)),
         };
 
         let status_pill = row()
@@ -2565,12 +2566,91 @@ impl Session {
                     .child(status_text),
             );
 
+        let endpoint_label = if eng.endpoint.is_empty() {
+            "Starting local HTTP range server…".to_owned()
+        } else {
+            eng.endpoint.clone()
+        };
+
+        let cache_used_mb = eng.cache_bytes_used as f64 / (1024.0 * 1024.0);
+        let cache_used_text = if cache_used_mb >= 1024.0 {
+            format!("{:.2} GB", cache_used_mb / 1024.0)
+        } else {
+            format!("{cache_used_mb:.1} MB")
+        };
+
+        let stats_strip = div()
+            .w_full()
+            .px(sp(18.))
+            .py(sp(12.))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(sp(12.))
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap(sp(18.))
+                    .child(
+                        column().gap(sp(2.)).child(muted("ACTIVE TORRENTS")).child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ca(FG_PRIMARY))
+                                .child(eng.active_torrents.to_string()),
+                        ),
+                    )
+                    .child(
+                        column().gap(sp(2.)).child(muted("PEERS")).child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ca(FG_PRIMARY))
+                                .child(format!(
+                                    "{} live ({} seeds)",
+                                    eng.peers_live, eng.peers_seeders
+                                )),
+                        ),
+                    )
+                    .child(
+                        column().gap(sp(2.)).child(muted("TRANSFER")).child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ca(FG_PRIMARY))
+                                .child(format!(
+                                    "↓ {:.2} MB/s · ↑ {:.2} MB/s",
+                                    eng.download_mbps, eng.upload_mbps
+                                )),
+                        ),
+                    )
+                    .child(
+                        column().gap(sp(2.)).child(muted("DISK CACHE")).child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ca(FG_PRIMARY))
+                                .child(cache_used_text),
+                        ),
+                    ),
+            )
+            .child(surface_pill_btn(
+                "streaming-clear-cache",
+                Some(icons::CLOSE),
+                "Clear Cache",
+                cx,
+                |s, _| s.clear_torrent_cache(),
+            ));
+
         let server_group = settings_group(
-            "Streaming Server",
+            "Built-in Streaming Engine",
             vec![
                 settings_row(
-                    server::LOCAL,
-                    Some("Local Stremio Service endpoint for casting and P2P streams"),
+                    &endpoint_label,
+                    Some(
+                        "Standalone Rust BitTorrent + HTTP range server (no Stremio Desktop required)",
+                    ),
                     row()
                         .gap(sp(10.))
                         .child(status_pill)
@@ -2580,16 +2660,16 @@ impl Session {
                             "Reload",
                             cx,
                             |s, _| {
-                                s.server_online = None;
                                 s.check_server();
-                                s.show_toast("Checking Stremio Service…");
+                                s.show_toast("Refreshed built-in streaming engine.");
                             },
                         )),
                 )
                 .into_any_element(),
+                stats_strip.into_any_element(),
                 settings_row(
                     "Additional Server URL",
-                    Some("Connect to a remote Stremio Service instance"),
+                    Some("Connect to an external remote streaming server instance"),
                     row()
                         .gap(sp(10.))
                         .child(not_implemented_badge())
@@ -2610,31 +2690,104 @@ impl Session {
             ],
         );
 
+        let cache_presets: [(Option<u32>, &str); 5] = [
+            (Some(0), "No Caching"),
+            (Some(2), "2 GB"),
+            (Some(5), "5 GB"),
+            (Some(10), "10 GB"),
+            (None, "∞"),
+        ];
+        let mut cache_pills = row().flex_wrap().gap(sp(6.));
+        for (idx, (val, label)) in cache_presets.into_iter().enumerate() {
+            let active = self.data.cache_size_gb == val;
+            cache_pills = cache_pills.child(
+                div()
+                    .id(("set-cache-size", idx))
+                    .h(sp(30.))
+                    .px(sp(10.))
+                    .rounded_full()
+                    .bg(if active { c(ACCENT) } else { ca(SURFACE_HOVER) })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if active {
+                        ca(FG_PRIMARY)
+                    } else {
+                        ca(FG_SECONDARY)
+                    })
+                    .cursor_pointer()
+                    .hover(move |s| {
+                        if active {
+                            s.bg(c(ACCENT_HOVER))
+                        } else {
+                            s.bg(ca(SURFACE_STRONG)).text_color(ca(FG_PRIMARY))
+                        }
+                    })
+                    .child(label)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.set_cache_size_gb(val);
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let mut profile_pills = row().flex_wrap().gap(sp(6.));
+        for (idx, prof) in crate::store::TorrentProfile::ALL.into_iter().enumerate() {
+            let active = self.data.torrent_profile == prof;
+            profile_pills = profile_pills.child(
+                div()
+                    .id(("set-torrent-profile", idx))
+                    .h(sp(30.))
+                    .px(sp(10.))
+                    .rounded_full()
+                    .bg(if active { c(ACCENT) } else { ca(SURFACE_HOVER) })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if active {
+                        ca(FG_PRIMARY)
+                    } else {
+                        ca(FG_SECONDARY)
+                    })
+                    .cursor_pointer()
+                    .hover(move |s| {
+                        if active {
+                            s.bg(c(ACCENT_HOVER))
+                        } else {
+                            s.bg(ca(SURFACE_STRONG)).text_color(ca(FG_PRIMARY))
+                        }
+                    })
+                    .child(prof.label())
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.set_torrent_profile(prof);
+                        cx.notify();
+                    })),
+            );
+        }
+
         let options_group = settings_group(
             "Server Options",
             vec![
                 settings_row(
-                    "Remote HTTPS Connections",
-                    Some("Expose the local streaming server over HTTPS on your LAN"),
-                    not_implemented_badge(),
-                )
-                .into_any_element(),
-                settings_row(
                     "Caching Size",
-                    Some("Maximum local disk cache reserved for streaming buffers"),
-                    row()
-                        .gap(sp(10.))
-                        .child(caption("2 GB"))
-                        .child(not_implemented_badge()),
+                    Some("Maximum local disk cache reserved for built-in torrent streams"),
+                    cache_pills,
                 )
                 .into_any_element(),
                 settings_row(
                     "Torrent Profile",
-                    Some("BitTorrent peer connection and bandwidth profile"),
-                    row()
-                        .gap(sp(10.))
-                        .child(caption("Default"))
-                        .child(not_implemented_badge()),
+                    Some("Max concurrent peer connections for built-in P2P streaming"),
+                    profile_pills,
+                )
+                .into_any_element(),
+                settings_row(
+                    "Remote HTTPS Connections",
+                    Some("Expose the local streaming server over HTTPS on your LAN"),
+                    not_implemented_badge(),
                 )
                 .into_any_element(),
                 settings_row(
@@ -2653,7 +2806,7 @@ impl Session {
                     .gap(sp(4.))
                     .child(heading("Streaming"))
                     .child(caption(
-                        "Monitor your local Stremio Service and configure streaming server behavior.",
+                        "Lumenfin runs its own built-in Rust BitTorrent + HTTP range server so P2P streams play independently without Stremio Desktop.",
                     )),
             )
             .child(server_group)
@@ -3152,16 +3305,21 @@ impl Session {
 
     fn render_settings_help(&self, cx: &Context<Self>) -> Div {
         let server_state = match self.server_online {
-            Some(true) => "Online",
+            Some(true) => "Online (Built-in Rust)",
             Some(false) => "Offline",
-            None => "Checking",
+            None => "Starting",
+        };
+        let endpoint = if self.engine_stats.endpoint.is_empty() {
+            "127.0.0.1 (unbound)"
+        } else {
+            self.engine_stats.endpoint.as_str()
         };
         let details_payload = format!(
-            "App: Lumenfin 0.1.0\nUI Parity: Stremio Desktop 6.2.0 (Monochrome)\nRenderer: GPUI 0.3 + libmpv\nNavigation: {:?}\nAdd-ons Installed: {}\nLibrary Titles: {}\nStreaming Server: {} ({})",
+            "App: Lumenfin 0.1.0\nUI Parity: Stremio Desktop 6.2.0 (Monochrome)\nRenderer: GPUI 0.3 + libmpv\nNavigation: {:?}\nAdd-ons Installed: {}\nLibrary Titles: {}\nStreaming Engine: {} ({})",
             self.data.nav_style,
             self.data.addons.len(),
             self.data.library.len(),
-            server::LOCAL,
+            endpoint,
             server_state,
         );
 

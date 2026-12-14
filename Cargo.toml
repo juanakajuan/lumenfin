@@ -16,6 +16,9 @@ chrono = {version="0.4",features=["serde"]}
 tempfile="3"
 async-channel="2"
 num-traits="0.2"
+librqbit = { version = "9.1.0", default-features = false, features = ["rust-tls"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync"] }
+regex = "1"
 
 [profile.dev]
 debug=0

@@ -1,5 +1,6 @@
 mod account;
 mod addon;
+mod engine;
 mod player;
 mod server;
 mod store;
@@ -348,7 +349,9 @@ pub enum Message {
     Download(Result<Vec<account::Record>, String>),
     Upload(Result<usize, String>),
     Devices(u64, Result<Vec<server::Device>, String>),
-    ServerCheck(bool),
+    EngineReady(Result<Arc<engine::StreamingEngine>, String>),
+    EngineStats(engine::EngineStats),
+    CacheCleared(Result<(), String>),
     Cast(u64, Result<(), String>),
     Directory(u64, Result<Vec<addon::Listing>, String>),
     Installed(Result<Addon, String>, bool),
@@ -394,6 +397,8 @@ pub struct Session {
     pub dropdown: Dropdown,
     pub modal: Modal,
     pub server_online: Option<bool>,
+    pub engine: Option<Arc<engine::StreamingEngine>>,
+    pub engine_stats: engine::EngineStats,
     pub read_only: bool,
     opened_at: Instant,
     awaiting_initial_maximize: bool,
@@ -525,12 +530,49 @@ impl Session {
             dropdown: Dropdown::None,
             modal: Modal::None,
             server_online: None,
+            engine: None,
+            engine_stats: engine::EngineStats::default(),
             read_only,
             opened_at: Instant::now(),
             awaiting_initial_maximize,
             window_save_dirty: false,
             window_save_gen: 0,
         };
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1200))
+                    .await;
+                let engine_to_poll = this
+                    .update(cx, |s, _| {
+                        let wants_stats = (s.screen.page == Page::Settings
+                            && matches!(
+                                s.screen.settings_section,
+                                SettingsSection::Streaming | SettingsSection::Help
+                            ))
+                            || (s.playing.is_some() && s.player_stats_open);
+                        if wants_stats { s.engine.clone() } else { None }
+                    })
+                    .ok()
+                    .flatten();
+                if let Some(eng) = engine_to_poll {
+                    let stats = cx
+                        .background_executor()
+                        .spawn(async move { eng.stats() })
+                        .await;
+                    if this
+                        .update(cx, |s, cx| {
+                            s.engine_stats = stats;
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
         cx.observe_window_bounds(window, |s, window, cx| {
             if s.sync_window_state(window) {
                 s.window_save_dirty = true;
@@ -551,13 +593,68 @@ impl Session {
             }
         })
         .detach();
-        s.check_server();
+        s.start_engine();
         if !s.read_only && s.data.addons.is_empty() {
             s.install(CINEMA.into(), true)
         } else if !s.read_only {
             s.navigate(Page::Board)
         }
         s
+    }
+
+    pub fn start_engine(&mut self) {
+        if let Some(eng) = self.engine.clone() {
+            self.task(move || Message::EngineStats(eng.stats()));
+            return;
+        }
+        let profile = self.data.torrent_profile;
+        let cache_gb = self.data.cache_size_gb;
+        let cache_dir = engine::default_cache_dir();
+        self.server_online = None;
+        self.task(move || {
+            Message::EngineReady(engine::StreamingEngine::start(cache_dir, profile, cache_gb))
+        });
+    }
+
+    pub fn set_torrent_profile(&mut self, profile: store::TorrentProfile) {
+        if self.data.torrent_profile != profile {
+            self.data.torrent_profile = profile;
+            self.save();
+        }
+        if let Some(eng) = &self.engine {
+            eng.set_profile(profile);
+        }
+        self.show_toast(format!("Torrent profile: {}", profile.label()));
+    }
+
+    pub fn set_cache_size_gb(&mut self, cache_size_gb: Option<u32>) {
+        if self.data.cache_size_gb != cache_size_gb {
+            self.data.cache_size_gb = cache_size_gb;
+            self.save();
+        }
+        if let Some(eng) = &self.engine {
+            eng.set_cache_size_gb(cache_size_gb);
+        }
+        let label = match cache_size_gb {
+            Some(0) => "No Caching".to_owned(),
+            Some(gb) => format!("{gb} GB"),
+            None => "Unlimited".to_owned(),
+        };
+        self.show_toast(format!("Torrent cache limit: {label}"));
+    }
+
+    pub fn clear_torrent_cache(&mut self) {
+        let Some(eng) = self.engine.clone() else {
+            self.show_toast("Built-in streaming engine is not running.");
+            return;
+        };
+        self.task(move || Message::CacheCleared(eng.clear_cache()));
+    }
+
+    pub fn shutdown_engine(&mut self) {
+        if let Some(eng) = self.engine.take() {
+            eng.shutdown();
+        }
     }
 
     pub fn sync_window_state(&mut self, window: &Window) -> bool {
@@ -660,8 +757,8 @@ impl Session {
         }
     }
 
-    pub fn check_server(&self) {
-        self.task(|| Message::ServerCheck(server::devices().is_ok()));
+    pub fn check_server(&mut self) {
+        self.start_engine();
     }
 
     pub fn save(&mut self) {
@@ -778,26 +875,42 @@ impl Session {
     }
 
     pub fn play_direct_url(&mut self, raw: &str) {
-        let Ok(url) = url::Url::parse(raw) else {
-            self.show_toast("Clipboard does not contain a valid HTTP(S) stream URL.");
-            return;
-        };
-        if !matches!(url.scheme(), "http" | "https") {
-            self.show_not_implemented(
-                "Magnet / non-HTTP URL playback",
-                "Direct HTTP/HTTPS streams play immediately; magnet links require Stremio Service torrent resolution.",
-            );
-            return;
-        }
-        let meta = Meta {
-            id: url.to_string(),
-            kind: "other".into(),
-            name: url
+        let trimmed = raw.trim();
+        let (url, label) = if trimmed.starts_with("magnet:") {
+            let Some(eng) = &self.engine else {
+                self.show_toast(
+                    "Built-in streaming engine is still starting. Try again in a moment.",
+                );
+                return;
+            };
+            match eng.resolve_magnet(trimmed) {
+                Ok(stream_url) => (stream_url, "Magnet Torrent".to_owned()),
+                Err(e) => {
+                    self.show_toast(e);
+                    return;
+                }
+            }
+        } else {
+            let Ok(url) = url::Url::parse(trimmed) else {
+                self.show_toast("Clipboard does not contain a valid HTTP(S) or magnet stream URL.");
+                return;
+            };
+            if !matches!(url.scheme(), "http" | "https") {
+                self.show_toast("Only HTTP(S) stream URLs and magnet links are supported.");
+                return;
+            }
+            let title = url
                 .path_segments()
                 .and_then(|mut s| s.next_back())
                 .filter(|s| !s.is_empty())
                 .unwrap_or("Direct Stream")
-                .to_owned(),
+                .to_owned();
+            (url, title)
+        };
+        let meta = Meta {
+            id: url.to_string(),
+            kind: "other".into(),
+            name: label,
             ..Default::default()
         };
         self.screen.title = Some(Arc::new(meta.clone()));
@@ -816,7 +929,34 @@ impl Session {
 
     fn receive(&mut self, msg: Message) {
         match msg {
-            Message::ServerCheck(online) => self.server_online = Some(online),
+            Message::EngineReady(result) => match result {
+                Ok(eng) => {
+                    self.engine_stats = eng.stats();
+                    self.engine = Some(eng);
+                    self.server_online = Some(true);
+                }
+                Err(err) => {
+                    self.server_online = Some(false);
+                    self.engine_stats = engine::EngineStats {
+                        online: false,
+                        error: Some(err),
+                        ..Default::default()
+                    };
+                }
+            },
+            Message::EngineStats(stats) => {
+                self.server_online = Some(stats.online);
+                self.engine_stats = stats;
+            }
+            Message::CacheCleared(result) => match result {
+                Ok(()) => {
+                    if let Some(eng) = self.engine.clone() {
+                        self.task(move || Message::EngineStats(eng.stats()));
+                    }
+                    self.show_toast("Torrent cache cleared.");
+                }
+                Err(e) => self.show_toast(e),
+            },
             Message::Calendar(items, total) => {
                 self.refreshing = false;
                 let mut count = 0;
@@ -879,7 +1019,6 @@ impl Session {
             }
             Message::Devices(g, result) if self.generation == g => match result {
                 Ok(devices) => {
-                    self.server_online = Some(true);
                     let msg = if devices.is_empty() {
                         "No cast devices found."
                     } else {
@@ -1262,6 +1401,19 @@ impl Session {
         let Some(meta) = self.screen.title.clone() else {
             return;
         };
+        if engine::is_local_torrent_url(&stream.url) {
+            if let Some(eng) = &self.engine {
+                stream.url = eng.resolve_playback_url(&stream.url);
+            } else {
+                let reason = self
+                    .engine_stats
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "Built-in streaming engine is still starting.".into());
+                self.show_toast(reason);
+                return;
+            }
+        }
         let id = if self.screen.video.is_empty() {
             meta.video_id().to_owned()
         } else {
@@ -1481,7 +1633,10 @@ fn main() {
                 let entity = cx.new(|cx| Session::new(w, cx));
                 let close_entity = entity.downgrade();
                 w.on_window_should_close(cx, move |w, cx| {
-                    let _ = close_entity.update(cx, |s, _| s.flush_window_state(w));
+                    let _ = close_entity.update(cx, |s, _| {
+                        s.flush_window_state(w);
+                        s.shutdown_engine();
+                    });
                     true
                 });
                 entity

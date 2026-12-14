@@ -500,7 +500,9 @@ impl Session {
                             .text_sm()
                             .text_color(ca(FG_PRIMARY))
                             .child(
-                                "Streaming server is not available (127.0.0.1:11470). Local P2P torrents and casting require Stremio Service.",
+                                self.engine_stats.error.clone().unwrap_or_else(|| {
+                                    "Built-in Rust streaming engine failed to start. Open Settings → Streaming to retry.".into()
+                                }),
                             ),
                     ),
             )
