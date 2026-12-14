@@ -554,6 +554,7 @@ impl Session {
                 position: 0.,
                 duration: 0.,
                 watched: true,
+                last_stream: None,
             });
             self.show_toast("Marked as watched.");
         }

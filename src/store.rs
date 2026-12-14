@@ -1,12 +1,14 @@
-use crate::addon::{Addon, Meta};
+use crate::addon::{Addon, Meta, Stream};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     io::{BufReader, BufWriter, ErrorKind, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
+use url::Url;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NavStyle {
@@ -184,6 +186,121 @@ impl Default for Data {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedStream {
+    pub url: Url,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub binge_group: Option<String>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub provider_url: Option<Url>,
+}
+
+fn canonical_stream_key(url: &Url) -> String {
+    if url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "localhost")) {
+        let segs: Vec<&str> = url.path_segments().map(|s| s.collect()).unwrap_or_default();
+        let route = match segs.as_slice() {
+            ["torrent", hash, idx] if hash.len() == 40 => Some((*hash, *idx)),
+            [hash, idx] if hash.len() == 40 => Some((*hash, *idx)),
+            _ => None,
+        };
+        if let Some((hash, idx)) = route {
+            return format!("torrent:{}:{}", hash.to_ascii_lowercase(), idx);
+        }
+    }
+    url.as_str().to_owned()
+}
+
+impl SavedStream {
+    pub fn from_stream(stream: &Stream, provider_url: Option<Url>) -> Self {
+        Self {
+            url: stream.url.clone(),
+            name: stream.name.clone(),
+            description: stream.description.clone(),
+            label: stream.label.clone(),
+            binge_group: stream.binge_group.clone(),
+            headers: stream.headers.clone(),
+            provider_url,
+        }
+    }
+
+    pub fn to_stream(&self) -> Stream {
+        Stream {
+            binge_group: self.binge_group.clone(),
+            name: self.name.clone(),
+            description: self.description.clone(),
+            label: self.label.clone(),
+            url: self.url.clone(),
+            external: false,
+            headers: self.headers.clone(),
+            subtitles: vec![],
+        }
+    }
+
+    /// Finds the best single matching stream in a loaded list (handling exact URLs,
+    /// canonical localhost torrent hashes across port restarts, and rotated Debrid/AIOStreams
+    /// resolve tokens via provider + label / name+description).
+    pub fn find_match_index(
+        &self,
+        streams: &[(usize, &Stream)],
+        addons: &[Addon],
+    ) -> Option<usize> {
+        let target_key = canonical_stream_key(&self.url);
+        let same_provider = |provider: usize| -> bool {
+            self.provider_url
+                .as_ref()
+                .is_some_and(|pu| addons.get(provider).is_some_and(|a| &a.url == pu))
+        };
+
+        // 1. Exact canonical URL (or local torrent hash+fileIdx) match
+        if let Some(i) = streams
+            .iter()
+            .position(|(_, s)| !s.external && canonical_stream_key(&s.url) == target_key)
+        {
+            return Some(i);
+        }
+        // 2. Same provider + exact label (handles AIOStreams / Debrid rotating token URLs)
+        if !self.label.is_empty() {
+            if let Some(i) = streams
+                .iter()
+                .position(|(p, s)| !s.external && same_provider(*p) && s.label == self.label)
+            {
+                return Some(i);
+            }
+            if let Some(i) = streams
+                .iter()
+                .position(|(_, s)| !s.external && s.label == self.label)
+            {
+                return Some(i);
+            }
+        }
+        // 3. Same name + description (fallback)
+        if !self.name.is_empty() {
+            if let Some(i) = streams.iter().position(|(p, s)| {
+                !s.external
+                    && same_provider(*p)
+                    && s.name == self.name
+                    && s.description == self.description
+            }) {
+                return Some(i);
+            }
+            if let Some(i) = streams.iter().position(|(_, s)| {
+                !s.external && s.name == self.name && s.description == self.description
+            }) {
+                return Some(i);
+            }
+        }
+        None
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Entry {
     pub meta: Meta,
@@ -191,6 +308,8 @@ pub struct Entry {
     pub position: f64,
     pub duration: f64,
     pub watched: bool,
+    #[serde(default)]
+    pub last_stream: Option<SavedStream>,
 }
 
 fn directory() -> Result<PathBuf, String> {
@@ -209,7 +328,15 @@ impl Data {
             self.addons.push(addon)
         }
     }
-    pub fn record(&mut self, entry: Entry) {
+    pub fn record(&mut self, mut entry: Entry) {
+        if entry.last_stream.is_none()
+            && let Some(old) = self
+                .history
+                .iter()
+                .find(|old| old.meta.kind == entry.meta.kind && old.video_id == entry.video_id)
+        {
+            entry.last_stream = old.last_stream.clone();
+        }
         self.history
             .retain(|old| old.meta.kind != entry.meta.kind || old.video_id != entry.video_id);
         self.history.insert(0, entry);
@@ -294,7 +421,72 @@ mod tests {
             position,
             duration: 90.0,
             watched: false,
+            last_stream: None,
         }
+    }
+
+    #[test]
+    fn saved_stream_persists_and_matches_rotated_tokens_and_torrents() {
+        let mut data = Data::default();
+        let saved = SavedStream {
+            url: Url::parse("https://aio.example/resolve/old-token-123").unwrap(),
+            name: "[TB] 4K HDR".into(),
+            description: "Movie.2025.2160p.mkv".into(),
+            label: "[TB] 4K HDR\nMovie.2025.2160p.mkv".into(),
+            binge_group: Some("aio|tb".into()),
+            headers: BTreeMap::new(),
+            provider_url: Some(Url::parse("https://aio.example/manifest.json").unwrap()),
+        };
+        let mut e = entry("tt1", 42.0);
+        e.last_stream = Some(saved.clone());
+        data.record(e);
+        data.record(entry("tt1", 90.0));
+        assert_eq!(data.history[0].last_stream.as_ref(), Some(&saved));
+
+        let fresh_a = Stream {
+            binge_group: None,
+            name: "[TB] 1080p".into(),
+            description: "Movie.2025.1080p.mkv".into(),
+            label: "[TB] 1080p\nMovie.2025.1080p.mkv".into(),
+            url: Url::parse("https://aio.example/resolve/other-token").unwrap(),
+            external: false,
+            headers: BTreeMap::new(),
+            subtitles: vec![],
+        };
+        let fresh_b = Stream {
+            binge_group: Some("aio|tb".into()),
+            name: "[TB] 4K HDR".into(),
+            description: "Movie.2025.2160p.mkv".into(),
+            label: "[TB] 4K HDR\nMovie.2025.2160p.mkv".into(),
+            url: Url::parse("https://aio.example/resolve/brand-new-token-999").unwrap(),
+            external: false,
+            headers: BTreeMap::new(),
+            subtitles: vec![],
+        };
+        let list = vec![(0, &fresh_a), (0, &fresh_b)];
+        assert_eq!(saved.find_match_index(&list, &[]), Some(1));
+
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        let saved_tor = SavedStream {
+            url: Url::parse(&format!("http://127.0.0.1:11470/{hash}/2")).unwrap(),
+            name: "P2P".into(),
+            description: String::new(),
+            label: String::new(),
+            binge_group: None,
+            headers: BTreeMap::new(),
+            provider_url: None,
+        };
+        let fresh_tor = Stream {
+            binge_group: None,
+            name: "Different label".into(),
+            description: String::new(),
+            label: String::new(),
+            url: Url::parse(&format!("http://127.0.0.1:44123/torrent/{hash}/2")).unwrap(),
+            external: false,
+            headers: BTreeMap::new(),
+            subtitles: vec![],
+        };
+        assert_eq!(saved_tor.find_match_index(&[(0, &fresh_tor)], &[]), Some(0));
     }
 
     #[test]

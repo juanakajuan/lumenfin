@@ -197,6 +197,7 @@ pub fn merge(data: &mut Data, mut records: Vec<Record>) -> (usize, usize) {
                 watched,
                 position: Duration::from_millis(r.state.time_offset).as_secs_f64(),
                 duration: Duration::from_millis(r.state.duration).as_secs_f64(),
+                last_stream: None,
             });
             progress += 1;
         }

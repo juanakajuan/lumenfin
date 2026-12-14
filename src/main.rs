@@ -1389,11 +1389,55 @@ impl Session {
         }
         if let Some((provider, stream)) = self.screen.selected.take() {
             self.screen.autoplay_group = stream.binge_group.clone().map(|group| (provider, group));
-            self.play(stream)
+            let provider_url = self.data.addons.get(provider).map(|a| a.url.clone());
+            self.play_with_provider(stream, provider_url)
         }
     }
 
-    pub fn play(&mut self, mut stream: Stream) {
+    pub fn resume(&mut self, meta: Arc<Meta>, video_id: String) {
+        let saved = self
+            .data
+            .history
+            .iter()
+            .find(|e| e.video_id == video_id && !e.watched && e.last_stream.is_some())
+            .or_else(|| {
+                self.data
+                    .history
+                    .iter()
+                    .find(|e| e.video_id == video_id && e.last_stream.is_some())
+            })
+            .and_then(|e| e.last_stream.clone());
+
+        let Some(saved) = saved else {
+            self.fetch_streams(meta, video_id);
+            self.show_toast("Select a stream once to enable instant Resume.");
+            return;
+        };
+
+        // If streams for this exact video are already loaded, prefer the fresh matching stream
+        // (avoids stale expiring tokens on AIOStreams/Debrid addons).
+        if self.screen.video == video_id && !self.screen.sources.is_empty() {
+            let candidates: Vec<(usize, &Stream)> =
+                self.screen.sources.iter().map(|(p, s)| (*p, s)).collect();
+            if let Some(idx) = saved.find_match_index(&candidates, &self.data.addons) {
+                let (provider, fresh_stream) = self.screen.sources[idx].clone();
+                self.select_stream(provider, fresh_stream);
+                return;
+            }
+        }
+
+        // Otherwise immediately resume the saved stream directly at the saved timestamp.
+        self.screen.title = Some(meta);
+        self.screen.video = video_id;
+        let provider_url = saved.provider_url.clone();
+        self.play_with_provider(saved.to_stream(), provider_url);
+    }
+
+    pub fn play(&mut self, stream: Stream) {
+        self.play_with_provider(stream, None);
+    }
+
+    pub fn play_with_provider(&mut self, mut stream: Stream, provider_url: Option<url::Url>) {
         if self.playing.is_some() {
             self.show_toast("Close the current player first.");
             return;
@@ -1401,6 +1445,7 @@ impl Session {
         let Some(meta) = self.screen.title.clone() else {
             return;
         };
+        let saved_stream = store::SavedStream::from_stream(&stream, provider_url);
         if engine::is_local_torrent_url(&stream.url) {
             if let Some(eng) = &self.engine {
                 stream.url = eng.resolve_playback_url(&stream.url);
@@ -1419,19 +1464,24 @@ impl Session {
         } else {
             self.screen.video.clone()
         };
-        let start = self
+        let (start, prev_duration) = self
             .data
             .history
             .iter()
             .find(|e| e.video_id == id && !e.watched)
-            .map_or(0., |e| e.position);
-        self.playing = Some(Entry {
+            .map_or((0., 0.), |e| (e.position, e.duration));
+        let entry = Entry {
             meta: (*meta).clone(),
             video_id: id,
             position: start,
-            duration: 0.,
+            duration: prev_duration,
             watched: false,
-        });
+            last_stream: Some(saved_stream),
+        };
+        // Persist last_stream immediately so Resume & "Last used" work even after brief playback.
+        self.data.record(entry.clone());
+        self.save();
+        self.playing = Some(entry);
         self.playing_stream_url = Some(stream.url.to_string());
         self.playing_stream_label = Some(stream.label.clone());
         self.playback_state = player::PlaybackState::default();

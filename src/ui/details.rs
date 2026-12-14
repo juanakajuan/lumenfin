@@ -149,7 +149,11 @@ impl Session {
             self.data
                 .history
                 .iter()
-                .find(|e| e.video_id == active_vid && !e.watched && e.position > 0.0)
+                .find(|e| {
+                    e.video_id == active_vid
+                        && !e.watched
+                        && (e.position > 0.0 || e.last_stream.is_some())
+                })
                 .map(|e| (e.video_id.clone(), remaining_mins(e.position, e.duration)))
         } else {
             self.data
@@ -159,7 +163,7 @@ impl Session {
                     e.meta.id == meta.id
                         && e.meta.kind == meta.kind
                         && !e.watched
-                        && e.position > 0.0
+                        && (e.position > 0.0 || e.last_stream.is_some())
                 })
                 .map(|e| (e.video_id.clone(), remaining_mins(e.position, e.duration)))
         };
@@ -363,7 +367,7 @@ impl Session {
                 Some(icons::PLAY),
                 label,
                 cx,
-                move |s, _| s.fetch_streams(meta_resume.clone(), resume_vid.clone()),
+                move |s, _| s.resume(meta_resume.clone(), resume_vid.clone()),
             ));
         }
 
@@ -958,6 +962,18 @@ impl Session {
             } else {
                 let total_filtered = filtered.len();
                 let shown = &filtered[..total_filtered.min(self.screen.limit)];
+                let active_vid = if self.screen.video.is_empty() {
+                    meta.video_id().to_owned()
+                } else {
+                    self.screen.video.clone()
+                };
+                let last_used_idx = self
+                    .data
+                    .history
+                    .iter()
+                    .find(|e| e.video_id == active_vid && e.last_stream.is_some())
+                    .and_then(|e| e.last_stream.as_ref())
+                    .and_then(|saved| saved.find_match_index(shown, &self.data.addons));
                 let top_direct_url = filtered
                     .iter()
                     .find(|(_, s)| !s.external)
@@ -990,10 +1006,15 @@ impl Session {
                             .child(provider_title),
                     );
 
-                    for (_, stream) in shown.iter().filter(|(p, _)| *p == provider) {
+                    for (shown_idx, (_, stream)) in shown
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (p, _))| *p == provider)
+                    {
                         let idx = row_idx;
                         row_idx += 1;
 
+                        let is_last_used = last_used_idx == Some(shown_idx);
                         let is_torbox = stream.is_torbox();
                         let is_external = stream.external;
                         let stream_owned = (*stream).clone();
@@ -1011,8 +1032,12 @@ impl Session {
                                 .w_full()
                                 .p(sp(14.))
                                 .rounded(sp(12.))
-                                .border_b_1()
-                                .border_color(ca(BORDER_SUBTLE))
+                                .when(is_last_used, |d| {
+                                    d.bg(ca(ACTION_SOFT)).border_1().border_color(c(ACTION))
+                                })
+                                .when(!is_last_used, |d| {
+                                    d.border_b_1().border_color(ca(BORDER_SUBTLE))
+                                })
                                 .flex()
                                 .items_center()
                                 .justify_between()
@@ -1039,6 +1064,19 @@ impl Session {
                                                         .text_color(ca(FG_PRIMARY))
                                                         .child(stream.name.clone()),
                                                 )
+                                                .when(is_last_used, |d| {
+                                                    d.child(
+                                                        div()
+                                                            .px(sp(7.))
+                                                            .py(sp(2.))
+                                                            .rounded_full()
+                                                            .bg(c(ACTION))
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::BOLD)
+                                                            .text_color(c(PURE_BLACK))
+                                                            .child("Last used"),
+                                                    )
+                                                })
                                                 .when(is_torbox, |d| {
                                                     d.child(
                                                         div()
