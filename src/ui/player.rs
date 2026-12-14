@@ -1,0 +1,2298 @@
+use crate::{
+    FrameMetrics, Message, Page, PlayerMenu, Session,
+    player::{Control, PlaybackState, PlayerStats, Track},
+    server,
+    store::Entry,
+    ui::{components::*, icons, theme::*},
+};
+use gpui::{prelude::*, *};
+use std::{collections::BTreeSet, sync::Arc};
+
+fn telemetry_status(stats: &PlayerStats, metrics: &FrameMetrics) -> (&'static str, u32, u32) {
+    let total_drops = stats.pipe_drops + stats.mpv_vo_drops + stats.mpv_decoder_drops;
+    if total_drops >= 15
+        || (stats.container_fps > 1.0
+            && metrics.presented_frames > 20
+            && metrics.presented_fps < stats.container_fps * 0.7)
+    {
+        ("STUTTERING", DANGER, DANGER_SOFT)
+    } else if total_drops > 0
+        || (stats.container_fps > 1.0
+            && metrics.presented_frames > 10
+            && metrics.presented_fps < stats.container_fps * 0.9)
+    {
+        ("DROPPING", WARNING, WARNING_SOFT)
+    } else {
+        ("SMOOTH", ACTION, ACTION_SOFT)
+    }
+}
+
+fn fps_color(presented_fps: f64, container_fps: f64, presented_frames: u64) -> u32 {
+    if container_fps <= 1.0 || presented_frames < 10 || presented_fps >= container_fps * 0.9 {
+        ACTION
+    } else if presented_fps >= container_fps * 0.7 {
+        WARNING
+    } else {
+        DANGER
+    }
+}
+
+fn drop_color(drops: u64) -> u32 {
+    match drops {
+        0 => ACTION,
+        1..=14 => WARNING,
+        _ => DANGER,
+    }
+}
+
+fn drop_alert_bg(drops: u64) -> Option<u32> {
+    match drops {
+        0 => None,
+        1..=14 => Some(WARNING_SOFT),
+        _ => Some(DANGER_SOFT),
+    }
+}
+
+fn track_label(track: &Track) -> String {
+    match (track.title.trim(), track.lang.trim()) {
+        ("", "") => format!("Track {}", track.id),
+        (title, "") => title.to_owned(),
+        ("", lang) => lang.to_uppercase(),
+        (title, lang) => {
+            if title.to_lowercase().contains(&lang.to_lowercase()) {
+                title.to_owned()
+            } else {
+                format!("{title} ({})", lang.to_uppercase())
+            }
+        }
+    }
+}
+
+fn build_debug_report(
+    entry: &Entry,
+    stream_label: Option<&str>,
+    stats: &PlayerStats,
+    metrics: &FrameMetrics,
+    state: &PlaybackState,
+) -> String {
+    let (status, _, _) = telemetry_status(stats, metrics);
+    let total_drops = stats.pipe_drops + stats.mpv_vo_drops + stats.mpv_decoder_drops;
+    let resolution = if stats.width > 0 && stats.height > 0 {
+        format!("{}x{}", stats.width, stats.height)
+    } else {
+        "—".into()
+    };
+    let codec = if stats.codec.is_empty() {
+        "—"
+    } else {
+        &stats.codec
+    };
+    let hwdec = if stats.hwdec.is_empty() {
+        "software"
+    } else {
+        &stats.hwdec
+    };
+    let pixfmt = if stats.pixel_format.is_empty() {
+        "—"
+    } else {
+        &stats.pixel_format
+    };
+    let renderer = if stats.render_mode.is_empty() {
+        "Embedded SW Pipe"
+    } else {
+        &stats.render_mode
+    };
+    format!(
+        "Lumenfin Playback Debug Report\n\
+         Title: {} ({})\n\
+         Stream: {}\n\
+         Status: {} (total drops: {})\n\
+         Position: {} / {}\n\
+         Presented UI FPS: {:.1} fps\n\
+         Source / VF FPS: {:.2} / {:.2} fps\n\
+         UI / Pipe Drops: {}\n\
+         mpv VO Drops: {}\n\
+         Decoder Drops: {}\n\
+         Frame Interval: avg {:.1} ms · max {:.1} ms\n\
+         A/V Sync: {:+.1} ms\n\
+         Frames Presented / Received: {} / {}\n\
+         Resolution: {}\n\
+         Codec: {}\n\
+         HW Decode: {}\n\
+         Pixel Format: {}\n\
+         Renderer: {}\n\
+         Cache Buffer: {:.1} s\n\
+         Video / Audio Bitrate: {:.0} / {:.0} kbps\n\
+         Speed / Volume: {:.2}x · {:.0}%{}",
+        entry.meta.name,
+        entry.video_id,
+        stream_label.unwrap_or("—"),
+        status,
+        total_drops,
+        clock(entry.position),
+        clock(entry.duration),
+        metrics.presented_fps,
+        stats.container_fps,
+        stats.vf_fps,
+        stats.pipe_drops,
+        stats.mpv_vo_drops,
+        stats.mpv_decoder_drops,
+        metrics.frame_ms_avg,
+        metrics.frame_ms_max,
+        stats.avsync_ms,
+        metrics.presented_frames,
+        stats.pipe_received,
+        resolution,
+        codec,
+        hwdec,
+        pixfmt,
+        renderer,
+        stats.cache_secs,
+        stats.video_bitrate_kbps,
+        stats.audio_bitrate_kbps,
+        state.speed,
+        state.volume,
+        if state.muted { " (muted)" } else { "" },
+    )
+}
+
+fn stat_tile(
+    label: &'static str,
+    value: impl Into<SharedString>,
+    value_color: impl Into<Hsla>,
+    alert_bg: Option<u32>,
+) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .px(sp(9.))
+        .py(sp(7.))
+        .rounded(sp(8.))
+        .bg(ca(alert_bg.unwrap_or(SURFACE)))
+        .border_1()
+        .border_color(ca(if alert_bg.is_some() {
+            BORDER_MEDIUM
+        } else {
+            BORDER_SUBTLE
+        }))
+        .flex()
+        .flex_col()
+        .gap(sp(2.))
+        .child(
+            div()
+                .text_xs()
+                .text_color(ca(FG_TERTIARY))
+                .truncate()
+                .child(label),
+        )
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(value_color.into())
+                .truncate()
+                .child(value.into()),
+        )
+}
+
+fn kv_row(
+    label: &'static str,
+    value: impl Into<SharedString>,
+    value_color: impl Into<Hsla>,
+) -> Div {
+    row()
+        .justify_between()
+        .gap(sp(10.))
+        .child(
+            div()
+                .text_xs()
+                .text_color(ca(FG_TERTIARY))
+                .whitespace_nowrap()
+                .child(label),
+        )
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(value_color.into())
+                .truncate()
+                .child(value.into()),
+        )
+}
+
+fn control_icon_btn(
+    id: impl Into<ElementId>,
+    svg_bytes: &'static [u8],
+    size_px: f32,
+    active: bool,
+    cx: &Context<Session>,
+    action: impl Fn(&mut Session) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(sp(42.))
+        .rounded(sp(10.))
+        .bg(if active {
+            ca(ACCENT_SOFT)
+        } else {
+            ca(TRANSPARENT)
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |s| {
+            if active {
+                s.bg(ca(ACCENT_SOFT))
+            } else {
+                s.bg(ca(SURFACE_HOVER))
+            }
+        })
+        .child(icons::icon(
+            svg_bytes,
+            size_px,
+            if active { ch(ACCENT) } else { cha(FG_PRIMARY) },
+        ))
+        .on_click(cx.listener(move |s, _, _, cx| {
+            cx.stop_propagation();
+            action(s);
+            cx.notify();
+        }))
+}
+
+impl Session {
+    pub fn render_player(&mut self, window: &mut Window, cx: &Context<Self>) -> Div {
+        let Some(entry) = self.playing.clone() else {
+            return div().size_full().bg(c(PURE_BLACK));
+        };
+
+        let video_layer = self.render_player_video_surface(&entry, cx);
+        let top_bar = self.render_player_top_bar(&entry, window, cx);
+        let debug_overlay = self
+            .player_stats_open
+            .then(|| self.render_player_debug_overlay(&entry, cx));
+
+        let has_videos = !entry.meta.videos.is_empty();
+        let side_tab = (self.player_menu != PlayerMenu::SideDrawer && has_videos)
+            .then(|| self.render_player_side_tab(cx));
+        let side_drawer = (self.player_menu == PlayerMenu::SideDrawer)
+            .then(|| self.render_player_side_drawer(&entry, cx));
+
+        let bottom_bar = self.render_player_bottom_bar(&entry, cx);
+        let popup_menu = self.render_player_popup_menu(cx);
+
+        let toast = self
+            .toast
+            .as_ref()
+            .filter(|t| !t.is_empty())
+            .cloned()
+            .map(|msg| {
+                div()
+                    .id("player-toast-wrap")
+                    .absolute()
+                    .bottom(sp(116.))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("player-toast")
+                            .px(sp(16.))
+                            .py(sp(9.))
+                            .rounded_full()
+                            .bg(c(MODAL_BG))
+                            .border_1()
+                            .border_color(ca(BORDER_MEDIUM))
+                            .shadow_lg()
+                            .flex()
+                            .items_center()
+                            .gap(sp(8.))
+                            .cursor_pointer()
+                            .child(div().size(sp(7.)).rounded_full().bg(c(ACCENT)))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ca(FG_PRIMARY))
+                                    .child(msg),
+                            )
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.toast = None;
+                                cx.notify();
+                            })),
+                    )
+            });
+
+        div()
+            .size_full()
+            .relative()
+            .bg(c(PURE_BLACK))
+            .overflow_hidden()
+            .child(video_layer)
+            .child(top_bar)
+            .children(debug_overlay)
+            .children(side_tab)
+            .children(side_drawer)
+            .child(bottom_bar)
+            .children(popup_menu)
+            .children(toast)
+    }
+
+    fn render_player_video_surface(&mut self, entry: &Entry, cx: &Context<Self>) -> Stateful<Div> {
+        let content = if let Some(frame) = self.frame.clone() {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(img(frame).size_full().object_fit(ObjectFit::Contain))
+        } else {
+            let backdrop = self.art_cover(entry.meta.background.as_ref());
+            let logo_view = if entry.meta.logo.is_some() {
+                div()
+                    .w(sp(340.))
+                    .h(sp(120.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(self.art_contain(entry.meta.logo.as_ref()))
+            } else {
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icons::icon(icons::BRAND, 72., ch(ACCENT)))
+            };
+            let stream_caption = self
+                .playing_stream_label
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| entry.meta.name.clone());
+
+            div()
+                .relative()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().absolute().inset_0().opacity(0.35).child(backdrop))
+                .child(
+                    column()
+                        .relative()
+                        .items_center()
+                        .gap(sp(14.))
+                        .max_w(sp(560.))
+                        .px(sp(24.))
+                        .child(logo_view)
+                        .child(
+                            div()
+                                .text_base()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ca(FG_PRIMARY))
+                                .child("Loading stream…"),
+                        )
+                        .child(
+                            div()
+                                .max_w(sp(520.))
+                                .truncate()
+                                .child(caption(stream_caption)),
+                        ),
+                )
+        };
+
+        div()
+            .id("picture")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(content)
+            .on_click(cx.listener(|s, ev: &ClickEvent, window, cx| {
+                if s.player_menu != PlayerMenu::None {
+                    s.player_menu = PlayerMenu::None;
+                } else {
+                    s.send_control(Control::Pause);
+                    if ev.click_count() >= 2 {
+                        window.toggle_fullscreen();
+                    }
+                }
+                cx.notify();
+            }))
+    }
+
+    fn render_player_top_bar(
+        &self,
+        entry: &Entry,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let title_text = entry
+            .meta
+            .videos
+            .iter()
+            .find(|v| v.id == entry.video_id)
+            .map(|v| {
+                format!(
+                    "{} · S{:02}E{:02} · {}",
+                    entry.meta.name, v.season, v.episode, v.title
+                )
+            })
+            .unwrap_or_else(|| entry.meta.name.clone());
+
+        let stats = &self.player_stats;
+        let metrics = &self.frame_metrics;
+        let total_drops = stats.pipe_drops + stats.mpv_vo_drops + stats.mpv_decoder_drops;
+        let (_, status_color, _) = telemetry_status(stats, metrics);
+
+        let stats_pill = if self.player_stats_open {
+            let drop_hex = drop_color(total_drops);
+            div()
+                .id("player-fps-pill")
+                .h(sp(34.))
+                .px(sp(12.))
+                .rounded_full()
+                .bg(ca(0x0c0c0cd8))
+                .border_1()
+                .border_color(c(status_color))
+                .flex()
+                .items_center()
+                .gap(sp(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                .child(div().size(sp(7.)).rounded_full().bg(c(status_color)))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ca(FG_PRIMARY))
+                        .whitespace_nowrap()
+                        .child(format!("{:.0} fps", metrics.presented_fps)),
+                )
+                .when(total_drops > 0, |d| {
+                    d.child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(drop_hex))
+                            .whitespace_nowrap()
+                            .child(format!("· {total_drops} drops")),
+                    )
+                })
+                .on_click(cx.listener(|s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.player_stats_open = !s.player_stats_open;
+                    cx.notify();
+                }))
+        } else {
+            div()
+                .id("player-fps-pill")
+                .h(sp(34.))
+                .px(sp(12.))
+                .rounded_full()
+                .bg(ca(SURFACE))
+                .border_1()
+                .border_color(if total_drops > 0 {
+                    c(drop_color(total_drops))
+                } else {
+                    ca(BORDER_SUBTLE)
+                })
+                .flex()
+                .items_center()
+                .gap(sp(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                .child(icons::icon(icons::NETWORK_STATS, 14., cha(FG_SECONDARY)))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ca(FG_SECONDARY))
+                        .whitespace_nowrap()
+                        .child("Debug (D)"),
+                )
+                .when(total_drops > 0, |d| {
+                    d.child(
+                        div()
+                            .size(sp(6.))
+                            .rounded_full()
+                            .bg(c(drop_color(total_drops))),
+                    )
+                })
+                .on_click(cx.listener(|s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.player_stats_open = !s.player_stats_open;
+                    cx.notify();
+                }))
+        };
+
+        let clock_pill = self.data.show_player_clock.then(|| {
+            let now = chrono::Local::now().format("%H:%M").to_string();
+            div()
+                .h(sp(34.))
+                .px(sp(12.))
+                .rounded_full()
+                .bg(ca(SURFACE))
+                .border_1()
+                .border_color(ca(BORDER_SUBTLE))
+                .flex()
+                .items_center()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ca(FG_PRIMARY))
+                .child(now)
+        });
+
+        let fullscreen = window.is_fullscreen();
+
+        div()
+            .id("player-top-bar")
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(sp(82.))
+            .bg(player_scrim_top())
+            .px(sp(20.))
+            .pt(sp(14.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("player-back")
+                    .size(sp(44.))
+                    .rounded(sp(12.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                    .child(icons::icon(icons::CHEVRON_BACK, 22., cha(FG_PRIMARY)))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.send_control(Control::Stop);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div().flex_1().min_w_0().px(sp(14.)).child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ca(FG_PRIMARY))
+                        .truncate()
+                        .child(title_text),
+                ),
+            )
+            .child(
+                row()
+                    .gap(sp(10.))
+                    .child(stats_pill)
+                    .children(clock_pill)
+                    .child(
+                        div()
+                            .id("player-fullscreen")
+                            .size(sp(44.))
+                            .rounded(sp(12.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                            .child(icons::icon(
+                                if fullscreen {
+                                    icons::MINIMIZE
+                                } else {
+                                    icons::MAXIMIZE
+                                },
+                                20.,
+                                cha(FG_PRIMARY),
+                            ))
+                            .on_click(|_, w, cx| {
+                                cx.stop_propagation();
+                                w.toggle_fullscreen();
+                            }),
+                    ),
+            )
+    }
+
+    fn render_player_debug_overlay(&self, entry: &Entry, cx: &Context<Self>) -> Stateful<Div> {
+        let stats = &self.player_stats;
+        let metrics = &self.frame_metrics;
+        let state = &self.playback_state;
+        let (status_label, status_color, status_bg) = telemetry_status(stats, metrics);
+
+        let ui_fps_hex = fps_color(
+            metrics.presented_fps,
+            stats.container_fps,
+            metrics.presented_frames,
+        );
+        let interval_color = if metrics.frame_ms_max > 80.0 {
+            ch(DANGER)
+        } else if metrics.frame_ms_max > 50.0 {
+            ch(WARNING)
+        } else {
+            cha(FG_PRIMARY)
+        };
+        let avsync_abs = stats.avsync_ms.abs();
+        let avsync_color = if avsync_abs > 100.0 {
+            ch(DANGER)
+        } else if avsync_abs > 40.0 {
+            ch(WARNING)
+        } else {
+            cha(FG_PRIMARY)
+        };
+
+        let resolution = if stats.width > 0 && stats.height > 0 {
+            format!("{}×{}", stats.width, stats.height)
+        } else {
+            "—".into()
+        };
+        let codec = if stats.codec.is_empty() {
+            "—".to_owned()
+        } else {
+            stats.codec.clone()
+        };
+        let hwdec_str = if stats.hwdec.is_empty() {
+            "software"
+        } else {
+            &stats.hwdec
+        };
+        let is_sw_decode = hwdec_str.eq_ignore_ascii_case("software");
+        let pixfmt = if stats.pixel_format.is_empty() {
+            "—".to_owned()
+        } else {
+            stats.pixel_format.clone()
+        };
+        let renderer = if stats.render_mode.is_empty() {
+            "Embedded SW Pipe".to_owned()
+        } else {
+            stats.render_mode.clone()
+        };
+        let show_sw_hint =
+            renderer == "Embedded SW Pipe" && (stats.width >= 1920 || stats.pipe_drops > 0);
+
+        let report_text = build_debug_report(
+            entry,
+            self.playing_stream_label.as_deref(),
+            stats,
+            metrics,
+            state,
+        );
+
+        div()
+            .id("player-debug-overlay")
+            .absolute()
+            .top(sp(72.))
+            .left(sp(20.))
+            .w(sp(404.))
+            .max_h(sp(620.))
+            .overflow_y_scroll()
+            .p(sp(12.))
+            .rounded(sp(14.))
+            .bg(ca(0x0c0c0ce8))
+            .border_1()
+            .border_color(ca(BORDER_MEDIUM))
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(sp(8.))
+            .on_click(|_, _, cx| cx.stop_propagation())
+            // Header
+            .child(
+                row()
+                    .justify_between()
+                    .gap(sp(8.))
+                    .child(
+                        column()
+                            .gap(sp(4.))
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(ca(FG_PRIMARY))
+                                    .truncate()
+                                    .child("Playback Debug & Frame Telemetry"),
+                            )
+                            .child(
+                                row()
+                                    .gap(sp(6.))
+                                    .child(
+                                        row()
+                                            .gap(sp(5.))
+                                            .px(sp(8.))
+                                            .py(sp(2.))
+                                            .rounded_full()
+                                            .bg(ca(status_bg))
+                                            .child(
+                                                div()
+                                                    .size(sp(7.))
+                                                    .rounded_full()
+                                                    .bg(c(status_color)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(c(status_color))
+                                                    .child(status_label),
+                                            ),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("debug-close")
+                            .size(sp(28.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                            .child(icons::icon(icons::CLOSE, 14., cha(FG_SECONDARY)))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.player_stats_open = false;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            // Section A — Frame Smoothness & Drops
+            .child(
+                column()
+                    .gap(sp(6.))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(ca(FG_TERTIARY))
+                            .child("FRAME SMOOTHNESS & DROPS"),
+                    )
+                    .child(
+                        row()
+                            .gap(sp(6.))
+                            .child(stat_tile(
+                                "Presented UI FPS",
+                                format!("{:.1} fps", metrics.presented_fps),
+                                ch(ui_fps_hex),
+                                None,
+                            ))
+                            .child(stat_tile(
+                                "Source / VF FPS",
+                                format!("{:.2} / {:.2} fps", stats.container_fps, stats.vf_fps),
+                                cha(FG_PRIMARY),
+                                None,
+                            )),
+                    )
+                    .child(
+                        row()
+                            .gap(sp(6.))
+                            .child(stat_tile(
+                                "UI / Pipe",
+                                format!("{}", stats.pipe_drops),
+                                ch(drop_color(stats.pipe_drops)),
+                                drop_alert_bg(stats.pipe_drops),
+                            ))
+                            .child(stat_tile(
+                                "mpv VO",
+                                format!("{}", stats.mpv_vo_drops),
+                                ch(drop_color(stats.mpv_vo_drops)),
+                                drop_alert_bg(stats.mpv_vo_drops),
+                            ))
+                            .child(stat_tile(
+                                "Decoder",
+                                format!("{}", stats.mpv_decoder_drops),
+                                ch(drop_color(stats.mpv_decoder_drops)),
+                                drop_alert_bg(stats.mpv_decoder_drops),
+                            )),
+                    )
+                    .child(
+                        row()
+                            .gap(sp(6.))
+                            .child(stat_tile(
+                                "Frame Time (avg / max)",
+                                format!(
+                                    "{:.1} / {:.1} ms",
+                                    metrics.frame_ms_avg, metrics.frame_ms_max
+                                ),
+                                interval_color,
+                                None,
+                            ))
+                            .child(stat_tile(
+                                "A/V Sync",
+                                format!("{:+.1} ms", stats.avsync_ms),
+                                avsync_color,
+                                None,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .px(sp(10.))
+                            .py(sp(6.))
+                            .rounded(sp(8.))
+                            .bg(ca(SURFACE))
+                            .border_1()
+                            .border_color(ca(BORDER_SUBTLE))
+                            .child(kv_row(
+                                "Frames Presented / Received",
+                                format!("{} / {}", metrics.presented_frames, stats.pipe_received),
+                                cha(FG_PRIMARY),
+                            )),
+                    ),
+            )
+            // Section B — Video Pipeline
+            .child(
+                column()
+                    .gap(sp(6.))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(ca(FG_TERTIARY))
+                            .child("VIDEO PIPELINE"),
+                    )
+                    .child(
+                        column()
+                            .gap(sp(5.))
+                            .p(sp(10.))
+                            .rounded(sp(8.))
+                            .bg(ca(SURFACE))
+                            .border_1()
+                            .border_color(ca(BORDER_SUBTLE))
+                            .child(kv_row("Resolution", resolution, cha(FG_PRIMARY)))
+                            .child(kv_row("Codec", codec, cha(FG_PRIMARY)))
+                            .child(kv_row(
+                                "HW Decode",
+                                hwdec_str.to_owned(),
+                                if is_sw_decode {
+                                    ch(WARNING)
+                                } else {
+                                    ch(ACTION)
+                                },
+                            ))
+                            .child(kv_row("Pixel Format", pixfmt, cha(FG_PRIMARY)))
+                            .child(kv_row("Renderer", renderer, cha(FG_SECONDARY))),
+                    )
+                    .when(show_sw_hint, |d| {
+                        d.child(
+                            row()
+                                .gap(sp(8.))
+                                .p(sp(8.))
+                                .rounded(sp(8.))
+                                .bg(ca(WARNING_SOFT))
+                                .border_1()
+                                .border_color(ca(0xdc971866))
+                                .child(icons::icon(icons::WARNING, 14., ch(WARNING)))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(c(WARNING))
+                                        .child("SW pipe copies raw frames over CPU. For smoother 4K playback, try Settings → External mpv."),
+                                ),
+                        )
+                    }),
+            )
+            // Section C — Stream & Buffer
+            .child(
+                column()
+                    .gap(sp(6.))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(ca(FG_TERTIARY))
+                            .child("STREAM & BUFFER"),
+                    )
+                    .child(
+                        column()
+                            .gap(sp(5.))
+                            .p(sp(10.))
+                            .rounded(sp(8.))
+                            .bg(ca(SURFACE))
+                            .border_1()
+                            .border_color(ca(BORDER_SUBTLE))
+                            .child(kv_row(
+                                "Cache Buffer",
+                                format!("{:.1} s", stats.cache_secs),
+                                cha(FG_PRIMARY),
+                            ))
+                            .child(kv_row(
+                                "Video / Audio Bitrate",
+                                format!(
+                                    "{:.0} / {:.0} kbps",
+                                    stats.video_bitrate_kbps, stats.audio_bitrate_kbps
+                                ),
+                                cha(FG_PRIMARY),
+                            ))
+                            .child(kv_row(
+                                "Speed / Volume",
+                                format!(
+                                    "{:.2}x · {:.0}%{}",
+                                    state.speed,
+                                    state.volume,
+                                    if state.muted { " (muted)" } else { "" }
+                                ),
+                                cha(FG_PRIMARY),
+                            )),
+                    ),
+            )
+            // Footer Actions
+            .child(
+                div()
+                    .id("debug-copy-report")
+                    .w_full()
+                    .h(sp(36.))
+                    .rounded_full()
+                    .bg(ca(SURFACE_HOVER))
+                    .border_1()
+                    .border_color(ca(BORDER_MEDIUM))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(sp(8.))
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_STRONG)))
+                    .child(icons::icon(icons::LINK, 14., cha(FG_PRIMARY)))
+                    .child("Copy Debug Report")
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.write_to_clipboard(ClipboardItem::new_string(report_text.clone()));
+                        s.show_toast("Debug report copied to clipboard.");
+                        cx.notify();
+                    })),
+            )
+    }
+
+    fn render_player_side_tab(&self, cx: &Context<Self>) -> Stateful<Div> {
+        div()
+            .id("player-side-tab")
+            .absolute()
+            .right(sp(0.))
+            .top(relative(0.44))
+            .w(sp(34.))
+            .h(sp(84.))
+            .rounded_l(sp(42.))
+            .bg(ca(OVERLAY_PANEL))
+            .border_1()
+            .border_r_0()
+            .border_color(ca(BORDER_MEDIUM))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(ca(SURFACE_STRONG)))
+            .child(icons::icon(icons::CHEVRON_BACK, 18., cha(FG_PRIMARY)))
+            .on_click(cx.listener(|s, _, _, cx| {
+                cx.stop_propagation();
+                s.player_menu = PlayerMenu::SideDrawer;
+                cx.notify();
+            }))
+    }
+
+    fn render_player_side_drawer(&mut self, entry: &Entry, cx: &Context<Self>) -> Stateful<Div> {
+        let seasons: Vec<u32> = entry
+            .meta
+            .videos
+            .iter()
+            .map(|v| v.season)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+
+        let current_ep_season = entry
+            .meta
+            .videos
+            .iter()
+            .find(|v| v.id == entry.video_id)
+            .map(|v| v.season);
+
+        let selected_season = if seasons.contains(&self.screen.season) {
+            self.screen.season
+        } else {
+            current_ep_season
+                .or_else(|| seasons.first().copied())
+                .unwrap_or(1)
+        };
+
+        let mut meta_parts = Vec::new();
+        if let Some(year) = &entry.meta.year {
+            meta_parts.push(year.clone());
+        }
+        if let Some(runtime) = &entry.meta.runtime {
+            meta_parts.push(runtime.clone());
+        }
+        if let Some(rating) = &entry.meta.rating {
+            meta_parts.push(format!("★ {rating}"));
+        }
+        let release_info = meta_parts.join("  ·  ");
+
+        let mut season_pills = row().flex_wrap().gap(sp(6.));
+        for (idx, season) in seasons.iter().copied().enumerate() {
+            let active = season == selected_season;
+            let label = if season == 0 {
+                "Specials".to_owned()
+            } else {
+                format!("Season {season}")
+            };
+            season_pills = season_pills.child(
+                div()
+                    .id(("drawer-season", idx))
+                    .h(sp(30.))
+                    .px(sp(12.))
+                    .rounded_full()
+                    .bg(if active { c(ACCENT) } else { ca(SURFACE) })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if active {
+                        ca(FG_PRIMARY)
+                    } else {
+                        ca(FG_SECONDARY)
+                    })
+                    .cursor_pointer()
+                    .hover(move |s| {
+                        if active {
+                            s.bg(c(ACCENT_HOVER))
+                        } else {
+                            s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
+                        }
+                    })
+                    .child(label)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.screen.season = season;
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let episodes: Vec<_> = entry
+            .meta
+            .videos
+            .iter()
+            .filter(|v| v.season == selected_season)
+            .cloned()
+            .collect();
+
+        let mut ep_list = div()
+            .id("drawer-episodes")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(sp(6.));
+
+        for (idx, video) in episodes.into_iter().enumerate() {
+            let is_current = video.id == entry.video_id;
+            let watched = self.is_watched(&video.id);
+            let thumb = self.art_cover(video.thumbnail.as_ref());
+            let meta_for_click = entry.meta.clone();
+            let ep_id = video.id.clone();
+
+            ep_list = ep_list.child(
+                div()
+                    .id(("drawer-ep", idx))
+                    .p(sp(8.))
+                    .rounded(sp(10.))
+                    .bg(if is_current {
+                        ca(ACCENT_SOFT)
+                    } else {
+                        ca(SURFACE)
+                    })
+                    .border_1()
+                    .border_color(if is_current {
+                        c(ACCENT)
+                    } else {
+                        ca(BORDER_SUBTLE)
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(sp(10.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                    .child(
+                        div()
+                            .relative()
+                            .w(sp(88.))
+                            .h(sp(50.))
+                            .flex_shrink_0()
+                            .rounded(sp(6.))
+                            .overflow_hidden()
+                            .bg(c(CARD_BG))
+                            .child(thumb)
+                            .when(is_current, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .bg(ca(0x00000066))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(icons::icon(icons::PLAY, 16., ch(ACCENT_HOVER))),
+                                )
+                            }),
+                    )
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(sp(2.))
+                            .child(
+                                row()
+                                    .gap(sp(6.))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(if is_current {
+                                                ch(ACCENT_HOVER)
+                                            } else {
+                                                cha(FG_TERTIARY)
+                                            })
+                                            .child(format!("E{:02}", video.episode)),
+                                    )
+                                    .when(watched, |d| {
+                                        d.child(
+                                            div()
+                                                .size(sp(14.))
+                                                .rounded_full()
+                                                .bg(c(NOTICE))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(icons::icon(
+                                                    icons::CHECK,
+                                                    9.,
+                                                    ch(NOTICE_FG),
+                                                )),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ca(FG_PRIMARY))
+                                    .truncate()
+                                    .child(video.title),
+                            )
+                            .when_some(video.released, |d, rel| {
+                                let short = rel.split('T').next().unwrap_or(&rel).to_owned();
+                                d.child(muted(short))
+                            }),
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.send_control(Control::Stop);
+                        s.playing = None;
+                        s.controls = None;
+                        s.player_menu = PlayerMenu::None;
+                        s.screen.page = Page::Details;
+                        s.fetch_streams(Arc::new(meta_for_click.clone()), ep_id.clone());
+                        cx.notify();
+                    })),
+            );
+        }
+
+        div()
+            .id("player-side-drawer")
+            .absolute()
+            .w(sp(390.))
+            .top(sp(76.))
+            .bottom(sp(116.))
+            .right(sp(20.))
+            .rounded(sp(20.))
+            .bg(ca(OVERLAY_PANEL))
+            .border_1()
+            .border_color(ca(BORDER_MEDIUM))
+            .shadow_lg()
+            .p(sp(18.))
+            .flex()
+            .flex_col()
+            .gap(sp(12.))
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                row()
+                    .justify_between()
+                    .items_start()
+                    .gap(sp(10.))
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(sp(4.))
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(ca(FG_PRIMARY))
+                                    .truncate()
+                                    .child(entry.meta.name.clone()),
+                            )
+                            .when(!release_info.is_empty(), |d| d.child(muted(release_info))),
+                    )
+                    .child(
+                        div()
+                            .id("side-drawer-close")
+                            .size(sp(32.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                            .child(icons::icon(icons::CLOSE, 16., cha(FG_SECONDARY)))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.player_menu = PlayerMenu::None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when(!seasons.is_empty(), |d| d.child(season_pills))
+            .child(ep_list)
+    }
+
+    fn render_player_bottom_bar(&self, entry: &Entry, cx: &Context<Self>) -> Stateful<Div> {
+        let state = &self.playback_state;
+        let played = if entry.duration > 0. {
+            (entry.position / entry.duration).clamp(0., 1.) as f32
+        } else {
+            0.
+        };
+
+        let right_time = if self.player_time_remaining {
+            let rem = (entry.duration - entry.position).max(0.);
+            format!("-{}", clock(rem))
+        } else {
+            clock(entry.duration)
+        };
+
+        let seek_row = div()
+            .h(sp(32.))
+            .flex()
+            .items_center()
+            .gap(sp(14.))
+            .child(
+                div()
+                    .w(sp(68.))
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ca(FG_PRIMARY))
+                    .child(clock(entry.position)),
+            )
+            .child(
+                div()
+                    .id("seek")
+                    .flex_1()
+                    .py(sp(10.))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(sp(6.))
+                            .rounded_full()
+                            .bg(ca(ACCENT_SOFT))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(played))
+                                    .rounded_full()
+                                    .bg(c(ACCENT)),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(sp(-4.))
+                                    .left(relative(played))
+                                    .ml(sp(-7.))
+                                    .size(sp(14.))
+                                    .rounded_full()
+                                    .bg(c(ACCENT_HOVER))
+                                    .border_2()
+                                    .border_color(ca(FG_PRIMARY))
+                                    .shadow_sm(),
+                            ),
+                    )
+                    .on_click(cx.listener(|s, ev: &ClickEvent, w, cx| {
+                        cx.stop_propagation();
+                        let scale = w.rem_size() / px(16.0);
+                        let inset = px(106.0 * scale);
+                        let track_w = w.viewport_size().width - px(212.0 * scale);
+                        if track_w > px(1.) {
+                            let pos = ((ev.position().x - inset) / track_w).clamp(0., 1.);
+                            s.send_control(Control::Seek(pos * 100.));
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .id("time-toggle")
+                    .w(sp(74.))
+                    .text_right()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ca(FG_SECONDARY))
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(ca(FG_PRIMARY)))
+                    .child(right_time)
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.player_time_remaining = !s.player_time_remaining;
+                        cx.notify();
+                    })),
+            );
+
+        let has_next = entry
+            .meta
+            .videos
+            .windows(2)
+            .any(|w| w[0].id == entry.video_id);
+        let has_videos = !entry.meta.videos.is_empty();
+        let vol = if state.muted { 0.0 } else { state.volume };
+        let vol_frac = (vol / 100.0).clamp(0.0, 1.0) as f32;
+        let vol_bar_left = 24.0 + 48.0 + if has_next { 48.0 } else { 0.0 } + 48.0;
+
+        let mut left_controls = row().gap(sp(6.)).child(control_icon_btn(
+            "ctrl-play-pause",
+            if state.paused {
+                icons::PLAY
+            } else {
+                icons::PAUSE
+            },
+            22.,
+            false,
+            cx,
+            |s| s.send_control(Control::Pause),
+        ));
+
+        if has_next {
+            left_controls = left_controls.child(control_icon_btn(
+                "ctrl-next-ep",
+                icons::NEXT,
+                20.,
+                false,
+                cx,
+                |s| s.play_next_episode(),
+            ));
+        }
+
+        left_controls = left_controls
+            .child(control_icon_btn(
+                "ctrl-mute",
+                if state.muted || state.volume <= 0.0 {
+                    icons::VOLUME_MUTE
+                } else {
+                    icons::VOLUME_HIGH
+                },
+                20.,
+                false,
+                cx,
+                |s| s.send_control(Control::ToggleMute),
+            ))
+            .child(
+                div()
+                    .id("vol-bar")
+                    .w(sp(100.))
+                    .py(sp(10.))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .w_full()
+                            .h(sp(5.))
+                            .rounded_full()
+                            .bg(ca(SURFACE_STRONG))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(vol_frac))
+                                    .rounded_full()
+                                    .bg(ca(FG_PRIMARY)),
+                            ),
+                    )
+                    .on_click(cx.listener(move |s, ev: &ClickEvent, w, cx| {
+                        cx.stop_propagation();
+                        let scale = w.rem_size() / px(16.0);
+                        let ratio = ((ev.position().x - px(vol_bar_left * scale))
+                            / px(100.0 * scale))
+                        .clamp(0., 1.);
+                        s.send_control(Control::SetVolume(f64::from(ratio) * 100.));
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .w(sp(36.))
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ca(FG_TERTIARY))
+                    .child(format!("{vol:.0}%")),
+            );
+
+        let menu = self.player_menu;
+        let mut right_controls = row()
+            .gap(sp(4.))
+            .child(control_icon_btn(
+                "ctrl-pip",
+                icons::PIP,
+                20.,
+                false,
+                cx,
+                |s| s.show_toast("Picture-in-Picture is not yet implemented."),
+            ))
+            .child(control_icon_btn(
+                "ctrl-stats",
+                icons::NETWORK_STATS,
+                20.,
+                self.player_stats_open,
+                cx,
+                |s| s.player_stats_open = !s.player_stats_open,
+            ))
+            .child(control_icon_btn(
+                "ctrl-speed",
+                icons::SPEED,
+                20.,
+                menu == PlayerMenu::Speed,
+                cx,
+                |s| {
+                    s.player_menu = if s.player_menu == PlayerMenu::Speed {
+                        PlayerMenu::None
+                    } else {
+                        PlayerMenu::Speed
+                    };
+                },
+            ))
+            .child(control_icon_btn(
+                "ctrl-cast",
+                icons::CAST,
+                20.,
+                menu == PlayerMenu::Cast,
+                cx,
+                |s| {
+                    if s.player_menu == PlayerMenu::Cast {
+                        s.player_menu = PlayerMenu::None;
+                    } else {
+                        s.player_menu = PlayerMenu::Cast;
+                        s.generation += 1;
+                        let g = s.generation;
+                        s.task(move || Message::Devices(g, server::devices()));
+                    }
+                },
+            ))
+            .child(control_icon_btn(
+                "ctrl-subtitles",
+                icons::SUBTITLES,
+                20.,
+                menu == PlayerMenu::Subtitles,
+                cx,
+                |s| {
+                    s.player_menu = if s.player_menu == PlayerMenu::Subtitles {
+                        PlayerMenu::None
+                    } else {
+                        PlayerMenu::Subtitles
+                    };
+                },
+            ))
+            .child(control_icon_btn(
+                "ctrl-audio",
+                icons::AUDIO_TRACKS,
+                20.,
+                menu == PlayerMenu::Audio,
+                cx,
+                |s| {
+                    s.player_menu = if s.player_menu == PlayerMenu::Audio {
+                        PlayerMenu::None
+                    } else {
+                        PlayerMenu::Audio
+                    };
+                },
+            ));
+
+        if has_videos {
+            right_controls = right_controls.child(control_icon_btn(
+                "ctrl-episodes",
+                icons::EPISODES,
+                20.,
+                menu == PlayerMenu::SideDrawer,
+                cx,
+                |s| {
+                    s.player_menu = if s.player_menu == PlayerMenu::SideDrawer {
+                        PlayerMenu::None
+                    } else {
+                        PlayerMenu::SideDrawer
+                    };
+                },
+            ));
+        }
+
+        right_controls = right_controls.child(control_icon_btn(
+            "ctrl-options",
+            icons::MORE_HORIZONTAL,
+            20.,
+            menu == PlayerMenu::Options,
+            cx,
+            |s| {
+                s.player_menu = if s.player_menu == PlayerMenu::Options {
+                    PlayerMenu::None
+                } else {
+                    PlayerMenu::Options
+                };
+            },
+        ));
+
+        div()
+            .id("player-bottom-bar")
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .bg(player_scrim_bottom())
+            .px(sp(24.))
+            .pt(sp(28.))
+            .pb(sp(14.))
+            .flex()
+            .flex_col()
+            .gap(sp(8.))
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(seek_row)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(left_controls)
+                    .child(right_controls),
+            )
+    }
+
+    fn render_player_popup_menu(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        match self.player_menu {
+            PlayerMenu::None | PlayerMenu::SideDrawer => None,
+            PlayerMenu::Audio => Some(self.render_audio_popup(cx)),
+            PlayerMenu::Subtitles => Some(self.render_subtitles_popup(cx)),
+            PlayerMenu::Speed => Some(self.render_speed_popup(cx)),
+            PlayerMenu::Cast => Some(self.render_cast_popup(cx)),
+            PlayerMenu::Options => Some(self.render_options_popup(cx)),
+        }
+    }
+
+    fn popup_shell(&self, width: f32) -> Stateful<Div> {
+        div()
+            .id("player-popup")
+            .absolute()
+            .right(sp(28.))
+            .bottom(sp(108.))
+            .w(sp(width))
+            .p(sp(14.))
+            .rounded(sp(14.))
+            .bg(c(MODAL_BG))
+            .border_1()
+            .border_color(ca(BORDER_MEDIUM))
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(sp(10.))
+            .on_click(|_, _, cx| cx.stop_propagation())
+    }
+
+    fn render_audio_popup(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let tracks: Vec<&Track> = self
+            .playback_state
+            .tracks
+            .iter()
+            .filter(|t| t.kind == "audio")
+            .collect();
+
+        let body = if tracks.is_empty() {
+            div().child(
+                div()
+                    .id("audio-cycle-fallback")
+                    .h(sp(38.))
+                    .px(sp(12.))
+                    .rounded(sp(8.))
+                    .bg(ca(SURFACE))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ca(FG_PRIMARY))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                    .child("Cycle Audio (A)")
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.send_control(Control::Audio);
+                        cx.notify();
+                    })),
+            )
+        } else {
+            let mut list = div()
+                .id("audio-track-list")
+                .max_h(sp(260.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(sp(4.));
+            for (idx, track) in tracks.into_iter().enumerate() {
+                let id = track.id;
+                let selected = track.selected;
+                list = list.child(
+                    div()
+                        .id(("audio-track", idx))
+                        .h(sp(38.))
+                        .px(sp(12.))
+                        .rounded(sp(8.))
+                        .bg(if selected {
+                            ca(SURFACE)
+                        } else {
+                            ca(TRANSPARENT)
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(sp(8.))
+                        .text_sm()
+                        .font_weight(if selected {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if selected {
+                            ca(FG_PRIMARY)
+                        } else {
+                            ca(FG_SECONDARY)
+                        })
+                        .cursor_pointer()
+                        .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(track_label(track)),
+                        )
+                        .when(selected, |d| {
+                            d.child(div().size(sp(8.)).rounded_full().bg(c(ACTION)))
+                        })
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.send_control(Control::SelectAudio(id));
+                            cx.notify();
+                        })),
+                );
+            }
+            div().child(list)
+        };
+
+        self.popup_shell(260.)
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(ca(FG_TERTIARY))
+                    .child("AUDIO TRACKS"),
+            )
+            .child(body)
+    }
+
+    fn render_subtitles_popup(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let sub_tracks: Vec<&Track> = self
+            .playback_state
+            .tracks
+            .iter()
+            .filter(|t| t.kind == "sub")
+            .collect();
+        let any_selected = sub_tracks.iter().any(|t| t.selected);
+
+        let mut list = div()
+            .id("sub-track-list")
+            .max_h(sp(260.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(sp(4.))
+            .child(
+                div()
+                    .id("sub-off")
+                    .h(sp(36.))
+                    .px(sp(10.))
+                    .rounded(sp(8.))
+                    .bg(if !any_selected {
+                        ca(SURFACE)
+                    } else {
+                        ca(TRANSPARENT)
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_sm()
+                    .font_weight(if !any_selected {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(if !any_selected {
+                        ca(FG_PRIMARY)
+                    } else {
+                        ca(FG_SECONDARY)
+                    })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
+                    .child("Off")
+                    .when(!any_selected, |d| {
+                        d.child(div().size(sp(8.)).rounded_full().bg(c(ACTION)))
+                    })
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.send_control(Control::SelectSub(None));
+                        cx.notify();
+                    })),
+            );
+
+        for (idx, track) in sub_tracks.into_iter().enumerate() {
+            let id = track.id;
+            let selected = track.selected;
+            list = list.child(
+                div()
+                    .id(("sub-track", idx))
+                    .h(sp(36.))
+                    .px(sp(10.))
+                    .rounded(sp(8.))
+                    .bg(if selected {
+                        ca(SURFACE)
+                    } else {
+                        ca(TRANSPARENT)
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(sp(8.))
+                    .text_sm()
+                    .font_weight(if selected {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(if selected {
+                        ca(FG_PRIMARY)
+                    } else {
+                        ca(FG_SECONDARY)
+                    })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(track_label(track)),
+                    )
+                    .when(selected, |d| {
+                        d.child(div().size(sp(8.)).rounded_full().bg(c(ACTION)))
+                    })
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.send_control(Control::SelectSub(Some(id)));
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let left_col = column()
+            .flex_1()
+            .min_w_0()
+            .gap(sp(8.))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(ca(FG_TERTIARY))
+                    .child("SUBTITLES"),
+            )
+            .child(list);
+
+        let sub_delay = self.playback_state.sub_delay;
+        let sub_scale = self.playback_state.sub_scale;
+
+        let stepper_btn = |id: &'static str, label: &'static str, control: Control| {
+            div()
+                .id(id)
+                .h(sp(30.))
+                .px(sp(10.))
+                .rounded(sp(6.))
+                .bg(ca(SURFACE_HOVER))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ca(FG_PRIMARY))
+                .cursor_pointer()
+                .hover(|s| s.bg(ca(SURFACE_STRONG)))
+                .child(label)
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.send_control(control);
+                    cx.notify();
+                }))
+        };
+
+        let right_col = column()
+            .w(sp(195.))
+            .flex_shrink_0()
+            .pl(sp(14.))
+            .border_l_1()
+            .border_color(ca(BORDER_SUBTLE))
+            .gap(sp(12.))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(ca(FG_TERTIARY))
+                    .child("SUBTITLE SETTINGS"),
+            )
+            // Delay stepper
+            .child(
+                column().gap(sp(5.)).child(muted("Delay")).child(
+                    row()
+                        .justify_between()
+                        .gap(sp(4.))
+                        .child(stepper_btn(
+                            "sub-delay-minus",
+                            "-0.25s",
+                            Control::AddSubDelay(-0.25),
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .justify_center()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ca(FG_PRIMARY))
+                                .child(format!("{sub_delay:+.2}s")),
+                        )
+                        .child(stepper_btn(
+                            "sub-delay-plus",
+                            "+0.25s",
+                            Control::AddSubDelay(0.25),
+                        )),
+                ),
+            )
+            // Size stepper
+            .child(
+                column().gap(sp(5.)).child(muted("Size")).child(
+                    row()
+                        .justify_between()
+                        .gap(sp(4.))
+                        .child(stepper_btn(
+                            "sub-size-minus",
+                            "-",
+                            Control::AddSubScale(-0.1),
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .justify_center()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ca(FG_PRIMARY))
+                                .child(format!("{:.0}%", sub_scale * 100.0)),
+                        )
+                        .child(stepper_btn("sub-size-plus", "+", Control::AddSubScale(0.1))),
+                ),
+            )
+            // AutoSync & LiveSync
+            .child(
+                column()
+                    .gap(sp(6.))
+                    .child(
+                        div()
+                            .id("sub-autosync")
+                            .p(sp(8.))
+                            .rounded(sp(8.))
+                            .bg(ca(SURFACE))
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap(sp(4.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ca(FG_PRIMARY))
+                                    .child("AutoSync"),
+                            )
+                            .child(not_implemented_badge())
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.show_toast("AutoSync is not yet implemented.");
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("sub-livesync")
+                            .p(sp(8.))
+                            .rounded(sp(8.))
+                            .bg(ca(SURFACE))
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap(sp(4.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ca(FG_PRIMARY))
+                                    .child("LiveSync"),
+                            )
+                            .child(not_implemented_badge())
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.show_toast("LiveSync is not yet implemented.");
+                                cx.notify();
+                            })),
+                    ),
+            );
+
+        self.popup_shell(440.).child(
+            div()
+                .flex()
+                .items_start()
+                .gap(sp(14.))
+                .child(left_col)
+                .child(right_col),
+        )
+    }
+
+    fn render_speed_popup(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let current = self.playback_state.speed;
+        let presets: [(f64, &str); 8] = [
+            (0.5, "0.5x"),
+            (0.75, "0.75x"),
+            (1.0, "1x"),
+            (1.25, "1.25x"),
+            (1.5, "1.5x"),
+            (1.75, "1.75x"),
+            (2.0, "2x"),
+            (4.0, "4x"),
+        ];
+
+        let mut grid = row().flex_wrap().justify_center().gap(sp(8.));
+        for (idx, (val, label)) in presets.into_iter().enumerate() {
+            let active = (current - val).abs() < 0.01;
+            grid = grid.child(
+                div()
+                    .id(("speed-preset", idx))
+                    .w(sp(64.))
+                    .h(sp(34.))
+                    .rounded_full()
+                    .bg(if active { c(ACCENT) } else { ca(SURFACE) })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .font_weight(if active {
+                        FontWeight::BOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if active {
+                        ca(FG_PRIMARY)
+                    } else {
+                        ca(FG_SECONDARY)
+                    })
+                    .cursor_pointer()
+                    .hover(move |s| {
+                        if active {
+                            s.bg(c(ACCENT_HOVER))
+                        } else {
+                            s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
+                        }
+                    })
+                    .child(label)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.send_control(Control::SetSpeed(val));
+                        cx.notify();
+                    })),
+            );
+        }
+
+        self.popup_shell(320.)
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(ca(FG_TERTIARY))
+                    .child("PLAYBACK SPEED"),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .py(sp(6.))
+                    .flex()
+                    .justify_center()
+                    .text_2xl()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .child(format!("{current:.2}x")),
+            )
+            .child(grid)
+    }
+
+    fn render_cast_popup(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let mut list = column().gap(sp(4.));
+        if self.screen.devices.is_empty() {
+            list = list.child(div().py(sp(8.)).child(muted("No cast devices found.")));
+        } else {
+            for (idx, device) in self.screen.devices.iter().enumerate() {
+                let dev = device.clone();
+                let name = dev.name.clone();
+                list = list.child(
+                    div()
+                        .id(("cast-device", idx))
+                        .h(sp(38.))
+                        .px(sp(10.))
+                        .rounded(sp(8.))
+                        .bg(ca(SURFACE))
+                        .flex()
+                        .items_center()
+                        .gap(sp(10.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                        .child(icons::icon(icons::TV, 16., cha(FG_SECONDARY)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .text_color(ca(FG_PRIMARY))
+                                .child(name),
+                        )
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            let Some(raw) = s.playing_stream_url.as_deref() else {
+                                s.show_toast("No stream URL available to cast.");
+                                cx.notify();
+                                return;
+                            };
+                            let Ok(url) = url::Url::parse(raw) else {
+                                s.show_toast("Stream URL cannot be cast.");
+                                cx.notify();
+                                return;
+                            };
+                            let target = dev.clone();
+                            s.generation += 1;
+                            let g = s.generation;
+                            s.show_toast(format!("Casting to {}…", target.name));
+                            s.player_menu = PlayerMenu::None;
+                            s.task(move || Message::Cast(g, server::cast(&target, &url)));
+                            cx.notify();
+                        })),
+                );
+            }
+        }
+
+        self.popup_shell(260.)
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(ca(FG_TERTIARY))
+                    .child("CAST TO DEVICE"),
+            )
+            .child(list)
+            .child(
+                div()
+                    .id("cast-refresh")
+                    .h(sp(36.))
+                    .rounded_full()
+                    .bg(ca(SURFACE_HOVER))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(sp(8.))
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_STRONG)))
+                    .child(icons::icon(icons::REFRESH, 14., cha(FG_PRIMARY)))
+                    .child("Refresh Devices")
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.generation += 1;
+                        let g = s.generation;
+                        s.task(move || Message::Devices(g, server::devices()));
+                        cx.notify();
+                    })),
+            )
+    }
+
+    fn render_options_popup(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let stream_url = self.playing_stream_url.clone();
+
+        self.popup_shell(250.)
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(ca(FG_TERTIARY))
+                    .child("MORE OPTIONS"),
+            )
+            .child(
+                column()
+                    .gap(sp(6.))
+                    .child(
+                        div()
+                            .id("opt-copy-stream")
+                            .h(sp(38.))
+                            .px(sp(10.))
+                            .rounded(sp(8.))
+                            .bg(ca(SURFACE))
+                            .flex()
+                            .items_center()
+                            .gap(sp(10.))
+                            .text_sm()
+                            .text_color(ca(FG_PRIMARY))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                            .child(icons::icon(icons::LINK, 16., cha(FG_SECONDARY)))
+                            .child("Copy Stream Link")
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(url) = &stream_url {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                                    s.show_toast("Stream link copied to clipboard.");
+                                } else {
+                                    s.show_toast("No stream link available.");
+                                }
+                                s.player_menu = PlayerMenu::None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("opt-dl-video")
+                            .p(sp(10.))
+                            .rounded(sp(8.))
+                            .bg(ca(SURFACE))
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap(sp(5.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                            .child(
+                                row()
+                                    .gap(sp(10.))
+                                    .child(icons::icon(icons::DOWNLOAD, 16., cha(FG_SECONDARY)))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(ca(FG_PRIMARY))
+                                            .child("Download Video"),
+                                    ),
+                            )
+                            .child(not_implemented_badge())
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.show_toast("Download Video is not yet implemented.");
+                                s.player_menu = PlayerMenu::None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("opt-dl-subs")
+                            .p(sp(10.))
+                            .rounded(sp(8.))
+                            .bg(ca(SURFACE))
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap(sp(5.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                            .child(
+                                row()
+                                    .gap(sp(10.))
+                                    .child(icons::icon(icons::SUBTITLES, 16., cha(FG_SECONDARY)))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(ca(FG_PRIMARY))
+                                            .child("Download Subtitles"),
+                                    ),
+                            )
+                            .child(not_implemented_badge())
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.show_toast("Download Subtitles is not yet implemented.");
+                                s.player_menu = PlayerMenu::None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("opt-ext-mpv")
+                            .h(sp(38.))
+                            .px(sp(10.))
+                            .rounded(sp(8.))
+                            .bg(ca(SURFACE))
+                            .flex()
+                            .items_center()
+                            .gap(sp(10.))
+                            .text_sm()
+                            .text_color(ca(FG_PRIMARY))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                            .child(icons::icon(icons::EXTERNAL_LINK, 16., cha(FG_SECONDARY)))
+                            .child("Switch to External mpv")
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.send_control(Control::Stop);
+                                s.data.external_player = true;
+                                s.player_menu = PlayerMenu::None;
+                                s.save();
+                                s.show_toast(
+                                    "Switched to External mpv. Select a stream to play externally.",
+                                );
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+}

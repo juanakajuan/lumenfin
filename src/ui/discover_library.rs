@@ -1,0 +1,2382 @@
+use crate::{
+    Dropdown, LibrarySort, Message, Page, Session, SettingsSection, account,
+    addon::{Catalog, Meta},
+    ui::{components::*, icons, theme::*},
+};
+use chrono::{Datelike, Local, NaiveDate};
+use gpui::{prelude::*, *};
+use std::{cmp::Reverse, collections::BTreeMap};
+
+fn kind_label(kind: &str) -> String {
+    match kind {
+        "movie" => "Movie".into(),
+        "series" => "Series".into(),
+        "tv" => "TV".into(),
+        "channel" => "Channel".into(),
+        "local" => "Local".into(),
+        "other" => "Other".into(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => "All".into(),
+            }
+        }
+    }
+}
+
+fn month_name(month: u32) -> &'static str {
+    match month {
+        1 => "January",
+        2 => "February",
+        3 => "March",
+        4 => "April",
+        5 => "May",
+        6 => "June",
+        7 => "July",
+        8 => "August",
+        9 => "September",
+        10 => "October",
+        11 => "November",
+        12 => "December",
+        _ => "",
+    }
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    let (next_year, next_month) = if month >= 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    NaiveDate::from_ymd_opt(next_year, next_month, 1)
+        .and_then(|d| d.pred_opt())
+        .map_or(30, |d| d.day())
+}
+
+fn parse_ymd(raw: &str) -> Option<NaiveDate> {
+    let prefix = raw.get(..10)?;
+    NaiveDate::parse_from_str(prefix, "%Y-%m-%d").ok()
+}
+
+fn weekday_short(weekday: chrono::Weekday) -> &'static str {
+    match weekday {
+        chrono::Weekday::Mon => "Mon",
+        chrono::Weekday::Tue => "Tue",
+        chrono::Weekday::Wed => "Wed",
+        chrono::Weekday::Thu => "Thu",
+        chrono::Weekday::Fri => "Fri",
+        chrono::Weekday::Sat => "Sat",
+        chrono::Weekday::Sun => "Sun",
+    }
+}
+
+fn metadata_pill_group(title: &'static str, items: &[String]) -> Option<Div> {
+    if items.is_empty() {
+        return None;
+    }
+    let mut pills = row().flex_wrap().gap(sp(6.));
+    for value in items.iter().take(4) {
+        pills = pills.child(
+            div()
+                .px(sp(10.))
+                .py(sp(4.))
+                .rounded_full()
+                .bg(ca(SURFACE))
+                .border_1()
+                .border_color(ca(BORDER_SUBTLE))
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ca(FG_PRIMARY))
+                .child(value.clone()),
+        );
+    }
+    Some(
+        column()
+            .gap(sp(6.))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(ca(FG_TERTIARY))
+                    .child(title),
+            )
+            .child(pills),
+    )
+}
+
+#[derive(Clone)]
+struct CalendarEpisode {
+    meta: Meta,
+    video_id: String,
+    season: u32,
+    episode: u32,
+    title: String,
+    thumbnail: Option<String>,
+}
+
+struct LibraryItem {
+    orig_idx: usize,
+    meta: Meta,
+    last_hist: Option<usize>,
+    times_watched: usize,
+    watched: bool,
+    progress: Option<f32>,
+}
+
+impl Session {
+    pub fn render_discover(&mut self, cols: usize, cx: &Context<Self>) -> Div {
+        let mut all_catalogs: Vec<(usize, Catalog)> = self
+            .catalogs()
+            .filter(|(_, c)| c.required.iter().all(|r| r == "genre"))
+            .map(|(i, c)| (i, c.clone()))
+            .collect();
+        if all_catalogs.is_empty() {
+            all_catalogs = self.catalogs().map(|(i, c)| (i, c.clone())).collect();
+        }
+
+        let mut types: Vec<String> = Vec::new();
+        for (_, c) in &all_catalogs {
+            if !types.contains(&c.kind) {
+                types.push(c.kind.clone());
+            }
+        }
+
+        let epg_mode = self.screen.discover_epg_mode;
+        let current_type = if self.screen.discover_type.is_empty() {
+            types.first().cloned().unwrap_or_else(|| "movie".into())
+        } else {
+            self.screen.discover_type.clone()
+        };
+
+        let matching_catalogs: Vec<(usize, Catalog)> = all_catalogs
+            .iter()
+            .filter(|(_, c)| c.kind == current_type)
+            .cloned()
+            .collect();
+
+        let active_shelf = self.screen.shelves.first().cloned();
+        let active_addon = active_shelf.as_ref().map(|s| s.addon);
+        let active_catalog = active_shelf.as_ref().map(|s| s.catalog.clone());
+        let current_genre = self.screen.genre.clone();
+
+        // 1. Type dropdown
+        let type_open = self.dropdown == Dropdown::DiscoverType;
+        let type_label = if epg_mode {
+            "Live TV (EPG)".to_owned()
+        } else {
+            kind_label(&current_type)
+        };
+        let mut type_dropdown = div().relative().child(dropdown_trigger(
+            "discover-type-trigger",
+            type_label,
+            170.,
+            type_open,
+            Dropdown::DiscoverType,
+            cx,
+        ));
+        if type_open {
+            let mut list = div()
+                .id("discover-type-list")
+                .max_h(sp(284.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(sp(2.))
+                .on_click(|_, _, cx| cx.stop_propagation());
+            for (idx, kind) in types.iter().enumerate() {
+                let target_cat = all_catalogs.iter().find(|(_, c)| c.kind == *kind).cloned();
+                let selected = !epg_mode && *kind == current_type;
+                let kind_for_click = kind.clone();
+                list = list.child(dropdown_option(
+                    ("discover-type-opt", idx),
+                    kind_label(kind),
+                    selected,
+                    cx,
+                    move |s, _| {
+                        s.screen.discover_epg_mode = false;
+                        if let Some((addon_idx, cat)) = target_cat.clone() {
+                            s.discover(addon_idx, cat, String::new());
+                        } else {
+                            s.screen.discover_type = kind_for_click.clone();
+                        }
+                    },
+                ));
+            }
+            list = list.child(div().h(sp(1.)).my(sp(4.)).bg(ca(BORDER_SUBTLE)));
+            list = list.child(dropdown_option(
+                "discover-type-epg",
+                "Live TV (EPG)",
+                epg_mode,
+                cx,
+                |s, _| {
+                    s.screen.discover_epg_mode = true;
+                },
+            ));
+            type_dropdown =
+                type_dropdown.child(deferred(dropdown_panel(170.).child(list)).with_priority(1));
+        }
+
+        // 2. Catalog dropdown
+        let catalog_open = self.dropdown == Dropdown::DiscoverCatalog;
+        let catalog_label = active_catalog
+            .as_ref()
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| "Select catalog".into());
+        let mut catalog_dropdown = div().relative().child(dropdown_trigger(
+            "discover-catalog-trigger",
+            catalog_label,
+            220.,
+            catalog_open,
+            Dropdown::DiscoverCatalog,
+            cx,
+        ));
+        if catalog_open {
+            let mut list = div()
+                .id("discover-catalog-list")
+                .max_h(sp(284.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(sp(2.))
+                .on_click(|_, _, cx| cx.stop_propagation());
+            for (idx, (addon_idx, cat)) in matching_catalogs.iter().enumerate() {
+                let duplicate_name = matching_catalogs
+                    .iter()
+                    .filter(|(_, other)| other.name == cat.name)
+                    .count()
+                    > 1;
+                let label = if duplicate_name {
+                    let addon_name = self
+                        .data
+                        .addons
+                        .get(*addon_idx)
+                        .map(|a| a.name.as_str())
+                        .unwrap_or("Addon");
+                    format!("{} · {addon_name}", cat.name)
+                } else {
+                    cat.name.clone()
+                };
+                let selected = active_addon == Some(*addon_idx)
+                    && active_catalog
+                        .as_ref()
+                        .is_some_and(|c| c.id == cat.id && c.kind == cat.kind);
+                let addon_i = *addon_idx;
+                let cat_clone = cat.clone();
+                list = list.child(dropdown_option(
+                    ("discover-cat-opt", idx),
+                    label,
+                    selected,
+                    cx,
+                    move |s, _| {
+                        s.screen.discover_epg_mode = false;
+                        s.discover(addon_i, cat_clone.clone(), String::new());
+                    },
+                ));
+            }
+            catalog_dropdown =
+                catalog_dropdown.child(deferred(dropdown_panel(220.).child(list)).with_priority(1));
+        }
+
+        // 3. Genre dropdown
+        let genre_open = self.dropdown == Dropdown::DiscoverGenre;
+        let genre_label = if current_genre.is_empty() {
+            "All".to_owned()
+        } else {
+            current_genre.clone()
+        };
+        let mut genre_dropdown = div().relative().child(dropdown_trigger(
+            "discover-genre-trigger",
+            genre_label,
+            190.,
+            genre_open,
+            Dropdown::DiscoverGenre,
+            cx,
+        ));
+        if genre_open && let (Some(addon_idx), Some(cat)) = (active_addon, active_catalog) {
+            let genre_required = cat.required.iter().any(|r| r == "genre");
+            let mut list = div()
+                .id("discover-genre-list")
+                .max_h(sp(284.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(sp(2.))
+                .on_click(|_, _, cx| cx.stop_propagation());
+            if !genre_required {
+                let cat_all = cat.clone();
+                list = list.child(dropdown_option(
+                    "discover-genre-all",
+                    "All",
+                    current_genre.is_empty(),
+                    cx,
+                    move |s, _| {
+                        s.discover(addon_idx, cat_all.clone(), String::new());
+                    },
+                ));
+            }
+            for (idx, g) in cat.genres.iter().enumerate() {
+                let cat_g = cat.clone();
+                let g_clone = g.clone();
+                let selected = current_genre == *g;
+                list = list.child(dropdown_option(
+                    ("discover-genre-opt", idx),
+                    g.clone(),
+                    selected,
+                    cx,
+                    move |s, _| {
+                        s.discover(addon_idx, cat_g.clone(), g_clone.clone());
+                    },
+                ));
+            }
+            genre_dropdown =
+                genre_dropdown.child(deferred(dropdown_panel(190.).child(list)).with_priority(1));
+        }
+
+        let mut filter_bar = div()
+            .px(sp(24.))
+            .py(sp(14.))
+            .flex()
+            .items_center()
+            .gap(sp(14.))
+            .child(type_dropdown);
+        if !epg_mode {
+            filter_bar = filter_bar.child(catalog_dropdown).child(genre_dropdown);
+        }
+
+        if epg_mode {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(filter_bar)
+                .child(self.render_discover_epg(cx));
+        }
+
+        // Left poster grid
+        let items = active_shelf
+            .as_ref()
+            .map(|s| s.items.clone())
+            .unwrap_or_default();
+        let loading = active_shelf.as_ref().is_some_and(|s| s.loading);
+        let more = active_shelf
+            .as_ref()
+            .is_some_and(|s| s.more && s.catalog.paginate);
+        let error = active_shelf.as_ref().and_then(|s| s.error.clone());
+        let selected_idx = self
+            .screen
+            .discover_selected
+            .min(items.len().saturating_sub(1));
+
+        let mut grid = div().w_full().flex().flex_wrap().gap(sp(16.));
+        for (idx, meta) in items.iter().enumerate() {
+            let selected = idx == selected_idx;
+            let watched = self.is_watched(meta.video_id());
+            let meta_click = meta.clone();
+            let card = self.poster_card(
+                ("discover-card", idx),
+                meta.clone(),
+                CardOptions {
+                    width: 152.,
+                    selected,
+                    watched,
+                    ..Default::default()
+                },
+                cx,
+                move |s, _| {
+                    if s.screen.discover_selected == idx {
+                        s.details(meta_click.clone());
+                    } else {
+                        s.screen.discover_selected = idx;
+                    }
+                },
+                None,
+            );
+            grid = grid.child(card);
+        }
+
+        if loading {
+            let skeleton_count = (cols * 2).clamp(8, 16);
+            for idx in 0..skeleton_count {
+                grid = grid.child(
+                    div()
+                        .id(("discover-skel", idx))
+                        .w(sp(152.))
+                        .flex_shrink_0()
+                        .flex()
+                        .flex_col()
+                        .gap(sp(8.))
+                        .child(
+                            div()
+                                .w(sp(152.))
+                                .h(sp(152. * 1.464))
+                                .rounded(sp(12.))
+                                .bg(ca(SURFACE)),
+                        )
+                        .child(div().w(sp(108.)).h(sp(14.)).rounded(sp(6.)).bg(ca(SURFACE))),
+                );
+            }
+        }
+
+        let mut scroll_body = div()
+            .id(("discover-grid", self.generation))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(sp(24.))
+            .pb(sp(32.))
+            .flex()
+            .flex_col()
+            .gap(sp(20.));
+
+        if let Some(err) = error
+            && items.is_empty()
+        {
+            scroll_body = scroll_body.child(
+                column()
+                    .p(sp(24.))
+                    .rounded(sp(16.))
+                    .bg(ca(SURFACE))
+                    .border_1()
+                    .border_color(ca(BORDER_SUBTLE))
+                    .items_start()
+                    .gap(sp(12.))
+                    .child(heading("Could not load catalog"))
+                    .child(caption(err))
+                    .child(surface_pill_btn(
+                        "discover-retry",
+                        Some(icons::REFRESH),
+                        "Try again",
+                        cx,
+                        |s, _| {
+                            if !s.screen.shelves.is_empty() {
+                                s.load(0);
+                            }
+                        },
+                    )),
+            );
+        } else if !loading && items.is_empty() {
+            scroll_body = scroll_body.child(
+                div()
+                    .py(sp(64.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(sp(12.))
+                    .child(icons::icon(icons::DISCOVER_OUTLINE, 42., cha(FG_TERTIARY)))
+                    .child(heading("No titles in this catalog"))
+                    .child(caption(
+                        "Try another catalog, genre, or install more addons.",
+                    )),
+            );
+        } else {
+            scroll_body = scroll_body.child(grid);
+        }
+
+        if more && !items.is_empty() {
+            scroll_body =
+                scroll_body.child(div().pt(sp(8.)).w_full().flex().justify_center().child(
+                    surface_pill_btn(
+                        "discover-load-more",
+                        None,
+                        if loading { "Loading…" } else { "Load more" },
+                        cx,
+                        |s, _| {
+                            if let Some(shelf) = s.screen.shelves.first()
+                                && !shelf.loading
+                            {
+                                s.load(0);
+                            }
+                        },
+                    ),
+                ));
+        }
+
+        let left_col = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(filter_bar)
+            .child(scroll_body);
+
+        let selected_meta = items.get(selected_idx).or_else(|| items.first()).cloned();
+        let right_panel = self.render_discover_preview(selected_meta, selected_idx, cx);
+
+        div().size_full().flex().child(left_col).child(right_panel)
+    }
+
+    fn render_discover_epg(&self, cx: &Context<Self>) -> Div {
+        let today = Local::now().date_naive();
+        let mut day_row = row().gap(sp(8.));
+        let mut cur = today;
+        for idx in 0..7usize {
+            let active = idx == 0;
+            let label = if idx == 0 {
+                format!("Today · {} {}", weekday_short(cur.weekday()), cur.day())
+            } else {
+                format!("{} {}", weekday_short(cur.weekday()), cur.day())
+            };
+            day_row = day_row.child(
+                div()
+                    .h(sp(36.))
+                    .px(sp(14.))
+                    .rounded_full()
+                    .bg(if active { c(ACCENT) } else { ca(SURFACE) })
+                    .border_1()
+                    .border_color(if active { c(ACCENT) } else { ca(BORDER_SUBTLE) })
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if active {
+                        ca(FG_PRIMARY)
+                    } else {
+                        ca(FG_SECONDARY)
+                    })
+                    .child(label),
+            );
+            cur = cur.succ_opt().unwrap_or(cur);
+        }
+
+        let mut timeline_header = div()
+            .w_full()
+            .h(sp(40.))
+            .px(sp(14.))
+            .rounded(sp(10.))
+            .bg(ca(SURFACE))
+            .border_1()
+            .border_color(ca(BORDER_SUBTLE))
+            .flex()
+            .items_center();
+        timeline_header = timeline_header.child(
+            div()
+                .w(sp(160.))
+                .flex_shrink_0()
+                .text_xs()
+                .font_weight(FontWeight::BOLD)
+                .text_color(ca(FG_TERTIARY))
+                .child("CHANNELS"),
+        );
+        for (slot_idx, hour) in ["18:00", "19:00", "20:00", "21:00", "22:00", "23:00"]
+            .into_iter()
+            .enumerate()
+        {
+            timeline_header = timeline_header.child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .gap(sp(6.))
+                    .when(slot_idx == 1, |d| {
+                        d.child(div().size(sp(7.)).rounded_full().bg(c(LIVE_RED)))
+                    })
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if slot_idx == 1 {
+                                ca(FG_PRIMARY)
+                            } else {
+                                ca(FG_TERTIARY)
+                            })
+                            .child(hour),
+                    ),
+            );
+        }
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .px(sp(24.))
+            .pb(sp(28.))
+            .flex()
+            .flex_col()
+            .gap(sp(16.))
+            .child(day_row)
+            .child(timeline_header)
+            .child(
+                div()
+                    .flex_1()
+                    .rounded(sp(16.))
+                    .bg(ca(SURFACE))
+                    .border_1()
+                    .border_color(ca(BORDER_SUBTLE))
+                    .p(sp(28.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(sp(20.))
+                    .child(
+                        div()
+                            .size(sp(68.))
+                            .rounded_full()
+                            .bg(ca(SURFACE_HOVER))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icons::icon(icons::TV, 34., cha(FG_SECONDARY))),
+                    )
+                    .child(div().max_w(sp(560.)).w_full().child(not_implemented_banner(
+                        "Live TV EPG Guide",
+                        "Electronic Program Guide and live TV channels are not yet implemented in Lumenfin.",
+                    )))
+                    .child(accent_pill_btn(
+                        "epg-back-catalogs",
+                        Some(icons::DISCOVER_OUTLINE),
+                        "Return to Movies & Series",
+                        cx,
+                        |s, _| {
+                            s.screen.discover_epg_mode = false;
+                            if s.screen.shelves.is_empty() {
+                                s.navigate(Page::Discover);
+                            }
+                        },
+                    )),
+            )
+    }
+
+    fn render_discover_preview(
+        &mut self,
+        meta: Option<Meta>,
+        selected_idx: usize,
+        cx: &Context<Self>,
+    ) -> Div {
+        let panel_outer = div()
+            .w(sp(380.))
+            .flex_shrink_0()
+            .h_full()
+            .pr(sp(24.))
+            .pb(sp(24.))
+            .pt(sp(8.));
+
+        let Some(m) = meta else {
+            return panel_outer.child(
+                div()
+                    .size_full()
+                    .rounded(sp(24.))
+                    .bg(ca(OVERLAY_PANEL))
+                    .border_1()
+                    .border_color(ca(BORDER_SUBTLE))
+                    .p(sp(24.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(sp(12.))
+                    .child(icons::icon(icons::DISCOVER_OUTLINE, 36., cha(FG_TERTIARY)))
+                    .child(caption("Select a title to preview")),
+            );
+        };
+
+        let in_lib = self.is_in_library(&m);
+        let video_id = m.video_id().to_owned();
+        let watched = self.is_watched(&video_id);
+        let backdrop_url = m.background.clone().or_else(|| m.poster.clone());
+
+        let header_art = div()
+            .relative()
+            .w_full()
+            .h(sp(118.))
+            .flex_shrink_0()
+            .rounded(sp(14.))
+            .overflow_hidden()
+            .bg(c(CARD_BG))
+            .child(self.art_cover(backdrop_url.as_ref()))
+            .child(div().absolute().inset_0().bg(ca(0x0b0b0b66)))
+            .child(div().absolute().inset_0().bg(scrim_bottom()));
+
+        let title_block = if m.logo.is_some() {
+            div()
+                .w_full()
+                .h(sp(76.))
+                .flex_shrink_0()
+                .child(self.art_contain(m.logo.as_ref()))
+        } else {
+            div()
+                .flex_shrink_0()
+                .text_2xl()
+                .font_weight(FontWeight::BOLD)
+                .text_color(ca(FG_PRIMARY))
+                .line_clamp(2)
+                .child(m.name.clone())
+        };
+
+        let mut facts = row().flex_shrink_0().flex_wrap().gap(sp(12.));
+        if let Some(year) = &m.year {
+            facts = facts.child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ca(FG_SECONDARY))
+                    .child(year.clone()),
+            );
+        }
+        if let Some(runtime) = &m.runtime {
+            facts = facts.child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ca(FG_SECONDARY))
+                    .child(runtime.clone()),
+            );
+        }
+        if let Some(rating) = &m.rating {
+            facts = facts.child(imdb_badge(rating));
+        }
+
+        let mut details_scroll = div()
+            .id(("discover-preview-scroll", selected_idx))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(sp(14.));
+
+        if let Some(desc) = &m.description {
+            details_scroll = details_scroll.child(
+                div()
+                    .text_sm()
+                    .text_color(ca(FG_SECONDARY))
+                    .line_clamp(6)
+                    .child(desc.clone()),
+            );
+        }
+        if let Some(genres_group) = metadata_pill_group("GENRES", &m.genres) {
+            details_scroll = details_scroll.child(genres_group);
+        }
+        if let Some(cast_group) = metadata_pill_group("CAST", &m.cast) {
+            details_scroll = details_scroll.child(cast_group);
+        }
+
+        // Bottom action bar
+        let mut left_actions = row().gap(sp(10.));
+        if let Some(trailer_url) = m.trailer.clone() {
+            left_actions = left_actions.child(circle_icon_btn(
+                "discover-preview-trailer",
+                44.,
+                icons::TRAILER,
+                18.,
+                false,
+                cx,
+                move |_, cx| cx.open_url(trailer_url.as_str()),
+            ));
+        }
+
+        let m_lib = m.clone();
+        let m_watch = m.clone();
+        let m_show = m;
+
+        let joined_group = div()
+            .h(sp(44.))
+            .px(sp(4.))
+            .rounded_full()
+            .bg(ca(SURFACE))
+            .border_1()
+            .border_color(ca(BORDER_SUBTLE))
+            .flex()
+            .items_center()
+            .gap(sp(2.))
+            .child(
+                div()
+                    .id("discover-preview-lib")
+                    .relative()
+                    .w(sp(42.))
+                    .h(sp(36.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                    .child(icons::icon(
+                        if in_lib {
+                            icons::LIBRARY
+                        } else {
+                            icons::LIBRARY_OUTLINE
+                        },
+                        18.,
+                        cha(FG_PRIMARY),
+                    ))
+                    .when(in_lib, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top(sp(5.))
+                                .right(sp(6.))
+                                .size(sp(7.))
+                                .rounded_full()
+                                .bg(c(NOTICE)),
+                        )
+                    })
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.toggle_library(m_lib.clone());
+                        cx.notify();
+                    })),
+            )
+            .child(div().w(sp(1.)).h(sp(18.)).bg(ca(BORDER_SUBTLE)))
+            .child(
+                div()
+                    .id("discover-preview-watched")
+                    .relative()
+                    .w(sp(42.))
+                    .h(sp(36.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                    .child(icons::icon(icons::EYE, 18., cha(FG_PRIMARY)))
+                    .when(watched, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top(sp(5.))
+                                .right(sp(6.))
+                                .size(sp(7.))
+                                .rounded_full()
+                                .bg(c(NOTICE)),
+                        )
+                    })
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.toggle_watched(m_watch.clone(), video_id.clone());
+                        cx.notify();
+                    })),
+            );
+
+        left_actions = left_actions.child(joined_group);
+
+        let action_bar = div()
+            .flex_shrink_0()
+            .pt(sp(16.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(sp(10.))
+            .child(left_actions)
+            .child(action_pill_btn(
+                "discover-preview-show",
+                Some(icons::PLAY),
+                "Show",
+                cx,
+                move |s, _| s.details(m_show.clone()),
+            ));
+
+        panel_outer.child(
+            div()
+                .size_full()
+                .rounded(sp(24.))
+                .bg(ca(OVERLAY_PANEL))
+                .border_1()
+                .border_color(ca(BORDER_SUBTLE))
+                .p(sp(24.))
+                .flex()
+                .flex_col()
+                .gap(sp(14.))
+                .child(header_art)
+                .child(title_block)
+                .child(facts)
+                .child(details_scroll)
+                .child(action_bar),
+        )
+    }
+
+    pub fn render_library(&mut self, continue_only: bool, cx: &Context<Self>) -> Div {
+        let mut header_left = row().flex_wrap().gap(sp(10.));
+
+        if continue_only {
+            header_left = header_left
+                .gap(sp(16.))
+                .child(heading("Continue Watching"))
+                .child(surface_pill_btn(
+                    "cw-go-library",
+                    Some(icons::LIBRARY_OUTLINE),
+                    "Go to Library",
+                    cx,
+                    |s, _| s.navigate(Page::Library),
+                ));
+        } else {
+            let mut kinds: Vec<String> = Vec::new();
+            for m in &self.data.library {
+                if !kinds.contains(&m.kind) {
+                    kinds.push(m.kind.clone());
+                }
+            }
+
+            let type_open = self.dropdown == Dropdown::LibraryType;
+            let type_label = self
+                .screen
+                .library_type
+                .as_deref()
+                .map(kind_label)
+                .unwrap_or_else(|| "All".into());
+
+            let mut type_dropdown = div().relative().child(dropdown_trigger(
+                "library-type-trigger",
+                type_label,
+                170.,
+                type_open,
+                Dropdown::LibraryType,
+                cx,
+            ));
+            if type_open {
+                let mut list = div()
+                    .id("library-type-list")
+                    .max_h(sp(284.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(sp(2.))
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(dropdown_option(
+                        "library-type-all",
+                        "All",
+                        self.screen.library_type.is_none(),
+                        cx,
+                        |s, _| {
+                            s.screen.library_type = None;
+                        },
+                    ));
+                for (idx, kind) in kinds.iter().enumerate() {
+                    let selected = self.screen.library_type.as_deref() == Some(kind.as_str());
+                    let k = kind.clone();
+                    list = list.child(dropdown_option(
+                        ("library-type-opt", idx),
+                        kind_label(kind),
+                        selected,
+                        cx,
+                        move |s, _| {
+                            s.screen.library_type = Some(k.clone());
+                        },
+                    ));
+                }
+                type_dropdown = type_dropdown
+                    .child(deferred(dropdown_panel(170.).child(list)).with_priority(1));
+            }
+
+            let mut sort_chips = row().flex_wrap().gap(sp(4.));
+            for (idx, sort) in LibrarySort::ALL.into_iter().enumerate() {
+                sort_chips = sort_chips.child(chip_btn(
+                    ("library-sort-chip", idx),
+                    sort.label(),
+                    self.screen.library_sort == sort,
+                    cx,
+                    move |s, _| {
+                        s.screen.library_sort = sort;
+                    },
+                ));
+            }
+
+            header_left = header_left.child(type_dropdown).child(sort_chips);
+        }
+
+        let header = div()
+            .py(sp(12.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(sp(14.))
+            .child(header_left.flex_1().min_w_0())
+            .child(
+                surface_pill_btn(
+                    "library-add-local",
+                    Some(icons::ADD),
+                    "Add local files",
+                    cx,
+                    |s, cx| s.open_files(cx),
+                )
+                .flex_shrink_0(),
+            );
+
+        let mut grid_scroll = div()
+            .id(("library-grid", self.generation))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .pt(sp(8.));
+
+        if continue_only {
+            let entries: Vec<_> = self
+                .data
+                .history
+                .iter()
+                .filter(|e| !e.watched)
+                .cloned()
+                .collect();
+
+            if entries.is_empty() {
+                grid_scroll = grid_scroll.child(self.render_library_empty(
+                    icons::PLAY,
+                    "Nothing in Continue Watching",
+                    "Movies and episodes you start playing will appear here so you can pick up right where you left off.",
+                    cx,
+                ));
+            } else {
+                let mut grid = div().w_full().flex().flex_wrap().gap(sp(16.));
+                for (idx, entry) in entries.into_iter().enumerate() {
+                    let progress = (entry.position / entry.duration.max(1.)) as f32;
+                    let click_meta = entry.meta.clone();
+                    let click_vid = entry.video_id.clone();
+                    let dismiss_vid = entry.video_id;
+                    let dismiss_kind = entry.meta.kind.clone();
+                    let card = self.poster_card(
+                        ("cw-card", idx),
+                        entry.meta,
+                        CardOptions {
+                            width: 162.,
+                            progress: Some(progress),
+                            show_dismiss: true,
+                            show_play_overlay: true,
+                            ..Default::default()
+                        },
+                        cx,
+                        move |s, _| s.details_with_episode(click_meta.clone(), click_vid.clone()),
+                        Some(Box::new(move |s, _| {
+                            s.data.history.retain(|h| {
+                                !(h.video_id == dismiss_vid && h.meta.kind == dismiss_kind)
+                            });
+                            s.save();
+                            s.show_toast("Removed from Continue Watching.");
+                        })),
+                    );
+                    grid = grid.child(card);
+                }
+                grid_scroll = grid_scroll.child(grid);
+            }
+        } else {
+            let type_filter = self.screen.library_type.clone();
+            let sort = self.screen.library_sort;
+
+            let mut items: Vec<LibraryItem> = self
+                .data
+                .library
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| type_filter.as_deref().is_none_or(|wanted| m.kind == wanted))
+                .map(|(orig_idx, m)| {
+                    let last_hist = self
+                        .data
+                        .history
+                        .iter()
+                        .position(|h| h.meta.id == m.id && h.meta.kind == m.kind);
+                    let times_watched = self
+                        .data
+                        .history
+                        .iter()
+                        .filter(|h| h.meta.id == m.id && h.meta.kind == m.kind && h.watched)
+                        .count();
+                    let watched = times_watched > 0;
+                    let progress = self
+                        .data
+                        .history
+                        .iter()
+                        .find(|h| {
+                            h.meta.id == m.id
+                                && h.meta.kind == m.kind
+                                && !h.watched
+                                && h.duration > 0.
+                        })
+                        .map(|h| (h.position / h.duration.max(1.)) as f32);
+                    LibraryItem {
+                        orig_idx,
+                        meta: m.clone(),
+                        last_hist,
+                        times_watched,
+                        watched,
+                        progress,
+                    }
+                })
+                .collect();
+
+            match sort {
+                LibrarySort::LastWatched => {
+                    items.sort_by_key(|it| {
+                        (
+                            it.last_hist.is_none(),
+                            it.last_hist.unwrap_or(usize::MAX),
+                            it.orig_idx,
+                        )
+                    });
+                }
+                LibrarySort::Name => {
+                    items.sort_by(|a, b| {
+                        a.meta
+                            .name
+                            .to_lowercase()
+                            .cmp(&b.meta.name.to_lowercase())
+                            .then_with(|| a.orig_idx.cmp(&b.orig_idx))
+                    });
+                }
+                LibrarySort::NameReverse => {
+                    items.sort_by(|a, b| {
+                        b.meta
+                            .name
+                            .to_lowercase()
+                            .cmp(&a.meta.name.to_lowercase())
+                            .then_with(|| a.orig_idx.cmp(&b.orig_idx))
+                    });
+                }
+                LibrarySort::TimesWatched => {
+                    items.sort_by_key(|it| {
+                        (
+                            Reverse(it.times_watched),
+                            it.last_hist.unwrap_or(usize::MAX),
+                            it.orig_idx,
+                        )
+                    });
+                }
+                LibrarySort::NotWatched => {
+                    items.sort_by_key(|it| (it.watched, it.orig_idx));
+                }
+                LibrarySort::Watched => {
+                    items.sort_by_key(|it| (!it.watched, it.orig_idx));
+                }
+                LibrarySort::LastAdded => {
+                    // self.data.library inserts newest items at index 0.
+                }
+            }
+
+            if items.is_empty() {
+                let title = if self.data.library.is_empty() {
+                    "Your library is empty"
+                } else {
+                    "No matching titles in your library"
+                };
+                grid_scroll = grid_scroll.child(self.render_library_empty(
+                    icons::LIBRARY_OUTLINE,
+                    title,
+                    "Save movies and series from Discover or link your Stremio account to sync your library.",
+                    cx,
+                ));
+            } else {
+                let mut grid = div().w_full().flex().flex_wrap().gap(sp(16.));
+                for (idx, item) in items.into_iter().enumerate() {
+                    let click_meta = item.meta.clone();
+                    let dismiss_id = item.meta.id.clone();
+                    let dismiss_kind = item.meta.kind.clone();
+                    let card = self.poster_card(
+                        ("lib-card", idx),
+                        item.meta,
+                        CardOptions {
+                            width: 162.,
+                            progress: item.progress,
+                            watched: item.watched,
+                            show_dismiss: true,
+                            ..Default::default()
+                        },
+                        cx,
+                        move |s, _| s.details(click_meta.clone()),
+                        Some(Box::new(move |s, _| {
+                            s.data
+                                .library
+                                .retain(|m| !(m.id == dismiss_id && m.kind == dismiss_kind));
+                            s.save();
+                            s.show_toast("Removed from Library.");
+                        })),
+                    );
+                    grid = grid.child(card);
+                }
+                grid_scroll = grid_scroll.child(grid);
+            }
+        }
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .px(sp(28.))
+            .pb(sp(40.))
+            .child(header)
+            .child(grid_scroll)
+    }
+
+    fn render_library_empty(
+        &self,
+        icon_bytes: &'static [u8],
+        title: &'static str,
+        subtitle: &'static str,
+        cx: &Context<Self>,
+    ) -> Div {
+        div()
+            .w_full()
+            .py(sp(64.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                column()
+                    .max_w(sp(460.))
+                    .w_full()
+                    .p(sp(32.))
+                    .rounded(sp(20.))
+                    .bg(ca(SURFACE))
+                    .border_1()
+                    .border_color(ca(BORDER_SUBTLE))
+                    .items_center()
+                    .gap(sp(16.))
+                    .child(
+                        div()
+                            .size(sp(68.))
+                            .rounded_full()
+                            .bg(ca(SURFACE_HOVER))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icons::icon(icon_bytes, 34., cha(FG_SECONDARY))),
+                    )
+                    .child(heading(title))
+                    .child(div().text_center().child(caption(subtitle)))
+                    .child(
+                        row()
+                            .pt(sp(6.))
+                            .gap(sp(10.))
+                            .child(accent_pill_btn(
+                                "empty-open-discover",
+                                Some(icons::DISCOVER_OUTLINE),
+                                "Open Discover",
+                                cx,
+                                |s, _| s.navigate(Page::Discover),
+                            ))
+                            .child(surface_pill_btn(
+                                "empty-link-stremio",
+                                Some(icons::LINK),
+                                "Link Stremio Account",
+                                cx,
+                                |s, _| s.navigate(Page::Intro),
+                            )),
+                    ),
+            )
+    }
+
+    pub fn render_calendar(&mut self, cx: &Context<Self>) -> Div {
+        let year = self.screen.calendar_year;
+        let month = self.screen.calendar_month.clamp(1, 12);
+        let total_days = days_in_month(year, month);
+        let selected_day = self.screen.calendar_selected_day.clamp(1, total_days);
+        let today = Local::now().date_naive();
+
+        let first_date = NaiveDate::from_ymd_opt(year, month, 1).unwrap_or(today);
+        let leading_blanks = first_date.weekday().num_days_from_monday() as usize;
+
+        let mut episodes_by_day: BTreeMap<u32, Vec<CalendarEpisode>> = BTreeMap::new();
+        for meta in &self.data.library {
+            for video in &meta.videos {
+                if let Some(date) = video.released.as_deref().and_then(parse_ymd)
+                    && date.year() == year
+                    && date.month() == month
+                {
+                    episodes_by_day
+                        .entry(date.day())
+                        .or_default()
+                        .push(CalendarEpisode {
+                            meta: meta.clone(),
+                            video_id: video.id.clone(),
+                            season: video.season,
+                            episode: video.episode,
+                            title: video.title.clone(),
+                            thumbnail: video.thumbnail.clone(),
+                        });
+                }
+            }
+        }
+
+        // Top bar: centered month selector + right refresh button
+        let month_selector = row()
+            .gap(sp(16.))
+            .child(circle_icon_btn(
+                "cal-prev-month",
+                38.,
+                icons::CHEVRON_BACK,
+                18.,
+                false,
+                cx,
+                |s, _| {
+                    if s.screen.calendar_month <= 1 {
+                        s.screen.calendar_month = 12;
+                        s.screen.calendar_year -= 1;
+                    } else {
+                        s.screen.calendar_month -= 1;
+                    }
+                    let max_d = days_in_month(s.screen.calendar_year, s.screen.calendar_month);
+                    s.screen.calendar_selected_day = s.screen.calendar_selected_day.clamp(1, max_d);
+                },
+            ))
+            .child(
+                div()
+                    .w(sp(164.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(muted(year.to_string()))
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(ca(FG_PRIMARY))
+                            .child(month_name(month)),
+                    ),
+            )
+            .child(circle_icon_btn(
+                "cal-next-month",
+                38.,
+                icons::CHEVRON_FORWARD,
+                18.,
+                false,
+                cx,
+                |s, _| {
+                    if s.screen.calendar_month >= 12 {
+                        s.screen.calendar_month = 1;
+                        s.screen.calendar_year += 1;
+                    } else {
+                        s.screen.calendar_month += 1;
+                    }
+                    let max_d = days_in_month(s.screen.calendar_year, s.screen.calendar_month);
+                    s.screen.calendar_selected_day = s.screen.calendar_selected_day.clamp(1, max_d);
+                },
+            ));
+
+        let top_bar = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(div().flex_1())
+            .child(month_selector)
+            .child(div().flex_1().flex().justify_end().child(surface_pill_btn(
+                "cal-refresh-series",
+                Some(icons::REFRESH),
+                if self.refreshing {
+                    "Refreshing…"
+                } else {
+                    "Refresh series"
+                },
+                cx,
+                |s, _| s.refresh_calendar(),
+            )));
+
+        // 7-column weekday header
+        let mut weekday_header = div().w_full().grid().grid_cols(7).gap(sp(2.));
+        for label in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] {
+            weekday_header = weekday_header.child(
+                div()
+                    .py(sp(6.))
+                    .flex()
+                    .justify_center()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ca(FG_TERTIARY))
+                    .child(label),
+            );
+        }
+
+        // 7-column month day grid
+        let mut day_grid = div().w_full().grid().grid_cols(7).gap(sp(4.)).flex_1();
+        for _ in 0..leading_blanks {
+            day_grid = day_grid.child(div().min_h(sp(86.)).rounded(sp(10.)).bg(ca(0xffffff05)));
+        }
+
+        for day in 1..=total_days {
+            let is_selected = day == selected_day;
+            let is_today = year == today.year() && month == today.month() && day == today.day();
+            let day_badge = if is_today {
+                div()
+                    .size(sp(24.))
+                    .rounded_full()
+                    .bg(c(ACCENT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .child(day.to_string())
+            } else {
+                div()
+                    .h(sp(24.))
+                    .px(sp(4.))
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if is_selected {
+                        ca(FG_PRIMARY)
+                    } else {
+                        ca(FG_SECONDARY)
+                    })
+                    .child(day.to_string())
+            };
+
+            let mut posters_row = row().gap(sp(4.));
+            if let Some(eps) = episodes_by_day.get(&day) {
+                for ep in eps.iter().take(2) {
+                    posters_row = posters_row.child(
+                        div()
+                            .w(sp(28.))
+                            .h(sp(42.))
+                            .rounded(sp(4.))
+                            .overflow_hidden()
+                            .bg(c(CARD_BG))
+                            .child(self.art_cover(ep.meta.poster.as_ref())),
+                    );
+                }
+                if eps.len() > 2 {
+                    posters_row = posters_row.child(
+                        div()
+                            .px(sp(5.))
+                            .py(sp(2.))
+                            .rounded(sp(4.))
+                            .bg(ca(ACCENT_SOFT))
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(ACCENT))
+                            .child(format!("+{}", eps.len() - 2)),
+                    );
+                }
+            }
+
+            day_grid = day_grid.child(
+                div()
+                    .id(("cal-day", day))
+                    .min_h(sp(86.))
+                    .p(sp(6.))
+                    .rounded(sp(10.))
+                    .bg(if is_selected {
+                        ca(SURFACE_HOVER)
+                    } else {
+                        ca(SURFACE)
+                    })
+                    .border_2()
+                    .border_color(if is_selected {
+                        ca(BORDER_ACTIVE)
+                    } else {
+                        ca(TRANSPARENT)
+                    })
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .gap(sp(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                    .child(day_badge)
+                    .child(posters_row)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.screen.calendar_selected_day = day;
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let used_cells = leading_blanks + total_days as usize;
+        let trailing_blanks = (7 - (used_cells % 7)) % 7;
+        for _ in 0..trailing_blanks {
+            day_grid = day_grid.child(div().min_h(sp(86.)).rounded(sp(10.)).bg(ca(0xffffff05)));
+        }
+
+        let left_col = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap(sp(14.))
+            .child(top_bar)
+            .child(weekday_header)
+            .child(
+                div()
+                    .id(("cal-grid-scroll", self.generation))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(day_grid),
+            );
+
+        // Right side panel
+        let mut side_list = div()
+            .id(("cal-side-panel", selected_day))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(sp(12.));
+
+        let selected_eps = episodes_by_day
+            .get(&selected_day)
+            .cloned()
+            .unwrap_or_default();
+        if !selected_eps.is_empty() {
+            for (idx, ep) in selected_eps.into_iter().enumerate() {
+                side_list =
+                    side_list.child(self.render_calendar_episode_card(("cal-sel-ep", idx), ep, cx));
+            }
+        } else {
+            side_list = side_list.child(
+                div()
+                    .p(sp(16.))
+                    .rounded(sp(12.))
+                    .bg(ca(SURFACE))
+                    .border_1()
+                    .border_color(ca(BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap(sp(4.))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ca(FG_PRIMARY))
+                            .child("No episodes on this date"),
+                    )
+                    .child(muted(if episodes_by_day.is_empty() {
+                        "Save series in your Library and click Refresh series to load air dates."
+                    } else {
+                        "Showing other episodes airing this month:"
+                    })),
+            );
+
+            let mut card_counter = 0usize;
+            for (day, eps) in &episodes_by_day {
+                side_list = side_list.child(
+                    div()
+                        .pt(sp(6.))
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(ca(FG_TERTIARY))
+                        .child(format!("{} {day}, {year}", month_name(month))),
+                );
+                for ep in eps {
+                    side_list = side_list.child(self.render_calendar_episode_card(
+                        ("cal-month-ep", card_counter),
+                        ep.clone(),
+                        cx,
+                    ));
+                    card_counter += 1;
+                }
+            }
+        }
+
+        let ical_footer = div()
+            .id("cal-ical-note")
+            .p(sp(12.))
+            .rounded(sp(12.))
+            .bg(ca(SURFACE))
+            .border_1()
+            .border_color(ca(BORDER_SUBTLE))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(sp(8.))
+            .cursor_pointer()
+            .hover(|s| s.bg(ca(SURFACE_HOVER)))
+            .child(
+                row()
+                    .gap(sp(8.))
+                    .child(icons::icon(icons::CALENDAR_OUTLINE, 16., cha(FG_SECONDARY)))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ca(FG_SECONDARY))
+                            .child("iCal subscribe"),
+                    ),
+            )
+            .child(not_implemented_badge())
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.navigate(Page::Settings);
+                s.screen.settings_section = SettingsSection::Integrations;
+                cx.notify();
+            }));
+
+        let month_total: usize = episodes_by_day.values().map(Vec::len).sum();
+
+        let right_panel = div()
+            .w(sp(360.))
+            .flex_shrink_0()
+            .h_full()
+            .rounded(sp(18.))
+            .bg(ca(OVERLAY_PANEL))
+            .border_1()
+            .border_color(ca(BORDER_SUBTLE))
+            .p(sp(16.))
+            .flex()
+            .flex_col()
+            .gap(sp(12.))
+            .child(
+                column()
+                    .gap(sp(2.))
+                    .child(heading(format!(
+                        "{} {}, {}",
+                        month_name(month),
+                        selected_day,
+                        year
+                    )))
+                    .child(muted(format!(
+                        "{month_total} episode{} this month",
+                        if month_total == 1 { "" } else { "s" }
+                    ))),
+            )
+            .child(side_list)
+            .child(ical_footer);
+
+        div()
+            .size_full()
+            .px(sp(28.))
+            .pb(sp(24.))
+            .flex()
+            .gap(sp(20.))
+            .child(left_col)
+            .child(right_panel)
+    }
+
+    fn render_calendar_episode_card(
+        &mut self,
+        id: impl Into<ElementId>,
+        ep: CalendarEpisode,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let thumb_url = ep
+            .thumbnail
+            .clone()
+            .or_else(|| ep.meta.background.clone())
+            .or_else(|| ep.meta.poster.clone());
+        let click_meta = ep.meta.clone();
+        let click_vid = ep.video_id;
+
+        div()
+            .id(id)
+            .w_full()
+            .bg(ca(SURFACE))
+            .rounded(sp(12.))
+            .p(sp(10.))
+            .flex()
+            .items_center()
+            .gap(sp(12.))
+            .cursor_pointer()
+            .hover(|s| s.bg(ca(SURFACE_HOVER)))
+            .child(
+                div()
+                    .w(sp(110.))
+                    .h(sp(62.))
+                    .flex_shrink_0()
+                    .rounded(sp(6.))
+                    .overflow_hidden()
+                    .bg(c(CARD_BG))
+                    .child(self.art_cover(thumb_url.as_ref())),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(sp(3.))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(ACCENT))
+                            .child(format!("S{:02}E{:02}", ep.season, ep.episode)),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(ca(FG_PRIMARY))
+                            .truncate()
+                            .child(ep.meta.name),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(ca(FG_SECONDARY))
+                            .truncate()
+                            .child(ep.title),
+                    ),
+            )
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.details_with_episode(click_meta.clone(), click_vid.clone());
+                cx.notify();
+            }))
+    }
+
+    pub fn render_downloads(&self, cx: &Context<Self>) -> Div {
+        let active_filter = self.screen.downloads_filter;
+        let mut chips = row().gap(sp(6.));
+        for (idx, label) in ["All", "In Progress", "Downloaded"].into_iter().enumerate() {
+            let filter_val = idx as u8;
+            chips = chips.child(chip_btn(
+                ("downloads-chip", idx),
+                label,
+                active_filter == filter_val,
+                cx,
+                move |s, _| {
+                    s.screen.downloads_filter = filter_val;
+                },
+            ));
+        }
+
+        let search_placeholder = div()
+            .id("downloads-search-placeholder")
+            .w(sp(260.))
+            .h(sp(40.))
+            .px(sp(16.))
+            .rounded_full()
+            .bg(ca(SURFACE))
+            .border_1()
+            .border_color(ca(BORDER_SUBTLE))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(sp(8.))
+            .cursor_pointer()
+            .hover(|s| s.bg(ca(SURFACE_HOVER)))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(ca(FG_TERTIARY))
+                    .child("Search downloads"),
+            )
+            .child(icons::icon(icons::SEARCH, 16., cha(FG_TERTIARY)))
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.show_not_implemented(
+                    "Downloads Manager",
+                    "Offline video and torrent downloading via Stremio Service is not yet implemented in Lumenfin.",
+                );
+                cx.notify();
+            }));
+
+        let header = div()
+            .w_full()
+            .py(sp(12.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(sp(14.))
+            .child(chips)
+            .child(search_placeholder);
+
+        let placeholder_card = div()
+            .flex_1()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                column()
+                    .max_w(sp(580.))
+                    .w_full()
+                    .p(sp(32.))
+                    .rounded(sp(20.))
+                    .bg(ca(SURFACE))
+                    .border_1()
+                    .border_color(ca(BORDER_SUBTLE))
+                    .items_center()
+                    .gap(sp(20.))
+                    .child(
+                        div()
+                            .size(sp(84.))
+                            .rounded_full()
+                            .bg(ca(SURFACE_HOVER))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icons::icon(icons::DOWNLOAD, 48., cha(FG_SECONDARY))),
+                    )
+                    .child(not_implemented_banner(
+                        "Downloads Manager",
+                        "Offline video and torrent downloading via Stremio Service is not yet implemented in Lumenfin. Use Library → Add local files to play local media.",
+                    ))
+                    .child(
+                        row()
+                            .gap(sp(12.))
+                            .child(accent_pill_btn(
+                                "downloads-add-local",
+                                Some(icons::ADD),
+                                "Add local files",
+                                cx,
+                                |s, cx| s.open_files(cx),
+                            ))
+                            .child(surface_pill_btn(
+                                "downloads-go-library",
+                                Some(icons::LIBRARY_OUTLINE),
+                                "Open Library",
+                                cx,
+                                |s, _| s.navigate(Page::Library),
+                            )),
+                    ),
+            );
+
+        div()
+            .size_full()
+            .px(sp(28.))
+            .pb(sp(32.))
+            .flex()
+            .flex_col()
+            .gap(sp(20.))
+            .child(header)
+            .child(placeholder_card)
+    }
+
+    pub fn render_user_profiles(&self, cx: &Context<Self>) -> Div {
+        let active_name = if self.data.account.is_some() {
+            "Stremio Account"
+        } else {
+            "Guest"
+        };
+
+        let active_profile_card = div()
+            .id("profile-card-active")
+            .w(sp(176.))
+            .p(sp(18.))
+            .rounded(sp(20.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(sp(12.))
+            .cursor_pointer()
+            .hover(|s| s.bg(ca(SURFACE)))
+            .child(
+                div()
+                    .size(sp(112.))
+                    .rounded_full()
+                    .bg(ca(SURFACE_HOVER))
+                    .border_2()
+                    .border_color(c(ACCENT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icons::icon(icons::PERSON, 48., cha(FG_PRIMARY))),
+            )
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .child(active_name),
+            )
+            .child(
+                div()
+                    .px(sp(10.))
+                    .py(sp(3.))
+                    .rounded_full()
+                    .bg(ca(ACCENT_SOFT))
+                    .border_1()
+                    .border_color(c(ACCENT))
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(ACCENT))
+                    .child("Admin"),
+            )
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.navigate(Page::Board);
+                cx.notify();
+            }));
+
+        let add_profile_card = div()
+            .id("profile-card-add")
+            .w(sp(176.))
+            .p(sp(18.))
+            .rounded(sp(20.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(sp(12.))
+            .cursor_pointer()
+            .hover(|s| s.bg(ca(SURFACE)))
+            .child(
+                div()
+                    .size(sp(112.))
+                    .rounded_full()
+                    .bg(ca(SURFACE))
+                    .border_2()
+                    .border_color(ca(BORDER_MEDIUM))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icons::icon(icons::ADD, 36., cha(FG_SECONDARY))),
+            )
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ca(FG_SECONDARY))
+                    .child("Add Profile"),
+            )
+            .child(not_implemented_badge())
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.show_not_implemented(
+                    "Multi-User Profiles & PIN Locks",
+                    "Multiple profiles with separate watchlists, addon permissions, and 4-digit PIN locks are not yet implemented.",
+                );
+                cx.notify();
+            }));
+
+        let bottom_actions = row()
+            .gap(sp(12.))
+            .child(surface_pill_btn(
+                "profiles-downloads",
+                Some(icons::DOWNLOAD),
+                "Downloads",
+                cx,
+                |s, _| s.navigate(Page::Downloads),
+            ))
+            .child(surface_pill_btn(
+                "profiles-account-settings",
+                Some(icons::SETTINGS_OUTLINE),
+                "Account Settings",
+                cx,
+                |s, _| {
+                    s.navigate(Page::Settings);
+                    s.screen.settings_section = SettingsSection::Account;
+                },
+            ));
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(sp(32.))
+            .p(sp(32.))
+            .child(
+                div()
+                    .text_3xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .child("Who's watching?"),
+            )
+            .child(
+                row()
+                    .gap(sp(24.))
+                    .items_start()
+                    .child(active_profile_card)
+                    .child(add_profile_card),
+            )
+            .child(bottom_actions)
+    }
+
+    pub fn render_intro(&self, cx: &Context<Self>) -> Div {
+        let login_mode = self.screen.intro_login_mode;
+
+        let brand_header = column()
+            .items_center()
+            .gap(sp(6.))
+            .child(icons::icon(icons::BRAND, 52., ch(ACCENT)))
+            .child(
+                div()
+                    .text_3xl()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .child("Lumenfin"),
+            )
+            .child(
+                div()
+                    .text_base()
+                    .text_color(ca(FG_SECONDARY))
+                    .child("Freedom to Stream"),
+            );
+
+        // Mode toggle (Log in / Sign up)
+        let mode_toggle = div()
+            .w_full()
+            .p(sp(4.))
+            .rounded_full()
+            .bg(c(BG_PRIMARY))
+            .border_1()
+            .border_color(ca(BORDER_SUBTLE))
+            .flex()
+            .gap(sp(4.))
+            .child(
+                div()
+                    .id("intro-mode-login")
+                    .flex_1()
+                    .h(sp(34.))
+                    .rounded_full()
+                    .bg(if login_mode {
+                        c(ACCENT)
+                    } else {
+                        ca(TRANSPARENT)
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if login_mode {
+                        ca(FG_PRIMARY)
+                    } else {
+                        ca(FG_SECONDARY)
+                    })
+                    .cursor_pointer()
+                    .child("Log in")
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.screen.intro_login_mode = true;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .id("intro-mode-signup")
+                    .flex_1()
+                    .h(sp(34.))
+                    .rounded_full()
+                    .bg(if !login_mode {
+                        c(ACCENT)
+                    } else {
+                        ca(TRANSPARENT)
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if !login_mode {
+                        ca(FG_PRIMARY)
+                    } else {
+                        ca(FG_SECONDARY)
+                    })
+                    .cursor_pointer()
+                    .child("Sign up")
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.screen.intro_login_mode = false;
+                        cx.notify();
+                    })),
+            );
+
+        let email_form = column()
+            .w_full()
+            .gap(sp(10.))
+            .child(
+                row()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ca(FG_SECONDARY))
+                            .child("Email & Password"),
+                    )
+                    .child(not_implemented_badge()),
+            )
+            .child(
+                div()
+                    .h(sp(42.))
+                    .px(sp(14.))
+                    .rounded(sp(10.))
+                    .bg(c(BG_PRIMARY))
+                    .border_1()
+                    .border_color(ca(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .text_sm()
+                    .text_color(ca(FG_TERTIARY))
+                    .child("Email"),
+            )
+            .child(
+                div()
+                    .h(sp(42.))
+                    .px(sp(14.))
+                    .rounded(sp(10.))
+                    .bg(c(BG_PRIMARY))
+                    .border_1()
+                    .border_color(ca(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .text_sm()
+                    .text_color(ca(FG_TERTIARY))
+                    .child("Password"),
+            )
+            .child(
+                div()
+                    .id("intro-email-submit")
+                    .w_full()
+                    .h(sp(42.))
+                    .rounded_full()
+                    .bg(ca(SURFACE_HOVER))
+                    .border_1()
+                    .border_color(ca(BORDER_MEDIUM))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_STRONG)))
+                    .child(if login_mode { "Log in" } else { "Sign up" })
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.show_not_implemented(
+                            "Direct Email / Password Auth",
+                            "Direct email and password sign-in is not yet implemented. Use Device Code linking below to connect your Stremio account.",
+                        );
+                        cx.notify();
+                    })),
+            );
+
+        // Working Device Code section
+        let device_code_section = if self.data.account.is_some() {
+            column()
+                .w_full()
+                .gap(sp(10.))
+                .child(
+                    row()
+                        .gap(sp(8.))
+                        .child(div().size(sp(8.)).rounded_full().bg(c(ACTION)))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ca(FG_PRIMARY))
+                                .child("Stremio account linked"),
+                        ),
+                )
+                .child(action_pill_btn(
+                    "intro-linked-continue",
+                    Some(icons::PLAY),
+                    "Continue to Board",
+                    cx,
+                    |s, _| s.navigate(Page::Board),
+                ))
+        } else if let Some(link) = self.link.clone() {
+            let open_url = link.link.to_string();
+            let finish_code = link.code.clone();
+            column()
+                .w_full()
+                .gap(sp(10.))
+                .child(
+                    div()
+                        .w_full()
+                        .py(sp(10.))
+                        .px(sp(14.))
+                        .rounded(sp(10.))
+                        .bg(c(BG_PRIMARY))
+                        .border_1()
+                        .border_color(c(ACCENT))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(muted("Device Code"))
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(c(ACCENT))
+                                .child(link.code),
+                        ),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(sp(8.))
+                        .child(
+                            surface_pill_btn(
+                                "intro-open-stremio",
+                                Some(icons::EXTERNAL_LINK),
+                                "Open Stremio",
+                                cx,
+                                move |_, cx| cx.open_url(&open_url),
+                            )
+                            .flex_1(),
+                        )
+                        .child(
+                            action_pill_btn(
+                                "intro-finish-link",
+                                Some(icons::CHECK),
+                                if self.syncing { "Linking…" } else { "Finish" },
+                                cx,
+                                move |s, _| {
+                                    if !s.syncing {
+                                        s.syncing = true;
+                                        let code = finish_code.clone();
+                                        s.task(move || Message::Login(account::finish(&code)));
+                                    }
+                                },
+                            )
+                            .flex_1(),
+                        ),
+                )
+        } else {
+            column()
+                .w_full()
+                .gap(sp(10.))
+                .child(muted(
+                    "Link your Stremio account with a one-time device code to sync library and history.",
+                ))
+                .child(
+                    accent_pill_btn(
+                        "intro-begin-device-code",
+                        Some(icons::LINK),
+                        if self.syncing {
+                            "Requesting code…"
+                        } else {
+                            "Link Stremio Account"
+                        },
+                        cx,
+                        |s, _| {
+                            if !s.syncing {
+                                s.syncing = true;
+                                s.task(|| Message::Link(account::begin()));
+                            }
+                        },
+                    )
+                    .w_full(),
+                )
+        };
+
+        let left_card = div()
+            .w(sp(340.))
+            .p(sp(24.))
+            .rounded(sp(16.))
+            .bg(ca(SURFACE))
+            .border_1()
+            .border_color(ca(BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .gap(sp(14.))
+            .child(mode_toggle)
+            .child(email_form)
+            .child(div().h(sp(1.)).w_full().bg(ca(BORDER_SUBTLE)))
+            .child(
+                row()
+                    .gap(sp(8.))
+                    .child(icons::icon(icons::LINK, 15., ch(ACCENT)))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(ca(FG_PRIMARY))
+                            .child("Link Stremio Account (Device Code)"),
+                    ),
+            )
+            .child(device_code_section);
+
+        let right_card = div()
+            .w(sp(320.))
+            .p(sp(24.))
+            .rounded(sp(16.))
+            .bg(ca(SURFACE))
+            .border_1()
+            .border_color(ca(BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .gap(sp(12.))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ca(FG_SECONDARY))
+                    .child("Other sign-in options"),
+            )
+            .child(
+                div()
+                    .id("intro-facebook-btn")
+                    .w_full()
+                    .h(sp(44.))
+                    .px(sp(18.))
+                    .rounded_full()
+                    .bg(c(FACEBOOK_BLUE))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.9))
+                    .child("Continue with Facebook")
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.show_not_implemented(
+                            "Continue with Facebook",
+                            "Facebook OAuth sign-in is not yet implemented in Lumenfin. Use Device Code linking or Guest Login.",
+                        );
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .id("intro-apple-btn")
+                    .w_full()
+                    .h(sp(44.))
+                    .px(sp(18.))
+                    .rounded_full()
+                    .bg(ca(FG_PRIMARY))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(PURE_BLACK))
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.9))
+                    .child("Continue with Apple")
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.show_not_implemented(
+                            "Continue with Apple",
+                            "Apple OAuth sign-in is not yet implemented in Lumenfin. Use Device Code linking or Guest Login.",
+                        );
+                        cx.notify();
+                    })),
+            )
+            .child(
+                row()
+                    .my(sp(4.))
+                    .gap(sp(10.))
+                    .child(div().flex_1().h(sp(1.)).bg(ca(BORDER_SUBTLE)))
+                    .child(muted("or"))
+                    .child(div().flex_1().h(sp(1.)).bg(ca(BORDER_SUBTLE))),
+            )
+            .child(
+                div()
+                    .id("intro-guest-btn")
+                    .w_full()
+                    .h(sp(44.))
+                    .px(sp(18.))
+                    .rounded_full()
+                    .bg(ca(TRANSPARENT))
+                    .border_1()
+                    .border_color(ca(BORDER_MEDIUM))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                    .child("Guest Login")
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.navigate(Page::Board);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .pt(sp(4.))
+                    .text_center()
+                    .child(muted("Use Lumenfin locally without an account.")),
+            );
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(sp(28.))
+            .p(sp(32.))
+            .child(brand_header)
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(sp(28.))
+                    .child(left_card)
+                    .child(right_card),
+            )
+    }
+}

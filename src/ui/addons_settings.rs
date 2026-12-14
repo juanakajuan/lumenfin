@@ -1,0 +1,3282 @@
+use crate::{
+    ActiveInput, AddonDetailInfo, AddonsCatalog, Dropdown, Message, Modal, Page, Session,
+    SettingsSection, account, server,
+    store::NavStyle,
+    ui::{components::*, icons, theme::*},
+};
+use gpui::{prelude::*, *};
+
+const ADDON_TYPES: [(Option<&str>, &str); 6] = [
+    (None, "All"),
+    (Some("movie"), "Movie"),
+    (Some("series"), "Series"),
+    (Some("channel"), "Channel"),
+    (Some("tv"), "TV"),
+    (Some("other"), "Other"),
+];
+
+const LANGUAGES: [(&str, &str); 7] = [
+    ("", "Default"),
+    ("eng", "English"),
+    ("spa", "Spanish"),
+    ("fra", "French"),
+    ("deu", "German"),
+    ("jpn", "Japanese"),
+    ("por", "Portuguese"),
+];
+
+const SEEK_OPTIONS: [i64; 5] = [5, 10, 15, 20, 30];
+
+const THEME_PREVIEWS: [(&str, &str, u32); 7] = [
+    ("monochrome", "Monochrome", 0x1a1a1a),
+    ("blueberry", "Blueberry", 0x261d4a),
+    ("night", "Night", 0x111827),
+    ("ocean", "Ocean", 0x0e2f44),
+    ("lime", "Lime", 0x1c311e),
+    ("vulcano", "Vulcano", 0x3b1818),
+    ("paper", "Paper", 0xd4d4d8),
+];
+
+const UI_SCALES: [u16; 5] = [75, 100, 125, 150, 175];
+
+struct SettingsSearchItem {
+    title: &'static str,
+    subtitle: &'static str,
+    keywords: &'static str,
+    section: SettingsSection,
+}
+
+const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
+    SettingsSearchItem {
+        title: "Stremio Account & Sync",
+        subtitle: "Link account, import library, and upload new titles",
+        keywords: "account login sign in link sync import export unlink",
+        section: SettingsSection::Account,
+    },
+    SettingsSearchItem {
+        title: "Interface Language",
+        subtitle: "Display language for menus and labels",
+        keywords: "language locale english interface",
+        section: SettingsSection::Interface,
+    },
+    SettingsSearchItem {
+        title: "Theme",
+        subtitle: "Monochrome dark theme and theme previews",
+        keywords: "theme color monochrome blueberry night ocean lime vulcano paper dark",
+        section: SettingsSection::Interface,
+    },
+    SettingsSearchItem {
+        title: "UI Scale",
+        subtitle: "Interface zoom scale percentage",
+        keywords: "scale zoom dpi size 75 100 125 150 175",
+        section: SettingsSection::Interface,
+    },
+    SettingsSearchItem {
+        title: "Navigation Style",
+        subtitle: "Switch between Minimalistic floating pill bar and Standard side rail",
+        keywords: "navigation style minimalistic standard sidebar floating pill bar layout",
+        section: SettingsSection::Interface,
+    },
+    SettingsSearchItem {
+        title: "Show Spotlight",
+        subtitle: "Toggle featured hero banner on Board",
+        keywords: "board spotlight hero banner featured",
+        section: SettingsSection::Interface,
+    },
+    SettingsSearchItem {
+        title: "Blur unwatched episode images",
+        subtitle: "Hide episode thumbnail spoilers until watched",
+        keywords: "blur spoiler unwatched episodes thumbnails",
+        section: SettingsSection::Interface,
+    },
+    SettingsSearchItem {
+        title: "Gamepad support",
+        subtitle: "Navigate with a controller",
+        keywords: "gamepad controller joystick",
+        section: SettingsSection::Interface,
+    },
+    SettingsSearchItem {
+        title: "Organize Content & Catalogs",
+        subtitle: "Catalog ordering and visibility",
+        keywords: "content catalogs organize reorder visibility addons",
+        section: SettingsSection::Content,
+    },
+    SettingsSearchItem {
+        title: "Filter Streams",
+        subtitle: "Stream filter presets and TorBox filtering",
+        keywords: "filter streams presets 4k 1080p bluray cam hdts torbox",
+        section: SettingsSection::Content,
+    },
+    SettingsSearchItem {
+        title: "Subtitles & Default Language",
+        subtitle: "Default subtitle/audio language and subtitle appearance",
+        keywords: "subtitles language english spanish french german japanese portuguese size color bold ass",
+        section: SettingsSection::Player,
+    },
+    SettingsSearchItem {
+        title: "Audio Tracks",
+        subtitle: "Default and secondary audio language",
+        keywords: "audio track language sound",
+        section: SettingsSection::Player,
+    },
+    SettingsSearchItem {
+        title: "Seek Time Duration",
+        subtitle: "Set arrow-key seek step (5s to 30s)",
+        keywords: "seek skip forward backward duration 5s 10s 15s 20s 30s controls",
+        section: SettingsSection::Player,
+    },
+    SettingsSearchItem {
+        title: "Show Clock in Player",
+        subtitle: "Display current wall-clock time in player HUD",
+        keywords: "clock time hud player overlay",
+        section: SettingsSection::Player,
+    },
+    SettingsSearchItem {
+        title: "Debug & Frame-Drop Overlay",
+        subtitle: "Show FPS and frame-drop diagnostics by default (press D)",
+        keywords: "debug stats fps frame drop overlay diagnostics",
+        section: SettingsSection::Player,
+    },
+    SettingsSearchItem {
+        title: "Auto-Play Next Episode",
+        subtitle: "Automatically advance to the next episode",
+        keywords: "autoplay auto play next episode binge",
+        section: SettingsSection::Player,
+    },
+    SettingsSearchItem {
+        title: "Use Separate External mpv Window",
+        subtitle: "Launch standalone mpv with native GPU hardware decoding",
+        keywords: "external player mpv window gpu hwdec embedded",
+        section: SettingsSection::Player,
+    },
+    SettingsSearchItem {
+        title: "Trakt Scrobbling",
+        subtitle: "Connect Trakt.tv for automatic watch history sync",
+        keywords: "trakt scrobble integration sync",
+        section: SettingsSection::Integrations,
+    },
+    SettingsSearchItem {
+        title: "Subscribe to Calendar (iCal)",
+        subtitle: "External calendar feed for series episodes",
+        keywords: "calendar ical subscribe integration",
+        section: SettingsSection::Integrations,
+    },
+    SettingsSearchItem {
+        title: "Hardware-Accelerated Decoding & Audio Passthrough",
+        subtitle: "Playback engine, surround sound, GPU processing, and custom mpv config",
+        keywords: "device playback surround passthrough hardware decoding gpu minimize mpv config",
+        section: SettingsSection::Device,
+    },
+    SettingsSearchItem {
+        title: "Desktop App Behavior",
+        subtitle: "Quit on close, Esc fullscreen behavior, Discord Rich Presence",
+        keywords: "desktop quit close esc fullscreen discord rich presence",
+        section: SettingsSection::Device,
+    },
+    SettingsSearchItem {
+        title: "Streaming Server",
+        subtitle: "Local Stremio Service status, caching size, torrent & transcoding profiles",
+        keywords: "streaming server 11470 online offline reload https caching torrent transcoding",
+        section: SettingsSection::Streaming,
+    },
+    SettingsSearchItem {
+        title: "Manage Profiles",
+        subtitle: "Create profiles, PIN lock, lock timeout, clone add-ons",
+        keywords: "profiles pin lock timeout clone addons household",
+        section: SettingsSection::ManageProfiles,
+    },
+    SettingsSearchItem {
+        title: "Keyboard Shortcuts",
+        subtitle: "General navigation and video player hotkeys",
+        keywords: "shortcuts hotkeys keyboard keys space fullscreen seek",
+        section: SettingsSection::Shortcuts,
+    },
+    SettingsSearchItem {
+        title: "Help & About Lumenfin",
+        subtitle: "Version info, renderer details, support, and legal links",
+        keywords: "help about version support renderer copy details terms privacy source",
+        section: SettingsSection::Help,
+    },
+];
+
+struct AddonCardData {
+    name: String,
+    version: Option<String>,
+    description: String,
+    logo: Option<String>,
+    types: Vec<String>,
+    resources: Vec<String>,
+    manifest_url: String,
+    configure_url: Option<String>,
+    installed: bool,
+    required: bool,
+}
+
+fn format_type_name(ty: &str) -> String {
+    if ty.eq_ignore_ascii_case("tv") {
+        return "TV".to_owned();
+    }
+    let mut chars = ty.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+fn format_types_list(types: &[String]) -> String {
+    if types.is_empty() {
+        return "All".to_owned();
+    }
+    let mut formatted: Vec<String> = Vec::new();
+    for ty in types {
+        let label = format_type_name(ty);
+        if !label.is_empty() && !formatted.contains(&label) {
+            formatted.push(label);
+        }
+    }
+    if formatted.is_empty() {
+        "All".to_owned()
+    } else {
+        formatted.join(", ")
+    }
+}
+
+fn matches_addon_type(types: &[String], selected: Option<&str>) -> bool {
+    let Some(target) = selected else {
+        return true;
+    };
+    if target.eq_ignore_ascii_case("other") {
+        types.iter().any(|t| {
+            t.eq_ignore_ascii_case("other")
+                || !matches!(
+                    t.to_ascii_lowercase().as_str(),
+                    "movie" | "series" | "channel" | "tv"
+                )
+        })
+    } else {
+        types.iter().any(|t| t.eq_ignore_ascii_case(target))
+    }
+}
+
+fn matches_addon_query(name: &str, description: &str, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    name.to_lowercase().contains(query) || description.to_lowercase().contains(query)
+}
+
+fn language_label(code: &str) -> &'static str {
+    LANGUAGES
+        .iter()
+        .find(|(c, _)| *c == code)
+        .map_or("Default", |(_, label)| *label)
+}
+
+fn settings_group(title: &str, rows: Vec<AnyElement>) -> Div {
+    let mut card = div()
+        .w_full()
+        .rounded(sp(16.))
+        .bg(ca(SURFACE))
+        .border_1()
+        .border_color(ca(BORDER_SUBTLE))
+        .overflow_hidden()
+        .flex()
+        .flex_col();
+    for (idx, item) in rows.into_iter().enumerate() {
+        card = card.child(
+            div()
+                .w_full()
+                .when(idx > 0, |d| d.border_t_1().border_color(ca(BORDER_SUBTLE)))
+                .child(item),
+        );
+    }
+    column()
+        .w_full()
+        .gap(sp(10.))
+        .child(
+            div()
+                .px(sp(4.))
+                .text_base()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ca(FG_PRIMARY))
+                .child(title.to_owned()),
+        )
+        .child(card)
+}
+
+fn settings_row(title: &str, subtitle: Option<&str>, right: impl IntoElement) -> Div {
+    let mut left = column().flex_1().min_w_0().gap(sp(2.)).child(
+        div()
+            .text_sm()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(ca(FG_PRIMARY))
+            .child(title.to_owned()),
+    );
+    if let Some(sub) = subtitle {
+        left = left.child(
+            div()
+                .text_xs()
+                .text_color(ca(FG_TERTIARY))
+                .child(sub.to_owned()),
+        );
+    }
+    div()
+        .w_full()
+        .min_h(sp(58.))
+        .px(sp(18.))
+        .py(sp(12.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(sp(16.))
+        .child(left)
+        .child(div().flex_shrink_0().child(right))
+}
+
+fn shortcut_row(label: &str, keys: &[&str]) -> AnyElement {
+    let mut caps = row().gap(sp(6.));
+    for k in keys {
+        caps = caps.child(keycap(*k));
+    }
+    settings_row(label, None, caps).into_any_element()
+}
+
+impl Session {
+    pub fn render_addons(&mut self, cx: &Context<Self>) -> Div {
+        let catalog = self.screen.addons_catalog;
+        let selected_type = self.screen.addons_type.clone();
+        let type_label = ADDON_TYPES
+            .iter()
+            .find(|(val, _)| *val == selected_type.as_deref())
+            .map_or("All", |(_, label)| *label);
+        let filter_raw = self.screen.addons_filter.clone();
+        let filter_query = filter_raw.trim().to_lowercase();
+        let search_focused = self.active_input == ActiveInput::AddonsSearch;
+        let catalog_open = self.dropdown == Dropdown::AddonsCatalog;
+        let type_open = self.dropdown == Dropdown::AddonsType;
+
+        // Top Filter Bar
+        let search_box = div()
+            .id("addons-search-box")
+            .w(sp(240.))
+            .h(sp(42.))
+            .px(sp(16.))
+            .rounded_full()
+            .bg(ca(SURFACE))
+            .border_1()
+            .border_color(if search_focused {
+                ca(BORDER_ACTIVE)
+            } else {
+                ca(BORDER_SUBTLE)
+            })
+            .flex()
+            .items_center()
+            .gap(sp(8.))
+            .cursor_text()
+            .on_click(cx.listener(|s, _, _, cx| {
+                cx.stop_propagation();
+                s.active_input = ActiveInput::AddonsSearch;
+                s.dropdown = Dropdown::None;
+                cx.notify();
+            }))
+            .child(icons::icon(icons::SEARCH, 16., cha(FG_SECONDARY)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .text_color(if filter_raw.is_empty() {
+                        ca(FG_TERTIARY)
+                    } else {
+                        ca(FG_PRIMARY)
+                    })
+                    .child(if filter_raw.is_empty() {
+                        if search_focused {
+                            "│".to_owned()
+                        } else {
+                            "Search addons…".to_owned()
+                        }
+                    } else if search_focused {
+                        format!("{filter_raw}│")
+                    } else {
+                        filter_raw.clone()
+                    }),
+            )
+            .when(!filter_raw.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("addons-search-clear")
+                        .size(sp(22.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                        .child(icons::icon(icons::CLOSE, 13., cha(FG_SECONDARY)))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.screen.addons_filter.clear();
+                            cx.notify();
+                        })),
+                )
+            });
+
+        let top_bar = div()
+            .w_full()
+            .py(sp(14.))
+            .flex()
+            .items_center()
+            .gap(sp(14.))
+            .child(dropdown_trigger(
+                "addons-catalog-trigger",
+                catalog.label(),
+                180.,
+                catalog_open,
+                Dropdown::AddonsCatalog,
+                cx,
+            ))
+            .child(dropdown_trigger(
+                "addons-type-trigger",
+                type_label,
+                160.,
+                type_open,
+                Dropdown::AddonsType,
+                cx,
+            ))
+            .child(div().flex_1())
+            .child(action_pill_btn(
+                "addons-add-btn",
+                Some(icons::ADD),
+                "Add Addon",
+                cx,
+                |s, _| {
+                    s.modal = Modal::AddAddon;
+                    s.active_input = ActiveInput::AddAddonUrl;
+                    s.addon_url_input.clear();
+                    s.dropdown = Dropdown::None;
+                },
+            ))
+            .child(search_box);
+
+        // Build displayed cards snapshot before rendering (frees &mut self for art_contain).
+        let is_loading = catalog != AddonsCatalog::Installed && self.screen.pending > 0;
+        let cards: Vec<AddonCardData> = if catalog == AddonsCatalog::Installed {
+            self.data
+                .addons
+                .iter()
+                .filter_map(|addon| {
+                    let mut types = addon.types.clone();
+                    if types.is_empty() {
+                        for c in &addon.catalogs {
+                            if !types.contains(&c.kind) {
+                                types.push(c.kind.clone());
+                            }
+                        }
+                        for r in &addon.resources {
+                            for t in &r.types {
+                                if !types.contains(t) {
+                                    types.push(t.clone());
+                                }
+                            }
+                        }
+                    }
+                    let description = addon.description.clone().unwrap_or_default();
+                    if !matches_addon_type(&types, selected_type.as_deref())
+                        || !matches_addon_query(&addon.name, &description, &filter_query)
+                    {
+                        return None;
+                    }
+                    let configure_url = if addon.configurable {
+                        addon.url.join("configure").ok().map(|u| u.to_string())
+                    } else {
+                        None
+                    };
+                    let mut resources: Vec<String> = Vec::new();
+                    for r in &addon.resources {
+                        if !resources.contains(&r.name) {
+                            resources.push(r.name.clone());
+                        }
+                    }
+                    Some(AddonCardData {
+                        name: addon.name.clone(),
+                        version: addon.version.clone(),
+                        description,
+                        logo: addon.logo.clone(),
+                        types,
+                        resources,
+                        manifest_url: addon.url.to_string(),
+                        configure_url,
+                        installed: true,
+                        required: false,
+                    })
+                })
+                .collect()
+        } else {
+            self.screen
+                .listings
+                .iter()
+                .filter_map(|listing| {
+                    if !matches_addon_type(&listing.types, selected_type.as_deref())
+                        || !matches_addon_query(&listing.name, &listing.description, &filter_query)
+                    {
+                        return None;
+                    }
+                    let installed = self.data.addons.iter().any(|a| a.url == listing.manifest);
+                    Some(AddonCardData {
+                        name: listing.name.clone(),
+                        version: listing.version.clone(),
+                        description: listing.description.clone(),
+                        logo: listing.logo.clone(),
+                        types: listing.types.clone(),
+                        resources: vec![],
+                        manifest_url: listing.manifest.to_string(),
+                        configure_url: listing.configure.as_ref().map(ToString::to_string),
+                        installed,
+                        required: listing.required,
+                    })
+                })
+                .collect()
+        };
+
+        let mut list = div()
+            .id(("addons-list", self.generation))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(sp(14.));
+
+        if is_loading {
+            for idx in 0..5usize {
+                list = list.child(
+                    div()
+                        .id(("addon-skeleton", idx))
+                        .p(sp(20.))
+                        .rounded(sp(14.))
+                        .bg(ca(SURFACE))
+                        .border_1()
+                        .border_color(ca(BORDER_SUBTLE))
+                        .flex()
+                        .items_center()
+                        .gap(sp(20.))
+                        .child(div().size(sp(88.)).rounded(sp(12.)).bg(c(CARD_BG)))
+                        .child(
+                            column()
+                                .flex_1()
+                                .gap(sp(10.))
+                                .child(
+                                    div()
+                                        .w(sp(220.))
+                                        .h(sp(20.))
+                                        .rounded(sp(6.))
+                                        .bg(ca(SURFACE_HOVER)),
+                                )
+                                .child(
+                                    div()
+                                        .w(sp(120.))
+                                        .h(sp(12.))
+                                        .rounded(sp(4.))
+                                        .bg(ca(SURFACE_HOVER)),
+                                )
+                                .child(
+                                    div()
+                                        .w(sp(420.))
+                                        .h(sp(14.))
+                                        .rounded(sp(4.))
+                                        .bg(ca(SURFACE_HOVER)),
+                                ),
+                        )
+                        .child(
+                            column()
+                                .w(sp(210.))
+                                .gap(sp(8.))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .h(sp(40.))
+                                        .rounded_full()
+                                        .bg(ca(SURFACE_HOVER)),
+                                )
+                                .child(div().w_full().h(sp(30.)).rounded_full().bg(ca(SURFACE))),
+                        ),
+                );
+            }
+        } else if cards.is_empty() {
+            let empty_title = if !filter_query.is_empty() || selected_type.is_some() {
+                "No add-ons match your current filters."
+            } else if catalog == AddonsCatalog::Installed {
+                "No add-ons installed yet."
+            } else {
+                "No add-ons loaded from this catalog."
+            };
+            let mut empty_card = column()
+                .w_full()
+                .py(sp(56.))
+                .px(sp(24.))
+                .rounded(sp(16.))
+                .bg(ca(SURFACE))
+                .border_1()
+                .border_color(ca(BORDER_SUBTLE))
+                .items_center()
+                .justify_center()
+                .gap(sp(12.))
+                .child(icons::icon(icons::ADDONS_OUTLINE, 40., cha(FG_TERTIARY)))
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ca(FG_PRIMARY))
+                        .child(empty_title),
+                );
+            if catalog != AddonsCatalog::Installed {
+                let is_community = catalog == AddonsCatalog::Community;
+                empty_card = empty_card.child(surface_pill_btn(
+                    "addons-reload-catalog",
+                    Some(icons::REFRESH),
+                    "Reload Catalog",
+                    cx,
+                    move |s, _| s.list_addons(is_community),
+                ));
+            }
+            list = list.child(empty_card);
+        } else {
+            for (idx, card) in cards.into_iter().enumerate() {
+                let detail_info = AddonDetailInfo {
+                    name: card.name.clone(),
+                    version: card.version.clone(),
+                    description: card.description.clone(),
+                    logo: card.logo.clone(),
+                    types: card.types.clone(),
+                    resources: card.resources.clone(),
+                    manifest_url: card.manifest_url.clone(),
+                    configure_url: card.configure_url.clone(),
+                    installed: card.installed,
+                    required: card.required,
+                };
+                let logo_node = div()
+                    .size(sp(88.))
+                    .flex_shrink_0()
+                    .rounded(sp(12.))
+                    .bg(c(CARD_BG))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .child(if card.logo.is_some() {
+                        self.art_contain(card.logo.as_ref())
+                    } else {
+                        div().child(icons::icon(icons::ADDONS, 36., cha(FG_SECONDARY)))
+                    });
+
+                let types_str = format_types_list(&card.types);
+                let desc_text = if card.description.is_empty() {
+                    "No description provided.".to_owned()
+                } else {
+                    card.description.clone()
+                };
+
+                let center_info = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(sp(6.))
+                    .child(
+                        row()
+                            .gap(sp(10.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(ca(FG_PRIMARY))
+                                    .child(card.name.clone()),
+                            )
+                            .when_some(card.version.clone(), |d, v| {
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_xs()
+                                        .text_color(ca(FG_TERTIARY))
+                                        .child(format!("v{v}")),
+                                )
+                            }),
+                    )
+                    .child(div().text_xs().text_color(ca(FG_TERTIARY)).child(types_str))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(ca(FG_SECONDARY))
+                            .line_clamp(2)
+                            .child(desc_text),
+                    );
+
+                let mut top_actions = div().w_full().flex().items_center().gap(sp(8.));
+                if card.installed {
+                    if let Some(cfg_url) = card.configure_url.clone() {
+                        top_actions = top_actions.child(circle_icon_btn(
+                            ("addon-cfg", idx),
+                            40.,
+                            icons::SETTINGS_OUTLINE,
+                            17.,
+                            false,
+                            cx,
+                            move |_, cx| cx.open_url(&cfg_url),
+                        ));
+                    }
+                    let refresh_url = card.manifest_url.clone();
+                    top_actions = top_actions.child(circle_icon_btn(
+                        ("addon-refresh", idx),
+                        40.,
+                        icons::REFRESH,
+                        16.,
+                        false,
+                        cx,
+                        move |s, _| s.install(refresh_url.clone(), false),
+                    ));
+                    let remove_url = card.manifest_url.clone();
+                    top_actions = top_actions.child(
+                        div()
+                            .id(("addon-uninstall", idx))
+                            .h(sp(40.))
+                            .flex_1()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(ca(BORDER_MEDIUM))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ca(FG_PRIMARY))
+                            .cursor_pointer()
+                            .hover(|s| s.border_color(c(DANGER)).bg(ca(DANGER_SOFT)))
+                            .child("Uninstall")
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.data.addons.retain(|a| a.url.as_str() != remove_url);
+                                s.back.clear();
+                                s.save();
+                                s.show_toast("Add-on uninstalled.");
+                                cx.notify();
+                            })),
+                    );
+                } else {
+                    if let Some(cfg_url) = card.configure_url.clone() {
+                        if card.required {
+                            top_actions = top_actions.child(
+                                div()
+                                    .id(("addon-cfg-req", idx))
+                                    .h(sp(40.))
+                                    .flex_1()
+                                    .rounded_full()
+                                    .bg(c(ACCENT))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(sp(8.))
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(ca(FG_PRIMARY))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(ACCENT_HOVER)))
+                                    .child(icons::icon(
+                                        icons::SETTINGS_OUTLINE,
+                                        16.,
+                                        cha(FG_PRIMARY),
+                                    ))
+                                    .child("Configure")
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.open_url(&cfg_url);
+                                    })),
+                            );
+                        } else {
+                            top_actions = top_actions.child(circle_icon_btn(
+                                ("addon-dir-cfg", idx),
+                                40.,
+                                icons::SETTINGS_OUTLINE,
+                                17.,
+                                false,
+                                cx,
+                                move |_, cx| cx.open_url(&cfg_url),
+                            ));
+                        }
+                    }
+                    if !card.required {
+                        let install_url = card.manifest_url.clone();
+                        top_actions = top_actions.child(
+                            div()
+                                .id(("addon-install", idx))
+                                .h(sp(40.))
+                                .flex_1()
+                                .rounded_full()
+                                .bg(c(ACTION))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_sm()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ca(FG_PRIMARY))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c(ACTION_HOVER)))
+                                .child("Install")
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.install(install_url.clone(), false);
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                }
+
+                let share_title = card.name.clone();
+                let share_url = card.manifest_url.clone();
+                let share_btn = div()
+                    .id(("addon-share", idx))
+                    .h(sp(34.))
+                    .w_full()
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(sp(8.))
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ca(FG_SECONDARY))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
+                    .child(icons::icon(icons::SHARE, 14., cha(FG_SECONDARY)))
+                    .child("Share Addon")
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.modal = Modal::Share {
+                            title: share_title.clone(),
+                            url: share_url.clone(),
+                        };
+                        cx.notify();
+                    }));
+
+                let right_actions = div()
+                    .id(("addon-actions", idx))
+                    .w(sp(210.))
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .gap(sp(8.))
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(top_actions)
+                    .child(share_btn);
+
+                list = list.child(
+                    div()
+                        .id(("addon-card", idx))
+                        .p(sp(20.))
+                        .rounded(sp(14.))
+                        .bg(ca(SURFACE))
+                        .border_1()
+                        .border_color(ca(BORDER_SUBTLE))
+                        .flex()
+                        .items_center()
+                        .gap(sp(20.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.modal = Modal::AddonDetails(detail_info.clone());
+                            cx.notify();
+                        }))
+                        .child(logo_node)
+                        .child(center_info)
+                        .child(right_actions),
+                );
+            }
+        }
+
+        // Dropdown overlay panels painted last so they float above the scrollable addon list.
+        let catalog_menu = catalog_open.then(|| {
+            let mut panel = dropdown_panel(180.).top(sp(62.)).left(sp(28.));
+            for (idx, item) in AddonsCatalog::ALL.into_iter().enumerate() {
+                panel = panel.child(dropdown_option(
+                    ("addons-cat-opt", idx),
+                    item.label(),
+                    catalog == item,
+                    cx,
+                    move |s, _| {
+                        s.screen.addons_catalog = item;
+                        match item {
+                            AddonsCatalog::Installed => s.screen.pending = 0,
+                            AddonsCatalog::Official => s.list_addons(false),
+                            AddonsCatalog::Community => s.list_addons(true),
+                        }
+                    },
+                ));
+            }
+            panel
+        });
+
+        let type_menu = type_open.then(|| {
+            let mut panel = dropdown_panel(160.).top(sp(62.)).left(sp(222.));
+            for (idx, (val, label)) in ADDON_TYPES.into_iter().enumerate() {
+                panel = panel.child(dropdown_option(
+                    ("addons-type-opt", idx),
+                    label,
+                    selected_type.as_deref() == val,
+                    cx,
+                    move |s, _| {
+                        s.screen.addons_type = val.map(str::to_owned);
+                    },
+                ));
+            }
+            panel
+        });
+
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .px(sp(28.))
+            .pb(sp(32.))
+            .child(top_bar)
+            .child(list)
+            .children(catalog_menu)
+            .children(type_menu)
+    }
+
+    pub fn render_settings(&mut self, cx: &Context<Self>) -> Div {
+        let section = self.screen.settings_section;
+        let search_raw = self.screen.settings_search.clone();
+        let search_trimmed = search_raw.trim().to_owned();
+        let search_focused = self.active_input == ActiveInput::SettingsSearch;
+        let is_linked = self.data.account.is_some();
+
+        // Left Sidebar Menu
+        let account_selected = section == SettingsSection::Account && search_trimmed.is_empty();
+        let account_row = div()
+            .id("settings-account-row")
+            .min_h(sp(60.))
+            .px(sp(12.))
+            .py(sp(10.))
+            .rounded_full()
+            .bg(if account_selected {
+                ca(SURFACE_HOVER)
+            } else {
+                ca(TRANSPARENT)
+            })
+            .flex()
+            .items_center()
+            .gap(sp(12.))
+            .cursor_pointer()
+            .hover(|s| s.bg(ca(SURFACE)))
+            .child(
+                div()
+                    .size(sp(38.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(ca(ACCENT_SOFT))
+                    .border_2()
+                    .border_color(c(ACCENT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icons::icon(icons::PERSON, 18., cha(FG_PRIMARY))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ca(FG_PRIMARY))
+                            .child(if is_linked {
+                                "Stremio Account"
+                            } else {
+                                "Guest"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .text_color(ca(FG_TERTIARY))
+                            .child(if is_linked {
+                                "Linked"
+                            } else {
+                                "Log in / Sign up"
+                            }),
+                    ),
+            )
+            .child(icons::icon(icons::CHEVRON_FORWARD, 16., cha(FG_TERTIARY)))
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.screen.settings_section = SettingsSection::Account;
+                s.screen.settings_search.clear();
+                s.active_input = ActiveInput::None;
+                cx.notify();
+            }));
+
+        let search_field = div()
+            .id("settings-search-box")
+            .h(sp(42.))
+            .px(sp(14.))
+            .my(sp(6.))
+            .rounded_full()
+            .bg(ca(SURFACE))
+            .border_1()
+            .border_color(if search_focused {
+                ca(BORDER_ACTIVE)
+            } else {
+                ca(BORDER_SUBTLE)
+            })
+            .flex()
+            .items_center()
+            .gap(sp(8.))
+            .cursor_text()
+            .on_click(cx.listener(|s, _, _, cx| {
+                cx.stop_propagation();
+                s.active_input = ActiveInput::SettingsSearch;
+                s.dropdown = Dropdown::None;
+                cx.notify();
+            }))
+            .child(icons::icon(icons::SEARCH, 16., cha(FG_SECONDARY)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .text_color(if search_raw.is_empty() {
+                        ca(FG_TERTIARY)
+                    } else {
+                        ca(FG_PRIMARY)
+                    })
+                    .child(if search_raw.is_empty() {
+                        if search_focused {
+                            "│".to_owned()
+                        } else {
+                            "Search settings…".to_owned()
+                        }
+                    } else if search_focused {
+                        format!("{search_raw}│")
+                    } else {
+                        search_raw.clone()
+                    }),
+            )
+            .when(!search_raw.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("settings-search-clear")
+                        .size(sp(22.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                        .child(icons::icon(icons::CLOSE, 13., cha(FG_SECONDARY)))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.screen.settings_search.clear();
+                            cx.notify();
+                        })),
+                )
+            });
+
+        type NavGroup<'a> = (&'a str, &'a [(SettingsSection, &'a [u8])]);
+        let nav_groups: [NavGroup<'_>; 4] = [
+            (
+                "PREFERENCES",
+                &[
+                    (SettingsSection::Interface, icons::GRID),
+                    (SettingsSection::Content, icons::LIST),
+                    (SettingsSection::Player, icons::TRAILER),
+                    (SettingsSection::Integrations, icons::LINK),
+                ],
+            ),
+            (
+                "THIS DEVICE",
+                &[
+                    (SettingsSection::Device, icons::TV),
+                    (SettingsSection::Streaming, icons::SERVER),
+                ],
+            ),
+            (
+                "ACCOUNT",
+                &[(SettingsSection::ManageProfiles, icons::PERSON)],
+            ),
+            (
+                "HELP",
+                &[
+                    (SettingsSection::Shortcuts, icons::KEYBOARD),
+                    (SettingsSection::Help, icons::HELP),
+                ],
+            ),
+        ];
+
+        let mut sidebar = div()
+            .id("settings-sidebar")
+            .w(sp(268.))
+            .flex_shrink_0()
+            .h_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(sp(6.))
+            .pr(sp(8.))
+            .child(account_row)
+            .child(search_field);
+
+        for (group_title, items) in nav_groups {
+            sidebar = sidebar.child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(ca(FG_TERTIARY))
+                    .mt(sp(12.))
+                    .mb(sp(4.))
+                    .px(sp(12.))
+                    .child(group_title),
+            );
+            for (target, icon_bytes) in items {
+                let target = *target;
+                let selected = section == target && search_trimmed.is_empty();
+                sidebar = sidebar.child(
+                    div()
+                        .id(("settings-nav", target as usize))
+                        .h(sp(42.))
+                        .px(sp(14.))
+                        .rounded_full()
+                        .bg(if selected {
+                            ca(SURFACE_HOVER)
+                        } else {
+                            ca(TRANSPARENT)
+                        })
+                        .flex()
+                        .items_center()
+                        .gap(sp(12.))
+                        .text_sm()
+                        .font_weight(if selected {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(if selected {
+                            ca(FG_PRIMARY)
+                        } else {
+                            ca(FG_SECONDARY)
+                        })
+                        .cursor_pointer()
+                        .hover(move |s| {
+                            if selected {
+                                s.bg(ca(SURFACE_HOVER))
+                            } else {
+                                s.bg(ca(SURFACE)).text_color(ca(FG_PRIMARY))
+                            }
+                        })
+                        .child(icons::icon(
+                            icon_bytes,
+                            18.,
+                            if selected {
+                                cha(FG_PRIMARY)
+                            } else {
+                                cha(FG_SECONDARY)
+                            },
+                        ))
+                        .child(target.label())
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.screen.settings_section = target;
+                            s.screen.settings_search.clear();
+                            s.active_input = ActiveInput::None;
+                            cx.notify();
+                        })),
+                );
+            }
+        }
+
+        // Right Content Pane
+        let content = if !search_trimmed.is_empty() {
+            self.render_settings_search(&search_trimmed, cx)
+        } else {
+            match section {
+                SettingsSection::Interface => self.render_settings_interface(cx),
+                SettingsSection::Content => self.render_settings_content(cx),
+                SettingsSection::Player => self.render_settings_player(cx),
+                SettingsSection::Integrations => self.render_settings_integrations(cx),
+                SettingsSection::Device => self.render_settings_device(cx),
+                SettingsSection::Streaming => self.render_settings_streaming(cx),
+                SettingsSection::ManageProfiles => self.render_settings_profiles(cx),
+                SettingsSection::Account => self.render_settings_account(cx),
+                SettingsSection::Shortcuts => self.render_settings_shortcuts(),
+                SettingsSection::Help => self.render_settings_help(cx),
+            }
+        };
+
+        let pane = div()
+            .id(("settings-pane", section as usize))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .pr(sp(16.))
+            .pb(sp(48.))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(sp(740.))
+                    .flex()
+                    .flex_col()
+                    .gap(sp(22.))
+                    .child(content),
+            );
+
+        div()
+            .flex()
+            .size_full()
+            .px(sp(24.))
+            .pb(sp(24.))
+            .gap(sp(28.))
+            .child(sidebar)
+            .child(pane)
+    }
+
+    fn render_settings_search(&self, query: &str, cx: &Context<Self>) -> Div {
+        let lower = query.to_lowercase();
+        let matches: Vec<&SettingsSearchItem> = SETTINGS_SEARCH_INDEX
+            .iter()
+            .filter(|item| {
+                item.title.to_lowercase().contains(&lower)
+                    || item.subtitle.to_lowercase().contains(&lower)
+                    || item.keywords.contains(&lower)
+                    || item.section.label().to_lowercase().contains(&lower)
+            })
+            .collect();
+
+        let header = row()
+            .w_full()
+            .justify_between()
+            .child(
+                column()
+                    .gap(sp(4.))
+                    .child(heading(format!("Search: \"{query}\"")))
+                    .child(caption(format!(
+                        "{} matching setting{}",
+                        matches.len(),
+                        if matches.len() == 1 { "" } else { "s" }
+                    ))),
+            )
+            .child(surface_pill_btn(
+                "settings-search-reset",
+                Some(icons::CLOSE),
+                "Clear Search",
+                cx,
+                |s, _| {
+                    s.screen.settings_search.clear();
+                    s.active_input = ActiveInput::None;
+                },
+            ));
+
+        if matches.is_empty() {
+            return column().gap(sp(18.)).child(header).child(
+                column()
+                    .w_full()
+                    .py(sp(48.))
+                    .rounded(sp(16.))
+                    .bg(ca(SURFACE))
+                    .border_1()
+                    .border_color(ca(BORDER_SUBTLE))
+                    .items_center()
+                    .gap(sp(8.))
+                    .child(icons::icon(icons::SEARCH, 28., cha(FG_TERTIARY)))
+                    .child(caption(format!("No settings match \"{query}\"."))),
+            );
+        }
+
+        let rows: Vec<AnyElement> = matches
+            .into_iter()
+            .enumerate()
+            .map(|(idx, item)| {
+                let target = item.section;
+                div()
+                    .id(("settings-search-hit", idx))
+                    .w_full()
+                    .min_h(sp(62.))
+                    .px(sp(18.))
+                    .py(sp(12.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(sp(14.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(sp(2.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ca(FG_PRIMARY))
+                                    .child(item.title),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(ca(FG_TERTIARY))
+                                    .child(item.subtitle),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .gap(sp(10.))
+                            .child(
+                                div()
+                                    .px(sp(10.))
+                                    .py(sp(4.))
+                                    .rounded_full()
+                                    .bg(ca(SURFACE_HOVER))
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ca(FG_SECONDARY))
+                                    .child(target.label()),
+                            )
+                            .child(icons::icon(icons::CHEVRON_FORWARD, 16., cha(FG_TERTIARY))),
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.screen.settings_section = target;
+                        s.screen.settings_search.clear();
+                        s.active_input = ActiveInput::None;
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+
+        column()
+            .gap(sp(18.))
+            .child(header)
+            .child(settings_group("Results", rows))
+    }
+
+    fn render_settings_interface(&self, cx: &Context<Self>) -> Div {
+        // Theme preview pills
+        let mut theme_pills = div().flex().flex_wrap().gap(sp(8.));
+        for (idx, (id, label, swatch)) in THEME_PREVIEWS.into_iter().enumerate() {
+            let active = id == "monochrome";
+            theme_pills = theme_pills.child(
+                div()
+                    .id(("set-theme-pill", idx))
+                    .h(sp(34.))
+                    .px(sp(12.))
+                    .rounded_full()
+                    .bg(if active {
+                        ca(SURFACE_HOVER)
+                    } else {
+                        c(CARD_BG)
+                    })
+                    .border_1()
+                    .border_color(if active {
+                        c(ACCENT)
+                    } else {
+                        ca(BORDER_SUBTLE)
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(sp(8.))
+                    .text_xs()
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if active {
+                        ca(FG_PRIMARY)
+                    } else {
+                        ca(FG_SECONDARY)
+                    })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
+                    .child(
+                        div()
+                            .size(sp(12.))
+                            .rounded_full()
+                            .bg(c(swatch))
+                            .border_1()
+                            .border_color(ca(BORDER_MEDIUM)),
+                    )
+                    .child(label)
+                    .when(active, |d| {
+                        d.child(icons::icon(icons::CHECK, 12., ch(ACTION)))
+                    })
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if active {
+                            s.show_toast("Monochrome theme is active.");
+                        } else {
+                            s.show_toast(
+                                "Monochrome background is locked per your preference; theme switcher not yet implemented",
+                            );
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let theme_block = column()
+            .w_full()
+            .px(sp(18.))
+            .py(sp(14.))
+            .gap(sp(12.))
+            .child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .child(
+                        column()
+                            .gap(sp(2.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ca(FG_PRIMARY))
+                                    .child("Theme"),
+                            )
+                            .child(muted("Monochrome (Active)")),
+                    )
+                    .child(not_implemented_badge()),
+            )
+            .child(theme_pills);
+
+        // UI Scale presets + fine +/- stepper (WORKING, persists across restarts)
+        let current_scale = self.data.ui_scale;
+        let mut scale_pills = row().flex_wrap().gap(sp(6.));
+        for (idx, scale_pct) in UI_SCALES.into_iter().enumerate() {
+            let active = current_scale == scale_pct;
+            scale_pills = scale_pills.child(
+                div()
+                    .id(("set-ui-scale", idx))
+                    .h(sp(30.))
+                    .px(sp(10.))
+                    .rounded_full()
+                    .bg(if active { c(ACCENT) } else { ca(SURFACE_HOVER) })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if active {
+                        ca(FG_PRIMARY)
+                    } else {
+                        ca(FG_SECONDARY)
+                    })
+                    .cursor_pointer()
+                    .hover(move |s| {
+                        if active {
+                            s.bg(c(ACCENT_HOVER))
+                        } else {
+                            s.bg(ca(SURFACE_STRONG)).text_color(ca(FG_PRIMARY))
+                        }
+                    })
+                    .child(format!("{scale_pct}%"))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.set_ui_scale(scale_pct);
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let scale_stepper = row()
+            .gap(sp(6.))
+            .child(
+                div()
+                    .id("set-ui-scale-dec")
+                    .size(sp(30.))
+                    .rounded_full()
+                    .bg(ca(SURFACE_HOVER))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_STRONG)))
+                    .child("−")
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.zoom_out();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .h(sp(30.))
+                    .min_w(sp(52.))
+                    .px(sp(10.))
+                    .rounded_full()
+                    .bg(ca(SURFACE))
+                    .border_1()
+                    .border_color(ca(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .child(format!("{current_scale}%")),
+            )
+            .child(
+                div()
+                    .id("set-ui-scale-inc")
+                    .size(sp(30.))
+                    .rounded_full()
+                    .bg(ca(SURFACE_HOVER))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_STRONG)))
+                    .child("+")
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.zoom_in();
+                        cx.notify();
+                    })),
+            );
+
+        let scale_block = column()
+            .px(sp(18.))
+            .py(sp(14.))
+            .gap(sp(10.))
+            .child(
+                row()
+                    .justify_between()
+                    .gap(sp(12.))
+                    .child(
+                        column()
+                            .gap(sp(2.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ca(FG_PRIMARY))
+                                    .child("UI Scale"),
+                            )
+                            .child(muted(
+                                "Adjust interface zoom (Ctrl++ / Ctrl+- / Ctrl+0). Saved across restarts.",
+                            )),
+                    )
+                    .child(scale_stepper),
+            )
+            .child(scale_pills);
+
+        let lang_display_group = settings_group(
+            "Language & Display",
+            vec![
+                settings_row(
+                    "Interface Language",
+                    Some("Display language for menus and labels"),
+                    row()
+                        .gap(sp(10.))
+                        .child(caption("English"))
+                        .child(not_implemented_badge()),
+                )
+                .into_any_element(),
+                theme_block.into_any_element(),
+                scale_block.into_any_element(),
+            ],
+        );
+
+        // Navigation Style preview cards (WORKING live toggle)
+        let is_minimal = self.data.nav_style == NavStyle::Minimalistic;
+        let nav_card = |id: &'static str,
+                        title: &'static str,
+                        subtitle: &'static str,
+                        selected: bool,
+                        style: NavStyle,
+                        preview: Div| {
+            div()
+                .id(id)
+                .flex_1()
+                .p(sp(14.))
+                .rounded(sp(14.))
+                .bg(if selected {
+                    ca(SURFACE_HOVER)
+                } else {
+                    c(CARD_BG)
+                })
+                .border_2()
+                .border_color(if selected {
+                    c(ACCENT)
+                } else {
+                    ca(BORDER_SUBTLE)
+                })
+                .flex()
+                .flex_col()
+                .gap(sp(12.))
+                .cursor_pointer()
+                .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                .child(preview)
+                .child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .child(
+                            column()
+                                .gap(sp(2.))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(ca(FG_PRIMARY))
+                                        .child(title),
+                                )
+                                .child(muted(subtitle)),
+                        )
+                        .child(
+                            div()
+                                .size(sp(20.))
+                                .rounded_full()
+                                .border_2()
+                                .border_color(if selected {
+                                    c(ACCENT)
+                                } else {
+                                    ca(BORDER_MEDIUM)
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(selected, |d| {
+                                    d.child(div().size(sp(10.)).rounded_full().bg(c(ACCENT)))
+                                }),
+                        ),
+                )
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.data.nav_style = style;
+                    s.save();
+                    cx.notify();
+                }))
+        };
+
+        let minimal_preview = div()
+            .w_full()
+            .h(sp(88.))
+            .p(sp(10.))
+            .rounded(sp(10.))
+            .bg(c(BG_PRIMARY))
+            .border_1()
+            .border_color(ca(BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .gap(sp(10.))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().size(sp(14.)).rounded_full().bg(ca(SURFACE_STRONG)))
+                    .child(
+                        div()
+                            .w(sp(84.))
+                            .h(sp(14.))
+                            .rounded_full()
+                            .bg(ca(SURFACE_STRONG))
+                            .p(sp(2.))
+                            .flex()
+                            .items_center()
+                            .child(div().w(sp(22.)).h_full().rounded_full().bg(c(ACCENT))),
+                    )
+                    .child(div().size(sp(14.)).rounded_full().bg(ca(SURFACE_STRONG))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .w_full()
+                    .rounded(sp(6.))
+                    .bg(ca(SURFACE))
+                    .flex()
+                    .gap(sp(6.))
+                    .p(sp(6.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .rounded(sp(4.))
+                            .bg(ca(SURFACE_HOVER)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .rounded(sp(4.))
+                            .bg(ca(SURFACE_HOVER)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .rounded(sp(4.))
+                            .bg(ca(SURFACE_HOVER)),
+                    ),
+            );
+
+        let standard_preview = div()
+            .w_full()
+            .h(sp(88.))
+            .p(sp(10.))
+            .rounded(sp(10.))
+            .bg(c(BG_PRIMARY))
+            .border_1()
+            .border_color(ca(BORDER_SUBTLE))
+            .flex()
+            .gap(sp(8.))
+            .child(
+                div()
+                    .w(sp(20.))
+                    .h_full()
+                    .rounded(sp(6.))
+                    .bg(ca(SURFACE_STRONG))
+                    .py(sp(6.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(sp(5.))
+                    .child(div().size(sp(8.)).rounded_full().bg(c(ACCENT)))
+                    .child(div().size(sp(7.)).rounded_full().bg(ca(SURFACE_HOVER)))
+                    .child(div().size(sp(7.)).rounded_full().bg(ca(SURFACE_HOVER))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .gap(sp(8.))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(sp(14.))
+                            .rounded(sp(4.))
+                            .bg(ca(SURFACE_STRONG)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .w_full()
+                            .rounded(sp(6.))
+                            .bg(ca(SURFACE))
+                            .flex()
+                            .gap(sp(6.))
+                            .p(sp(6.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .h_full()
+                                    .rounded(sp(4.))
+                                    .bg(ca(SURFACE_HOVER)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .h_full()
+                                    .rounded(sp(4.))
+                                    .bg(ca(SURFACE_HOVER)),
+                            ),
+                    ),
+            );
+
+        let nav_style_group = settings_group(
+            "Navigation Style",
+            vec![
+                div()
+                    .w_full()
+                    .p(sp(16.))
+                    .flex()
+                    .gap(sp(14.))
+                    .child(nav_card(
+                        "nav-style-minimal",
+                        "Minimalistic",
+                        "Floating pill bar",
+                        is_minimal,
+                        NavStyle::Minimalistic,
+                        minimal_preview,
+                    ))
+                    .child(nav_card(
+                        "nav-style-standard",
+                        "Standard",
+                        "Top bar + Left icon rail",
+                        !is_minimal,
+                        NavStyle::Standard,
+                        standard_preview,
+                    ))
+                    .into_any_element(),
+            ],
+        );
+
+        let board_group = settings_group(
+            "Board",
+            vec![
+                settings_row(
+                    "Show Spotlight",
+                    Some("Display the featured hero banner at the top of Board"),
+                    toggle_switch(
+                        "set-show-spotlight",
+                        self.data.show_spotlight,
+                        cx,
+                        |s, _| {
+                            s.data.show_spotlight = !s.data.show_spotlight;
+                            s.save();
+                        },
+                    ),
+                )
+                .into_any_element(),
+                settings_row(
+                    "Spotlight Catalogs",
+                    Some("Select which catalogs populate the Board hero banner"),
+                    not_implemented_badge(),
+                )
+                .into_any_element(),
+            ],
+        );
+
+        let behavior_group = settings_group(
+            "Behavior",
+            vec![
+                settings_row(
+                    "Blur unwatched episode images",
+                    Some("Blur episode thumbnails on Details until marked watched"),
+                    toggle_switch(
+                        "set-blur-unwatched",
+                        self.data.blur_unwatched,
+                        cx,
+                        |s, _| {
+                            s.data.blur_unwatched = !s.data.blur_unwatched;
+                            s.save();
+                        },
+                    ),
+                )
+                .into_any_element(),
+                settings_row(
+                    "Gamepad support",
+                    Some("Control navigation and playback with a game controller"),
+                    not_implemented_badge(),
+                )
+                .into_any_element(),
+            ],
+        );
+
+        column()
+            .gap(sp(22.))
+            .child(
+                column()
+                    .gap(sp(4.))
+                    .child(heading("Interface"))
+                    .child(caption(
+                        "Customize appearance, navigation layout, and board behavior.",
+                    )),
+            )
+            .child(lang_display_group)
+            .child(nav_style_group)
+            .child(board_group)
+            .child(behavior_group)
+    }
+
+    fn render_settings_content(&self, cx: &Context<Self>) -> Div {
+        let organize_group = settings_group(
+            "Organize Content",
+            vec![
+                settings_row(
+                    "Catalog ordering & visibility",
+                    Some("Reorder or hide catalog rows provided by your installed add-ons"),
+                    row()
+                        .gap(sp(10.))
+                        .child(not_implemented_badge())
+                        .child(surface_pill_btn(
+                            "content-open-addons",
+                            Some(icons::ADDONS_OUTLINE),
+                            "Open Addons",
+                            cx,
+                            |s, _| s.navigate(Page::Addons),
+                        )),
+                )
+                .into_any_element(),
+            ],
+        );
+
+        let presets = [
+            ("4K", true),
+            ("1080p", true),
+            ("BluRay", true),
+            ("Exclude CAM / HDTS", false),
+        ];
+        let mut preset_row = div().flex().flex_wrap().gap(sp(8.));
+        for (idx, (label, include)) in presets.into_iter().enumerate() {
+            preset_row = preset_row.child(
+                div()
+                    .id(("stream-preset", idx))
+                    .h(sp(32.))
+                    .px(sp(12.))
+                    .rounded_full()
+                    .bg(if include {
+                        ca(ACCENT_SOFT)
+                    } else {
+                        ca(DANGER_SOFT)
+                    })
+                    .border_1()
+                    .border_color(if include {
+                        ca(0x7b5bf566)
+                    } else {
+                        ca(0xdc262666)
+                    })
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                    .child(label)
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.show_not_implemented(
+                            "Stream Filter Presets",
+                            "Global stream filter presets are not yet implemented. Live TorBox filtering is available directly in the Details stream list.",
+                        );
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let filter_group = settings_group(
+            "Filter Streams",
+            vec![
+                settings_row(
+                    "Stream Filter Presets",
+                    Some("Configure global quality preferences (TorBox filtering is live in Details!)"),
+                    not_implemented_badge(),
+                )
+                .into_any_element(),
+                div()
+                    .w_full()
+                    .px(sp(18.))
+                    .py(sp(14.))
+                    .flex()
+                    .flex_col()
+                    .gap(sp(10.))
+                    .child(preset_row)
+                    .child(muted(
+                        "Tip: Toggle \"TorBox only\" directly inside any title's Details page to filter streams live.",
+                    ))
+                    .into_any_element(),
+            ],
+        );
+
+        column()
+            .gap(sp(22.))
+            .child(
+                column()
+                    .gap(sp(4.))
+                    .child(heading("Content"))
+                    .child(caption(
+                        "Manage catalog organization and stream filtering rules.",
+                    )),
+            )
+            .child(organize_group)
+            .child(filter_group)
+    }
+
+    fn render_settings_player(&self, cx: &Context<Self>) -> Div {
+        let current_lang = self.data.language.clone();
+        let current_lang_label = language_label(&current_lang);
+
+        // Live SubtitlesPreview 16:9 dark box
+        let subs_preview = div().w_full().p(sp(16.)).child(
+            div()
+                .relative()
+                .w_full()
+                .h(sp(160.))
+                .rounded(sp(12.))
+                .bg(c(PURE_BLACK))
+                .border_1()
+                .border_color(ca(BORDER_SUBTLE))
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_end()
+                .pb(sp(18.))
+                .child(
+                    div()
+                        .absolute()
+                        .top(sp(12.))
+                        .left(sp(14.))
+                        .px(sp(10.))
+                        .py(sp(4.))
+                        .rounded_full()
+                        .bg(ca(SURFACE))
+                        .text_xs()
+                        .text_color(ca(FG_TERTIARY))
+                        .child(format!("Subtitles Preview · {current_lang_label}")),
+                )
+                .child(
+                    div()
+                        .px(sp(14.))
+                        .py(sp(6.))
+                        .rounded(sp(6.))
+                        .bg(ca(0x000000b3))
+                        .text_base()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ca(FG_PRIMARY))
+                        .child("The quick brown fox jumps over the lazy dog."),
+                ),
+        );
+
+        // Default Language WORKING pill row
+        let mut lang_pills = div().flex().flex_wrap().gap(sp(6.));
+        for (idx, (code, label)) in LANGUAGES.into_iter().enumerate() {
+            let active = current_lang == code;
+            lang_pills = lang_pills.child(
+                div()
+                    .id(("set-lang", idx))
+                    .h(sp(32.))
+                    .px(sp(12.))
+                    .rounded_full()
+                    .bg(if active { c(ACCENT) } else { c(CARD_BG) })
+                    .border_1()
+                    .border_color(if active { c(ACCENT) } else { ca(BORDER_SUBTLE) })
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if active {
+                        ca(FG_PRIMARY)
+                    } else {
+                        ca(FG_SECONDARY)
+                    })
+                    .cursor_pointer()
+                    .hover(move |s| {
+                        if active {
+                            s.bg(c(ACCENT_HOVER))
+                        } else {
+                            s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
+                        }
+                    })
+                    .child(label)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.data.language = code.to_owned();
+                        s.save();
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let default_lang_row = column()
+            .w_full()
+            .px(sp(18.))
+            .py(sp(14.))
+            .gap(sp(10.))
+            .child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .child(
+                        column()
+                            .gap(sp(2.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ca(FG_PRIMARY))
+                                    .child("Default Language"),
+                            )
+                            .child(muted("Preferred subtitle and audio track language")),
+                    )
+                    .child(
+                        div()
+                            .px(sp(10.))
+                            .py(sp(3.))
+                            .rounded_full()
+                            .bg(ca(ACCENT_SOFT))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ca(FG_PRIMARY))
+                            .child(current_lang_label),
+                    ),
+            )
+            .child(lang_pills);
+
+        let color_swatches = row()
+            .gap(sp(6.))
+            .child(
+                div()
+                    .size(sp(18.))
+                    .rounded_full()
+                    .bg(ca(FG_PRIMARY))
+                    .border_1()
+                    .border_color(ca(BORDER_MEDIUM)),
+            )
+            .child(
+                div()
+                    .size(sp(18.))
+                    .rounded_full()
+                    .bg(c(PURE_BLACK))
+                    .border_1()
+                    .border_color(ca(BORDER_MEDIUM)),
+            )
+            .child(
+                div()
+                    .size(sp(18.))
+                    .rounded_full()
+                    .bg(c(CARD_BG))
+                    .border_1()
+                    .border_color(ca(BORDER_MEDIUM)),
+            );
+
+        let subtitles_group = settings_group(
+            "Subtitles",
+            vec![
+                subs_preview.into_any_element(),
+                default_lang_row.into_any_element(),
+                settings_row(
+                    "Secondary Language",
+                    Some("Fallback subtitle language when primary is unavailable"),
+                    not_implemented_badge(),
+                )
+                .into_any_element(),
+                settings_row(
+                    "Subtitle Size",
+                    Some("Use - / = during playback for live subtitle scaling"),
+                    row()
+                        .gap(sp(10.))
+                        .child(caption("100%"))
+                        .child(not_implemented_badge()),
+                )
+                .into_any_element(),
+                settings_row(
+                    "Vertical Position",
+                    Some("Distance from the bottom edge of the video"),
+                    row()
+                        .gap(sp(10.))
+                        .child(caption("10%"))
+                        .child(not_implemented_badge()),
+                )
+                .into_any_element(),
+                settings_row(
+                    "Text / Background / Outline Color",
+                    Some("Customize subtitle foreground, box, and border colors"),
+                    row()
+                        .gap(sp(10.))
+                        .child(color_swatches)
+                        .child(not_implemented_badge()),
+                )
+                .into_any_element(),
+                settings_row(
+                    "Bold",
+                    Some("Render subtitle captions in bold weight"),
+                    not_implemented_badge(),
+                )
+                .into_any_element(),
+                settings_row(
+                    "ASS Subtitles Styling",
+                    Some("Preserve embedded Advanced SubStation Alpha styling"),
+                    not_implemented_badge(),
+                )
+                .into_any_element(),
+            ],
+        );
+
+        let audio_group = settings_group(
+            "Audio",
+            vec![
+                settings_row(
+                    "Default Audio Language",
+                    Some("Synced with Default Language above"),
+                    div()
+                        .px(sp(12.))
+                        .py(sp(5.))
+                        .rounded_full()
+                        .bg(ca(SURFACE_HOVER))
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ca(FG_PRIMARY))
+                        .child(current_lang_label),
+                )
+                .into_any_element(),
+                settings_row(
+                    "Secondary Audio Track",
+                    Some("Fallback audio language when default is unavailable"),
+                    not_implemented_badge(),
+                )
+                .into_any_element(),
+            ],
+        );
+
+        // Seek Time Duration WORKING pill selector
+        let mut seek_pills = row().gap(sp(6.));
+        for (idx, secs) in SEEK_OPTIONS.into_iter().enumerate() {
+            let active = self.data.seek_seconds == secs;
+            seek_pills = seek_pills.child(
+                div()
+                    .id(("set-seek", idx))
+                    .h(sp(32.))
+                    .px(sp(12.))
+                    .rounded_full()
+                    .bg(if active { c(ACCENT) } else { c(CARD_BG) })
+                    .border_1()
+                    .border_color(if active { c(ACCENT) } else { ca(BORDER_SUBTLE) })
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if active {
+                        ca(FG_PRIMARY)
+                    } else {
+                        ca(FG_SECONDARY)
+                    })
+                    .cursor_pointer()
+                    .hover(move |s| {
+                        if active {
+                            s.bg(c(ACCENT_HOVER))
+                        } else {
+                            s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
+                        }
+                    })
+                    .child(format!("{secs}s"))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.data.seek_seconds = secs;
+                        s.save();
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let controls_group = settings_group(
+            "Controls",
+            vec![
+                settings_row(
+                    "Seek Time Duration",
+                    Some("Seconds jumped when pressing Left or Right arrow keys"),
+                    seek_pills,
+                )
+                .into_any_element(),
+                settings_row(
+                    "Show Clock in Player",
+                    Some("Display the current time in the player overlay"),
+                    toggle_switch(
+                        "set-player-clock",
+                        self.data.show_player_clock,
+                        cx,
+                        |s, _| {
+                            s.data.show_player_clock = !s.data.show_player_clock;
+                            s.save();
+                        },
+                    ),
+                )
+                .into_any_element(),
+                settings_row(
+                    "Show Debug & Frame-Drop Overlay by Default",
+                    Some("Press D anytime during playback"),
+                    toggle_switch(
+                        "set-player-stats",
+                        self.data.show_player_stats,
+                        cx,
+                        |s, _| {
+                            s.data.show_player_stats = !s.data.show_player_stats;
+                            s.player_stats_open = s.data.show_player_stats;
+                            s.save();
+                        },
+                    ),
+                )
+                .into_any_element(),
+            ],
+        );
+
+        let autoplay_group = settings_group(
+            "Auto-Play",
+            vec![
+                settings_row(
+                    "Auto-Play Next Episode",
+                    Some("Automatically start the next episode when the current one finishes"),
+                    toggle_switch("set-autoplay", self.data.autoplay, cx, |s, _| {
+                        s.data.autoplay = !s.data.autoplay;
+                        s.save();
+                    }),
+                )
+                .into_any_element(),
+                settings_row(
+                    "Next Video Popup Duration",
+                    Some("How early the up-next prompt appears before credits end"),
+                    row()
+                        .gap(sp(10.))
+                        .child(caption("35s"))
+                        .child(not_implemented_badge()),
+                )
+                .into_any_element(),
+            ],
+        );
+
+        let advanced_group = settings_group(
+            "Advanced",
+            vec![
+                settings_row(
+                    "Use Separate External mpv Window",
+                    Some("Uses native GPU rendering and hardware decoding; stop playback before switching"),
+                    toggle_switch(
+                        "set-external-player",
+                        self.data.external_player,
+                        cx,
+                        |s, _| {
+                            if s.playing.is_none() {
+                                s.data.external_player = !s.data.external_player;
+                                s.save();
+                            } else {
+                                s.show_toast("Stop current playback before switching player mode.");
+                            }
+                        },
+                    ),
+                )
+                .into_any_element(),
+            ],
+        );
+
+        column()
+            .gap(sp(22.))
+            .child(column().gap(sp(4.)).child(heading("Player")).child(caption(
+                "Configure subtitles, audio tracks, seek behavior, and playback mode.",
+            )))
+            .child(subtitles_group)
+            .child(audio_group)
+            .child(controls_group)
+            .child(autoplay_group)
+            .child(advanced_group)
+    }
+
+    fn render_settings_integrations(&self, cx: &Context<Self>) -> Div {
+        let integrations_group = settings_group(
+            "Connected Services",
+            vec![
+                settings_row(
+                    "Trakt Scrobbling",
+                    Some("Automatically sync watched status and progress to Trakt.tv"),
+                    row()
+                        .gap(sp(10.))
+                        .child(not_implemented_badge())
+                        .child(surface_pill_btn(
+                            "int-trakt-auth",
+                            Some(icons::LINK),
+                            "Authenticate",
+                            cx,
+                            |s, _| {
+                                s.show_not_implemented(
+                                    "Trakt Scrobbling",
+                                    "Trakt.tv OAuth authentication and automatic scrobbling are not yet implemented.",
+                                );
+                            },
+                        )),
+                )
+                .into_any_element(),
+                settings_row(
+                    "Subscribe to Calendar (iCal)",
+                    Some("Subscribe to upcoming episodes from your Library in any calendar app"),
+                    row()
+                        .gap(sp(10.))
+                        .child(not_implemented_badge())
+                        .child(surface_pill_btn(
+                            "int-ical-sub",
+                            Some(icons::CALENDAR_OUTLINE),
+                            "Subscribe",
+                            cx,
+                            |s, _| {
+                                s.show_not_implemented(
+                                    "Subscribe to Calendar (iCal)",
+                                    "iCal calendar subscription URLs are not yet implemented.",
+                                );
+                            },
+                        )),
+                )
+                .into_any_element(),
+            ],
+        );
+
+        column()
+            .gap(sp(22.))
+            .child(
+                column()
+                    .gap(sp(4.))
+                    .child(heading("Integrations"))
+                    .child(caption(
+                        "Connect external tracking and calendar services to Lumenfin.",
+                    )),
+            )
+            .child(integrations_group)
+    }
+
+    fn render_settings_device(&self, cx: &Context<Self>) -> Div {
+        let hw_note = row()
+            .w_full()
+            .p(sp(14.))
+            .gap(sp(12.))
+            .rounded(sp(12.))
+            .bg(ca(ACCENT_SOFT))
+            .border_1()
+            .border_color(ca(0x7b5bf555))
+            .child(icons::icon(icons::TV, 18., ch(ACCENT)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(ca(FG_PRIMARY))
+                    .child(
+                        "Note: External mpv mode (Player → Use Separate External mpv Window) already uses native GPU rendering and hardware-accelerated decoding.",
+                    ),
+            )
+            .child(surface_pill_btn(
+                "device-open-player",
+                None,
+                "Player Settings",
+                cx,
+                |s, _| s.screen.settings_section = SettingsSection::Player,
+            ));
+
+        let playback_group = settings_group(
+            "Playback",
+            vec![
+                settings_row(
+                    "Surround Sound",
+                    Some("Multi-channel 5.1 / 7.1 audio output configuration"),
+                    not_implemented_badge(),
+                )
+                .into_any_element(),
+                settings_row(
+                    "Audio Passthrough",
+                    Some("Bitstream AC3, EAC3, and DTS tracks to an external receiver"),
+                    not_implemented_badge(),
+                )
+                .into_any_element(),
+                settings_row(
+                    "Hardware-Accelerated Decoding",
+                    Some("Embedded player uses software pipe; External mpv uses native GPU/hwdec"),
+                    not_implemented_badge(),
+                )
+                .into_any_element(),
+                settings_row(
+                    "GPU Video Processing",
+                    Some("High-quality GPU scaling and color management shaders"),
+                    not_implemented_badge(),
+                )
+                .into_any_element(),
+                settings_row(
+                    "Pause on Minimize",
+                    Some("Pause playback automatically when the window is minimized"),
+                    not_implemented_badge(),
+                )
+                .into_any_element(),
+                settings_row(
+                    "Custom MPV Config",
+                    Some("Load custom mpv.conf parameters for playback tuning"),
+                    not_implemented_badge(),
+                )
+                .into_any_element(),
+            ],
+        );
+
+        let esc_active_pill = div()
+            .px(sp(10.))
+            .py(sp(4.))
+            .rounded_full()
+            .bg(ca(ACTION_SOFT))
+            .border_1()
+            .border_color(ca(0x22b36566))
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(c(ACTION))
+            .child("Active by default");
+
+        let desktop_group = settings_group(
+            "Desktop App",
+            vec![
+                settings_row(
+                    "Quit on Close",
+                    Some("Terminate Lumenfin immediately when closing the window"),
+                    not_implemented_badge(),
+                )
+                .into_any_element(),
+                settings_row(
+                    "ESC Key Exits Fullscreen",
+                    Some("Pressing Esc leaves fullscreen before exiting playback"),
+                    esc_active_pill,
+                )
+                .into_any_element(),
+                settings_row(
+                    "Discord Rich Presence",
+                    Some("Show your current title and playback progress on Discord"),
+                    not_implemented_badge(),
+                )
+                .into_any_element(),
+            ],
+        );
+
+        column()
+            .gap(sp(22.))
+            .child(
+                column()
+                    .gap(sp(4.))
+                    .child(heading("Playback & App"))
+                    .child(caption(
+                        "Device-specific playback capabilities and desktop app behavior.",
+                    )),
+            )
+            .child(hw_note)
+            .child(playback_group)
+            .child(desktop_group)
+    }
+
+    fn render_settings_streaming(&self, cx: &Context<Self>) -> Div {
+        let (dot_color, status_text, status_color) = match self.server_online {
+            Some(true) => (c(ACTION), "Online", c(ACTION)),
+            Some(false) => (c(DANGER), "Offline", c(DANGER)),
+            None => (ca(FG_TERTIARY), "Checking…", ca(FG_SECONDARY)),
+        };
+
+        let status_pill = row()
+            .px(sp(12.))
+            .py(sp(5.))
+            .rounded_full()
+            .bg(c(CARD_BG))
+            .border_1()
+            .border_color(ca(BORDER_SUBTLE))
+            .gap(sp(8.))
+            .child(div().size(sp(8.)).rounded_full().bg(dot_color))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(status_color)
+                    .child(status_text),
+            );
+
+        let server_group = settings_group(
+            "Streaming Server",
+            vec![
+                settings_row(
+                    server::LOCAL,
+                    Some("Local Stremio Service endpoint for casting and P2P streams"),
+                    row()
+                        .gap(sp(10.))
+                        .child(status_pill)
+                        .child(surface_pill_btn(
+                            "streaming-reload",
+                            Some(icons::REFRESH),
+                            "Reload",
+                            cx,
+                            |s, _| {
+                                s.server_online = None;
+                                s.check_server();
+                                s.show_toast("Checking Stremio Service…");
+                            },
+                        )),
+                )
+                .into_any_element(),
+                settings_row(
+                    "Additional Server URL",
+                    Some("Connect to a remote Stremio Service instance"),
+                    row()
+                        .gap(sp(10.))
+                        .child(not_implemented_badge())
+                        .child(surface_pill_btn(
+                            "streaming-add-url",
+                            Some(icons::ADD),
+                            "+ Add URL",
+                            cx,
+                            |s, _| {
+                                s.show_not_implemented(
+                                    "Add Streaming Server URL",
+                                    "Configuring custom remote streaming server URLs is not yet implemented.",
+                                );
+                            },
+                        )),
+                )
+                .into_any_element(),
+            ],
+        );
+
+        let options_group = settings_group(
+            "Server Options",
+            vec![
+                settings_row(
+                    "Remote HTTPS Connections",
+                    Some("Expose the local streaming server over HTTPS on your LAN"),
+                    not_implemented_badge(),
+                )
+                .into_any_element(),
+                settings_row(
+                    "Caching Size",
+                    Some("Maximum local disk cache reserved for streaming buffers"),
+                    row()
+                        .gap(sp(10.))
+                        .child(caption("2 GB"))
+                        .child(not_implemented_badge()),
+                )
+                .into_any_element(),
+                settings_row(
+                    "Torrent Profile",
+                    Some("BitTorrent peer connection and bandwidth profile"),
+                    row()
+                        .gap(sp(10.))
+                        .child(caption("Default"))
+                        .child(not_implemented_badge()),
+                )
+                .into_any_element(),
+                settings_row(
+                    "Hardware-Accelerated Transcoding Profile",
+                    Some("GPU transcoding preset used when casting streams"),
+                    not_implemented_badge(),
+                )
+                .into_any_element(),
+            ],
+        );
+
+        column()
+            .gap(sp(22.))
+            .child(
+                column()
+                    .gap(sp(4.))
+                    .child(heading("Streaming"))
+                    .child(caption(
+                        "Monitor your local Stremio Service and configure streaming server behavior.",
+                    )),
+            )
+            .child(server_group)
+            .child(options_group)
+    }
+
+    fn render_settings_profiles(&self, cx: &Context<Self>) -> Div {
+        let profile_strip = div()
+            .w_full()
+            .p(sp(18.))
+            .flex()
+            .items_center()
+            .gap(sp(18.))
+            .child(
+                column()
+                    .items_center()
+                    .gap(sp(8.))
+                    .child(
+                        div()
+                            .size(sp(64.))
+                            .rounded_full()
+                            .bg(ca(ACCENT_SOFT))
+                            .border_2()
+                            .border_color(c(ACCENT))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icons::icon(icons::PERSON, 28., cha(FG_PRIMARY))),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ca(FG_PRIMARY))
+                            .child("Main Profile"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("profiles-new-btn")
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(sp(8.))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .size(sp(64.))
+                            .rounded_full()
+                            .bg(ca(SURFACE))
+                            .border_1()
+                            .border_color(ca(BORDER_MEDIUM))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                            .child(icons::icon(icons::ADD, 24., cha(FG_SECONDARY))),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(ca(FG_SECONDARY))
+                            .child("New Profile"),
+                    )
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.show_not_implemented(
+                            "New Profile",
+                            "Creating additional household profiles is not yet implemented.",
+                        );
+                        cx.notify();
+                    })),
+            );
+
+        let profiles_group = settings_group("Profiles", vec![profile_strip.into_any_element()]);
+
+        let controls_group = settings_group(
+            "Profile Controls",
+            vec![
+                settings_row(
+                    "PIN Lock",
+                    Some("Require a 4-digit PIN before opening this profile"),
+                    row()
+                        .gap(sp(10.))
+                        .child(icons::icon(icons::LOCK, 16., cha(FG_TERTIARY)))
+                        .child(not_implemented_badge()),
+                )
+                .into_any_element(),
+                settings_row(
+                    "Profile Lock Timeout",
+                    Some("Automatically require PIN again after inactivity"),
+                    not_implemented_badge(),
+                )
+                .into_any_element(),
+                settings_row(
+                    "Clone Addons",
+                    Some("Copy your installed add-on collection to another profile"),
+                    row()
+                        .gap(sp(10.))
+                        .child(not_implemented_badge())
+                        .child(surface_pill_btn(
+                            "profiles-clone-addons",
+                            Some(icons::ADDONS_OUTLINE),
+                            "Clone Addons",
+                            cx,
+                            |s, _| {
+                                s.show_not_implemented(
+                                    "Clone Addons",
+                                    "Cloning add-ons between profiles is not yet implemented.",
+                                );
+                            },
+                        )),
+                )
+                .into_any_element(),
+            ],
+        );
+
+        column()
+            .gap(sp(22.))
+            .child(
+                column()
+                    .gap(sp(4.))
+                    .child(heading("Manage Profiles"))
+                    .child(caption(
+                        "Create separate household profiles, set PIN locks, and share add-ons.",
+                    )),
+            )
+            .child(not_implemented_banner(
+                "Multi-Profile Support",
+                "Lumenfin currently runs a single local profile. Multi-profile switching, PIN locking, and add-on cloning are not yet implemented.",
+            ))
+            .child(profiles_group)
+            .child(controls_group)
+    }
+
+    fn render_settings_account(&self, cx: &Context<Self>) -> Div {
+        let is_linked = self.data.account.is_some();
+        let syncing = self.syncing;
+        let summary_line = format!(
+            "{} library titles · {} history entries · {} add-ons",
+            self.data.library.len(),
+            self.data.history.len(),
+            self.data.addons.len()
+        );
+
+        let (badge_bg, badge_fg, badge_text) = if is_linked {
+            (ca(ACTION_SOFT), c(ACTION), "Linked")
+        } else if self.link.is_some() {
+            (ca(ACCENT_SOFT), c(ACCENT), "Awaiting approval")
+        } else {
+            (ca(SURFACE_HOVER), ca(FG_SECONDARY), "Not linked")
+        };
+
+        let identity_header = row()
+            .w_full()
+            .gap(sp(16.))
+            .child(
+                div()
+                    .size(sp(52.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(ca(ACCENT_SOFT))
+                    .border_2()
+                    .border_color(c(ACCENT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icons::icon(icons::PERSON, 24., cha(FG_PRIMARY))),
+            )
+            .child(
+                column()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(sp(4.))
+                    .child(
+                        row()
+                            .gap(sp(10.))
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(ca(FG_PRIMARY))
+                                    .child(if is_linked {
+                                        "Stremio Account"
+                                    } else {
+                                        "Guest"
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .px(sp(10.))
+                                    .py(sp(3.))
+                                    .rounded_full()
+                                    .bg(badge_bg)
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(badge_fg)
+                                    .child(badge_text),
+                            ),
+                    )
+                    .child(muted(summary_line)),
+            );
+
+        let account_body = if is_linked {
+            let unlink_btn = div()
+                .id("acc-unlink-btn")
+                .h(sp(40.))
+                .px(sp(18.))
+                .rounded_full()
+                .border_1()
+                .border_color(c(DANGER))
+                .bg(ca(DANGER_SOFT))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ca(FG_PRIMARY))
+                .cursor_pointer()
+                .hover(|s| s.bg(c(DANGER)))
+                .child("Unlink")
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.data.account = None;
+                    s.link = None;
+                    s.syncing = false;
+                    s.save();
+                    s.show_toast("Stremio account unlinked.");
+                    cx.notify();
+                }));
+
+            column()
+                .gap(sp(12.))
+                .child(
+                    row()
+                        .flex_wrap()
+                        .gap(sp(10.))
+                        .child(surface_pill_btn(
+                            "acc-import-lib",
+                            Some(icons::DOWNLOAD),
+                            if syncing {
+                                "Syncing…"
+                            } else {
+                                "Import library"
+                            },
+                            cx,
+                            |s, _| {
+                                if s.syncing {
+                                    return;
+                                }
+                                if let Some(acc) = s.data.account.clone() {
+                                    s.syncing = true;
+                                    s.task(move || Message::Download(acc.download()));
+                                }
+                            },
+                        ))
+                        .child(surface_pill_btn(
+                            "acc-upload-lib",
+                            Some(icons::SHARE),
+                            "Send new titles to Stremio",
+                            cx,
+                            |s, _| {
+                                if s.syncing {
+                                    return;
+                                }
+                                if let Some(acc) = s.data.account.clone() {
+                                    let library = s.data.library.clone();
+                                    s.syncing = true;
+                                    s.task(move || Message::Upload(acc.upload_new(library)));
+                                }
+                            },
+                        ))
+                        .child(unlink_btn),
+                )
+                .when(syncing, |d| d.child(muted("Communicating with Stremio…")))
+        } else if let Some(link) = self.link.clone() {
+            let link_url = link.link.to_string();
+            let finish_code = link.code.clone();
+            column()
+                .gap(sp(14.))
+                .child(
+                    column()
+                        .w_full()
+                        .p(sp(16.))
+                        .rounded(sp(12.))
+                        .bg(c(CARD_BG))
+                        .border_1()
+                        .border_color(ca(BORDER_MEDIUM))
+                        .gap(sp(6.))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ca(FG_TERTIARY))
+                                .child("DEVICE CODE"),
+                        )
+                        .child(
+                            div()
+                                .text_2xl()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ca(FG_PRIMARY))
+                                .child(link.code),
+                        )
+                        .child(caption(
+                            "Open Stremio in your browser, approve this code, then click Finish.",
+                        )),
+                )
+                .child(
+                    row()
+                        .flex_wrap()
+                        .gap(sp(10.))
+                        .child(accent_pill_btn(
+                            "acc-open-stremio",
+                            Some(icons::EXTERNAL_LINK),
+                            "Open Stremio",
+                            cx,
+                            move |_, cx| cx.open_url(&link_url),
+                        ))
+                        .child(action_pill_btn(
+                            "acc-finish-link",
+                            Some(icons::CHECK),
+                            if syncing { "Finishing…" } else { "Finish" },
+                            cx,
+                            move |s, _| {
+                                if s.syncing {
+                                    return;
+                                }
+                                let code = finish_code.clone();
+                                s.syncing = true;
+                                s.task(move || Message::Login(account::finish(&code)));
+                            },
+                        ))
+                        .child(surface_pill_btn(
+                            "acc-cancel-link",
+                            Some(icons::CLOSE),
+                            "Cancel",
+                            cx,
+                            |s, _| {
+                                s.link = None;
+                                s.syncing = false;
+                            },
+                        )),
+                )
+        } else {
+            row()
+                .flex_wrap()
+                .gap(sp(12.))
+                .child(accent_pill_btn(
+                    "acc-begin-link",
+                    Some(icons::LINK),
+                    if syncing {
+                        "Requesting code…"
+                    } else {
+                        "Link Stremio Account"
+                    },
+                    cx,
+                    |s, _| {
+                        if s.syncing {
+                            return;
+                        }
+                        s.syncing = true;
+                        s.task(|| Message::Link(account::begin()));
+                    },
+                ))
+                .child(surface_pill_btn(
+                    "acc-open-intro",
+                    Some(icons::PERSON),
+                    "Open Sign-In Screen",
+                    cx,
+                    |s, _| s.navigate(Page::Intro),
+                ))
+        };
+
+        let link_card = div()
+            .w_full()
+            .p(sp(20.))
+            .rounded(sp(16.))
+            .bg(ca(SURFACE))
+            .border_1()
+            .border_color(ca(BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .gap(sp(16.))
+            .child(identity_header)
+            .child(account_body);
+
+        let plan_group = settings_group(
+            "Plan & Security",
+            vec![
+                settings_row(
+                    "Subscription Plan",
+                    Some("Manage your Stremio account tier"),
+                    not_implemented_badge(),
+                )
+                .into_any_element(),
+                settings_row(
+                    "Password & Security",
+                    Some("Update password and active sessions on stremio.com"),
+                    not_implemented_badge(),
+                )
+                .into_any_element(),
+            ],
+        );
+
+        let data_group = settings_group(
+            "Your Data",
+            vec![
+                settings_row(
+                    "Export Account Data",
+                    Some("Download a full copy of your library and history"),
+                    not_implemented_badge(),
+                )
+                .into_any_element(),
+                settings_row(
+                    "Clear Cloud History",
+                    Some("Reset synced watch progress on Stremio"),
+                    not_implemented_badge(),
+                )
+                .into_any_element(),
+            ],
+        );
+
+        let deletion_group = settings_group(
+            "Account Deletion",
+            vec![
+                settings_row(
+                    "Delete Stremio Account",
+                    Some("Permanently remove your Stremio account and cloud data"),
+                    not_implemented_badge(),
+                )
+                .into_any_element(),
+            ],
+        );
+
+        column()
+            .gap(sp(22.))
+            .child(
+                column()
+                    .gap(sp(4.))
+                    .child(heading("Account"))
+                    .child(caption(
+                        "Link your Stremio account to import or export your library.",
+                    )),
+            )
+            .child(link_card)
+            .child(plan_group)
+            .child(data_group)
+            .child(deletion_group)
+    }
+
+    fn render_settings_shortcuts(&self) -> Div {
+        let general_group = settings_group(
+            "General",
+            vec![
+                shortcut_row("Navigate Menus", &["1", "2", "3", "4", "5", "6"]),
+                shortcut_row("UI Zoom", &["Ctrl++", "Ctrl+-", "Ctrl+0"]),
+                shortcut_row("Go to Search", &["0", "Ctrl+K"]),
+                shortcut_row("Navigate Back", &["Esc", "Backspace"]),
+                shortcut_row("Toggle Fullscreen", &["F"]),
+                shortcut_row("Keyboard Shortcuts", &["Ctrl+/"]),
+            ],
+        );
+
+        let player_group = settings_group(
+            "Player",
+            vec![
+                shortcut_row("Play / Pause", &["Space"]),
+                shortcut_row("Seek Backward / Forward", &["←", "→"]),
+                shortcut_row("Fine Seek Backward / Forward", &["Shift+←", "Shift+→"]),
+                shortcut_row("Volume Up / Down", &["↑", "↓"]),
+                shortcut_row("Mute", &["M"]),
+                shortcut_row("Subtitles Menu", &["S"]),
+                shortcut_row("Cycle Subtitles", &["C", "J"]),
+                shortcut_row("Subtitle Delay - / +", &["G", "H"]),
+                shortcut_row("Subtitle Scale - / +", &["-", "="]),
+                shortcut_row("Audio Tracks Menu", &["A"]),
+                shortcut_row("Playback Speed Menu", &["R"]),
+                shortcut_row("Playback Speed - / +", &["[", "]"]),
+                shortcut_row("Debug & Frame-Drop Overlay", &["D"]),
+                shortcut_row("Info / Episodes Drawer", &["I"]),
+                shortcut_row("Exit Player", &["Q", "Esc"]),
+            ],
+        );
+
+        column()
+            .gap(sp(22.))
+            .child(
+                column()
+                    .gap(sp(4.))
+                    .child(heading("Shortcuts"))
+                    .child(caption(
+                        "Keyboard controls for navigating Lumenfin and controlling video playback.",
+                    )),
+            )
+            .child(general_group)
+            .child(player_group)
+    }
+
+    fn render_settings_help(&self, cx: &Context<Self>) -> Div {
+        let server_state = match self.server_online {
+            Some(true) => "Online",
+            Some(false) => "Offline",
+            None => "Checking",
+        };
+        let details_payload = format!(
+            "App: Lumenfin 0.1.0\nUI Parity: Stremio Desktop 6.2.0 (Monochrome)\nRenderer: GPUI 0.3 + libmpv\nNavigation: {:?}\nAdd-ons Installed: {}\nLibrary Titles: {}\nStreaming Server: {} ({})",
+            self.data.nav_style,
+            self.data.addons.len(),
+            self.data.library.len(),
+            server::LOCAL,
+            server_state,
+        );
+
+        let link_row =
+            |id: &'static str, title: &'static str, subtitle: &'static str, url: &'static str| {
+                div()
+                    .id(id)
+                    .w_full()
+                    .min_h(sp(58.))
+                    .px(sp(18.))
+                    .py(sp(12.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(sp(16.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(sp(2.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ca(FG_PRIMARY))
+                                    .child(title),
+                            )
+                            .child(muted(subtitle)),
+                    )
+                    .child(icons::icon(icons::EXTERNAL_LINK, 16., cha(FG_SECONDARY)))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.open_url(url);
+                    }))
+                    .into_any_element()
+            };
+
+        let help_group = settings_group(
+            "Help",
+            vec![link_row(
+                "help-support-link",
+                "Support",
+                "Browse Stremio help center and troubleshooting guides",
+                "https://stremio.zendesk.com/",
+            )],
+        );
+
+        let about_group = settings_group(
+            "About Lumenfin",
+            vec![
+                settings_row("App Version", None, caption("0.1.0")).into_any_element(),
+                settings_row(
+                    "UI Parity",
+                    None,
+                    caption("Stremio Desktop 6.2.0 (Monochrome)"),
+                )
+                .into_any_element(),
+                settings_row("Renderer", None, caption("GPUI 0.3 + libmpv")).into_any_element(),
+                settings_row(
+                    "Diagnostic Info",
+                    Some("Copy app version, renderer, and server status to clipboard"),
+                    surface_pill_btn(
+                        "help-copy-details",
+                        Some(icons::LINK),
+                        "Copy Details",
+                        cx,
+                        move |s, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                details_payload.clone(),
+                            ));
+                            s.show_toast("App details copied to clipboard.");
+                        },
+                    ),
+                )
+                .into_any_element(),
+            ],
+        );
+
+        let legal_group = settings_group(
+            "Legal",
+            vec![
+                link_row(
+                    "legal-tos",
+                    "Terms of Service",
+                    "Read Stremio Terms of Service",
+                    "https://www.stremio.com/tos",
+                ),
+                link_row(
+                    "legal-privacy",
+                    "Privacy Policy",
+                    "Read Stremio Privacy Policy",
+                    "https://www.stremio.com/privacy",
+                ),
+                link_row(
+                    "legal-source",
+                    "Source Code",
+                    "View Stremio open-source repositories",
+                    "https://github.com/Stremio",
+                ),
+            ],
+        );
+
+        column()
+            .gap(sp(22.))
+            .child(
+                column()
+                    .gap(sp(4.))
+                    .child(heading("Help & About"))
+                    .child(caption(
+                        "Support resources, application metadata, and legal notices.",
+                    )),
+            )
+            .child(help_group)
+            .child(about_group)
+            .child(legal_group)
+    }
+}

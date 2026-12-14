@@ -1,0 +1,739 @@
+use reqwest::blocking::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{collections::BTreeMap, io::Read, sync::OnceLock, time::Duration};
+use url::Url;
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Addon {
+    pub name: String,
+    pub url: Url,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub logo: Option<String>,
+    #[serde(default)]
+    pub types: Vec<String>,
+    #[serde(default)]
+    pub configurable: bool,
+    pub catalogs: Vec<Catalog>,
+    pub resources: Vec<Resource>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Resource {
+    pub name: String,
+    pub types: Vec<String>,
+    pub prefixes: Vec<String>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Catalog {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub genres: Vec<String>,
+    pub search: bool,
+    pub required: Vec<String>,
+    pub paginate: bool,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Meta {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    #[serde(default)]
+    pub local: Option<std::path::PathBuf>,
+    pub poster: Option<String>,
+    pub background: Option<String>,
+    #[serde(default)]
+    pub logo: Option<String>,
+    #[serde(default)]
+    pub poster_shape: Option<String>,
+    pub description: Option<String>,
+    pub year: Option<String>,
+    pub rating: Option<String>,
+    pub genres: Vec<String>,
+    pub videos: Vec<Video>,
+    #[serde(default)]
+    pub default_video: Option<String>,
+    pub runtime: Option<String>,
+    pub cast: Vec<String>,
+    #[serde(default)]
+    pub directors: Vec<String>,
+    #[serde(default)]
+    pub writers: Vec<String>,
+    #[serde(default)]
+    pub awards: Option<String>,
+    pub trailer: Option<Url>,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Video {
+    pub id: String,
+    pub title: String,
+    pub season: u32,
+    pub episode: u32,
+    pub released: Option<String>,
+    pub description: Option<String>,
+    pub thumbnail: Option<String>,
+}
+#[derive(Clone)]
+pub struct Stream {
+    pub binge_group: Option<String>,
+    pub name: String,
+    pub description: String,
+    pub label: String,
+    pub url: Url,
+    pub external: bool,
+    pub headers: BTreeMap<String, String>,
+    pub subtitles: Vec<Subtitle>,
+}
+#[derive(Clone)]
+pub struct Subtitle {
+    pub lang: String,
+    pub url: Url,
+}
+
+fn text(v: &Value) -> Option<String> {
+    v.as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+fn number_text(v: &Value) -> Option<String> {
+    text(v).or_else(|| v.as_number().map(ToString::to_string))
+}
+fn items(v: &Value) -> impl Iterator<Item = &Value> {
+    v.as_array().into_iter().flatten()
+}
+fn strings(v: &Value) -> Vec<String> {
+    items(v).filter_map(text).collect()
+}
+fn http(v: &Value) -> Option<Url> {
+    let url = Url::parse(v.as_str()?).ok()?;
+    matches!(url.scheme(), "http" | "https").then_some(url)
+}
+fn youtube(v: &Value) -> Option<Url> {
+    let id = v.as_str()?;
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    {
+        return None;
+    }
+    Url::parse(&format!("https://www.youtube.com/watch?v={id}")).ok()
+}
+fn fetch(url: &Url) -> Result<Value, String> {
+    static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+    let client = CLIENT
+        .get_or_init(|| {
+            Client::builder()
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(90))
+                .referer(false)
+                .user_agent("Lumenfin/0.1")
+                .build()
+                .map_err(|_| "Cannot start HTTP client".to_owned())
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
+    let response = client.get(url.clone()).send().map_err(|e| {
+        if e.is_timeout() {
+            "Add-on timed out"
+        } else {
+            "Cannot reach add-on"
+        }
+    })?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "Add-on returned HTTP {}",
+            response.status().as_u16()
+        ));
+    }
+    let mut buf = Vec::new();
+    const MAX: u64 = 16 * 1024 * 1024;
+    response
+        .take(MAX + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| "Cannot read add-on response")?;
+    if buf.len() > 16 * 1024 * 1024 {
+        return Err("Add-on response too large".into());
+    }
+    serde_json::from_slice(&buf).map_err(|_| "Invalid add-on response".into())
+}
+
+fn manifest(input: &str) -> Result<Url, String> {
+    let input = input.trim();
+    let value = input
+        .strip_prefix("stremio://")
+        .map(|s| format!("https://{s}"));
+    let mut url =
+        Url::parse(value.as_deref().unwrap_or(input)).map_err(|_| "Invalid manifest URL")?;
+    let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if !(url.scheme() == "https" || (local && url.scheme() == "http"))
+        || !url.path().ends_with("/manifest.json")
+    {
+        return Err("Use a configured HTTPS or stremio:// link ending in /manifest.json".into());
+    }
+    url.set_fragment(None);
+    Ok(url)
+}
+
+impl Catalog {
+    fn parse(v: &Value) -> Option<Self> {
+        let id = text(&v["id"])?;
+        let mut genres = strings(&v["genres"]);
+        let mut required = strings(&v["extraRequired"]);
+        let mut supported = strings(&v["extraSupported"]);
+        for extra in items(&v["extra"]) {
+            let Some(name) = text(&extra["name"]) else {
+                continue;
+            };
+            if name == "genre" && genres.is_empty() {
+                genres = strings(&extra["options"])
+            }
+            if extra["isRequired"] == true && !required.contains(&name) {
+                required.push(name.clone())
+            }
+            supported.push(name);
+        }
+        Some(Self {
+            name: text(&v["name"]).unwrap_or_else(|| id.clone()),
+            id,
+            kind: text(&v["type"])?,
+            genres,
+            required,
+            search: supported.iter().any(|s| s == "search"),
+            paginate: supported.iter().any(|s| s == "skip"),
+        })
+    }
+}
+impl Addon {
+    pub fn install(input: &str) -> Result<Addon, String> {
+        let url = manifest(input)?;
+        let v = fetch(&url)?;
+        if v["behaviorHints"]["configurationRequired"] == true {
+            return Err("Configure this add-on first. Then copy its install link.".into());
+        }
+        let resources = items(&v["resources"])
+            .filter_map(|r| {
+                let data = if r.is_string() { &v } else { r };
+                Some(Resource {
+                    name: text(r).or_else(|| text(&r["name"]))?,
+                    types: strings(&data["types"]),
+                    prefixes: strings(&data["idPrefixes"]),
+                })
+            })
+            .collect::<Vec<_>>();
+        if resources.is_empty() || text(&v["id"]).is_none() {
+            return Err("Invalid add-on manifest".into());
+        }
+        Ok(Self {
+            name: text(&v["name"]).ok_or("Missing add-on name")?,
+            url,
+            version: text(&v["version"]),
+            description: text(&v["description"]),
+            logo: http(&v["logo"]).map(Into::into),
+            types: strings(&v["types"]),
+            configurable: v["behaviorHints"]["configurable"] == true,
+            catalogs: items(&v["catalogs"]).filter_map(Catalog::parse).collect(),
+            resources,
+        })
+    }
+    pub fn supports(&self, resource: &str, kind: &str, id: &str) -> bool {
+        if resource == "catalog" {
+            return self.catalogs.iter().any(|c| c.kind == kind && c.id == id);
+        }
+        self.resources.iter().any(|r| {
+            r.name == resource
+                && (r.types.is_empty() || r.types.iter().any(|t| t == kind))
+                && (r.prefixes.is_empty() || r.prefixes.iter().any(|p| id.starts_with(p)))
+        })
+    }
+    fn endpoint(
+        &self,
+        resource: &str,
+        kind: &str,
+        id: &str,
+        extras: &[(&str, &str)],
+    ) -> Result<Url, String> {
+        if [kind, id].iter().any(|s| matches!(*s, "" | "." | "..")) {
+            return Err("Invalid add-on identifier".into());
+        }
+        let mut url = self.url.clone();
+        url.path_segments_mut()
+            .map_err(|_| "Invalid add-on address")?
+            .pop()
+            .extend([resource, kind, id]);
+        let mut path = url.path().to_owned();
+        if !extras.is_empty() {
+            let extra = url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(extras.iter().copied())
+                .finish()
+                .replace('+', "%20");
+            path.push('/');
+            path.push_str(&extra);
+        }
+        path.push_str(".json");
+        url.set_path(&path);
+        Ok(url)
+    }
+    pub fn catalog(
+        &self,
+        c: &Catalog,
+        search: &str,
+        genre: &str,
+        skip: usize,
+    ) -> Result<Vec<Meta>, String> {
+        let mut extra = Vec::new();
+        if !search.is_empty() {
+            extra.push(("search", search))
+        }
+        if !genre.is_empty() {
+            extra.push(("genre", genre))
+        }
+        let offset = skip.to_string();
+        if skip > 0 {
+            extra.push(("skip", &offset))
+        }
+        let result = fetch(&self.endpoint("catalog", &c.kind, &c.id, &extra)?)?;
+        let metas = result["metas"]
+            .as_array()
+            .or_else(|| result["metasDetailed"].as_array())
+            .ok_or("Missing catalog results")?;
+        Ok(metas
+            .iter()
+            .filter_map(|m| Meta::parse(m, &c.kind))
+            .collect())
+    }
+    pub fn meta(&self, kind: &str, id: &str) -> Result<Meta, String> {
+        let result = fetch(&self.endpoint("meta", kind, id, &[])?)?;
+        Meta::parse(&result["meta"], kind).ok_or_else(|| "Missing title details".into())
+    }
+    pub fn streams(&self, kind: &str, id: &str) -> Result<Vec<Stream>, String> {
+        let result = fetch(&self.endpoint("stream", kind, id, &[])?)?;
+        let entries = result["streams"].as_array().ok_or("Missing stream list")?;
+        let streams: Vec<_> = entries.iter().filter_map(Stream::parse).collect();
+        if !entries.is_empty() && streams.is_empty() {
+            return Err("No direct links. Check the add-on service settings.".into());
+        }
+        Ok(streams)
+    }
+    pub fn subtitles(&self, kind: &str, id: &str) -> Result<Vec<Subtitle>, String> {
+        let result = fetch(&self.endpoint("subtitles", kind, id, &[])?)?;
+        Ok(result["subtitles"]
+            .as_array()
+            .ok_or("Missing subtitle list")?
+            .iter()
+            .filter_map(Subtitle::parse)
+            .collect())
+    }
+}
+impl Meta {
+    pub fn video_id(&self) -> &str {
+        self.default_video.as_deref().unwrap_or(&self.id)
+    }
+
+    fn parse(v: &Value, kind: &str) -> Option<Self> {
+        let mut videos: Vec<_> = items(&v["videos"]).filter_map(Video::parse).collect();
+        if kind == "series" {
+            videos.sort_by_key(|video| (video.season, video.episode));
+        }
+        let genres = if v["genres"].is_array() {
+            strings(&v["genres"])
+        } else {
+            strings(&v["genre"])
+        };
+        let mut directors = strings(&v["director"]);
+        if directors.is_empty() {
+            directors = items(&v["links"])
+                .filter(|l| {
+                    text(&l["category"]).is_some_and(|c| {
+                        c.eq_ignore_ascii_case("director") || c.eq_ignore_ascii_case("directors")
+                    })
+                })
+                .filter_map(|l| text(&l["name"]))
+                .collect();
+        }
+        let writers = strings(&v["writer"]);
+        Some(Self {
+            id: text(&v["id"])?,
+            kind: text(&v["type"]).unwrap_or_else(|| kind.to_owned()),
+            name: text(&v["name"])?,
+            local: None,
+            poster: http(&v["poster"]).map(Into::into),
+            background: http(&v["background"]).map(Into::into),
+            logo: http(&v["logo"]).map(Into::into),
+            poster_shape: text(&v["posterShape"]),
+            description: text(&v["description"]),
+            year: number_text(&v["releaseInfo"]).or_else(|| number_text(&v["year"])),
+            rating: number_text(&v["imdbRating"]),
+            genres,
+            videos,
+            default_video: text(&v["behaviorHints"]["defaultVideoId"]),
+            runtime: text(&v["runtime"]),
+            cast: strings(&v["cast"]),
+            directors,
+            writers,
+            awards: text(&v["awards"]),
+            trailer: items(&v["trailerStreams"])
+                .find_map(|t| youtube(&t["ytId"]).or_else(|| http(&t["url"])))
+                .or_else(|| items(&v["trailers"]).find_map(|t| youtube(&t["source"]))),
+        })
+    }
+}
+impl Video {
+    fn parse(v: &Value) -> Option<Self> {
+        fn num(v: &Value) -> Option<u32> {
+            number_text(v)?.parse().ok()
+        }
+        let id = text(&v["id"])?;
+        Some(Self {
+            title: text(&v["title"])
+                .or_else(|| text(&v["name"]))
+                .unwrap_or_else(|| id.clone()),
+            id,
+            season: num(&v["season"]).unwrap_or_default(),
+            episode: num(&v["episode"])
+                .or_else(|| num(&v["number"]))
+                .unwrap_or_default(),
+            released: text(&v["released"]).or_else(|| text(&v["firstAired"])),
+            description: text(&v["description"]).or_else(|| text(&v["overview"])),
+            thumbnail: http(&v["thumbnail"]).map(Into::into),
+        })
+    }
+}
+impl Subtitle {
+    fn parse(v: &Value) -> Option<Self> {
+        Some(Self {
+            lang: text(&v["lang"])?,
+            url: http(&v["url"])?,
+        })
+    }
+}
+fn torrent(v: &Value) -> Option<Url> {
+    let hash = v["infoHash"].as_str()?;
+    if hash.len() != 40 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let index = if v["fileIdx"].is_null() {
+        "-1".into()
+    } else {
+        u16::try_from(v["fileIdx"].as_u64()?).ok()?.to_string()
+    };
+    let mut url = Url::parse(&format!(
+        "{}{}/{index}",
+        crate::server::LOCAL,
+        hash.to_ascii_lowercase()
+    ))
+    .ok()?;
+    let trackers = if v["announce"].is_array() {
+        &v["announce"]
+    } else {
+        &v["sources"]
+    };
+    for (name, list) in [("tr", trackers), ("f", &v["fileMustInclude"])] {
+        for value in items(list).filter_map(text) {
+            url.query_pairs_mut().append_pair(name, &value);
+        }
+    }
+    Some(url)
+}
+impl Stream {
+    pub fn is_torbox(&self) -> bool {
+        let label = self.label.to_lowercase();
+        label.contains("torbox")
+            || label.contains("tor box")
+            || self
+                .url
+                .host_str()
+                .is_some_and(|h| h == "torbox.app" || h.ends_with(".torbox.app"))
+            || self
+                .url
+                .path_segments()
+                .is_some_and(|mut parts| parts.any(|p| p.eq_ignore_ascii_case("torbox")))
+    }
+    pub fn can_continue(&self, group: &str) -> bool {
+        !self.external
+            && !self.url.as_str().starts_with(crate::server::LOCAL)
+            && self.binge_group.as_deref() == Some(group)
+    }
+
+    fn parse(v: &Value) -> Option<Self> {
+        let (url, external) = http(&v["url"])
+            .or_else(|| torrent(v))
+            .map(|u| (u, false))
+            .or_else(|| {
+                http(&v["externalUrl"])
+                    .or_else(|| http(&v["playerFrameUrl"]))
+                    .or_else(|| youtube(&v["ytId"]))
+                    .map(|u| (u, true))
+            })?;
+        let mut headers = BTreeMap::new();
+        if let Some(request) = v["behaviorHints"]["proxyHeaders"]["request"].as_object() {
+            for (k, value) in request {
+                let s = value.as_str()?;
+                reqwest::header::HeaderName::from_bytes(k.as_bytes()).ok()?;
+                reqwest::header::HeaderValue::from_str(s).ok()?;
+                headers.insert(k.clone(), s.to_owned());
+            }
+        }
+        let mut name = text(&v["name"]).unwrap_or_else(|| "Play".into());
+        if v["infoHash"].is_string() && !v["url"].is_string() {
+            name = format!("P2P via Stremio Service · {name}");
+        }
+        let description = text(&v["description"])
+            .or_else(|| text(&v["title"]))
+            .unwrap_or_default();
+        let label = if description.is_empty() {
+            name.clone()
+        } else {
+            format!("{name}  ·  {description}")
+        };
+        Some(Self {
+            binge_group: text(&v["behaviorHints"]["bingeGroup"]),
+            name,
+            description,
+            label,
+            url,
+            external,
+            headers,
+            subtitles: items(&v["subtitles"]).filter_map(Subtitle::parse).collect(),
+        })
+    }
+}
+
+#[derive(Clone)]
+pub struct Listing {
+    pub name: String,
+    pub version: Option<String>,
+    pub description: String,
+    pub logo: Option<String>,
+    pub types: Vec<String>,
+    pub manifest: Url,
+    pub configure: Option<Url>,
+    pub required: bool,
+}
+
+pub fn directory(community: bool) -> Result<Vec<Listing>, String> {
+    let group = if community { "community" } else { "official" };
+    let url = Url::parse(&format!(
+        "https://v3-cinemeta.strem.io/addon_catalog/all/{group}.json"
+    ))
+    .map_err(|_| "Invalid directory")?;
+    let result = fetch(&url)?;
+    let list = result["addons"]
+        .as_array()
+        .ok_or("Invalid add-on directory")?;
+    Ok(list
+        .iter()
+        .filter_map(|entry| {
+            let url = manifest(entry["transportUrl"].as_str()?).ok()?;
+            if url.scheme() != "https" {
+                return None;
+            }
+            let m = &entry["manifest"];
+            let hints = &m["behaviorHints"];
+            let required = hints["configurationRequired"] == true;
+            let configure = if required || hints["configurable"] == true {
+                url.join("configure").ok()
+            } else {
+                None
+            };
+            Some(Listing {
+                name: text(&m["name"])?,
+                version: text(&m["version"]),
+                description: text(&m["description"]).unwrap_or_default(),
+                logo: http(&m["logo"]).map(Into::into),
+                types: strings(&m["types"]),
+                manifest: url,
+                configure,
+                required,
+            })
+        })
+        .collect())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+    };
+
+    #[test]
+    fn configured_url_preserves_path_and_query() {
+        let url = manifest("stremio://nightly.example/stremio/user/a%2Fb%3D/manifest.json?k=cv%3D")
+            .unwrap();
+        let addon = Addon {
+            name: "Nightly".into(),
+            url,
+            version: None,
+            description: None,
+            logo: None,
+            types: vec![],
+            configurable: false,
+            catalogs: vec![],
+            resources: vec![],
+        };
+        assert_eq!(
+            addon
+                .endpoint("stream", "series", "tt0903747:2:5", &[])
+                .unwrap()
+                .as_str(),
+            "https://nightly.example/stremio/user/a%2Fb%3D/stream/series/tt0903747:2:5.json?k=cv%3D"
+        );
+        assert_eq!(
+            addon
+                .endpoint(
+                    "catalog",
+                    "movie",
+                    "a/b",
+                    &[("search", "A & B + C/D"), ("skip", "40")]
+                )
+                .unwrap()
+                .path(),
+            "/stremio/user/a%2Fb%3D/catalog/movie/a%2Fb/search=A%20%26%20B%20%2B%20C%2FD&skip=40.json"
+        );
+        assert!(manifest("file:///manifest.json").is_err());
+        assert!(manifest("https://nightly.example/configure").is_err());
+    }
+
+    #[test]
+    fn recognizes_provider_in_nightly_path_and_matches_binge_group() {
+        let stream=Stream::parse(&json!({"name":"1080p","url":"https://nightly.example/play/torbox/token","behaviorHints":{"bingeGroup":"demo"}})).unwrap();
+        assert!(stream.is_torbox());
+        assert!(!stream.label.contains("token"));
+        assert!(stream.can_continue("demo"));
+        assert!(!stream.can_continue("other"));
+        assert!(
+            !Stream::parse(&json!({"url":"https://nightly.example/play/file?search=torbox"}))
+                .unwrap()
+                .is_torbox()
+        );
+    }
+    #[test]
+    fn sorts_out_of_order_episodes_without_rebuilding_video_ids() {
+        let m = Meta::parse(
+            &json!({"id":"series","name":"Demo","behaviorHints":{"defaultVideoId":"six"},"videos":[
+                {"id":"seven","episode":7,"season":1},
+                {"id":"next","episode":1,"season":2},
+                {"id":"six","episode":6,"season":1}
+            ]}),
+            "series",
+        )
+        .unwrap();
+        assert_eq!(m.video_id(), "six");
+        assert_eq!(
+            m.videos.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+            ["six", "seven", "next"]
+        );
+    }
+    #[test]
+    fn builds_torrent_source() {
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        let stream = Stream::parse(
+            &json!({"infoHash":hash,"sources":["tracker:http://test/"],"fileMustInclude":["A B"]}),
+        )
+        .unwrap();
+        assert_eq!(
+            stream.url.as_str(),
+            format!("http://127.0.0.1:11470/{hash}/-1?tr=tracker%3Ahttp%3A%2F%2Ftest%2F&f=A+B")
+        );
+        assert!(Stream::parse(&json!({"infoHash":"invalid"})).is_none());
+        assert!(
+            Stream::parse(&json!({"infoHash":hash,"fileIdx":2}))
+                .unwrap()
+                .url
+                .path()
+                .ends_with("/2")
+        );
+    }
+    #[test]
+    fn rejects_unsafe_media_and_headers() {
+        assert!(Stream::parse(&json!({"url":"file:///etc/passwd"})).is_none());
+        assert!(Stream::parse(&json!({"url":"https://example.org/a","behaviorHints":{"proxyHeaders":{"request":{"X":"secret\r\nCookie:token"}}}})).is_none());
+    }
+
+    #[test]
+    fn configured_nightly_torbox_fixture() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let serve = std::thread::spawn(move || {
+            for (path, body) in [
+                (
+                    "manifest.json",
+                    json!({"id":"nightly","name":"AIOStreams Nightly","resources":[{"name":"stream","types":["movie","series"],"idPrefixes":["tt"]},"subtitles"],"types":["movie"],"idPrefixes":["kitsu:"]}),
+                ),
+                (
+                    "stream/series/tt0903747:2:5.json",
+                    json!({"streams":[{"name":"TorBox","description":"1080p","url":"https://nightly.example/play?id=1%2F2","behaviorHints":{"notWebReady":true,"proxyHeaders":{"request":{"Referer":"https://example.org/"}}},"subtitles":[{"lang":"eng","url":"https://example.org/english.vtt"}]}]}),
+                ),
+            ] {
+                let (mut conn, _) = server.accept().unwrap();
+                let mut lines = BufReader::new(&conn).lines();
+                assert_eq!(
+                    lines.next().unwrap().unwrap(),
+                    format!("GET /stremio/private/{path} HTTP/1.1")
+                );
+                for line in lines {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                let data = body.to_string();
+                write!(
+                    conn,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
+                    data.len()
+                )
+                .unwrap();
+            }
+        });
+        let addon =
+            Addon::install(&format!("http://{address}/stremio/private/manifest.json")).unwrap();
+        let id = "tt0903747:2:5";
+        assert!(addon.supports("stream", "series", id));
+        assert!(!addon.supports("stream", "movie", "kitsu:1"));
+        assert!(addon.supports("subtitles", "movie", "kitsu:1"));
+        let result = addon.streams("series", id).unwrap();
+        serve.join().unwrap();
+        let s = &result[0];
+        assert!(!s.external);
+        assert!(s.label.contains("TorBox"));
+        assert_eq!(s.url.as_str(), "https://nightly.example/play?id=1%2F2");
+        assert_eq!(s.headers["Referer"], "https://example.org/");
+        assert_eq!(s.subtitles[0].lang, "eng");
+    }
+
+    #[test]
+    #[ignore = "Requires network access to public Cinemeta"]
+    fn live_cinemeta() {
+        for community in [true, false] {
+            assert!(!directory(community).unwrap().is_empty());
+        }
+        let addon = Addon::install("https://v3-cinemeta.strem.io/manifest.json").unwrap();
+        let c = addon
+            .catalogs
+            .iter()
+            .find(|c| c.kind == "movie" && c.id == "top")
+            .unwrap();
+        assert!(c.search);
+        assert!(!addon.catalog(c, "", "", 0).unwrap().is_empty());
+        assert!(
+            addon
+                .catalog(c, "The Matrix", "", 0)
+                .unwrap()
+                .iter()
+                .any(|m| m.id == "tt0133093")
+        );
+        let meta = addon.meta("series", "tt0903747").unwrap();
+        assert!(
+            meta.videos
+                .iter()
+                .any(|v| v.id == "tt0903747:1:1" && v.episode == 1)
+        );
+    }
+}
