@@ -12,4 +12,13 @@ for message in map(json.loads,sys.stdin):
 install -m755 "$renderer" dist/Lumenfin/lumenfin-video
 install -m755 target/release/lumenfin dist/Lumenfin/lumenfin
 install -m644 README.md dist/Lumenfin/README.md
-tar -C dist -czf dist/Lumenfin-linux.tar.gz Lumenfin/lumenfin Lumenfin/lumenfin-video Lumenfin/README.md
+install -m644 assets/lumenfin.svg dist/Lumenfin/lumenfin.svg
+install -m644 assets/lumenfin-256.png dist/Lumenfin/lumenfin-256.png
+install -m644 assets/lumenfin.desktop dist/Lumenfin/lumenfin.desktop
+tar -C dist -czf dist/Lumenfin-linux.tar.gz \
+  Lumenfin/lumenfin \
+  Lumenfin/lumenfin-video \
+  Lumenfin/README.md \
+  Lumenfin/lumenfin.svg \
+  Lumenfin/lumenfin-256.png \
+  Lumenfin/lumenfin.desktop

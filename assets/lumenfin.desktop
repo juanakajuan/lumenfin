@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Lumenfin
+Comment=Native Stremio-compatible media player with built-in Rust streaming engine
+Exec=lumenfin
+Icon=lumenfin
+Terminal=false
+Categories=AudioVideo;Video;Player;
+StartupNotify=true
+StartupWMClass=lumenfin

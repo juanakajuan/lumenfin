@@ -10,7 +10,7 @@ pub fn icon(data: &'static [u8], size_px: f32, color: impl Into<Hsla>) -> Svg {
 }
 
 // Clean 24x24 vector SVG icons matching Stremio Desktop v6.2.0 iconography.
-pub const BRAND: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L22 12L12 22L2 12L12 2ZM10 8.5V15.5L16 12L10 8.5Z"/></svg>"#;
+pub const BRAND: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path fill-rule="evenodd" d="M12 2.2c.6 0 1.2.25 1.65.7l7.45 7.45c.9.9.9 2.4 0 3.3l-7.45 7.45c-.9.9-2.4.9-3.3 0L2.9 13.65c-.9-.9-.9-2.4 0-3.3L10.35 2.9c.45-.45 1.05-.7 1.65-.7Zm-1.9 6.2c-.55-.35-1.25.05-1.25.7v5.8c0 .65.7 1.05 1.25.7l4.6-2.9c.5-.32.5-1.08 0-1.4l-4.6-2.9Z"/></svg>"#;
 
 pub const HOME: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3.2L3 10.6V20a1 1 0 0 0 1 1h5.5v-6.5h5V21H20a1 1 0 0 0 1-1v-9.4L12 3.2z"/></svg>"#;
 pub const HOME_OUTLINE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1v-9.5z"/></svg>"#;

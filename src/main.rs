@@ -20,6 +20,11 @@ use std::{
 use store::{Data, Entry};
 
 pub const CINEMA: &str = "https://v3-cinemeta.strem.io/manifest.json";
+pub const APP_ID: &str = "lumenfin";
+
+const ICON_SVG: &[u8] = include_bytes!("../assets/lumenfin.svg");
+const ICON_PNG_256: &[u8] = include_bytes!("../assets/lumenfin-256.png");
+const ICON_PNG_128: &[u8] = include_bytes!("../assets/lumenfin-128.png");
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -1645,6 +1650,74 @@ fn import_addon(check: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn load_window_icon() -> Option<Arc<image::RgbaImage>> {
+    image::load_from_memory_with_format(ICON_PNG_128, image::ImageFormat::Png)
+        .ok()
+        .map(|img| Arc::new(img.to_rgba8()))
+}
+
+fn write_if_changed(path: &std::path::Path, bytes: &[u8]) -> bool {
+    if std::fs::read(path).ok().as_deref() == Some(bytes) {
+        return false;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(path, bytes).is_ok()
+}
+
+/// Ensures Wayland compositors (KDE Plasma / GNOME / Sway) and X11 docks can resolve
+/// our `app_id` ("lumenfin") to the real Lumenfin icon instead of the generic Wayland icon.
+fn install_desktop_integration() {
+    let Some(data_dir) = dirs::data_local_dir() else {
+        return;
+    };
+    let mut changed = false;
+    changed |= write_if_changed(
+        &data_dir.join("icons/hicolor/scalable/apps/lumenfin.svg"),
+        ICON_SVG,
+    );
+    changed |= write_if_changed(
+        &data_dir.join("icons/hicolor/256x256/apps/lumenfin.png"),
+        ICON_PNG_256,
+    );
+    changed |= write_if_changed(
+        &data_dir.join("icons/hicolor/128x128/apps/lumenfin.png"),
+        ICON_PNG_128,
+    );
+    let exec_cmd = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.canonicalize().ok().or(Some(p)))
+        .map(|p| {
+            let s = p.to_string_lossy();
+            if s.contains(' ') {
+                format!("\"{s}\"")
+            } else {
+                s.into_owned()
+            }
+        })
+        .unwrap_or_else(|| "lumenfin".into());
+    let desktop_entry = format!(
+        "[Desktop Entry]\nType=Application\nName=Lumenfin\nComment=Native Stremio-compatible media player with built-in Rust streaming engine\nExec={exec_cmd}\nIcon={APP_ID}\nTerminal=false\nCategories=AudioVideo;Video;Player;\nStartupNotify=true\nStartupWMClass={APP_ID}\n"
+    );
+    let apps_dir = data_dir.join("applications");
+    changed |= write_if_changed(&apps_dir.join("lumenfin.desktop"), desktop_entry.as_bytes());
+
+    if changed {
+        let hicolor_dir = data_dir.join("icons/hicolor");
+        thread::spawn(move || {
+            let _ = std::process::Command::new("gtk-update-icon-cache")
+                .args(["-f", "-t"])
+                .arg(&hicolor_dir)
+                .status();
+            let _ = std::process::Command::new("update-desktop-database")
+                .arg(&apps_dir)
+                .status();
+            let _ = std::process::Command::new("kbuildsycoca6").status();
+        });
+    }
+}
+
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--import-addon") {
         if let Err(e) = import_addon(std::env::args().nth(2).as_deref() == Some("--check")) {
@@ -1653,6 +1726,7 @@ fn main() {
         }
         return;
     }
+    install_desktop_integration();
     gpui_platform::application().run(|cx| {
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -1676,6 +1750,8 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(window_bounds),
+                app_id: Some(APP_ID.into()),
+                icon: load_window_icon(),
                 ..Default::default()
             },
             |w, cx| {
