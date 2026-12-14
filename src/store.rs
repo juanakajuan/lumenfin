@@ -53,6 +53,45 @@ pub const UI_SCALE_MAX: u16 = 200;
 pub const UI_SCALE_STEP: u16 = 10;
 pub const UI_SCALE_DEFAULT: u16 = 100;
 
+pub const SUB_SIZE_MIN: u16 = 50;
+pub const SUB_SIZE_MAX: u16 = 200;
+pub const SUB_SIZE_STEP: u16 = 10;
+pub const SUB_SIZE_DEFAULT: u16 = 100;
+
+pub const SUB_OFFSET_MIN: u8 = 0;
+pub const SUB_OFFSET_MAX: u8 = 30;
+pub const SUB_OFFSET_STEP: u8 = 2;
+pub const SUB_OFFSET_DEFAULT: u8 = 10;
+
+pub const PLAYBACK_SPEED_MIN: f64 = 0.25;
+pub const PLAYBACK_SPEED_MAX: f64 = 2.5;
+pub const PLAYBACK_SPEED_DEFAULT: f64 = 1.0;
+
+pub const NEXT_VIDEO_COUNTDOWN_DEFAULT: u8 = 10;
+pub const NEXT_VIDEO_COUNTDOWN_MAX: u8 = 30;
+pub const NEXT_VIDEO_COUNTDOWN_OPTIONS: [u8; 6] = [0, 5, 10, 15, 20, 30];
+
+pub const SUB_TEXT_COLORS: [(&str, &str); 5] = [
+    ("#FFFFFF", "White"),
+    ("#F6C700", "Yellow"),
+    ("#5CE1E6", "Cyan"),
+    ("#22B365", "Green"),
+    ("#E0E0E0", "Silver"),
+];
+
+pub const SUB_BG_COLORS: [(&str, &str); 4] = [
+    ("#000000B3", "Semi-Black"),
+    ("#00000000", "None"),
+    ("#000000FF", "Solid Black"),
+    ("#151515CC", "Charcoal"),
+];
+
+pub const SUB_OUTLINE_COLORS: [(&str, &str); 3] = [
+    ("#000000", "Black"),
+    ("#222222", "Dark Gray"),
+    ("#00000000", "None"),
+];
+
 pub const WINDOW_DEFAULT_WIDTH: f32 = 1280.0;
 pub const WINDOW_DEFAULT_HEIGHT: f32 = 820.0;
 pub const WINDOW_MIN_WIDTH: f32 = 480.0;
@@ -116,8 +155,187 @@ fn default_cache_size_gb() -> Option<u32> {
     Some(2)
 }
 
+fn default_sub_size_pct() -> u16 {
+    SUB_SIZE_DEFAULT
+}
+
+fn default_sub_offset_pct() -> u8 {
+    SUB_OFFSET_DEFAULT
+}
+
+fn default_sub_color() -> String {
+    "#FFFFFF".into()
+}
+
+fn default_sub_bg_color() -> String {
+    "#000000B3".into()
+}
+
+fn default_sub_outline_color() -> String {
+    "#000000".into()
+}
+
+fn default_playback_speed() -> f64 {
+    PLAYBACK_SPEED_DEFAULT
+}
+
+fn default_next_video_countdown_secs() -> u8 {
+    NEXT_VIDEO_COUNTDOWN_DEFAULT
+}
+
 pub fn clamp_ui_scale(scale: u16) -> u16 {
     scale.clamp(UI_SCALE_MIN, UI_SCALE_MAX)
+}
+
+fn normalize_css_hex(hex: &str) -> Option<String> {
+    let raw = hex.trim().strip_prefix('#')?;
+    if (raw.len() == 6 || raw.len() == 8) && raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(format!("#{}", raw.to_ascii_uppercase()))
+    } else {
+        None
+    }
+}
+
+fn sanitize_css_hex(hex: &str, fallback: &str) -> String {
+    normalize_css_hex(hex).unwrap_or_else(|| fallback.to_owned())
+}
+
+/// Parses a CSS hex color (`#RRGGBB` or `#RRGGBBAA`) into GPUI's `0xRRGGBBAA` u32 format.
+pub fn parse_css_hex_rgba(hex: &str) -> Option<u32> {
+    let raw = hex.trim().strip_prefix('#')?;
+    match raw.len() {
+        6 => u32::from_str_radix(raw, 16).ok().map(|v| (v << 8) | 0xFF),
+        8 => u32::from_str_radix(raw, 16).ok(),
+        _ => None,
+    }
+}
+
+/// Converts a CSS hex color (`#RRGGBB` or `#RRGGBBAA`) into mpv's color format
+/// (`#RRGGBB` for opaque 6-digit hex, `#AARRGGBB` for 8-digit hex with alpha).
+pub fn css_hex_to_mpv_argb(hex: &str) -> String {
+    let Some(normalized) = normalize_css_hex(hex) else {
+        return "#FFFFFF".to_owned();
+    };
+    let digits = &normalized[1..];
+    if digits.len() == 8 {
+        let rgb = &digits[0..6];
+        let alpha = &digits[6..8];
+        format!("#{alpha}{rgb}")
+    } else {
+        normalized
+    }
+}
+
+fn join_mpv_langs(primary: &str, secondary: &str) -> String {
+    let p = primary.trim();
+    let s = secondary.trim();
+    match (p.is_empty(), s.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => p.to_owned(),
+        (true, false) => s.to_owned(),
+        (false, false) if p.eq_ignore_ascii_case(s) => p.to_owned(),
+        (false, false) => format!("{p},{s}"),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlayerPrefs {
+    #[serde(default)]
+    pub secondary_sub_language: String,
+    #[serde(default)]
+    pub secondary_audio_language: String,
+    #[serde(default = "default_sub_size_pct")]
+    pub sub_size_pct: u16,
+    #[serde(default = "default_sub_offset_pct")]
+    pub sub_offset_pct: u8,
+    #[serde(default = "default_sub_color")]
+    pub sub_color: String,
+    #[serde(default = "default_sub_bg_color")]
+    pub sub_bg_color: String,
+    #[serde(default = "default_sub_outline_color")]
+    pub sub_outline_color: String,
+    #[serde(default)]
+    pub sub_bold: bool,
+    #[serde(default = "default_true")]
+    pub ass_styling: bool,
+    #[serde(default = "default_playback_speed")]
+    pub playback_speed: f64,
+    #[serde(default = "default_next_video_countdown_secs")]
+    pub next_video_countdown_secs: u8,
+}
+
+impl Default for PlayerPrefs {
+    fn default() -> Self {
+        Self {
+            secondary_sub_language: String::new(),
+            secondary_audio_language: String::new(),
+            sub_size_pct: default_sub_size_pct(),
+            sub_offset_pct: default_sub_offset_pct(),
+            sub_color: default_sub_color(),
+            sub_bg_color: default_sub_bg_color(),
+            sub_outline_color: default_sub_outline_color(),
+            sub_bold: false,
+            ass_styling: true,
+            playback_speed: default_playback_speed(),
+            next_video_countdown_secs: default_next_video_countdown_secs(),
+        }
+    }
+}
+
+impl PlayerPrefs {
+    pub fn sanitized(&self) -> Self {
+        let playback_speed = if self.playback_speed.is_finite() {
+            self.playback_speed
+                .clamp(PLAYBACK_SPEED_MIN, PLAYBACK_SPEED_MAX)
+        } else {
+            PLAYBACK_SPEED_DEFAULT
+        };
+        Self {
+            secondary_sub_language: self.secondary_sub_language.trim().to_ascii_lowercase(),
+            secondary_audio_language: self.secondary_audio_language.trim().to_ascii_lowercase(),
+            sub_size_pct: self.sub_size_pct.clamp(SUB_SIZE_MIN, SUB_SIZE_MAX),
+            sub_offset_pct: self.sub_offset_pct.clamp(SUB_OFFSET_MIN, SUB_OFFSET_MAX),
+            sub_color: sanitize_css_hex(&self.sub_color, "#FFFFFF"),
+            sub_bg_color: sanitize_css_hex(&self.sub_bg_color, "#000000B3"),
+            sub_outline_color: sanitize_css_hex(&self.sub_outline_color, "#000000"),
+            sub_bold: self.sub_bold,
+            ass_styling: self.ass_styling,
+            playback_speed,
+            next_video_countdown_secs: self.next_video_countdown_secs.min(NEXT_VIDEO_COUNTDOWN_MAX),
+        }
+    }
+
+    pub fn mpv_slang(&self, primary: &str) -> String {
+        join_mpv_langs(primary, &self.secondary_sub_language)
+    }
+
+    pub fn mpv_alang(&self, primary: &str) -> String {
+        join_mpv_langs(primary, &self.secondary_audio_language)
+    }
+
+    pub fn mpv_sub_pos(&self) -> i64 {
+        100 - i64::from(self.sub_offset_pct.clamp(SUB_OFFSET_MIN, SUB_OFFSET_MAX))
+    }
+
+    pub fn mpv_sub_scale(&self) -> f64 {
+        f64::from(self.sub_size_pct.clamp(SUB_SIZE_MIN, SUB_SIZE_MAX)) / 100.0
+    }
+
+    pub fn mpv_sub_ass_override(&self) -> &'static str {
+        if self.ass_styling { "no" } else { "force" }
+    }
+
+    pub fn mpv_sub_color(&self) -> String {
+        css_hex_to_mpv_argb(&self.sub_color)
+    }
+
+    pub fn mpv_sub_back_color(&self) -> String {
+        css_hex_to_mpv_argb(&self.sub_bg_color)
+    }
+
+    pub fn mpv_sub_border_color(&self) -> String {
+        css_hex_to_mpv_argb(&self.sub_outline_color)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -157,6 +375,8 @@ pub struct Data {
     pub torrent_profile: TorrentProfile,
     #[serde(default = "default_cache_size_gb")]
     pub cache_size_gb: Option<u32>,
+    #[serde(default)]
+    pub player_prefs: PlayerPrefs,
 }
 
 impl Default for Data {
@@ -182,6 +402,7 @@ impl Default for Data {
             window: WindowState::default(),
             torrent_profile: TorrentProfile::Default,
             cache_size_gb: default_cache_size_gb(),
+            player_prefs: PlayerPrefs::default(),
         }
     }
 }
@@ -558,5 +779,82 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join(FILE), b"broken secret").unwrap();
         assert!(!Data::read(root.path()).err().unwrap().contains("secret"));
+    }
+
+    #[test]
+    fn css_hex_converts_to_mpv_argb_and_gpui_rgba() {
+        assert_eq!(css_hex_to_mpv_argb("#000000B3"), "#B3000000");
+        assert_eq!(css_hex_to_mpv_argb("#00000000"), "#00000000");
+        assert_eq!(css_hex_to_mpv_argb("#000000FF"), "#FF000000");
+        assert_eq!(css_hex_to_mpv_argb("#151515cc"), "#CC151515");
+        assert_eq!(css_hex_to_mpv_argb("#f6c700"), "#F6C700");
+        assert_eq!(css_hex_to_mpv_argb("invalid"), "#FFFFFF");
+
+        assert_eq!(parse_css_hex_rgba("#000000B3"), Some(0x000000B3));
+        assert_eq!(parse_css_hex_rgba("#FFFFFF"), Some(0xFFFFFFFF));
+        assert_eq!(parse_css_hex_rgba("#F6C700"), Some(0xF6C700FF));
+        assert_eq!(parse_css_hex_rgba("#00000000"), Some(0x00000000));
+        assert_eq!(parse_css_hex_rgba("nope"), None);
+    }
+
+    #[test]
+    fn player_prefs_defaults_round_trip_clamping_and_mpv_helpers() {
+        // Legacy profile JSON without player_prefs deserializes with defaults.
+        let legacy = r#"{"addons":[],"library":[],"history":[],"language":"eng","autoplay":true}"#;
+        let parsed: Data = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.player_prefs, PlayerPrefs::default());
+
+        // Partial player_prefs JSON fills missing fields with defaults.
+        let partial: PlayerPrefs = serde_json::from_str(r#"{"sub_bold":true}"#).unwrap();
+        assert!(partial.sub_bold);
+        assert!(partial.ass_styling);
+        assert_eq!(partial.sub_size_pct, 100);
+        assert_eq!(partial.sub_offset_pct, 10);
+        assert_eq!(partial.sub_color, "#FFFFFF");
+        assert_eq!(partial.sub_bg_color, "#000000B3");
+        assert_eq!(partial.sub_outline_color, "#000000");
+        assert_eq!(partial.playback_speed, 1.0);
+        assert_eq!(partial.next_video_countdown_secs, 10);
+
+        // Out-of-range and malformed values are clamped/sanitized.
+        let dirty = PlayerPrefs {
+            secondary_sub_language: " SPA ".into(),
+            secondary_audio_language: " JPN ".into(),
+            sub_size_pct: 999,
+            sub_offset_pct: 99,
+            sub_color: "not-a-hex".into(),
+            sub_bg_color: "#151515cc".into(),
+            sub_outline_color: "bad".into(),
+            sub_bold: true,
+            ass_styling: false,
+            playback_speed: f64::NAN,
+            next_video_countdown_secs: 120,
+        };
+        let clean = dirty.sanitized();
+        assert_eq!(clean.secondary_sub_language, "spa");
+        assert_eq!(clean.secondary_audio_language, "jpn");
+        assert_eq!(clean.sub_size_pct, SUB_SIZE_MAX);
+        assert_eq!(clean.sub_offset_pct, SUB_OFFSET_MAX);
+        assert_eq!(clean.sub_color, "#FFFFFF");
+        assert_eq!(clean.sub_bg_color, "#151515CC");
+        assert_eq!(clean.sub_outline_color, "#000000");
+        assert_eq!(clean.playback_speed, PLAYBACK_SPEED_DEFAULT);
+        assert_eq!(clean.next_video_countdown_secs, NEXT_VIDEO_COUNTDOWN_MAX);
+
+        assert_eq!(clean.mpv_slang("eng"), "eng,spa");
+        assert_eq!(clean.mpv_slang("spa"), "spa");
+        assert_eq!(clean.mpv_slang(""), "spa");
+        assert_eq!(clean.mpv_alang("eng"), "eng,jpn");
+        assert_eq!(clean.mpv_sub_pos(), 70);
+        assert_eq!(clean.mpv_sub_scale(), 2.0);
+        assert_eq!(clean.mpv_sub_ass_override(), "force");
+        assert_eq!(clean.mpv_sub_back_color(), "#CC151515");
+
+        let default_prefs = PlayerPrefs::default();
+        assert_eq!(default_prefs.mpv_sub_pos(), 90);
+        assert_eq!(default_prefs.mpv_sub_scale(), 1.0);
+        assert_eq!(default_prefs.mpv_sub_ass_override(), "no");
+        assert_eq!(default_prefs.mpv_sub_back_color(), "#B3000000");
+        assert_eq!(default_prefs.mpv_slang(""), "");
     }
 }

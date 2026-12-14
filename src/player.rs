@@ -1,4 +1,7 @@
-use crate::addon::Stream;
+use crate::{
+    addon::Stream,
+    store::{PlayerPrefs, css_hex_to_mpv_argb},
+};
 use serde_json::json;
 use std::sync::{
     Arc,
@@ -6,7 +9,51 @@ use std::sync::{
     mpsc::Receiver,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlaybackConfig {
+    pub language: String,
+    pub prefs: PlayerPrefs,
+}
+
+impl PlaybackConfig {
+    fn startup_commands(&self) -> Vec<serde_json::Value> {
+        let prefs = self.prefs.sanitized();
+        let mut cmds = Vec::with_capacity(10);
+        let slang = prefs.mpv_slang(&self.language);
+        if !slang.is_empty() {
+            let langs: Vec<&str> = slang.split(',').collect();
+            cmds.push(json!(["set_property", "slang", langs]));
+        }
+        let alang = prefs.mpv_alang(&self.language);
+        if !alang.is_empty() {
+            let langs: Vec<&str> = alang.split(',').collect();
+            cmds.push(json!(["set_property", "alang", langs]));
+        }
+        cmds.push(json!(["set_property", "sub-scale", prefs.mpv_sub_scale()]));
+        cmds.push(json!(["set_property", "sub-pos", prefs.mpv_sub_pos()]));
+        cmds.push(json!(["set_property", "sub-color", prefs.mpv_sub_color()]));
+        cmds.push(json!([
+            "set_property",
+            "sub-back-color",
+            prefs.mpv_sub_back_color()
+        ]));
+        cmds.push(json!([
+            "set_property",
+            "sub-border-color",
+            prefs.mpv_sub_border_color()
+        ]));
+        cmds.push(json!(["set_property", "sub-bold", prefs.sub_bold]));
+        cmds.push(json!([
+            "set_property",
+            "sub-ass-override",
+            prefs.mpv_sub_ass_override()
+        ]));
+        cmds.push(json!(["set_property", "speed", prefs.playback_speed]));
+        cmds
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Control {
     Pause,
     Seek(f32),
@@ -25,6 +72,13 @@ pub enum Control {
     SelectSub(Option<i64>),
     AddSubDelay(f64),
     AddSubScale(f64),
+    SetSubScale(f64),
+    SetSubPos(i64),
+    SetSubColor(String),
+    SetSubBackColor(String),
+    SetSubBorderColor(String),
+    SetSubBold(bool),
+    SetSubAssOverride(bool),
     Stop,
 }
 impl Control {
@@ -50,6 +104,33 @@ impl Control {
             Self::SelectSub(None) => json!(["set_property", "sid", "no"]),
             Self::AddSubDelay(delta) => json!(["add", "sub-delay", delta]),
             Self::AddSubScale(delta) => json!(["add", "sub-scale", delta]),
+            Self::SetSubScale(scale) => json!(["set_property", "sub-scale", scale.clamp(0.5, 2.0)]),
+            Self::SetSubPos(pos) => json!(["set_property", "sub-pos", pos.clamp(0, 100)]),
+            Self::SetSubColor(color) => {
+                json!(["set_property", "sub-color", css_hex_to_mpv_argb(&color)])
+            }
+            Self::SetSubBackColor(color) => {
+                json!([
+                    "set_property",
+                    "sub-back-color",
+                    css_hex_to_mpv_argb(&color)
+                ])
+            }
+            Self::SetSubBorderColor(color) => {
+                json!([
+                    "set_property",
+                    "sub-border-color",
+                    css_hex_to_mpv_argb(&color)
+                ])
+            }
+            Self::SetSubBold(bold) => json!(["set_property", "sub-bold", bold]),
+            Self::SetSubAssOverride(ass_styling) => {
+                json!([
+                    "set_property",
+                    "sub-ass-override",
+                    if ass_styling { "no" } else { "force" }
+                ])
+            }
             Self::Stop => json!(["stop"]),
         }
     }
@@ -175,12 +256,12 @@ fn frames(
 pub fn play(
     stream: Stream,
     start: f64,
-    language: String,
+    config: PlaybackConfig,
     video: Option<VideoSink>,
     controls: Receiver<Control>,
     mut emit: impl FnMut(Event),
 ) {
-    let outcome = run(&stream, start, &language, video, controls, &mut emit).unwrap_or_else(|e| {
+    let outcome = run(&stream, start, &config, video, controls, &mut emit).unwrap_or_else(|e| {
         Event::Error(if e.kind() == io::ErrorKind::NotFound {
             "Install mpv to play this stream.".into()
         } else {
@@ -193,7 +274,7 @@ pub fn play(
 fn run(
     stream: &Stream,
     start: f64,
-    language: &str,
+    config: &PlaybackConfig,
     video: Option<VideoSink>,
     controls: Receiver<Control>,
     emit: &mut impl FnMut(Event),
@@ -260,7 +341,7 @@ fn run(
             )?;
         }
         session(
-            &mut ipc, stream, start, language, headers, controls, embedded, counters, emit,
+            &mut ipc, stream, start, config, headers, controls, embedded, counters, emit,
         )
     })();
     drop(ipc);
@@ -278,7 +359,7 @@ fn session(
     ipc: &mut UnixStream,
     stream: &Stream,
     start: f64,
-    language: &str,
+    config: &PlaybackConfig,
     headers: Vec<String>,
     controls: Receiver<Control>,
     embedded: bool,
@@ -288,9 +369,8 @@ fn session(
     if !headers.is_empty() {
         send(ipc, json!(["set_property", "http-header-fields", headers]))?;
     }
-    if !language.is_empty() {
-        send(ipc, json!(["set_property", "slang", [language]]))?;
-        send(ipc, json!(["set_property", "alang", [language]]))?;
+    for cmd in config.startup_commands() {
+        send(ipc, cmd)?;
     }
     for (id, prop) in [
         (1, "duration"),
@@ -319,10 +399,15 @@ fn session(
         send(ipc, json!(["observe_property", id, prop]))?;
     }
     send(ipc, json!(["loadfile", stream.url.as_str()]))?;
+    let prefs = config.prefs.sanitized();
     let mut duration = 0.;
     let mut last = None;
     let mut emitted_progress = false;
-    let mut state = PlaybackState::default();
+    let mut state = PlaybackState {
+        speed: prefs.playback_speed,
+        sub_scale: prefs.mpv_sub_scale(),
+        ..Default::default()
+    };
     let mut stats = PlayerStats {
         render_mode: if embedded {
             "Embedded SW Pipe".into()
@@ -348,14 +433,26 @@ fn session(
                 if !headers.is_empty() && !stream.subtitles.is_empty() {
                     send(ipc, json!(["set_property", "http-header-fields", []]))?;
                 }
+                let primary_lang = config.language.trim();
+                let secondary_lang = prefs.secondary_sub_language.as_str();
+                let has_primary_sub = !primary_lang.is_empty()
+                    && stream.subtitles.iter().any(|s| {
+                        matches!(s.url.scheme(), "http" | "https")
+                            && primary_lang.eq_ignore_ascii_case(&s.lang)
+                    });
                 let mut preferred = false;
                 for subtitle in &stream.subtitles {
                     if !matches!(subtitle.url.scheme(), "http" | "https") {
                         continue;
                     }
-                    let mode = if !preferred
-                        && (language.is_empty() || language.eq_ignore_ascii_case(&subtitle.lang))
-                    {
+                    let matches_pref = if !primary_lang.is_empty() && has_primary_sub {
+                        primary_lang.eq_ignore_ascii_case(&subtitle.lang)
+                    } else if !secondary_lang.is_empty() {
+                        secondary_lang.eq_ignore_ascii_case(&subtitle.lang)
+                    } else {
+                        primary_lang.is_empty()
+                    };
+                    let mode = if !preferred && matches_pref {
                         preferred = true;
                         "select"
                     } else {
@@ -603,7 +700,7 @@ mod tests {
             play(
                 stream,
                 0.,
-                String::new(),
+                PlaybackConfig::default(),
                 Some(tx),
                 std::sync::mpsc::channel().1,
                 |e| last = Some(e),
@@ -632,7 +729,7 @@ mod tests {
         play(
             stream,
             0.0,
-            String::new(),
+            PlaybackConfig::default(),
             None,
             std::sync::mpsc::channel().1,
             |e| events.push(e),
@@ -660,7 +757,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut sent = false;
         let mut events = vec![];
-        play(stream, 0., String::new(), None, rx, |e| {
+        play(stream, 0., PlaybackConfig::default(), None, rx, |e| {
             if matches!(e, Event::Progress(..)) && !sent {
                 tx.send(Control::Stop).unwrap();
                 sent = true;
@@ -709,11 +806,27 @@ mod tests {
             headers: [("X-Test".into(), "abc,def".into())].into(),
             subtitles: vec![],
         };
+        let config = PlaybackConfig {
+            language: "eng".into(),
+            prefs: PlayerPrefs {
+                secondary_sub_language: "spa".into(),
+                secondary_audio_language: "jpn".into(),
+                sub_size_pct: 125,
+                sub_offset_pct: 15,
+                sub_color: "#F6C700".into(),
+                sub_bg_color: "#000000B3".into(),
+                sub_outline_color: "#000000".into(),
+                sub_bold: true,
+                ass_styling: false,
+                playback_speed: 1.0,
+                next_video_countdown_secs: 10,
+            },
+        };
         let mut events = vec![];
         play(
             stream,
             0.25,
-            "eng".into(),
+            config,
             None,
             std::sync::mpsc::channel().1,
             |e| events.push(e),
@@ -729,6 +842,136 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e,Event::Progress(t,d) if *t>0.7 && *d>1.9)),
             "{events:?}"
+        );
+    }
+
+    #[test]
+    fn startup_and_control_commands_serialize_for_mpv() {
+        let cfg = PlaybackConfig {
+            language: "eng".into(),
+            prefs: PlayerPrefs {
+                secondary_sub_language: "spa".into(),
+                secondary_audio_language: "jpn".into(),
+                sub_size_pct: 150,
+                sub_offset_pct: 20,
+                sub_color: "#F6C700".into(),
+                sub_bg_color: "#000000B3".into(),
+                sub_outline_color: "#00000000".into(),
+                sub_bold: true,
+                ass_styling: false,
+                playback_speed: 1.25,
+                next_video_countdown_secs: 15,
+            },
+        };
+        let cmds = cfg.startup_commands();
+        assert!(cmds.contains(&json!(["set_property", "slang", ["eng", "spa"]])));
+        assert!(cmds.contains(&json!(["set_property", "alang", ["eng", "jpn"]])));
+        assert!(cmds.contains(&json!(["set_property", "sub-scale", 1.5])));
+        assert!(cmds.contains(&json!(["set_property", "sub-pos", 80])));
+        assert!(cmds.contains(&json!(["set_property", "sub-color", "#F6C700"])));
+        assert!(cmds.contains(&json!(["set_property", "sub-back-color", "#B3000000"])));
+        assert!(cmds.contains(&json!(["set_property", "sub-border-color", "#00000000"])));
+        assert!(cmds.contains(&json!(["set_property", "sub-bold", true])));
+        assert!(cmds.contains(&json!(["set_property", "sub-ass-override", "force"])));
+        assert!(cmds.contains(&json!(["set_property", "speed", 1.25])));
+
+        assert_eq!(
+            Control::SeekRelative(-15.0).command(),
+            json!(["seek", -15.0, "relative+exact"])
+        );
+        assert_eq!(
+            Control::SetSubScale(1.25).command(),
+            json!(["set_property", "sub-scale", 1.25])
+        );
+        assert_eq!(
+            Control::SetSubPos(85).command(),
+            json!(["set_property", "sub-pos", 85])
+        );
+        assert_eq!(
+            Control::SetSubColor("#5CE1E6".into()).command(),
+            json!(["set_property", "sub-color", "#5CE1E6"])
+        );
+        assert_eq!(
+            Control::SetSubBackColor("#151515CC".into()).command(),
+            json!(["set_property", "sub-back-color", "#CC151515"])
+        );
+        assert_eq!(
+            Control::SetSubBorderColor("#222222".into()).command(),
+            json!(["set_property", "sub-border-color", "#222222"])
+        );
+        assert_eq!(
+            Control::SetSubBold(true).command(),
+            json!(["set_property", "sub-bold", true])
+        );
+        assert_eq!(
+            Control::SetSubAssOverride(true).command(),
+            json!(["set_property", "sub-ass-override", "no"])
+        );
+        assert_eq!(
+            Control::SetSubAssOverride(false).command(),
+            json!(["set_property", "sub-ass-override", "force"])
+        );
+    }
+
+    #[test]
+    fn live_controls_update_running_mpv_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("live.wav");
+        let mut wav = b"RIFF\xa4\x3e\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\x80\x3e\0\0".to_vec();
+        wav.resize(16044, 128);
+        std::fs::write(&path, wav).unwrap();
+        let stream = Stream {
+            binge_group: None,
+            name: "clip".into(),
+            description: String::new(),
+            label: "clip".into(),
+            url: Url::from_file_path(path).unwrap(),
+            external: false,
+            headers: Default::default(),
+            subtitles: vec![],
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut sent = false;
+        let mut saw_scale = false;
+        let mut saw_speed = false;
+        let mut stopped = false;
+        let mut last = None;
+        play(stream, 0., PlaybackConfig::default(), None, rx, |e| {
+            match &e {
+                Event::Progress(..) if !sent => {
+                    sent = true;
+                    tx.send(Control::SetSubScale(1.5)).unwrap();
+                    tx.send(Control::SetSubPos(80)).unwrap();
+                    tx.send(Control::SetSubColor("#F6C700".into())).unwrap();
+                    tx.send(Control::SetSubBackColor("#000000B3".into()))
+                        .unwrap();
+                    tx.send(Control::SetSubBorderColor("#00000000".into()))
+                        .unwrap();
+                    tx.send(Control::SetSubBold(true)).unwrap();
+                    tx.send(Control::SetSubAssOverride(false)).unwrap();
+                    tx.send(Control::SetSpeed(1.5)).unwrap();
+                }
+                Event::State(state) => {
+                    if (state.sub_scale - 1.5).abs() < 0.01 {
+                        saw_scale = true;
+                    }
+                    if (state.speed - 1.5).abs() < 0.01 {
+                        saw_speed = true;
+                    }
+                    if saw_scale && saw_speed && !stopped {
+                        stopped = true;
+                        let _ = tx.send(Control::Stop);
+                    }
+                }
+                _ => {}
+            }
+            last = Some(e);
+        });
+        assert!(saw_scale, "mpv did not emit updated sub-scale");
+        assert!(saw_speed, "mpv did not emit updated speed");
+        assert!(
+            matches!(last, Some(Event::Stopped | Event::Ended)),
+            "{last:?}"
         );
     }
 }
@@ -780,26 +1023,33 @@ mod live {
         let mut changed = false;
         let mut first = None;
         let mut last = None;
-        play(selected, 0., String::new(), Some(video), rx, |event| {
-            if let Event::Progress(pos, dur) = event {
-                duration = dur;
-                position = pos;
-                while let Ok(frame) = frames.try_recv() {
-                    if let Some(previous) = &first {
-                        if previous != &frame {
-                            changed = true
+        play(
+            selected,
+            0.,
+            PlaybackConfig::default(),
+            Some(video),
+            rx,
+            |event| {
+                if let Event::Progress(pos, dur) = event {
+                    duration = dur;
+                    position = pos;
+                    while let Ok(frame) = frames.try_recv() {
+                        if let Some(previous) = &first {
+                            if previous != &frame {
+                                changed = true
+                            }
+                        } else {
+                            first = Some(frame)
                         }
-                    } else {
-                        first = Some(frame)
+                    }
+                    if pos >= 4. && !stopped {
+                        stopped = true;
+                        let _ = tx.send(Control::Stop);
                     }
                 }
-                if pos >= 4. && !stopped {
-                    stopped = true;
-                    let _ = tx.send(Control::Stop);
-                }
-            }
-            last = Some(event);
-        });
+                last = Some(event);
+            },
+        );
         println!(
             "Duration {duration:.1} s. Position {position:.1} s. Changing frames: {changed}. End: {last:?}"
         );

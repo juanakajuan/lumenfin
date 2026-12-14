@@ -2,7 +2,10 @@ use crate::{
     FrameMetrics, Message, Page, PlayerMenu, Session,
     player::{Control, PlaybackState, PlayerStats, Track},
     server,
-    store::Entry,
+    store::{
+        Entry, SUB_BG_COLORS, SUB_OFFSET_MAX, SUB_OFFSET_STEP, SUB_SIZE_MAX, SUB_SIZE_MIN,
+        SUB_SIZE_STEP, SUB_TEXT_COLORS, parse_css_hex_rgba,
+    },
     ui::{components::*, icons, theme::*},
 };
 use gpui::{prelude::*, *};
@@ -280,6 +283,9 @@ impl Session {
 
         let bottom_bar = self.render_player_bottom_bar(&entry, cx);
         let popup_menu = self.render_player_popup_menu(cx);
+        let next_episode_card = (self.player_menu == PlayerMenu::None)
+            .then(|| self.render_next_episode_overlay(&entry, cx))
+            .flatten();
 
         let toast = self
             .toast
@@ -336,8 +342,124 @@ impl Session {
             .children(side_tab)
             .children(side_drawer)
             .child(bottom_bar)
+            .children(next_episode_card)
             .children(popup_menu)
             .children(toast)
+    }
+
+    fn render_next_episode_overlay(
+        &self,
+        entry: &Entry,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let (next_video, secs_left) = self.next_episode_countdown(entry)?;
+        let ep_code = format!("S{:02}E{:02}", next_video.season, next_video.episode);
+        let ep_line = if next_video.title.trim().is_empty() {
+            ep_code
+        } else {
+            format!("{ep_code} — {}", next_video.title)
+        };
+
+        Some(
+            div()
+                .id("player-next-episode-card")
+                .absolute()
+                .right(sp(24.))
+                .bottom(sp(112.))
+                .w(sp(340.))
+                .p(sp(16.))
+                .rounded(sp(16.))
+                .bg(ca(OVERLAY_PANEL))
+                .border_1()
+                .border_color(ca(BORDER_MEDIUM))
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap(sp(10.))
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    row()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ca(FG_TERTIARY))
+                                .child("UP NEXT"),
+                        )
+                        .child(
+                            div()
+                                .px(sp(9.))
+                                .py(sp(3.))
+                                .rounded_full()
+                                .bg(ca(ACCENT_SOFT))
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ca(FG_PRIMARY))
+                                .child(format!("Playing in {secs_left}s")),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ca(FG_PRIMARY))
+                        .line_clamp(2)
+                        .child(ep_line),
+                )
+                .child(
+                    row()
+                        .gap(sp(8.))
+                        .child(
+                            div()
+                                .id("next-ep-play-now")
+                                .flex_1()
+                                .h(sp(36.))
+                                .rounded_full()
+                                .bg(c(ACTION))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(sp(6.))
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ca(FG_PRIMARY))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c(ACTION_HOVER)))
+                                .child(icons::icon(icons::PLAY, 14., cha(FG_PRIMARY)))
+                                .child("Play Now")
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    cx.stop_propagation();
+                                    s.play_next_episode();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("next-ep-cancel")
+                                .h(sp(36.))
+                                .px(sp(16.))
+                                .rounded_full()
+                                .bg(ca(SURFACE))
+                                .border_1()
+                                .border_color(ca(BORDER_SUBTLE))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ca(FG_SECONDARY))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
+                                .child("Cancel")
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    cx.stop_propagation();
+                                    s.dismiss_next_episode_overlay();
+                                    cx.notify();
+                                })),
+                        ),
+                ),
+        )
     }
 
     fn render_player_video_surface(&mut self, entry: &Entry, cx: &Context<Self>) -> Stateful<Div> {
@@ -1388,22 +1510,58 @@ impl Session {
             .windows(2)
             .any(|w| w[0].id == entry.video_id);
         let has_videos = !entry.meta.videos.is_empty();
+        let seek_secs = self.data.seek_seconds.max(1);
         let vol = if state.muted { 0.0 } else { state.volume };
         let vol_frac = (vol / 100.0).clamp(0.0, 1.0) as f32;
-        let vol_bar_left = 24.0 + 48.0 + if has_next { 48.0 } else { 0.0 } + 48.0;
+        let vol_bar_left = 24.0 + 48.0 + 54.0 + 54.0 + if has_next { 48.0 } else { 0.0 } + 48.0;
 
-        let mut left_controls = row().gap(sp(6.)).child(control_icon_btn(
-            "ctrl-play-pause",
-            if state.paused {
-                icons::PLAY
-            } else {
-                icons::PAUSE
-            },
-            22.,
-            false,
-            cx,
-            |s| s.send_control(Control::Pause),
-        ));
+        let skip_btn = |id: &'static str, label: String, delta: f64| {
+            div()
+                .id(id)
+                .w(sp(48.))
+                .h(sp(36.))
+                .rounded(sp(10.))
+                .bg(ca(TRANSPARENT))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ca(FG_PRIMARY))
+                .cursor_pointer()
+                .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                .child(label)
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.send_control(Control::SeekRelative(delta));
+                    cx.notify();
+                }))
+        };
+
+        let mut left_controls = row()
+            .gap(sp(6.))
+            .child(control_icon_btn(
+                "ctrl-play-pause",
+                if state.paused {
+                    icons::PLAY
+                } else {
+                    icons::PAUSE
+                },
+                22.,
+                false,
+                cx,
+                |s| s.send_control(Control::Pause),
+            ))
+            .child(skip_btn(
+                "ctrl-seek-back",
+                format!("-{seek_secs}s"),
+                -(seek_secs as f64),
+            ))
+            .child(skip_btn(
+                "ctrl-seek-forward",
+                format!("+{seek_secs}s"),
+                seek_secs as f64,
+            ));
 
         if has_next {
             left_controls = left_controls.child(control_icon_btn(
@@ -1853,55 +2011,137 @@ impl Session {
             .child(list);
 
         let sub_delay = self.playback_state.sub_delay;
-        let sub_scale = self.playback_state.sub_scale;
+        let prefs = self.data.player_prefs.sanitized();
+        let sub_size_pct = prefs.sub_size_pct;
+        let sub_offset_pct = prefs.sub_offset_pct;
+        let sub_bold = prefs.sub_bold;
 
-        let stepper_btn = |id: &'static str, label: &'static str, control: Control| {
-            div()
-                .id(id)
-                .h(sp(30.))
-                .px(sp(10.))
-                .rounded(sp(6.))
-                .bg(ca(SURFACE_HOVER))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(ca(FG_PRIMARY))
-                .cursor_pointer()
-                .hover(|s| s.bg(ca(SURFACE_STRONG)))
-                .child(label)
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    cx.stop_propagation();
-                    s.send_control(control);
-                    cx.notify();
-                }))
-        };
+        let stepper_btn =
+            |id: &'static str, label: &'static str, action: Box<dyn Fn(&mut Session) + 'static>| {
+                div()
+                    .id(id)
+                    .h(sp(30.))
+                    .px(sp(10.))
+                    .rounded(sp(6.))
+                    .bg(ca(SURFACE_HOVER))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_STRONG)))
+                    .child(label)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        action(s);
+                        cx.notify();
+                    }))
+            };
+
+        let mut text_swatches = row().flex_wrap().gap(sp(6.));
+        for (idx, &(hex, _)) in SUB_TEXT_COLORS.iter().enumerate() {
+            let active = prefs.sub_color.eq_ignore_ascii_case(hex);
+            let fill = parse_css_hex_rgba(hex).unwrap_or(0xFFFFFFFF);
+            text_swatches = text_swatches.child(
+                div()
+                    .id(("pop-sub-color", idx))
+                    .size(sp(24.))
+                    .rounded_full()
+                    .bg(ca(fill))
+                    .border_2()
+                    .border_color(if active { c(ACCENT) } else { ca(BORDER_MEDIUM) })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.set_sub_color(hex);
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let mut bg_swatches = row().flex_wrap().gap(sp(6.));
+        for (idx, &(hex, label)) in SUB_BG_COLORS.iter().enumerate() {
+            let active = prefs.sub_bg_color.eq_ignore_ascii_case(hex);
+            let fill = parse_css_hex_rgba(hex).unwrap_or(0x000000B3);
+            let transparent = (fill & 0xFF) == 0;
+            bg_swatches = bg_swatches.child(
+                div()
+                    .id(("pop-sub-bg", idx))
+                    .h(sp(26.))
+                    .px(sp(8.))
+                    .rounded_full()
+                    .bg(if active {
+                        ca(SURFACE_HOVER)
+                    } else {
+                        ca(SURFACE)
+                    })
+                    .border_1()
+                    .border_color(if active { c(ACCENT) } else { ca(BORDER_SUBTLE) })
+                    .flex()
+                    .items_center()
+                    .gap(sp(5.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                    .child(
+                        div()
+                            .size(sp(11.))
+                            .rounded_full()
+                            .bg(if transparent {
+                                ca(TRANSPARENT)
+                            } else {
+                                ca(fill)
+                            })
+                            .border_1()
+                            .border_color(if transparent {
+                                ca(FG_TERTIARY)
+                            } else {
+                                ca(BORDER_MEDIUM)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(if active {
+                                ca(FG_PRIMARY)
+                            } else {
+                                ca(FG_SECONDARY)
+                            })
+                            .child(label),
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.set_sub_bg_color(hex);
+                        cx.notify();
+                    })),
+            );
+        }
 
         let right_col = column()
-            .w(sp(195.))
+            .w(sp(230.))
             .flex_shrink_0()
             .pl(sp(14.))
             .border_l_1()
             .border_color(ca(BORDER_SUBTLE))
-            .gap(sp(12.))
+            .gap(sp(10.))
             .child(
                 div()
                     .text_xs()
                     .font_weight(FontWeight::BOLD)
                     .text_color(ca(FG_TERTIARY))
-                    .child("SUBTITLE SETTINGS"),
+                    .child("SUBTITLE APPEARANCE"),
             )
             // Delay stepper
             .child(
-                column().gap(sp(5.)).child(muted("Delay")).child(
+                column().gap(sp(4.)).child(muted("Delay")).child(
                     row()
                         .justify_between()
                         .gap(sp(4.))
                         .child(stepper_btn(
                             "sub-delay-minus",
                             "-0.25s",
-                            Control::AddSubDelay(-0.25),
+                            Box::new(|s| s.send_control(Control::AddSubDelay(-0.25))),
                         ))
                         .child(
                             div()
@@ -1916,20 +2156,24 @@ impl Session {
                         .child(stepper_btn(
                             "sub-delay-plus",
                             "+0.25s",
-                            Control::AddSubDelay(0.25),
+                            Box::new(|s| s.send_control(Control::AddSubDelay(0.25))),
                         )),
                 ),
             )
             // Size stepper
             .child(
-                column().gap(sp(5.)).child(muted("Size")).child(
+                column().gap(sp(4.)).child(muted("Size")).child(
                     row()
                         .justify_between()
                         .gap(sp(4.))
                         .child(stepper_btn(
                             "sub-size-minus",
                             "-",
-                            Control::AddSubScale(-0.1),
+                            Box::new(move |s| {
+                                let next =
+                                    sub_size_pct.saturating_sub(SUB_SIZE_STEP).max(SUB_SIZE_MIN);
+                                s.set_sub_size_pct(next);
+                            }),
                         ))
                         .child(
                             div()
@@ -1939,70 +2183,89 @@ impl Session {
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(ca(FG_PRIMARY))
-                                .child(format!("{:.0}%", sub_scale * 100.0)),
+                                .child(format!("{sub_size_pct}%")),
                         )
-                        .child(stepper_btn("sub-size-plus", "+", Control::AddSubScale(0.1))),
+                        .child(stepper_btn(
+                            "sub-size-plus",
+                            "+",
+                            Box::new(move |s| {
+                                let next =
+                                    sub_size_pct.saturating_add(SUB_SIZE_STEP).min(SUB_SIZE_MAX);
+                                s.set_sub_size_pct(next);
+                            }),
+                        )),
                 ),
             )
-            // AutoSync & LiveSync
+            // Vertical position stepper
             .child(
                 column()
-                    .gap(sp(6.))
+                    .gap(sp(4.))
+                    .child(muted("Vertical Position"))
                     .child(
-                        div()
-                            .id("sub-autosync")
-                            .p(sp(8.))
-                            .rounded(sp(8.))
-                            .bg(ca(SURFACE))
-                            .flex()
-                            .flex_col()
-                            .items_start()
+                        row()
+                            .justify_between()
                             .gap(sp(4.))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                            .child(stepper_btn(
+                                "sub-pos-minus",
+                                "-",
+                                Box::new(move |s| {
+                                    let next = sub_offset_pct.saturating_sub(SUB_OFFSET_STEP);
+                                    s.set_sub_offset_pct(next);
+                                }),
+                            ))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .flex()
+                                    .justify_center()
                                     .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(ca(FG_PRIMARY))
-                                    .child("AutoSync"),
+                                    .child(format!("{sub_offset_pct}%")),
                             )
-                            .child(not_implemented_badge())
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                cx.stop_propagation();
-                                s.show_toast("AutoSync is not yet implemented.");
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("sub-livesync")
-                            .p(sp(8.))
-                            .rounded(sp(8.))
-                            .bg(ca(SURFACE))
-                            .flex()
-                            .flex_col()
-                            .items_start()
-                            .gap(sp(4.))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(ca(FG_PRIMARY))
-                                    .child("LiveSync"),
-                            )
-                            .child(not_implemented_badge())
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                cx.stop_propagation();
-                                s.show_toast("LiveSync is not yet implemented.");
-                                cx.notify();
-                            })),
+                            .child(stepper_btn(
+                                "sub-pos-plus",
+                                "+",
+                                Box::new(move |s| {
+                                    let next = sub_offset_pct
+                                        .saturating_add(SUB_OFFSET_STEP)
+                                        .min(SUB_OFFSET_MAX);
+                                    s.set_sub_offset_pct(next);
+                                }),
+                            )),
                     ),
+            )
+            // Text Color
+            .child(
+                column()
+                    .gap(sp(5.))
+                    .child(muted("Text Color"))
+                    .child(text_swatches),
+            )
+            // Background Color
+            .child(
+                column()
+                    .gap(sp(5.))
+                    .child(muted("Background"))
+                    .child(bg_swatches),
+            )
+            // Bold toggle
+            .child(
+                row()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ca(FG_PRIMARY))
+                            .child("Bold"),
+                    )
+                    .child(toggle_switch("pop-sub-bold", sub_bold, cx, move |s, _| {
+                        s.set_sub_bold(!sub_bold);
+                    })),
             );
 
-        self.popup_shell(440.).child(
+        self.popup_shell(480.).child(
             div()
                 .flex()
                 .items_start()
@@ -2022,7 +2285,7 @@ impl Session {
             (1.5, "1.5x"),
             (1.75, "1.75x"),
             (2.0, "2x"),
-            (4.0, "4x"),
+            (2.5, "2.5x"),
         ];
 
         let mut grid = row().flex_wrap().justify_center().gap(sp(8.));
@@ -2060,7 +2323,7 @@ impl Session {
                     .child(label)
                     .on_click(cx.listener(move |s, _, _, cx| {
                         cx.stop_propagation();
-                        s.send_control(Control::SetSpeed(val));
+                        s.set_playback_speed(val);
                         cx.notify();
                     })),
             );

@@ -396,6 +396,7 @@ pub struct Session {
     pub player_menu: PlayerMenu,
     pub player_stats_open: bool,
     pub player_time_remaining: bool,
+    pub next_episode_dismissed_for: Option<String>,
     pub input: String,
     pub addon_url_input: String,
     pub active_input: ActiveInput,
@@ -498,6 +499,10 @@ impl Session {
         };
         data.ui_scale = store::clamp_ui_scale(data.ui_scale);
         data.window = data.window.sanitized();
+        data.player_prefs = data.player_prefs.sanitized();
+        if data.seek_seconds <= 0 {
+            data.seek_seconds = 10;
+        }
         let awaiting_initial_maximize = data.window.maximized;
         window.set_rem_size(px(16.0 * f32::from(data.ui_scale) / 100.0));
         let show_stats_default = data.show_player_stats;
@@ -529,6 +534,7 @@ impl Session {
             player_menu: PlayerMenu::None,
             player_stats_open: show_stats_default,
             player_time_remaining: false,
+            next_episode_dismissed_for: None,
             input: String::new(),
             addon_url_input: String::new(),
             active_input: ActiveInput::None,
@@ -760,6 +766,114 @@ impl Session {
         if let Some(tx) = &self.controls {
             let _ = tx.send(control);
         }
+    }
+
+    pub fn set_sub_size_pct(&mut self, pct: u16) {
+        let clamped = pct.clamp(store::SUB_SIZE_MIN, store::SUB_SIZE_MAX);
+        self.data.player_prefs.sub_size_pct = clamped;
+        let scale = self.data.player_prefs.mpv_sub_scale();
+        self.playback_state.sub_scale = scale;
+        self.send_control(player::Control::SetSubScale(scale));
+        self.save();
+    }
+
+    pub fn set_sub_offset_pct(&mut self, offset: u8) {
+        let clamped = offset.clamp(store::SUB_OFFSET_MIN, store::SUB_OFFSET_MAX);
+        self.data.player_prefs.sub_offset_pct = clamped;
+        let pos = self.data.player_prefs.mpv_sub_pos();
+        self.send_control(player::Control::SetSubPos(pos));
+        self.save();
+    }
+
+    pub fn set_sub_color(&mut self, hex: &str) {
+        self.data.player_prefs.sub_color = hex.to_owned();
+        self.data.player_prefs = self.data.player_prefs.sanitized();
+        let color = self.data.player_prefs.sub_color.clone();
+        self.send_control(player::Control::SetSubColor(color));
+        self.save();
+    }
+
+    pub fn set_sub_bg_color(&mut self, hex: &str) {
+        self.data.player_prefs.sub_bg_color = hex.to_owned();
+        self.data.player_prefs = self.data.player_prefs.sanitized();
+        let color = self.data.player_prefs.sub_bg_color.clone();
+        self.send_control(player::Control::SetSubBackColor(color));
+        self.save();
+    }
+
+    pub fn set_sub_outline_color(&mut self, hex: &str) {
+        self.data.player_prefs.sub_outline_color = hex.to_owned();
+        self.data.player_prefs = self.data.player_prefs.sanitized();
+        let color = self.data.player_prefs.sub_outline_color.clone();
+        self.send_control(player::Control::SetSubBorderColor(color));
+        self.save();
+    }
+
+    pub fn set_sub_bold(&mut self, bold: bool) {
+        self.data.player_prefs.sub_bold = bold;
+        self.send_control(player::Control::SetSubBold(bold));
+        self.save();
+    }
+
+    pub fn set_ass_styling(&mut self, ass_styling: bool) {
+        self.data.player_prefs.ass_styling = ass_styling;
+        self.send_control(player::Control::SetSubAssOverride(ass_styling));
+        self.save();
+    }
+
+    pub fn set_playback_speed(&mut self, speed: f64) {
+        let live_speed = if speed.is_finite() {
+            speed.clamp(0.1, 4.0)
+        } else {
+            store::PLAYBACK_SPEED_DEFAULT
+        };
+        let persisted = live_speed.clamp(store::PLAYBACK_SPEED_MIN, store::PLAYBACK_SPEED_MAX);
+        self.data.player_prefs.playback_speed = persisted;
+        self.playback_state.speed = live_speed;
+        self.send_control(player::Control::SetSpeed(live_speed));
+        self.save();
+    }
+
+    pub fn set_secondary_sub_language(&mut self, lang: &str) {
+        self.data.player_prefs.secondary_sub_language = lang.trim().to_ascii_lowercase();
+        self.save();
+    }
+
+    pub fn set_secondary_audio_language(&mut self, lang: &str) {
+        self.data.player_prefs.secondary_audio_language = lang.trim().to_ascii_lowercase();
+        self.save();
+    }
+
+    pub fn set_next_video_countdown_secs(&mut self, secs: u8) {
+        self.data.player_prefs.next_video_countdown_secs =
+            secs.min(store::NEXT_VIDEO_COUNTDOWN_MAX);
+        self.save();
+    }
+
+    pub fn dismiss_next_episode_overlay(&mut self) {
+        self.next_episode_dismissed_for = self.playing.as_ref().map(|e| e.video_id.clone());
+    }
+
+    pub fn next_episode_countdown<'a>(&self, entry: &'a Entry) -> Option<(&'a addon::Video, u64)> {
+        let countdown_secs = self.data.player_prefs.next_video_countdown_secs;
+        if !self.data.autoplay
+            || countdown_secs == 0
+            || self.next_episode_dismissed_for.as_deref() == Some(entry.video_id.as_str())
+            || entry.duration <= 60.0
+        {
+            return None;
+        }
+        let remaining = entry.duration - entry.position;
+        if !(0.0..=f64::from(countdown_secs)).contains(&remaining) {
+            return None;
+        }
+        let next = entry
+            .meta
+            .videos
+            .windows(2)
+            .find(|w| w[0].id == entry.video_id)
+            .map(|w| &w[1])?;
+        Some((next, remaining.ceil().max(1.0) as u64))
     }
 
     pub fn check_server(&mut self) {
@@ -1486,10 +1600,16 @@ impl Session {
         // Persist last_stream immediately so Resume & "Last used" work even after brief playback.
         self.data.record(entry.clone());
         self.save();
+        let prefs = self.data.player_prefs.sanitized();
         self.playing = Some(entry);
         self.playing_stream_url = Some(stream.url.to_string());
         self.playing_stream_label = Some(stream.label.clone());
-        self.playback_state = player::PlaybackState::default();
+        self.next_episode_dismissed_for = None;
+        self.playback_state = player::PlaybackState {
+            speed: prefs.playback_speed,
+            sub_scale: prefs.mpv_sub_scale(),
+            ..Default::default()
+        };
         self.player_stats = player::PlayerStats {
             render_mode: if self.data.external_player {
                 "External mpv".into()
@@ -1502,7 +1622,10 @@ impl Session {
         self.player_menu = PlayerMenu::None;
         self.player_stats_open = self.data.show_player_stats;
         stream.subtitles.extend(self.screen.subtitles.clone());
-        let language = self.data.language.clone();
+        let config = player::PlaybackConfig {
+            language: self.data.language.clone(),
+            prefs,
+        };
         let tx = self.tx.clone();
         self.status.clear();
         self.toast = None;
@@ -1510,7 +1633,7 @@ impl Session {
         self.controls = Some(control);
         let video = (!self.data.external_player).then(|| self.frames.clone());
         thread::spawn(move || {
-            player::play(stream, start, language, video, rx, |e| {
+            player::play(stream, start, config, video, rx, |e| {
                 let _ = tx.send_blocking(Message::Playback(e));
             })
         });
@@ -1531,6 +1654,7 @@ impl Session {
             return;
         };
         let group = self.screen.autoplay_group.take();
+        self.next_episode_dismissed_for = None;
         self.send_control(player::Control::Stop);
         self.playing = None;
         self.controls = None;
@@ -1551,10 +1675,13 @@ impl Session {
             }
             _ => {}
         }
-        if !matches!(event, Progress(..)) {
+        let dismissed_for = if !matches!(event, Progress(..)) {
             self.controls = None;
             self.player_menu = PlayerMenu::None;
-        }
+            self.next_episode_dismissed_for.take()
+        } else {
+            None
+        };
         let Some(mut e) = self.playing.take() else {
             return;
         };
@@ -1595,6 +1722,7 @@ impl Session {
         if e.watched
             && self.data.autoplay
             && self.screen.video == e.video_id
+            && dismissed_for.as_deref() != Some(e.video_id.as_str())
             && let Some(next) = e.meta.videos.windows(2).find(|v| v[0].id == e.video_id)
         {
             let id = next[1].id.clone();
