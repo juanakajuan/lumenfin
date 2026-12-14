@@ -1,7 +1,11 @@
 use crate::{
     ActiveInput, AddonDetailInfo, AddonsCatalog, Dropdown, Message, Modal, Page, Session,
     SettingsSection, account,
-    store::NavStyle,
+    store::{
+        NEXT_VIDEO_COUNTDOWN_OPTIONS, NavStyle, SUB_BG_COLORS, SUB_OFFSET_MAX, SUB_OFFSET_STEP,
+        SUB_OUTLINE_COLORS, SUB_SIZE_MAX, SUB_SIZE_MIN, SUB_SIZE_STEP, SUB_TEXT_COLORS,
+        parse_css_hex_rgba,
+    },
     ui::{components::*, icons, theme::*},
 };
 use gpui::{prelude::*, *};
@@ -1993,13 +1997,33 @@ impl Session {
     fn render_settings_player(&self, cx: &Context<Self>) -> Div {
         let current_lang = self.data.language.clone();
         let current_lang_label = language_label(&current_lang);
+        let prefs = self.data.player_prefs.sanitized();
+
+        let secondary_sub_label = if prefs.secondary_sub_language.is_empty() {
+            "None"
+        } else {
+            language_label(&prefs.secondary_sub_language)
+        };
+        let secondary_audio_label = if prefs.secondary_audio_language.is_empty() {
+            "None"
+        } else {
+            language_label(&prefs.secondary_audio_language)
+        };
+
+        let preview_text_rgba = parse_css_hex_rgba(&prefs.sub_color).unwrap_or(0xFFFFFFFF);
+        let preview_bg_rgba = parse_css_hex_rgba(&prefs.sub_bg_color).unwrap_or(0x000000B3);
+        let preview_outline_rgba =
+            parse_css_hex_rgba(&prefs.sub_outline_color).unwrap_or(0x000000FF);
+        let has_outline = (preview_outline_rgba & 0xFF) > 0;
+        let preview_font_px = (15.0 * f32::from(prefs.sub_size_pct) / 100.0).clamp(8.0, 28.0);
+        let preview_bottom_pad = 10.0 + f32::from(prefs.sub_offset_pct) * 2.8;
 
         // Live SubtitlesPreview 16:9 dark box
         let subs_preview = div().w_full().p(sp(16.)).child(
             div()
                 .relative()
                 .w_full()
-                .h(sp(160.))
+                .h(sp(184.))
                 .rounded(sp(12.))
                 .bg(c(PURE_BLACK))
                 .border_1()
@@ -2009,7 +2033,7 @@ impl Session {
                 .flex_col()
                 .items_center()
                 .justify_end()
-                .pb(sp(18.))
+                .pb(sp(preview_bottom_pad))
                 .child(
                     div()
                         .absolute()
@@ -2025,58 +2049,96 @@ impl Session {
                 )
                 .child(
                     div()
+                        .absolute()
+                        .top(sp(12.))
+                        .right(sp(14.))
+                        .px(sp(10.))
+                        .py(sp(4.))
+                        .rounded_full()
+                        .bg(ca(SURFACE))
+                        .text_xs()
+                        .text_color(ca(FG_TERTIARY))
+                        .child(format!(
+                            "{}% · +{}%{}",
+                            prefs.sub_size_pct,
+                            prefs.sub_offset_pct,
+                            if prefs.sub_bold { " · Bold" } else { "" }
+                        )),
+                )
+                .child(
+                    div()
+                        .max_w(relative(0.92))
                         .px(sp(14.))
                         .py(sp(6.))
                         .rounded(sp(6.))
-                        .bg(ca(0x000000b3))
-                        .text_base()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(ca(FG_PRIMARY))
+                        .bg(ca(preview_bg_rgba))
+                        .when(has_outline, |d| {
+                            d.border_1().border_color(ca(preview_outline_rgba))
+                        })
+                        .text_size(sp(preview_font_px))
+                        .font_weight(if prefs.sub_bold {
+                            FontWeight::BOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(ca(preview_text_rgba))
                         .child("The quick brown fox jumps over the lazy dog."),
                 ),
         );
 
-        // Default Language WORKING pill row
+        let pill_btn = |id: (&'static str, usize),
+                        label: SharedString,
+                        active: bool,
+                        on_click: Box<dyn Fn(&mut Session) + 'static>| {
+            div()
+                .id(id)
+                .h(sp(32.))
+                .px(sp(12.))
+                .rounded_full()
+                .bg(if active { c(ACCENT) } else { c(CARD_BG) })
+                .border_1()
+                .border_color(if active { c(ACCENT) } else { ca(BORDER_SUBTLE) })
+                .flex()
+                .items_center()
+                .text_xs()
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(if active {
+                    ca(FG_PRIMARY)
+                } else {
+                    ca(FG_SECONDARY)
+                })
+                .cursor_pointer()
+                .hover(move |s| {
+                    if active {
+                        s.bg(c(ACCENT_HOVER))
+                    } else {
+                        s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
+                    }
+                })
+                .child(label)
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    on_click(s);
+                    cx.notify();
+                }))
+        };
+
+        // Default Language pill row
         let mut lang_pills = div().flex().flex_wrap().gap(sp(6.));
         for (idx, (code, label)) in LANGUAGES.into_iter().enumerate() {
             let active = current_lang == code;
-            lang_pills = lang_pills.child(
-                div()
-                    .id(("set-lang", idx))
-                    .h(sp(32.))
-                    .px(sp(12.))
-                    .rounded_full()
-                    .bg(if active { c(ACCENT) } else { c(CARD_BG) })
-                    .border_1()
-                    .border_color(if active { c(ACCENT) } else { ca(BORDER_SUBTLE) })
-                    .flex()
-                    .items_center()
-                    .text_xs()
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
-                    .text_color(if active {
-                        ca(FG_PRIMARY)
-                    } else {
-                        ca(FG_SECONDARY)
-                    })
-                    .cursor_pointer()
-                    .hover(move |s| {
-                        if active {
-                            s.bg(c(ACCENT_HOVER))
-                        } else {
-                            s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
-                        }
-                    })
-                    .child(label)
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.data.language = code.to_owned();
-                        s.save();
-                        cx.notify();
-                    })),
-            );
+            lang_pills = lang_pills.child(pill_btn(
+                ("set-lang", idx),
+                label.into(),
+                active,
+                Box::new(move |s| {
+                    s.data.language = code.to_owned();
+                    s.save();
+                }),
+            ));
         }
 
         let default_lang_row = column()
@@ -2114,85 +2176,439 @@ impl Session {
             )
             .child(lang_pills);
 
-        let color_swatches = row()
+        // Secondary Subtitle Language pill row
+        let mut sec_sub_pills = div().flex().flex_wrap().gap(sp(6.));
+        for (idx, (code, label)) in LANGUAGES.into_iter().enumerate() {
+            let display = if code.is_empty() { "None" } else { label };
+            let active = prefs.secondary_sub_language == code;
+            sec_sub_pills = sec_sub_pills.child(pill_btn(
+                ("set-sec-sub-lang", idx),
+                display.into(),
+                active,
+                Box::new(move |s| s.set_secondary_sub_language(code)),
+            ));
+        }
+
+        let secondary_sub_row = column()
+            .w_full()
+            .px(sp(18.))
+            .py(sp(14.))
+            .gap(sp(10.))
+            .child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .child(
+                        column()
+                            .gap(sp(2.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ca(FG_PRIMARY))
+                                    .child("Secondary Language"),
+                            )
+                            .child(muted(
+                                "Fallback subtitle language when primary is unavailable",
+                            )),
+                    )
+                    .child(
+                        div()
+                            .px(sp(10.))
+                            .py(sp(3.))
+                            .rounded_full()
+                            .bg(ca(SURFACE_HOVER))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ca(FG_PRIMARY))
+                            .child(secondary_sub_label),
+                    ),
+            )
+            .child(sec_sub_pills);
+
+        // Subtitle Size stepper + quick presets
+        let current_size = prefs.sub_size_pct;
+        let size_presets: [u16; 4] = [75, 100, 125, 150];
+        let mut size_preset_pills = row().flex_wrap().gap(sp(6.));
+        for (idx, pct) in size_presets.into_iter().enumerate() {
+            size_preset_pills = size_preset_pills.child(pill_btn(
+                ("set-sub-size-preset", idx),
+                format!("{pct}%").into(),
+                current_size == pct,
+                Box::new(move |s| s.set_sub_size_pct(pct)),
+            ));
+        }
+        let size_stepper = row()
             .gap(sp(6.))
             .child(
                 div()
-                    .size(sp(18.))
-                    .rounded_full()
-                    .bg(ca(FG_PRIMARY))
-                    .border_1()
-                    .border_color(ca(BORDER_MEDIUM)),
-            )
-            .child(
-                div()
-                    .size(sp(18.))
-                    .rounded_full()
-                    .bg(c(PURE_BLACK))
-                    .border_1()
-                    .border_color(ca(BORDER_MEDIUM)),
-            )
-            .child(
-                div()
-                    .size(sp(18.))
+                    .id("set-sub-size-dec")
+                    .size(sp(32.))
                     .rounded_full()
                     .bg(c(CARD_BG))
                     .border_1()
-                    .border_color(ca(BORDER_MEDIUM)),
+                    .border_color(ca(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                    .child("-")
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        let next = current_size.saturating_sub(SUB_SIZE_STEP).max(SUB_SIZE_MIN);
+                        s.set_sub_size_pct(next);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .min_w(sp(52.))
+                    .flex()
+                    .justify_center()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .child(format!("{current_size}%")),
+            )
+            .child(
+                div()
+                    .id("set-sub-size-inc")
+                    .size(sp(32.))
+                    .rounded_full()
+                    .bg(c(CARD_BG))
+                    .border_1()
+                    .border_color(ca(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                    .child("+")
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        let next = current_size.saturating_add(SUB_SIZE_STEP).min(SUB_SIZE_MAX);
+                        s.set_sub_size_pct(next);
+                        cx.notify();
+                    })),
             );
 
+        let sub_size_row = column()
+            .w_full()
+            .px(sp(18.))
+            .py(sp(14.))
+            .gap(sp(10.))
+            .child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .child(
+                        column()
+                            .gap(sp(2.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ca(FG_PRIMARY))
+                                    .child("Subtitle Size"),
+                            )
+                            .child(muted("Scale captions from 50% to 200% (live in player)")),
+                    )
+                    .child(size_stepper),
+            )
+            .child(size_preset_pills);
+
+        // Vertical Position stepper
+        let current_offset = prefs.sub_offset_pct;
+        let offset_stepper = row()
+            .gap(sp(6.))
+            .child(
+                div()
+                    .id("set-sub-offset-dec")
+                    .size(sp(32.))
+                    .rounded_full()
+                    .bg(c(CARD_BG))
+                    .border_1()
+                    .border_color(ca(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                    .child("-")
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        let next = current_offset.saturating_sub(SUB_OFFSET_STEP);
+                        s.set_sub_offset_pct(next);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .min_w(sp(52.))
+                    .flex()
+                    .justify_center()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .child(format!("{current_offset}%")),
+            )
+            .child(
+                div()
+                    .id("set-sub-offset-inc")
+                    .size(sp(32.))
+                    .rounded_full()
+                    .bg(c(CARD_BG))
+                    .border_1()
+                    .border_color(ca(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                    .child("+")
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        let next = current_offset
+                            .saturating_add(SUB_OFFSET_STEP)
+                            .min(SUB_OFFSET_MAX);
+                        s.set_sub_offset_pct(next);
+                        cx.notify();
+                    })),
+            );
+
+        // Color swatch builders
+        let build_swatches = |id_prefix: &'static str,
+                              presets: &[(&'static str, &'static str)],
+                              selected: &str,
+                              apply: fn(&mut Session, &str)| {
+            let mut swatches = row().flex_wrap().gap(sp(8.));
+            for (idx, &(hex, label)) in presets.iter().enumerate() {
+                let active = selected.eq_ignore_ascii_case(hex);
+                let fill = parse_css_hex_rgba(hex).unwrap_or(0x00000000);
+                let transparent = (fill & 0xFF) == 0;
+                swatches = swatches.child(
+                    div()
+                        .id((id_prefix, idx))
+                        .h(sp(32.))
+                        .px(sp(10.))
+                        .rounded_full()
+                        .bg(if active {
+                            ca(SURFACE_HOVER)
+                        } else {
+                            c(CARD_BG)
+                        })
+                        .border_1()
+                        .border_color(if active { c(ACCENT) } else { ca(BORDER_SUBTLE) })
+                        .flex()
+                        .items_center()
+                        .gap(sp(6.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                        .child(
+                            div()
+                                .size(sp(14.))
+                                .rounded_full()
+                                .bg(if transparent {
+                                    ca(TRANSPARENT)
+                                } else {
+                                    ca(fill)
+                                })
+                                .border_1()
+                                .border_color(if transparent {
+                                    ca(FG_TERTIARY)
+                                } else {
+                                    ca(BORDER_MEDIUM)
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(if active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(if active {
+                                    ca(FG_PRIMARY)
+                                } else {
+                                    ca(FG_SECONDARY)
+                                })
+                                .child(label),
+                        )
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            apply(s, hex);
+                            cx.notify();
+                        })),
+                );
+            }
+            swatches
+        };
+
+        let text_color_row = column()
+            .w_full()
+            .px(sp(18.))
+            .py(sp(14.))
+            .gap(sp(10.))
+            .child(
+                column()
+                    .gap(sp(2.))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ca(FG_PRIMARY))
+                            .child("Text Color"),
+                    )
+                    .child(muted("Foreground color for rendered captions")),
+            )
+            .child(build_swatches(
+                "set-sub-color",
+                &SUB_TEXT_COLORS,
+                &prefs.sub_color,
+                Session::set_sub_color,
+            ));
+
+        let bg_color_row = column()
+            .w_full()
+            .px(sp(18.))
+            .py(sp(14.))
+            .gap(sp(10.))
+            .child(
+                column()
+                    .gap(sp(2.))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ca(FG_PRIMARY))
+                            .child("Background Color"),
+                    )
+                    .child(muted("Backdrop box behind subtitle text")),
+            )
+            .child(build_swatches(
+                "set-sub-bg",
+                &SUB_BG_COLORS,
+                &prefs.sub_bg_color,
+                Session::set_sub_bg_color,
+            ));
+
+        let outline_color_row = column()
+            .w_full()
+            .px(sp(18.))
+            .py(sp(14.))
+            .gap(sp(10.))
+            .child(
+                column()
+                    .gap(sp(2.))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ca(FG_PRIMARY))
+                            .child("Outline Color"),
+                    )
+                    .child(muted("Border stroke around subtitle glyphs")),
+            )
+            .child(build_swatches(
+                "set-sub-outline",
+                &SUB_OUTLINE_COLORS,
+                &prefs.sub_outline_color,
+                Session::set_sub_outline_color,
+            ));
+
+        let sub_bold = prefs.sub_bold;
+        let ass_styling = prefs.ass_styling;
         let subtitles_group = settings_group(
             "Subtitles",
             vec![
                 subs_preview.into_any_element(),
                 default_lang_row.into_any_element(),
-                settings_row(
-                    "Secondary Language",
-                    Some("Fallback subtitle language when primary is unavailable"),
-                    not_implemented_badge(),
-                )
-                .into_any_element(),
-                settings_row(
-                    "Subtitle Size",
-                    Some("Use - / = during playback for live subtitle scaling"),
-                    row()
-                        .gap(sp(10.))
-                        .child(caption("100%"))
-                        .child(not_implemented_badge()),
-                )
-                .into_any_element(),
+                secondary_sub_row.into_any_element(),
+                sub_size_row.into_any_element(),
                 settings_row(
                     "Vertical Position",
-                    Some("Distance from the bottom edge of the video"),
-                    row()
-                        .gap(sp(10.))
-                        .child(caption("10%"))
-                        .child(not_implemented_badge()),
+                    Some("Distance from the bottom edge of the video (0%–30%)"),
+                    offset_stepper,
                 )
                 .into_any_element(),
-                settings_row(
-                    "Text / Background / Outline Color",
-                    Some("Customize subtitle foreground, box, and border colors"),
-                    row()
-                        .gap(sp(10.))
-                        .child(color_swatches)
-                        .child(not_implemented_badge()),
-                )
-                .into_any_element(),
+                text_color_row.into_any_element(),
+                bg_color_row.into_any_element(),
+                outline_color_row.into_any_element(),
                 settings_row(
                     "Bold",
                     Some("Render subtitle captions in bold weight"),
-                    not_implemented_badge(),
+                    toggle_switch("set-sub-bold", sub_bold, cx, move |s, _| {
+                        s.set_sub_bold(!sub_bold);
+                    }),
                 )
                 .into_any_element(),
                 settings_row(
                     "ASS Subtitles Styling",
                     Some("Preserve embedded Advanced SubStation Alpha styling"),
-                    not_implemented_badge(),
+                    toggle_switch("set-ass-styling", ass_styling, cx, move |s, _| {
+                        s.set_ass_styling(!ass_styling);
+                    }),
                 )
                 .into_any_element(),
             ],
         );
+
+        // Secondary Audio Track language pills
+        let mut sec_audio_pills = div().flex().flex_wrap().gap(sp(6.));
+        for (idx, (code, label)) in LANGUAGES.into_iter().enumerate() {
+            let display = if code.is_empty() { "None" } else { label };
+            let active = prefs.secondary_audio_language == code;
+            sec_audio_pills = sec_audio_pills.child(pill_btn(
+                ("set-sec-audio-lang", idx),
+                display.into(),
+                active,
+                Box::new(move |s| s.set_secondary_audio_language(code)),
+            ));
+        }
+
+        let secondary_audio_row = column()
+            .w_full()
+            .px(sp(18.))
+            .py(sp(14.))
+            .gap(sp(10.))
+            .child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .child(
+                        column()
+                            .gap(sp(2.))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ca(FG_PRIMARY))
+                                    .child("Secondary Audio Track"),
+                            )
+                            .child(muted("Fallback audio language when default is unavailable")),
+                    )
+                    .child(
+                        div()
+                            .px(sp(10.))
+                            .py(sp(3.))
+                            .rounded_full()
+                            .bg(ca(SURFACE_HOVER))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ca(FG_PRIMARY))
+                            .child(secondary_audio_label),
+                    ),
+            )
+            .child(sec_audio_pills);
 
         let audio_group = settings_group(
             "Audio",
@@ -2211,52 +2627,41 @@ impl Session {
                         .child(current_lang_label),
                 )
                 .into_any_element(),
-                settings_row(
-                    "Secondary Audio Track",
-                    Some("Fallback audio language when default is unavailable"),
-                    not_implemented_badge(),
-                )
-                .into_any_element(),
+                secondary_audio_row.into_any_element(),
             ],
         );
 
-        // Seek Time Duration WORKING pill selector
+        // Seek Time Duration pill selector
         let mut seek_pills = row().gap(sp(6.));
         for (idx, secs) in SEEK_OPTIONS.into_iter().enumerate() {
-            let active = self.data.seek_seconds == secs;
-            seek_pills = seek_pills.child(
-                div()
-                    .id(("set-seek", idx))
-                    .h(sp(32.))
-                    .px(sp(12.))
-                    .rounded_full()
-                    .bg(if active { c(ACCENT) } else { c(CARD_BG) })
-                    .border_1()
-                    .border_color(if active { c(ACCENT) } else { ca(BORDER_SUBTLE) })
-                    .flex()
-                    .items_center()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if active {
-                        ca(FG_PRIMARY)
-                    } else {
-                        ca(FG_SECONDARY)
-                    })
-                    .cursor_pointer()
-                    .hover(move |s| {
-                        if active {
-                            s.bg(c(ACCENT_HOVER))
-                        } else {
-                            s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
-                        }
-                    })
-                    .child(format!("{secs}s"))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.data.seek_seconds = secs;
-                        s.save();
-                        cx.notify();
-                    })),
-            );
+            seek_pills = seek_pills.child(pill_btn(
+                ("set-seek", idx),
+                format!("{secs}s").into(),
+                self.data.seek_seconds == secs,
+                Box::new(move |s| {
+                    s.data.seek_seconds = secs;
+                    s.save();
+                }),
+            ));
+        }
+
+        // Default Playback Speed pill selector
+        let speed_options: [(f64, &str); 5] = [
+            (0.75, "0.75x"),
+            (1.0, "1x"),
+            (1.25, "1.25x"),
+            (1.5, "1.5x"),
+            (2.0, "2x"),
+        ];
+        let mut speed_pills = row().gap(sp(6.));
+        for (idx, (val, label)) in speed_options.into_iter().enumerate() {
+            let active = (prefs.playback_speed - val).abs() < 0.01;
+            speed_pills = speed_pills.child(pill_btn(
+                ("set-speed", idx),
+                label.into(),
+                active,
+                Box::new(move |s| s.set_playback_speed(val)),
+            ));
         }
 
         let controls_group = settings_group(
@@ -2264,8 +2669,14 @@ impl Session {
             vec![
                 settings_row(
                     "Seek Time Duration",
-                    Some("Seconds jumped when pressing Left or Right arrow keys"),
+                    Some("Seconds jumped when pressing Left/Right arrows or skip buttons"),
                     seek_pills,
+                )
+                .into_any_element(),
+                settings_row(
+                    "Default Playback Speed",
+                    Some("Initial playback rate applied when starting videos"),
+                    speed_pills,
                 )
                 .into_any_element(),
                 settings_row(
@@ -2300,6 +2711,22 @@ impl Session {
             ],
         );
 
+        // Next Video Popup Duration pill selector
+        let mut countdown_pills = row().flex_wrap().gap(sp(6.));
+        for (idx, secs) in NEXT_VIDEO_COUNTDOWN_OPTIONS.into_iter().enumerate() {
+            let label: SharedString = if secs == 0 {
+                "Off".into()
+            } else {
+                format!("{secs}s").into()
+            };
+            countdown_pills = countdown_pills.child(pill_btn(
+                ("set-next-countdown", idx),
+                label,
+                prefs.next_video_countdown_secs == secs,
+                Box::new(move |s| s.set_next_video_countdown_secs(secs)),
+            ));
+        }
+
         let autoplay_group = settings_group(
             "Auto-Play",
             vec![
@@ -2314,11 +2741,8 @@ impl Session {
                 .into_any_element(),
                 settings_row(
                     "Next Video Popup Duration",
-                    Some("How early the up-next prompt appears before credits end"),
-                    row()
-                        .gap(sp(10.))
-                        .child(caption("35s"))
-                        .child(not_implemented_badge()),
+                    Some("How early the Up Next overlay appears before credits end"),
+                    countdown_pills,
                 )
                 .into_any_element(),
             ],
