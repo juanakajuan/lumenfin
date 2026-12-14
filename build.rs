@@ -7,7 +7,7 @@ fn main() -> std::io::Result<()> {
     let status = Command::new("cc")
         .args([
             "-std=c17",
-            "-O2",
+            "-O3",
             "-Wall",
             "-Wextra",
             "-Werror",
