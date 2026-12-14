@@ -1,5 +1,6 @@
 mod account;
 mod addon;
+mod calendar;
 mod engine;
 mod player;
 mod server;
@@ -348,7 +349,7 @@ impl Screen {
 }
 
 pub enum Message {
-    Calendar(Vec<Meta>, usize),
+    CalendarLoaded(u64, Vec<(String, Vec<addon::Video>)>),
     Link(Result<account::Link, String>),
     Login(Result<account::Account, String>),
     Download(Result<Vec<account::Record>, String>),
@@ -372,7 +373,10 @@ pub struct Session {
     pub data: Data,
     pub link: Option<account::Link>,
     pub syncing: bool,
-    pub refreshing: bool,
+    pub calendar_loading: bool,
+    pub calendar_fetched: bool,
+    calendar_generation: u64,
+    calendar_fetched_series: Vec<String>,
     pub screen: Screen,
     pub back: Vec<Screen>,
     pub generation: u64,
@@ -505,7 +509,10 @@ impl Session {
             data,
             link: None,
             syncing: false,
-            refreshing: false,
+            calendar_loading: false,
+            calendar_fetched: false,
+            calendar_generation: 0,
+            calendar_fetched_series: vec![],
             screen: Screen::new(Page::Board),
             back: vec![],
             generation: 0,
@@ -846,37 +853,94 @@ impl Session {
         self.task(move || Message::Installed(Addon::install(url.trim()), initial));
     }
 
-    pub fn refresh_calendar(&mut self) {
-        if self.refreshing {
+    pub fn fetch_calendar(&mut self, force: bool) {
+        if self.calendar_loading && !force {
             return;
         }
-        let ids: Vec<_> = self
+        let mut series_ids: Vec<String> = self
             .data
             .library
             .iter()
-            .filter(|m| m.kind == "series")
+            .filter(|m| m.kind == "series" && m.local.is_none())
             .map(|m| m.id.clone())
             .collect();
-        if ids.is_empty() {
-            self.show_toast("Save a series in your library first.");
+        series_ids.sort();
+        series_ids.dedup();
+        if series_ids.is_empty() {
+            if force {
+                self.show_toast("Save a series in your library first.");
+            }
             return;
         }
+        if !force && self.calendar_fetched && self.calendar_fetched_series == series_ids {
+            return;
+        }
+        self.calendar_generation = self.calendar_generation.wrapping_add(1);
+        let g = self.calendar_generation;
+        self.calendar_loading = true;
+        self.calendar_fetched_series = series_ids;
+        let library = self.data.library.clone();
         let addons = self.data.addons.clone();
-        self.refreshing = true;
         self.task(move || {
-            let mut updates = vec![];
-            for id in &ids {
-                if let Some(item) = addons
-                    .iter()
-                    .filter(|a| a.supports("meta", "series", id))
-                    .find_map(|a| a.meta("series", id).ok())
-                    .filter(|m| m.kind == "series" && m.id == *id)
-                {
-                    updates.push(item)
-                }
+            Message::CalendarLoaded(g, calendar::fetch_library_series_metas(&library, &addons))
+        });
+    }
+
+    pub fn refresh_calendar(&mut self) {
+        self.calendar_fetched = false;
+        self.fetch_calendar(true);
+    }
+
+    pub fn open_calendar_episode(
+        &mut self,
+        meta: Meta,
+        video_id: String,
+        season: u32,
+        cx: &mut Context<Self>,
+    ) {
+        self.details(meta);
+        self.screen.season = season;
+        if let Some(arc) = self.screen.title.clone() {
+            self.fetch_streams(arc, video_id);
+        }
+        cx.notify();
+    }
+
+    pub fn export_calendar_ics(&mut self, cx: &mut Context<Self>) {
+        let today = chrono::Local::now().date_naive();
+        let episodes = calendar::collect_export_episodes(
+            &self.data.library,
+            &self.data.history,
+            self.screen.calendar_year,
+            self.screen.calendar_month.clamp(1, 12),
+            today,
+        );
+        if episodes.is_empty() {
+            self.show_toast("No episodes to export yet. Refresh your series first.");
+            cx.notify();
+            return;
+        }
+        let Some(dir) = dirs::download_dir().or_else(dirs::home_dir) else {
+            self.show_toast("Could not locate your Downloads or Home directory.");
+            cx.notify();
+            return;
+        };
+        let path = dir.join("lumenfin-calendar.ics");
+        let ics = calendar::build_ics(&episodes);
+        match std::fs::write(&path, ics) {
+            Ok(()) => {
+                let count = episodes.len();
+                self.show_toast(format!(
+                    "Exported {count} episode{} to {}",
+                    if count == 1 { "" } else { "s" },
+                    path.display()
+                ));
             }
-            Message::Calendar(updates, ids.len())
-        })
+            Err(err) => {
+                self.show_toast(format!("Failed to export calendar: {err}"));
+            }
+        }
+        cx.notify();
     }
 
     pub fn play_direct_url(&mut self, raw: &str) {
@@ -962,22 +1026,30 @@ impl Session {
                 }
                 Err(e) => self.show_toast(e),
             },
-            Message::Calendar(items, total) => {
-                self.refreshing = false;
-                let mut count = 0;
-                for m in items {
+            Message::CalendarLoaded(g, results) if g == self.calendar_generation => {
+                self.calendar_loading = false;
+                self.calendar_fetched = true;
+                let mut count = 0usize;
+                for (id, videos) in results {
                     if let Some(old) = self
                         .data
                         .library
                         .iter_mut()
-                        .find(|old| old.id == m.id && old.kind == m.kind)
+                        .find(|old| old.kind == "series" && old.id == id)
                     {
-                        *old = m;
+                        old.videos = videos;
                         count += 1;
                     }
                 }
-                self.show_toast(format!("Updated {count} of {total} series."));
-                self.save()
+                self.save();
+                if count > 0 {
+                    self.show_toast(format!(
+                        "Updated calendar for {count} show{}.",
+                        if count == 1 { "" } else { "s" }
+                    ));
+                } else {
+                    self.show_toast("No series schedule updates found.");
+                }
             }
             Message::Link(result) => {
                 self.syncing = false;
@@ -1006,6 +1078,7 @@ impl Session {
                 match result {
                     Ok(records) => {
                         let (titles, history) = account::merge(&mut self.data, records);
+                        self.calendar_fetched = false;
                         self.show_toast(format!(
                             "Imported {titles} titles and {history} history entries."
                         ));
@@ -1092,13 +1165,18 @@ impl Session {
                     Ok(m) => {
                         let m = *m;
                         let last = self.data.history.iter().find(|e| e.meta.id == m.id);
-                        self.screen.season = m
-                            .videos
-                            .iter()
-                            .find(|v| last.is_some_and(|e| e.video_id == v.id))
+                        let target_video =
+                            (!self.screen.video.is_empty()).then_some(self.screen.video.as_str());
+                        self.screen.season = target_video
+                            .and_then(|vid| m.videos.iter().find(|v| v.id == vid))
+                            .or_else(|| {
+                                m.videos
+                                    .iter()
+                                    .find(|v| last.is_some_and(|e| e.video_id == v.id))
+                            })
                             .or_else(|| m.videos.iter().find(|v| v.season > 0))
                             .or(m.videos.first())
-                            .map_or(1, |v| v.season);
+                            .map_or(self.screen.season, |v| v.season);
                         for saved in &mut self.data.library {
                             if saved.id == m.id && saved.kind == m.kind {
                                 *saved = m.clone()
@@ -1230,6 +1308,9 @@ impl Session {
                     self.screen.discover_type = c.kind.clone();
                     self.discover(i, c, String::new());
                 }
+            }
+            Page::Calendar => {
+                self.fetch_calendar(false);
             }
             Page::Search => {
                 self.active_input = ActiveInput::Search;
