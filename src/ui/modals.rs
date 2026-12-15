@@ -4,6 +4,68 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 
+fn render_input_value(value: &str, placeholder: &'static str, focused: bool) -> Div {
+    let mut wrap = div().flex_1().min_w_0().flex().items_center().text_sm();
+    if value.is_empty() {
+        if focused {
+            wrap = wrap
+                .child(div().flex_shrink_0().text_color(ca(FG_PRIMARY)).child("│"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(ca(FG_TERTIARY))
+                        .child(placeholder),
+                );
+        } else {
+            wrap = wrap.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(ca(FG_TERTIARY))
+                    .child(placeholder),
+            );
+        }
+    } else {
+        wrap = wrap.child(
+            div()
+                .w_full()
+                .min_w_0()
+                .truncate()
+                .text_color(ca(FG_PRIMARY))
+                .child(if focused {
+                    format!("{value}│")
+                } else {
+                    value.to_owned()
+                }),
+        );
+    }
+    wrap
+}
+
+fn disabled_install_pill_btn(id: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_1()
+        .h(sp(42.))
+        .px(sp(20.))
+        .rounded_full()
+        .bg(ca(ACTION_SOFT))
+        .border_1()
+        .border_color(ca(ACTION_BORDER))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(ca(FG_TERTIARY))
+        .whitespace_nowrap()
+        .cursor_default()
+        .child("Installing…")
+}
+
 impl Session {
     pub fn render_modal(&mut self, cx: &Context<Self>) -> Option<Stateful<Div>> {
         let modal = self.modal.clone();
@@ -35,6 +97,7 @@ impl Session {
             .justify_center()
             .bg(ca(MODAL_BACKDROP))
             .on_click(cx.listener(|s, _, _, cx| {
+                cx.stop_propagation();
                 s.close_modal();
                 cx.notify();
             }))
@@ -58,13 +121,18 @@ impl Session {
                     .child(
                         div()
                             .h(sp(64.))
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .justify_between()
+                            .gap(sp(12.))
                             .border_b_1()
                             .border_color(ca(BORDER_SUBTLE))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_lg()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(ca(FG_PRIMARY))
@@ -73,15 +141,17 @@ impl Session {
                             .child(
                                 div()
                                     .id("modal-close")
-                                    .size(sp(36.))
+                                    .size(sp(32.))
+                                    .flex_shrink_0()
                                     .rounded_full()
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .cursor_pointer()
                                     .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                                    .child(icons::icon(icons::CLOSE, 18., cha(FG_SECONDARY)))
+                                    .child(icons::icon(icons::CLOSE, 16., cha(FG_SECONDARY)))
                                     .on_click(cx.listener(|s, _, _, cx| {
+                                        cx.stop_propagation();
                                         s.close_modal();
                                         cx.notify();
                                     })),
@@ -102,6 +172,27 @@ impl Session {
     fn render_add_addon_modal(&self, cx: &Context<Self>) -> Stateful<Div> {
         let focused = self.active_input == ActiveInput::AddAddonUrl;
         let url_value = self.addon_url_input.clone();
+        let has_url = !url_value.is_empty();
+
+        let install_btn = if self.installing {
+            disabled_install_pill_btn("addon-modal-install")
+        } else {
+            action_pill_btn("addon-modal-install", None, "Install", cx, |s, _| {
+                if s.installing {
+                    return;
+                }
+                let url = s.addon_url_input.trim().to_owned();
+                if url.is_empty() {
+                    s.show_toast("Paste or type a manifest.json URL first.");
+                } else {
+                    s.install(url, false);
+                    s.close_modal();
+                }
+            })
+            .flex_1()
+            .h(sp(42.))
+        };
+
         let body = column()
             .gap(sp(16.))
             .child(
@@ -115,42 +206,51 @@ impl Session {
                     .id("addon-url-input")
                     .w_full()
                     .h(sp(48.))
-                    .px(sp(16.))
+                    .pl(sp(16.))
+                    .pr(sp(10.))
                     .rounded(sp(10.))
                     .bg(ca(SURFACE))
                     .border_1()
                     .border_color(if focused {
-                        ca(FG_PRIMARY)
+                        ca(BORDER_ACTIVE)
                     } else {
                         ca(BORDER_SUBTLE)
                     })
                     .flex()
                     .items_center()
+                    .gap(sp(8.))
                     .cursor_text()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
                     .on_click(cx.listener(|s, _, _, cx| {
                         s.active_input = ActiveInput::AddAddonUrl;
                         cx.notify();
                     }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .text_color(if url_value.is_empty() {
-                                ca(FG_TERTIARY)
-                            } else {
-                                ca(FG_PRIMARY)
-                            })
-                            .child(if url_value.is_empty() {
-                                "Paste add-on URL (https://... or stremio://.../manifest.json)"
-                                    .to_owned()
-                            } else if focused {
-                                format!("{url_value}│")
-                            } else {
-                                url_value.clone()
-                            }),
-                    ),
+                    .child(render_input_value(
+                        &url_value,
+                        "Paste add-on URL (https://... or stremio://.../manifest.json)",
+                        focused,
+                    ))
+                    .when(has_url, |d| {
+                        d.child(
+                            div()
+                                .id("addon-url-clear")
+                                .size(sp(26.))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(ca(SURFACE_STRONG)))
+                                .child(icons::icon(icons::CLOSE, 14., cha(FG_SECONDARY)))
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    cx.stop_propagation();
+                                    s.addon_url_input.clear();
+                                    s.active_input = ActiveInput::AddAddonUrl;
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             )
             .child(
                 row()
@@ -162,7 +262,9 @@ impl Session {
                         "Paste from clipboard",
                         cx,
                         |s, cx| {
-                            if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                            if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text())
+                                && !t.trim().is_empty()
+                            {
                                 s.addon_url_input = t.trim().to_owned();
                                 s.active_input = ActiveInput::AddAddonUrl;
                             } else {
@@ -177,6 +279,7 @@ impl Session {
                         cx,
                         |s, _| {
                             s.addon_url_input = CINEMA.into();
+                            s.active_input = ActiveInput::AddAddonUrl;
                         },
                     ))
                     .child(surface_pill_btn(
@@ -187,6 +290,7 @@ impl Session {
                         |s, _| {
                             s.addon_url_input =
                                 "https://opensubtitles-v3.strem.io/manifest.json".into();
+                            s.active_input = ActiveInput::AddAddonUrl;
                         },
                     )),
             )
@@ -195,61 +299,15 @@ impl Session {
                     .mt(sp(8.))
                     .gap(sp(12.))
                     .child(
-                        div()
-                            .id("addon-modal-cancel")
-                            .flex_1()
-                            .h(sp(46.))
-                            .rounded_full()
-                            .bg(ca(SURFACE))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ca(FG_SECONDARY))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
-                            .child("Cancel")
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.close_modal();
-                                cx.notify();
-                            })),
+                        surface_pill_btn("addon-modal-cancel", None, "Cancel", cx, |s, _| {
+                            s.close_modal();
+                        })
+                        .flex_1()
+                        .h(sp(42.)),
                     )
-                    .child(
-                        div()
-                            .id("addon-modal-install")
-                            .flex_1()
-                            .h(sp(46.))
-                            .rounded_full()
-                            .bg(c(ACTION))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_sm()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(ca(FG_PRIMARY))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(ACTION_HOVER)))
-                            .child(if self.installing { "Installing…" } else { "Install" })
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                let url = if s.addon_url_input.trim().is_empty() {
-                                    cx.read_from_clipboard()
-                                        .and_then(|c| c.text())
-                                        .unwrap_or_default()
-                                } else {
-                                    s.addon_url_input.clone()
-                                };
-                                if url.trim().is_empty() {
-                                    s.show_toast("Paste or type a manifest.json URL first.");
-                                } else {
-                                    s.install(url, false);
-                                    s.close_modal();
-                                }
-                                cx.notify();
-                            })),
-                    ),
+                    .child(install_btn),
             );
-        self.modal_shell("Add addon", 500., body, cx)
+        self.modal_shell("Add Add-on", 500., body, cx)
     }
 
     fn render_addon_details_modal(
@@ -273,160 +331,168 @@ impl Session {
         let installed = info.installed;
         let required = info.required;
 
-        let mut footer = row().mt(sp(16.)).gap(sp(12.)).child(
-            div()
-                .id("addon-detail-cancel")
-                .flex_1()
-                .h(sp(46.))
-                .rounded_full()
-                .bg(ca(SURFACE))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(ca(FG_SECONDARY))
-                .cursor_pointer()
-                .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
-                .child("Close")
-                .on_click(cx.listener(|s, _, _, cx| {
-                    s.close_modal();
-                    cx.notify();
-                })),
+        let mut footer = row().flex_wrap().mt(sp(16.)).gap(sp(12.)).child(
+            surface_pill_btn("addon-detail-cancel", None, "Close", cx, |s, _| {
+                s.close_modal();
+            })
+            .flex_1()
+            .h(sp(42.)),
         );
 
         if let Some(cfg) = configure_url {
-            footer = footer.child(
-                div()
-                    .id("addon-detail-configure")
-                    .flex_1()
-                    .h(sp(46.))
-                    .rounded_full()
-                    .bg(ca(SURFACE_HOVER))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(sp(8.))
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ca(FG_PRIMARY))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_STRONG)))
-                    .child(icons::icon(icons::SETTINGS_OUTLINE, 16., cha(FG_PRIMARY)))
-                    .child("Configure")
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.open_url(&cfg);
-                    })),
-            );
+            let configure_btn = if required {
+                accent_pill_btn(
+                    "addon-detail-configure",
+                    Some(icons::SETTINGS_OUTLINE),
+                    "Configure",
+                    cx,
+                    move |_, cx| cx.open_url(&cfg),
+                )
+            } else {
+                surface_pill_btn(
+                    "addon-detail-configure",
+                    Some(icons::SETTINGS_OUTLINE),
+                    "Configure",
+                    cx,
+                    move |_, cx| cx.open_url(&cfg),
+                )
+            };
+            footer = footer.child(configure_btn.flex_1().h(sp(42.)));
         }
 
         if installed {
-            let remove_url = manifest_url.clone();
-            footer = footer.child(
-                div()
-                    .id("addon-detail-uninstall")
+            if manifest_url == CINEMA {
+                footer = footer.child(status_badge("Core", ACCENT_SOFT, ACCENT_BORDER, ch(ACCENT)));
+            } else {
+                let remove_url = manifest_url.clone();
+                footer = footer.child(
+                    danger_pill_btn(
+                        "addon-detail-uninstall",
+                        None,
+                        "Uninstall",
+                        cx,
+                        move |s, _| {
+                            s.uninstall_addon(&remove_url);
+                            s.close_modal();
+                        },
+                    )
                     .flex_1()
-                    .h(sp(46.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(c(DANGER))
-                    .bg(ca(DANGER_SOFT))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(ca(FG_PRIMARY))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c(DANGER)))
-                    .child("Uninstall")
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.data.addons.retain(|a| a.url.as_str() != remove_url);
-                        s.back.clear();
-                        s.save();
-                        s.close_modal();
-                        s.show_toast("Add-on removed.");
-                        cx.notify();
-                    })),
-            );
+                    .h(sp(42.)),
+                );
+            }
         } else if !required {
-            let install_url = manifest_url.clone();
-            footer = footer.child(
-                div()
-                    .id("addon-detail-install")
-                    .flex_1()
-                    .h(sp(46.))
-                    .rounded_full()
-                    .bg(c(ACTION))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(ca(FG_PRIMARY))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c(ACTION_HOVER)))
-                    .child("Install")
-                    .on_click(cx.listener(move |s, _, _, cx| {
+            if self.installing {
+                footer = footer.child(disabled_install_pill_btn("addon-detail-install"));
+            } else {
+                let install_url = manifest_url.clone();
+                footer = footer.child(
+                    action_pill_btn("addon-detail-install", None, "Install", cx, move |s, _| {
+                        if s.installing {
+                            return;
+                        }
                         s.install(install_url.clone(), false);
                         s.close_modal();
-                        cx.notify();
-                    })),
-            );
+                    })
+                    .flex_1()
+                    .h(sp(42.)),
+                );
+            }
         }
+
+        let logo_inner = if let Some(url) = logo.as_ref() {
+            self.request_art(url);
+            if let Some(image) = self.loaded_art(url).cloned() {
+                div().size_full().rounded(sp(12.)).overflow_hidden().child(
+                    img(image)
+                        .size_full()
+                        .rounded(sp(12.))
+                        .object_fit(ObjectFit::Contain),
+                )
+            } else {
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icons::icon(icons::ADDONS, 32., cha(FG_SECONDARY)))
+            }
+        } else {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icons::icon(icons::ADDONS, 32., cha(FG_SECONDARY)))
+        };
 
         let logo_node = div()
             .size(sp(72.))
+            .flex_shrink_0()
             .rounded(sp(12.))
             .bg(ca(SURFACE))
+            .border_1()
+            .border_color(ca(BORDER_SUBTLE))
             .overflow_hidden()
             .flex()
             .items_center()
             .justify_center()
-            .child(if logo.is_some() {
-                self.art_contain(logo.as_ref())
-            } else {
-                div().child(icons::icon(icons::ADDONS, 32., cha(FG_SECONDARY)))
-            });
+            .child(logo_inner);
+
+        let version_badge = info.version.as_deref().and_then(|v| {
+            let clean = v.trim().trim_start_matches(['v', 'V']);
+            (!clean.is_empty()).then(|| {
+                div()
+                    .flex_shrink_0()
+                    .text_sm()
+                    .text_color(ca(FG_TERTIARY))
+                    .child(format!("v{clean}"))
+            })
+        });
 
         let body = column()
             .gap(sp(16.))
             .child(
-                row().gap(sp(16.)).child(logo_node).child(
-                    column()
-                        .gap(sp(4.))
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            row()
-                                .gap(sp(10.))
-                                .child(
-                                    div()
-                                        .text_xl()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(ca(FG_PRIMARY))
-                                        .child(info.name),
-                                )
-                                .when_some(info.version, |d, v| {
-                                    d.child(
+                row()
+                    .w_full()
+                    .min_w_0()
+                    .gap(sp(16.))
+                    .child(logo_node)
+                    .child(
+                        column()
+                            .gap(sp(4.))
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                row()
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap(sp(10.))
+                                    .child(
                                         div()
-                                            .text_sm()
-                                            .text_color(ca(FG_TERTIARY))
-                                            .child(format!("v{v}")),
+                                            .w_full()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xl()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(ca(FG_PRIMARY))
+                                            .child(info.name),
                                     )
-                                }),
-                        )
-                        .child(div().text_sm().text_color(ca(FG_SECONDARY)).child(
-                            if info.description.is_empty() {
-                                "No description provided.".to_owned()
-                            } else {
-                                info.description
-                            },
-                        )),
-                ),
+                                    .children(version_badge),
+                            )
+                            .child(div().text_sm().text_color(ca(FG_SECONDARY)).child(
+                                if info.description.is_empty() {
+                                    "No description provided.".to_owned()
+                                } else {
+                                    info.description
+                                },
+                            )),
+                    ),
             )
             .child(
                 column()
+                    .w_full()
+                    .min_w_0()
                     .gap(sp(8.))
                     .p(sp(14.))
                     .rounded(sp(10.))
@@ -440,16 +506,25 @@ impl Session {
                     )
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
+                            .truncate()
                             .text_xs()
                             .text_color(ca(FG_SECONDARY))
                             .child(manifest_url),
                     )
                     .child(
                         row()
+                            .w_full()
+                            .min_w_0()
+                            .flex_wrap()
+                            .items_start()
                             .mt(sp(4.))
                             .gap(sp(24.))
                             .child(
                                 column()
+                                    .flex_1()
+                                    .min_w_0()
                                     .gap(sp(2.))
                                     .child(
                                         div()
@@ -458,10 +533,19 @@ impl Session {
                                             .text_color(ca(FG_TERTIARY))
                                             .child("SUPPORTED TYPES"),
                                     )
-                                    .child(div().text_sm().text_color(ca(FG_PRIMARY)).child(types)),
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .text_sm()
+                                            .text_color(ca(FG_PRIMARY))
+                                            .child(types),
+                                    ),
                             )
                             .child(
                                 column()
+                                    .flex_1()
+                                    .min_w_0()
                                     .gap(sp(2.))
                                     .child(
                                         div()
@@ -471,174 +555,214 @@ impl Session {
                                             .child("RESOURCES"),
                                     )
                                     .child(
-                                        div().text_sm().text_color(ca(FG_PRIMARY)).child(resources),
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .text_sm()
+                                            .text_color(ca(FG_PRIMARY))
+                                            .child(resources),
                                     ),
                             ),
                     ),
             )
             .child(footer);
 
-        self.modal_shell("Stremio Community Addon", 580., body, cx)
+        self.modal_shell("Add-on Details", 580., body, cx)
     }
 
     fn render_share_modal(&self, title: String, url: String, cx: &Context<Self>) -> Stateful<Div> {
         let copy_url = url.clone();
-        let fb_url = format!("https://www.facebook.com/sharer/sharer.php?u={url}");
-        let x_url = format!("https://twitter.com/intent/tweet?url={url}");
-        let reddit_url = format!("https://www.reddit.com/submit?url={url}");
+        let is_http_url = url::Url::parse(&url)
+            .ok()
+            .is_some_and(|parsed| matches!(parsed.scheme(), "http" | "https"));
+
+        let social_section = if is_http_url {
+            let fb_url = url::Url::parse_with_params(
+                "https://www.facebook.com/sharer/sharer.php",
+                &[("u", url.as_str())],
+            )
+            .ok()
+            .map(String::from);
+            let x_url = url::Url::parse_with_params(
+                "https://twitter.com/intent/tweet",
+                &[("url", url.as_str()), ("text", title.as_str())],
+            )
+            .ok()
+            .map(String::from);
+            let reddit_url = url::Url::parse_with_params(
+                "https://www.reddit.com/submit",
+                &[("url", url.as_str()), ("title", title.as_str())],
+            )
+            .ok()
+            .map(String::from);
+
+            row()
+                .flex_wrap()
+                .gap(sp(10.))
+                .child(
+                    div()
+                        .id("share-fb")
+                        .flex_1()
+                        .h(sp(40.))
+                        .px(sp(16.))
+                        .rounded_full()
+                        .bg(c(FACEBOOK_BLUE))
+                        .border_1()
+                        .border_color(ca(TRANSPARENT))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ca(FG_PRIMARY))
+                        .whitespace_nowrap()
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.88).border_color(ca(BORDER_MEDIUM)))
+                        .child("Facebook")
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            if let Some(target) = fb_url.as_deref() {
+                                cx.open_url(target);
+                            }
+                        })),
+                )
+                .child(
+                    div()
+                        .id("share-x")
+                        .flex_1()
+                        .h(sp(40.))
+                        .px(sp(16.))
+                        .rounded_full()
+                        .bg(ca(SURFACE_HOVER))
+                        .border_1()
+                        .border_color(ca(BORDER_MEDIUM))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ca(FG_PRIMARY))
+                        .whitespace_nowrap()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(ca(SURFACE_STRONG)).border_color(ca(BORDER_ACTIVE)))
+                        .child("X")
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            if let Some(target) = x_url.as_deref() {
+                                cx.open_url(target);
+                            }
+                        })),
+                )
+                .child(
+                    div()
+                        .id("share-reddit")
+                        .flex_1()
+                        .h(sp(40.))
+                        .px(sp(16.))
+                        .rounded_full()
+                        .bg(c(REDDIT_ORANGE))
+                        .border_1()
+                        .border_color(ca(TRANSPARENT))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ca(FG_PRIMARY))
+                        .whitespace_nowrap()
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.88).border_color(ca(BORDER_MEDIUM)))
+                        .child("Reddit")
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            if let Some(target) = reddit_url.as_deref() {
+                                cx.open_url(target);
+                            }
+                        })),
+                )
+        } else {
+            muted("Social sharing is available only for HTTP(S) links.")
+        };
+
         let body = column()
             .gap(sp(16.))
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .text_sm()
                     .text_color(ca(FG_SECONDARY))
                     .child(format!("Share \"{title}\"")),
             )
+            .child(social_section)
             .child(
                 row()
-                    .gap(sp(12.))
-                    .child(
-                        div()
-                            .id("share-fb")
-                            .flex_1()
-                            .h(sp(44.))
-                            .rounded(sp(10.))
-                            .bg(c(FACEBOOK_BLUE))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ca(FG_PRIMARY))
-                            .cursor_pointer()
-                            .child("Facebook")
-                            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&fb_url))),
-                    )
-                    .child(
-                        div()
-                            .id("share-x")
-                            .flex_1()
-                            .h(sp(44.))
-                            .rounded(sp(10.))
-                            .bg(c(PURE_BLACK))
-                            .border_1()
-                            .border_color(ca(BORDER_MEDIUM))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ca(FG_PRIMARY))
-                            .cursor_pointer()
-                            .child("X")
-                            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&x_url))),
-                    )
-                    .child(
-                        div()
-                            .id("share-reddit")
-                            .flex_1()
-                            .h(sp(44.))
-                            .rounded(sp(10.))
-                            .bg(c(REDDIT_ORANGE))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ca(FG_PRIMARY))
-                            .cursor_pointer()
-                            .child("Reddit")
-                            .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&reddit_url))),
-                    ),
-            )
-            .child(
-                row()
-                    .gap_0()
-                    .rounded(sp(10.))
-                    .overflow_hidden()
-                    .bg(ca(SURFACE))
-                    .border_1()
-                    .border_color(ca(BORDER_SUBTLE))
+                    .w_full()
+                    .min_w_0()
+                    .gap(sp(10.))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
+                            .h(sp(40.))
                             .px(sp(14.))
-                            .py(sp(12.))
-                            .truncate()
-                            .text_sm()
-                            .text_color(ca(FG_PRIMARY))
-                            .child(url),
-                    )
-                    .child(
-                        div()
-                            .id("share-copy-btn")
-                            .px(sp(20.))
-                            .h(sp(44.))
-                            .bg(c(ACTION))
+                            .rounded(sp(10.))
+                            .bg(ca(SURFACE))
+                            .border_1()
+                            .border_color(ca(BORDER_SUBTLE))
                             .flex()
                             .items_center()
-                            .gap(sp(8.))
-                            .text_sm()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(ca(FG_PRIMARY))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c(ACTION_HOVER)))
-                            .child(icons::icon(icons::LINK, 16., cha(FG_PRIMARY)))
-                            .child("Copy")
-                            .on_click(cx.listener(move |s, _, _, cx| {
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(ca(FG_PRIMARY))
+                                    .child(url),
+                            ),
+                    )
+                    .child(
+                        action_pill_btn(
+                            "share-copy-btn",
+                            Some(icons::COPY),
+                            "Copy",
+                            cx,
+                            move |s, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()));
                                 s.show_toast("Link copied to clipboard.");
                                 s.close_modal();
-                                cx.notify();
-                            })),
+                            },
+                        )
+                        .h(sp(40.)),
                     ),
             );
         self.modal_shell("Share", 500., body, cx)
     }
 
     fn render_shortcuts_modal(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let general = [
-            ("Navigate Menus", vec!["1", "2", "3", "4", "5", "6"]),
-            ("UI Zoom", vec!["Ctrl++", "Ctrl+-", "Ctrl+0"]),
-            ("Go to Search", vec!["0", "Ctrl+K"]),
-            ("Navigate Back", vec!["Esc"]),
-            ("Fullscreen", vec!["F"]),
-            ("Keyboard Shortcuts", vec!["Ctrl+/"]),
-        ];
-        let player = [
-            ("Play / Pause", vec!["Space"]),
-            ("Seek Forward / Backward", vec!["→", "←"]),
-            ("Volume Up / Down", vec!["↑", "↓"]),
-            ("Mute", vec!["M"]),
-            ("Subtitles Menu", vec!["S"]),
-            ("Audio Menu", vec!["A"]),
-            ("Playback Speed Menu", vec!["R"]),
-            ("Debug / Frame-Drop Stats", vec!["D"]),
-            ("Info / Episodes Drawer", vec!["I"]),
-            ("Subtitle Delay -/+", vec!["G", "H"]),
-            ("Playback Speed -/+", vec!["[", "]"]),
-            ("Exit Player", vec!["Q", "Esc"]),
-        ];
-        let make_group = |title: &str, rows: &[(&str, Vec<&str>)]| {
-            let mut col = column().flex_1().min_w(sp(280.)).gap(sp(8.)).child(
+        let make_group = |title: &str, rows: &[(&str, &[&str])]| {
+            let mut col = column().flex_1().min_w(sp(280.)).gap(sp(4.)).child(
                 div()
-                    .text_sm()
+                    .pb(sp(2.))
+                    .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ca(FG_TERTIARY))
                     .child(title.to_owned()),
             );
             for (label, keys) in rows {
-                let mut krow = row().gap(sp(6.));
-                for k in keys {
-                    krow = krow.child(keycap(*k));
+                let mut krow = row().flex_shrink_0().gap(sp(5.));
+                for k in *keys {
+                    krow = krow.child(keycap(*k).h(sp(24.)).min_w(sp(24.)).px(sp(7.)));
                 }
                 col = col.child(
                     row()
+                        .w_full()
+                        .min_w_0()
                         .justify_between()
-                        .py(sp(2.))
+                        .gap(sp(10.))
+                        .py(sp(1.))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .text_sm()
                                 .text_color(ca(FG_PRIMARY))
                                 .child((*label).to_owned()),
@@ -651,9 +775,9 @@ impl Session {
         let body = row()
             .items_start()
             .flex_wrap()
-            .gap(sp(32.))
-            .child(make_group("GENERAL", &general))
-            .child(make_group("PLAYER", &player));
+            .gap(sp(28.))
+            .child(make_group("GENERAL", SHORTCUTS_GENERAL))
+            .child(make_group("PLAYER", SHORTCUTS_PLAYER));
         self.modal_shell("Keyboard Shortcuts", 760., body, cx)
     }
 
@@ -666,36 +790,29 @@ impl Session {
         let body = column()
             .gap(sp(16.))
             .child(
-                row().gap(sp(10.)).child(not_implemented_badge()).child(
-                    div()
-                        .text_base()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(ca(FG_PRIMARY))
-                        .child(feature),
-                ),
+                row()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
+                    .gap(sp(10.))
+                    .child(not_implemented_badge())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ca(FG_PRIMARY))
+                            .child(feature),
+                    ),
             )
             .child(div().text_sm().text_color(ca(FG_SECONDARY)).child(detail))
             .child(
-                div()
-                    .id("ni-modal-ok")
-                    .mt(sp(8.))
-                    .w_full()
-                    .h(sp(44.))
-                    .rounded_full()
-                    .bg(ca(SURFACE_HOVER))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ca(FG_PRIMARY))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_STRONG)))
-                    .child("Got it")
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.close_modal();
-                        cx.notify();
-                    })),
+                surface_pill_btn("ni-modal-ok", None, "Got it", cx, |s, _| {
+                    s.close_modal();
+                })
+                .mt(sp(8.))
+                .w_full()
+                .h(sp(42.)),
             );
         self.modal_shell("Not yet implemented", 440., body, cx)
     }

@@ -12,11 +12,6 @@ const LINK: &str = "https://link.stremio.com/api/v2";
 const API: &str = "https://api.strem.io/api";
 const FAILURE: &str = "Stremio did not accept the request. Check your account link and connection.";
 
-#[derive(Deserialize)]
-struct Response<T> {
-    result: T,
-}
-
 #[derive(Deserialize, Clone)]
 pub struct Link {
     pub code: String,
@@ -29,30 +24,224 @@ pub struct Account {
     auth_key: String,
 }
 
+fn de_default_on_null<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn de_optional_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Some(val) = Option::<Value>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    Ok(val.as_str().map(str::to_owned))
+}
+
+fn de_lossy_bool<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Some(val) = Option::<Value>::deserialize(deserializer)? else {
+        return Ok(false);
+    };
+    Ok(match val {
+        Value::Bool(b) => b,
+        Value::Number(n) => {
+            n.as_i64().is_some_and(|v| v != 0) || n.as_f64().is_some_and(|v| v != 0.0)
+        }
+        _ => false,
+    })
+}
+
+fn default_datetime() -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::UNIX_EPOCH
+}
+
+fn de_datetime<'de, D>(deserializer: D) -> Result<chrono::DateTime<chrono::Utc>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Some(val) = Option::<Value>::deserialize(deserializer)? else {
+        return Ok(default_datetime());
+    };
+    Ok(match val {
+        Value::String(s) => chrono::DateTime::parse_from_rfc3339(s.trim())
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .unwrap_or_else(|_| default_datetime()),
+        Value::Number(n) => {
+            if let Some(ms) = n.as_i64() {
+                chrono::DateTime::from_timestamp_millis(ms).unwrap_or_else(default_datetime)
+            } else if let Some(ms) = n.as_f64().filter(|v| v.is_finite()) {
+                chrono::DateTime::from_timestamp_millis(ms.round() as i64)
+                    .unwrap_or_else(default_datetime)
+            } else {
+                default_datetime()
+            }
+        }
+        _ => default_datetime(),
+    })
+}
+
+fn de_lossy_u64<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Some(val) = Option::<Value>::deserialize(deserializer)? else {
+        return Ok(0);
+    };
+    Ok(match val {
+        Value::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                u
+            } else if let Some(i) = n.as_i64() {
+                u64::try_from(i).unwrap_or(0)
+            } else if let Some(f) = n.as_f64() {
+                if f.is_finite() && f >= 0.0 {
+                    f.round().min(u64::MAX as f64) as u64
+                } else {
+                    0
+                }
+            } else {
+                0
+            }
+        }
+        Value::String(s) => s
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|f| f.is_finite() && *f >= 0.0)
+            .map_or(0, |f| f.round().min(u64::MAX as f64) as u64),
+        _ => 0,
+    })
+}
+
+fn de_lossy_u32<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Some(val) = Option::<Value>::deserialize(deserializer)? else {
+        return Ok(0);
+    };
+    Ok(match val {
+        Value::Bool(b) => u32::from(b),
+        Value::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                u32::try_from(u).unwrap_or(u32::MAX)
+            } else if let Some(i) = n.as_i64() {
+                u32::try_from(i).unwrap_or(0)
+            } else if let Some(f) = n.as_f64() {
+                if f.is_finite() && f >= 0.0 {
+                    f.round().min(f64::from(u32::MAX)) as u32
+                } else {
+                    0
+                }
+            } else {
+                0
+            }
+        }
+        Value::String(s) => s
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|f| f.is_finite() && *f >= 0.0)
+            .map_or(0, |f| f.round().min(f64::from(u32::MAX)) as u32),
+        _ => 0,
+    })
+}
+
 #[derive(Deserialize)]
 pub struct Record {
-    #[serde(rename = "_id")]
+    #[serde(rename = "_id", default, deserialize_with = "de_default_on_null")]
     id: String,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", default, deserialize_with = "de_default_on_null")]
     kind: String,
+    #[serde(default, deserialize_with = "de_default_on_null")]
     name: String,
+    #[serde(default, deserialize_with = "de_optional_string")]
     poster: Option<String>,
+    #[serde(default, deserialize_with = "de_lossy_bool")]
     removed: bool,
+    #[serde(default, deserialize_with = "de_lossy_bool")]
     temp: bool,
-    #[serde(rename = "_mtime")]
+    #[serde(
+        rename = "_mtime",
+        default = "default_datetime",
+        deserialize_with = "de_datetime"
+    )]
     modified: chrono::DateTime<chrono::Utc>,
+    #[serde(default, deserialize_with = "de_default_on_null")]
     state: State,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct State {
+    #[serde(default, deserialize_with = "de_lossy_u64")]
     time_offset: u64,
+    #[serde(default, deserialize_with = "de_lossy_u64")]
     duration: u64,
+    #[serde(default, deserialize_with = "de_lossy_u32")]
     flagged_watched: u32,
-    #[serde(rename = "video_id")]
+    #[serde(rename = "video_id", default, deserialize_with = "de_optional_string")]
     video: Option<String>,
+    #[serde(default, deserialize_with = "de_lossy_u32")]
     times_watched: u32,
+}
+
+fn sanitize_api_error(raw: &str) -> Option<String> {
+    let mut collapsed = String::new();
+    for word in raw.split_whitespace() {
+        let clean: String = word.chars().filter(|c| !c.is_control()).collect();
+        if clean.is_empty() {
+            continue;
+        }
+        if !collapsed.is_empty() {
+            collapsed.push(' ');
+        }
+        collapsed.push_str(&clean);
+    }
+    if collapsed.is_empty() {
+        return None;
+    }
+    let lower = collapsed.to_ascii_lowercase();
+    if lower.starts_with("<!doctype") || lower.starts_with("<html") {
+        return None;
+    }
+    const MAX_CHARS: usize = 160;
+    if collapsed.chars().count() > MAX_CHARS {
+        let truncated: String = collapsed.chars().take(MAX_CHARS - 1).collect();
+        Some(format!("{truncated}…"))
+    } else {
+        Some(collapsed)
+    }
+}
+
+fn extract_api_error(val: &Value) -> Option<String> {
+    let err = val.get("error")?;
+    let raw = err
+        .get("message")
+        .and_then(Value::as_str)
+        .or_else(|| err.as_str())?;
+    sanitize_api_error(raw)
+}
+
+fn parse_api_response<T: DeserializeOwned>(bytes: &[u8], status_ok: bool) -> Result<T, String> {
+    let mut val: Value = serde_json::from_slice(bytes).map_err(|_| FAILURE.to_owned())?;
+    if let Some(message) = extract_api_error(&val) {
+        return Err(message);
+    }
+    if !status_ok {
+        return Err(FAILURE.to_owned());
+    }
+    let Some(result) = val.as_object_mut().and_then(|obj| obj.remove("result")) else {
+        return Err(FAILURE.to_owned());
+    };
+    serde_json::from_value(result).map_err(|_| FAILURE.to_owned())
 }
 
 fn client() -> Result<Client, String> {
@@ -64,13 +253,17 @@ fn client() -> Result<Client, String> {
 }
 
 fn request<T: DeserializeOwned>(req: RequestBuilder) -> Result<T, String> {
-    let res = req
-        .send()
-        .and_then(|r| r.error_for_status())
-        .map_err(|_| FAILURE)?;
-    serde_json::from_reader::<_, Response<T>>(res.take(32 * 1024 * 1024))
-        .map(|v| v.result)
-        .map_err(|_| FAILURE.into())
+    const MAX_API_BYTES: u64 = 32 * 1024 * 1024;
+    let res = req.send().map_err(|_| FAILURE.to_owned())?;
+    let status_ok = res.status().is_success();
+    let mut buf = Vec::new();
+    res.take(MAX_API_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| FAILURE.to_owned())?;
+    if buf.len() as u64 > MAX_API_BYTES {
+        return Err(FAILURE.to_owned());
+    }
+    parse_api_response(&buf, status_ok)
 }
 
 pub fn begin() -> Result<Link, String> {
@@ -167,11 +360,19 @@ fn additions(known: &[Record], library: &[Meta]) -> Vec<Value> {
 
 pub fn merge(data: &mut Data, mut records: Vec<Record>) -> (usize, usize) {
     records.sort_by_key(|m| std::cmp::Reverse(m.modified));
-    let mut ids: HashSet<String> = data.library.iter().map(|m| m.id.clone()).collect();
-    let mut viewed: HashSet<String> = data.history.iter().map(|e| e.video_id.clone()).collect();
+    let mut ids: HashSet<(String, String)> = data
+        .library
+        .iter()
+        .map(|m| (m.kind.clone(), m.id.clone()))
+        .collect();
+    let mut viewed: HashSet<(String, String)> = data
+        .history
+        .iter()
+        .map(|e| (e.meta.kind.clone(), e.video_id.clone()))
+        .collect();
     let (mut titles, mut progress) = (0, 0);
     for r in records {
-        if r.id.is_empty() || r.name.is_empty() || r.kind == "local" {
+        if r.id.is_empty() || r.name.is_empty() || r.kind.is_empty() || r.kind == "local" {
             continue;
         }
         let meta = Meta {
@@ -183,18 +384,21 @@ pub fn merge(data: &mut Data, mut records: Vec<Record>) -> (usize, usize) {
                 .filter(|s| Url::parse(s).is_ok_and(|u| u.scheme() == "https")),
             ..Default::default()
         };
-        if !r.removed && !r.temp && ids.insert(r.id.clone()) {
+        if !r.removed && !r.temp && ids.insert((meta.kind.clone(), meta.id.clone())) {
             data.library.push(meta.clone());
             titles += 1;
         }
         let video_id = r.state.video.filter(|v| !v.is_empty()).unwrap_or(r.id);
-        let watched = r.state.time_offset == 0
-            && (r.state.flagged_watched > 0 || (meta.kind == "movie" && r.state.times_watched > 0));
-        if (watched || r.state.time_offset > 0) && viewed.insert(video_id.clone()) {
+        let watched = r.state.flagged_watched > 0
+            || (r.state.time_offset == 0 && meta.kind == "movie" && r.state.times_watched > 0);
+        if (watched || r.state.time_offset > 0)
+            && viewed.insert((meta.kind.clone(), video_id.clone()))
+        {
             data.history.push(Entry {
                 meta,
                 video_id,
                 watched,
+                times_watched: r.state.times_watched.max(u32::from(watched)),
                 position: Duration::from_millis(r.state.time_offset).as_secs_f64(),
                 duration: Duration::from_millis(r.state.duration).as_secs_f64(),
                 last_stream: None,
@@ -241,5 +445,140 @@ mod tests {
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0]["_id"], "tt03");
         assert!(!changes[0].to_string().contains("token"));
+    }
+
+    #[test]
+    fn deserializes_records_with_missing_null_and_float_fields() {
+        let records: Vec<Record> = serde_json::from_value(json!([
+            {
+                "_id": "tt100",
+                "type": "movie",
+                "name": "Float Movie",
+                "poster": null,
+                "removed": null,
+                "temp": null,
+                "_mtime": null,
+                "state": {
+                    "timeOffset": 9234.6,
+                    "duration": 60895.2,
+                    "flaggedWatched": 1.0,
+                    "timesWatched": 2.0,
+                    "video_id": null
+                }
+            },
+            {
+                "_id": "tt200",
+                "type": "series",
+                "name": "Sparse Show",
+                "state": null
+            },
+            {
+                "_id": "tt300"
+            }
+        ]))
+        .unwrap();
+
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0].state.time_offset, 9235);
+        assert_eq!(records[0].state.duration, 60895);
+        assert_eq!(records[0].state.flagged_watched, 1);
+        assert_eq!(records[0].state.times_watched, 2);
+        assert!(!records[0].removed);
+        assert!(!records[0].temp);
+        assert_eq!(records[1].state.time_offset, 0);
+        assert_eq!(records[2].name, "");
+    }
+
+    #[test]
+    fn extracts_and_sanitizes_stremio_api_errors() {
+        let err_200: Result<Value, String> = parse_api_response(
+            br#"{"error":{"code":1,"message":"Invalid\r\n  authKey\tprovided"}}"#,
+            true,
+        );
+        assert_eq!(err_200.unwrap_err(), "Invalid authKey provided");
+
+        let err_401: Result<Value, String> =
+            parse_api_response(br#"{"error":{"message":"Session expired"}}"#, false);
+        assert_eq!(err_401.unwrap_err(), "Session expired");
+
+        let err_html: Result<Value, String> =
+            parse_api_response(br#"{"error":{"message":"<html>502</html>"}}"#, false);
+        assert_eq!(err_html.unwrap_err(), FAILURE);
+
+        let err_empty: Result<Value, String> =
+            parse_api_response(br#"{"error":{"message":"   "}}"#, true);
+        assert_eq!(err_empty.unwrap_err(), FAILURE);
+
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let task = std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader, Write};
+            let (mut conn, _) = server.accept().unwrap();
+            let mut reader = BufReader::new(&conn);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            for l in reader.lines() {
+                if l.unwrap().is_empty() {
+                    break;
+                }
+            }
+            let body = r#"{"error":{"message":"Link code expired"}}"#;
+            write!(
+                conn,
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let http = Client::builder().no_proxy().build().unwrap();
+        let live_err: Result<Account, String> = request(http.get(format!("http://{addr}/read")));
+        task.join().unwrap();
+        match live_err {
+            Err(msg) => assert_eq!(msg, "Link code expired"),
+            Ok(_) => panic!("expected API error"),
+        }
+    }
+
+    #[test]
+    fn merge_respects_flagged_watched_with_offset_and_keys_by_kind() {
+        let records: Vec<Record> = serde_json::from_value(json!([
+            {
+                "_id": "tt777",
+                "type": "movie",
+                "name": "Same ID Movie",
+                "_mtime": "2025-10-12T02:00:00Z",
+                "state": {
+                    "timeOffset": 45000,
+                    "duration": 90000,
+                    "flaggedWatched": 1
+                }
+            },
+            {
+                "_id": "tt777",
+                "type": "series",
+                "name": "Same ID Series",
+                "_mtime": "2025-10-12T01:00:00Z",
+                "state": {
+                    "video_id": "tt777",
+                    "timeOffset": 12000,
+                    "duration": 60000,
+                    "flaggedWatched": 0
+                }
+            }
+        ]))
+        .unwrap();
+
+        let mut data = Data::default();
+        assert_eq!(merge(&mut data, records), (2, 2));
+        assert_eq!(data.library.len(), 2);
+        assert_eq!(data.history.len(), 2);
+
+        let movie_hist = data.history_entry("movie", "tt777").unwrap();
+        assert!(movie_hist.watched);
+        assert_eq!(movie_hist.position, 45.0);
+
+        let series_hist = data.history_entry("series", "tt777").unwrap();
+        assert!(!series_hist.watched);
+        assert_eq!(series_hist.position, 12.0);
     }
 }

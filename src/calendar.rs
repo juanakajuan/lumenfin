@@ -16,6 +16,13 @@ const MAX_SERIES_FETCH: usize = 40;
 const FETCH_WORKERS: usize = 4;
 const EXPORT_UPCOMING_DAYS: i64 = 90;
 
+#[derive(Clone, Default)]
+pub struct CalendarFetchReport {
+    pub updated: Vec<(String, String, Vec<Video>)>,
+    pub attempted: usize,
+    pub failed: usize,
+}
+
 #[derive(Clone)]
 pub struct CalendarEpisode {
     pub meta: Meta,
@@ -51,11 +58,11 @@ pub fn parse_ymd(raw: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(prefix, "%Y-%m-%d").ok()
 }
 
-fn watched_video_ids(history: &[Entry]) -> HashSet<&str> {
+fn watched_video_ids(history: &[Entry]) -> HashSet<(&str, &str)> {
     history
         .iter()
         .filter(|entry| entry.watched)
-        .map(|entry| entry.video_id.as_str())
+        .map(|entry| (entry.meta.kind.as_str(), entry.video_id.as_str()))
         .collect()
 }
 
@@ -84,6 +91,7 @@ pub fn collect_month_episodes(
     month: u32,
 ) -> BTreeMap<u32, Vec<CalendarEpisode>> {
     let watched = watched_video_ids(history);
+    let mut seen: HashSet<(&str, &str)> = HashSet::new();
     let mut by_day: BTreeMap<u32, Vec<CalendarEpisode>> = BTreeMap::new();
 
     for meta in library {
@@ -91,7 +99,10 @@ pub fn collect_month_episodes(
             let Some(date) = video.released.as_deref().and_then(parse_ymd) else {
                 continue;
             };
-            if date.year() == year && date.month() == month {
+            if date.year() == year
+                && date.month() == month
+                && seen.insert((meta.id.as_str(), video.id.as_str()))
+            {
                 by_day.entry(date.day()).or_default().push(CalendarEpisode {
                     meta: meta.clone(),
                     video_id: video.id.clone(),
@@ -99,7 +110,7 @@ pub fn collect_month_episodes(
                     episode: video.episode,
                     title: video.title.clone(),
                     released: date,
-                    watched: watched.contains(video.id.as_str()),
+                    watched: watched.contains(&(meta.kind.as_str(), video.id.as_str())),
                 });
             }
         }
@@ -127,6 +138,7 @@ pub fn collect_upcoming_and_recent(
         .unwrap_or(NaiveDate::MIN);
 
     let watched = watched_video_ids(history);
+    let mut seen: HashSet<(&str, &str)> = HashSet::new();
     let mut upcoming = Vec::new();
     let mut recent = Vec::new();
 
@@ -135,6 +147,11 @@ pub fn collect_upcoming_and_recent(
             let Some(date) = video.released.as_deref().and_then(parse_ymd) else {
                 continue;
             };
+            let in_upcoming = date >= today && date <= upcoming_end;
+            let in_recent = date < today && date >= recent_start;
+            if (!in_upcoming && !in_recent) || !seen.insert((meta.id.as_str(), video.id.as_str())) {
+                continue;
+            }
             let ep = CalendarEpisode {
                 meta: meta.clone(),
                 video_id: video.id.clone(),
@@ -142,11 +159,11 @@ pub fn collect_upcoming_and_recent(
                 episode: video.episode,
                 title: video.title.clone(),
                 released: date,
-                watched: watched.contains(video.id.as_str()),
+                watched: watched.contains(&(meta.kind.as_str(), video.id.as_str())),
             };
-            if date >= today && date <= upcoming_end {
+            if in_upcoming {
                 upcoming.push(ep);
-            } else if date < today && date >= recent_start {
+            } else {
                 recent.push(ep);
             }
         }
@@ -188,58 +205,78 @@ pub fn collect_export_episodes(
     combined
 }
 
-fn fetch_series_meta(addons: &[Addon], id: &str) -> Option<Meta> {
+fn fetch_series_meta(addons: &[Addon], kind: &str, id: &str) -> Option<Meta> {
     addons
         .iter()
-        .filter(|addon| addon.supports("meta", "series", id))
-        .find_map(|addon| addon.meta("series", id).ok())
-        .filter(|meta| meta.kind == "series" && meta.id == id)
+        .filter(|addon| addon.supports("meta", kind, id))
+        .find_map(|addon| addon.meta(kind, id).ok())
+        .filter(|meta| meta.kind == kind && meta.id == id)
 }
 
-pub fn fetch_library_series_metas(library: &[Meta], addons: &[Addon]) -> Vec<(String, Vec<Video>)> {
-    if addons.is_empty() {
-        return Vec::new();
-    }
-
+pub fn fetch_library_series_metas_report(
+    library: &[Meta],
+    addons: &[Addon],
+) -> CalendarFetchReport {
     let mut seen = HashSet::new();
-    let series_ids: Vec<String> = library
+    let targets: Vec<(String, String)> = library
         .iter()
-        .filter(|meta| meta.kind == "series" && meta.local.is_none())
-        .filter(|meta| seen.insert(meta.id.clone()))
+        .filter(|meta| {
+            meta.local.is_none()
+                && (meta.kind == "series"
+                    || meta.kind == "anime"
+                    || (meta.kind != "movie" && !meta.videos.is_empty()))
+        })
+        .filter(|meta| seen.insert((meta.kind.clone(), meta.id.clone())))
         .take(MAX_SERIES_FETCH)
-        .map(|meta| meta.id.clone())
+        .map(|meta| (meta.kind.clone(), meta.id.clone()))
         .collect();
 
-    if series_ids.is_empty() {
-        return Vec::new();
+    let attempted = targets.len();
+    if attempted == 0 {
+        return CalendarFetchReport::default();
+    }
+    if addons.is_empty() {
+        return CalendarFetchReport {
+            updated: Vec::new(),
+            attempted,
+            failed: attempted,
+        };
     }
 
-    let worker_count = series_ids.len().min(FETCH_WORKERS);
+    let worker_count = attempted.min(FETCH_WORKERS);
     let next_index = AtomicUsize::new(0);
-    let results: Mutex<Vec<(String, Vec<Video>)>> = Mutex::new(Vec::new());
+    let failed = AtomicUsize::new(0);
+    let results: Mutex<Vec<(String, String, Vec<Video>)>> = Mutex::new(Vec::new());
 
     thread::scope(|scope| {
         for _ in 0..worker_count {
-            let series_ids = &series_ids;
+            let targets = &targets;
             let next_index = &next_index;
+            let failed = &failed;
             let results = &results;
             scope.spawn(move || {
                 loop {
                     let idx = next_index.fetch_add(1, Ordering::Relaxed);
-                    let Some(id) = series_ids.get(idx) else {
+                    let Some((kind, id)) = targets.get(idx) else {
                         break;
                     };
-                    if let Some(meta) = fetch_series_meta(addons, id)
-                        && let Ok(mut guard) = results.lock()
-                    {
-                        guard.push((meta.id, meta.videos));
+                    if let Some(meta) = fetch_series_meta(addons, kind, id) {
+                        if let Ok(mut guard) = results.lock() {
+                            guard.push((meta.kind, meta.id, meta.videos));
+                        }
+                    } else {
+                        failed.fetch_add(1, Ordering::Relaxed);
                     }
                 }
             });
         }
     });
 
-    results.into_inner().unwrap_or_default()
+    CalendarFetchReport {
+        updated: results.into_inner().unwrap_or_default(),
+        attempted,
+        failed: failed.load(Ordering::Relaxed),
+    }
 }
 
 fn escape_ics_text(input: &str) -> String {
@@ -307,6 +344,7 @@ fn push_folded_ics_line(out: &mut String, line: &str) {
 }
 
 pub fn build_ics(episodes: &[CalendarEpisode]) -> String {
+    let dtstamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
     let mut out = String::new();
     for header in [
         "BEGIN:VCALENDAR",
@@ -348,7 +386,7 @@ pub fn build_ics(episodes: &[CalendarEpisode]) -> String {
 
         out.push_str("BEGIN:VEVENT\r\n");
         push_folded_ics_line(&mut out, &format!("UID:{uid}"));
-        push_folded_ics_line(&mut out, &format!("DTSTAMP:{start}T000000Z"));
+        push_folded_ics_line(&mut out, &format!("DTSTAMP:{dtstamp}"));
         push_folded_ics_line(&mut out, &format!("DTSTART;VALUE=DATE:{start}"));
         push_folded_ics_line(&mut out, &format!("DTEND;VALUE=DATE:{end}"));
         push_folded_ics_line(
@@ -411,6 +449,7 @@ mod tests {
             position: if watched { 3000. } else { 400. },
             duration: 3000.,
             watched,
+            times_watched: u32::from(watched),
             last_stream: None,
         }
     }
@@ -634,16 +673,168 @@ mod tests {
             sample_series("tt222", "Show Two", vec![]),
         ];
 
-        let mut fetched = fetch_library_series_metas(&library, &[addon]);
+        let mut fetched = fetch_library_series_metas_report(&library, &[addon]).updated;
         serve.join().unwrap();
-        fetched.sort_by(|a, b| a.0.cmp(&b.0));
+        fetched.sort_by(|a, b| a.1.cmp(&b.1));
 
         assert_eq!(fetched.len(), 2);
-        assert_eq!(fetched[0].0, "tt111");
-        assert_eq!(fetched[0].1.len(), 1);
-        assert_eq!(fetched[0].1[0].id, "tt111:1:1");
-        assert_eq!(fetched[1].0, "tt222");
-        assert_eq!(fetched[1].1.len(), 1);
-        assert_eq!(fetched[1].1[0].id, "tt222:1:2");
+        assert_eq!(fetched[0].1, "tt111");
+        assert_eq!(fetched[0].2.len(), 1);
+        assert_eq!(fetched[0].2[0].id, "tt111:1:1");
+        assert_eq!(fetched[1].1, "tt222");
+        assert_eq!(fetched[1].2.len(), 1);
+        assert_eq!(fetched[1].2[0].id, "tt222:1:2");
+    }
+
+    #[test]
+    fn ics_uses_single_utc_export_dtstamp_instead_of_air_date() {
+        let meta = sample_series("tt0903747", "Show", vec![]);
+        let episodes = vec![
+            CalendarEpisode {
+                meta: meta.clone(),
+                video_id: "tt0903747:1:1".into(),
+                season: 1,
+                episode: 1,
+                title: "One".into(),
+                released: NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
+                watched: false,
+            },
+            CalendarEpisode {
+                meta,
+                video_id: "tt0903747:1:2".into(),
+                season: 1,
+                episode: 2,
+                title: "Two".into(),
+                released: NaiveDate::from_ymd_opt(2030, 6, 15).unwrap(),
+                watched: false,
+            },
+        ];
+
+        let ics = build_ics(&episodes);
+        let stamps: Vec<&str> = ics
+            .split("\r\n")
+            .filter_map(|line| line.strip_prefix("DTSTAMP:"))
+            .collect();
+        assert_eq!(stamps.len(), 2);
+        assert_eq!(stamps[0], stamps[1]);
+        assert_eq!(stamps[0].len(), 16);
+        assert!(stamps[0].ends_with('Z'));
+        assert_ne!(stamps[0], "20200101T000000Z");
+        assert_ne!(stamps[0], "20300615T000000Z");
+    }
+
+    #[test]
+    fn deduplicates_episodes_and_matches_watched_by_kind_and_video_id() {
+        let show = sample_series(
+            "tt5000",
+            "Duplicate Show",
+            vec![
+                sample_video("tt5000:1:1", 1, 1, "Ep 1", Some("2026-03-10")),
+                sample_video("tt5000:1:1", 1, 1, "Ep 1 Dup", Some("2026-03-10")),
+                sample_video("tt5000:1:2", 1, 2, "Ep 2", Some("2026-03-16")),
+                sample_video("tt5000:1:2", 1, 2, "Ep 2 Dup", Some("2026-03-16")),
+            ],
+        );
+        let movie_collision = Meta {
+            id: "tt5000:1:1".into(),
+            kind: "movie".into(),
+            name: "Movie Collision".into(),
+            ..Default::default()
+        };
+        let history = vec![
+            watched_entry(&movie_collision, "tt5000:1:1", true),
+            watched_entry(&show, "tt5000:1:2", true),
+        ];
+
+        let month = collect_month_episodes(&[show.clone(), show.clone()], &history, 2026, 3);
+        assert_eq!(month[&10].len(), 1);
+        assert!(!month[&10][0].watched);
+        assert_eq!(month[&16].len(), 1);
+        assert!(month[&16][0].watched);
+
+        let today = NaiveDate::from_ymd_opt(2026, 3, 15).unwrap();
+        let (upcoming, recent) =
+            collect_upcoming_and_recent(&[show.clone(), show], &history, today, 14);
+        assert_eq!(upcoming.len(), 1);
+        assert!(upcoming[0].watched);
+        assert_eq!(recent.len(), 1);
+        assert!(!recent[0].watched);
+    }
+
+    #[test]
+    fn calendar_fetch_report_tracks_attempted_updated_and_failed() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+
+        let serve = thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut conn, _) = server.accept().unwrap();
+                let mut reader = BufReader::new(&conn);
+                let mut request_line = String::new();
+                reader.read_line(&mut request_line).unwrap();
+                for line in reader.lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                if request_line.contains("manifest.json") {
+                    let payload = json!({
+                        "id": "mock.meta",
+                        "name": "Mock Meta",
+                        "resources": [{"name": "meta", "types": ["series"], "idPrefixes": ["tt"]}],
+                        "types": ["series"],
+                        "catalogs": []
+                    })
+                    .to_string();
+                    write!(
+                        conn,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                        payload.len()
+                    )
+                    .unwrap();
+                } else if request_line.contains("/meta/series/tt111.json") {
+                    let payload = json!({
+                        "meta": {
+                            "id": "tt111",
+                            "type": "series",
+                            "name": "Show One",
+                            "videos": [{"id": "tt111:1:1", "season": 1, "episode": 1, "title": "Pilot", "released": "2026-03-15"}]
+                        }
+                    })
+                    .to_string();
+                    write!(
+                        conn,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                        payload.len()
+                    )
+                    .unwrap();
+                } else {
+                    write!(
+                        conn,
+                        "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                }
+            }
+        });
+
+        let addon = Addon::install(&format!("http://{addr}/manifest.json")).unwrap();
+        let library = vec![
+            sample_series("tt111", "Show One", vec![]),
+            sample_series("tt222", "Broken Show", vec![]),
+        ];
+
+        let report = fetch_library_series_metas_report(&library, &[addon]);
+        serve.join().unwrap();
+        assert_eq!(report.attempted, 2);
+        assert_eq!(report.failed, 1);
+        assert_eq!(report.updated.len(), 1);
+        assert_eq!(report.updated[0].0, "series");
+        assert_eq!(report.updated[0].1, "tt111");
+
+        let no_addons = fetch_library_series_metas_report(&library, &[]);
+        assert_eq!(no_addons.attempted, 2);
+        assert_eq!(no_addons.failed, 2);
+        assert!(no_addons.updated.is_empty());
     }
 }

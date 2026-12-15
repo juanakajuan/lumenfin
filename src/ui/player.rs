@@ -1,10 +1,11 @@
 use crate::{
-    FrameMetrics, Message, Page, PlayerMenu, Session,
+    FrameMetrics, Page, PlayerMenu, Session,
     player::{Control, PlaybackState, PlayerStats, Track},
     server,
     store::{
-        AudioLeveler, Entry, SUB_BG_COLORS, SUB_OFFSET_MAX, SUB_OFFSET_STEP, SUB_SIZE_MAX,
-        SUB_SIZE_MIN, SUB_SIZE_STEP, SUB_TEXT_COLORS, parse_css_hex_rgba,
+        AudioLeveler, Entry, PLAYBACK_SPEED_PRESETS, SUB_BG_COLORS, SUB_OFFSET_MAX,
+        SUB_OFFSET_STEP, SUB_SIZE_MAX, SUB_SIZE_MIN, SUB_SIZE_STEP, SUB_TEXT_COLORS,
+        parse_css_hex_rgba,
     },
     ui::{components::*, icons, theme::*},
 };
@@ -56,17 +57,136 @@ fn drop_alert_bg(drops: u64) -> Option<u32> {
     }
 }
 
+fn language_name(code: &str) -> Option<&'static str> {
+    match code {
+        "en" | "eng" => Some("English"),
+        "es" | "spa" => Some("Spanish"),
+        "fr" | "fra" | "fre" => Some("French"),
+        "de" | "deu" | "ger" => Some("German"),
+        "ja" | "jpn" => Some("Japanese"),
+        "pt" | "por" => Some("Portuguese"),
+        "it" | "ita" => Some("Italian"),
+        "ko" | "kor" => Some("Korean"),
+        "zh" | "zho" | "chi" => Some("Chinese"),
+        "ru" | "rus" => Some("Russian"),
+        "ar" | "ara" => Some("Arabic"),
+        "hi" | "hin" => Some("Hindi"),
+        "nl" | "nld" | "dut" => Some("Dutch"),
+        "pl" | "pol" => Some("Polish"),
+        "tr" | "tur" => Some("Turkish"),
+        "sv" | "swe" => Some("Swedish"),
+        _ => None,
+    }
+}
+
+fn format_language(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let mut parts = trimmed.split(['-', '_']);
+    let base = parts.next().unwrap_or("").to_ascii_lowercase();
+    let region = parts.next().map(str::trim).filter(|r| !r.is_empty());
+    if let Some(name) = language_name(&base) {
+        return match region {
+            Some(r) => format!("{name} ({})", r.to_ascii_uppercase()),
+            None => name.to_owned(),
+        };
+    }
+    if trimmed.len() <= 3 && trimmed.chars().all(|c| c.is_ascii_alphabetic()) {
+        trimmed.to_ascii_uppercase()
+    } else {
+        let mut chars = trimmed.chars();
+        match chars.next() {
+            Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+            None => String::new(),
+        }
+    }
+}
+
+fn title_mentions_language(title: &str, raw_lang: &str, display_lang: &str) -> bool {
+    let title_lower = title.to_ascii_lowercase();
+    let display_base = display_lang
+        .split('(')
+        .next()
+        .unwrap_or(display_lang)
+        .trim()
+        .to_ascii_lowercase();
+    if display_base.len() >= 4 && title_lower.contains(&display_base) {
+        return true;
+    }
+    let raw_lower = raw_lang.trim().to_ascii_lowercase();
+    let raw_base = raw_lower.split(['-', '_']).next().unwrap_or("");
+    title_lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|tok| !tok.is_empty() && (tok == raw_lower || tok == raw_base))
+}
+
 fn track_label(track: &Track) -> String {
-    match (track.title.trim(), track.lang.trim()) {
+    let title = track.title.trim();
+    let lang = track.lang.trim();
+    match (title, lang) {
         ("", "") => format!("Track {}", track.id),
         (title, "") => title.to_owned(),
-        ("", lang) => lang.to_uppercase(),
+        ("", lang) => format_language(lang),
         (title, lang) => {
-            if title.to_lowercase().contains(&lang.to_lowercase()) {
+            let lang_display = format_language(lang);
+            if title.eq_ignore_ascii_case(lang) || title.eq_ignore_ascii_case(&lang_display) {
+                lang_display
+            } else if title_mentions_language(title, lang, &lang_display) {
                 title.to_owned()
             } else {
-                format!("{title} ({})", lang.to_uppercase())
+                format!("{title} ({lang_display})")
             }
+        }
+    }
+}
+
+fn format_speed_label(speed: f64) -> String {
+    if (speed - speed.round()).abs() < 0.001 {
+        format!("{speed:.0}x")
+    } else if ((speed * 10.0) - (speed * 10.0).round()).abs() < 0.001 {
+        format!("{speed:.1}x")
+    } else {
+        format!("{speed:.2}x")
+    }
+}
+
+const VOLUME_SCROLL_PIXEL_STEP: f32 = 24.0;
+const VOLUME_SCROLL_MAX_STEPS: f32 = 26.0;
+
+fn volume_scroll_steps(delta: ScrollDelta, accum: &mut f32) -> i32 {
+    match delta {
+        ScrollDelta::Lines(p) => {
+            *accum = 0.0;
+            if p.y > 0.0 {
+                1
+            } else if p.y < 0.0 {
+                -1
+            } else {
+                0
+            }
+        }
+        ScrollDelta::Pixels(p) => {
+            let y = f32::from(p.y);
+            if !y.is_finite() || y == 0.0 {
+                return 0;
+            }
+            if (*accum > 0.0 && y < 0.0) || (*accum < 0.0 && y > 0.0) {
+                *accum = 0.0;
+            }
+            *accum += y;
+            let raw_steps = (*accum / VOLUME_SCROLL_PIXEL_STEP).trunc();
+            if raw_steps == 0.0 {
+                return 0;
+            }
+            let clamped = raw_steps.clamp(-VOLUME_SCROLL_MAX_STEPS, VOLUME_SCROLL_MAX_STEPS) as i32;
+            *accum = if raw_steps.abs() > VOLUME_SCROLL_MAX_STEPS {
+                0.0
+            } else {
+                *accum - raw_steps * VOLUME_SCROLL_PIXEL_STEP
+            };
+            clamped
         }
     }
 }
@@ -253,7 +373,7 @@ fn control_icon_btn(
         .cursor_pointer()
         .hover(move |s| {
             if active {
-                s.bg(ca(ACCENT_SOFT))
+                s.bg(ca(ACCENT_BORDER))
             } else {
                 s.bg(ca(SURFACE_HOVER))
             }
@@ -265,30 +385,72 @@ fn control_icon_btn(
         ))
         .on_click(cx.listener(move |s, _, _, cx| {
             cx.stop_propagation();
+            s.wake_player_overlay();
             action(s);
             cx.notify();
         }))
 }
 
+fn popup_action_pill(
+    id: impl Into<ElementId>,
+    icon_bytes: &'static [u8],
+    label: &'static str,
+    cx: &Context<Session>,
+    action: impl Fn(&mut Session, &mut Context<Session>) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w_full()
+        .h(sp(36.))
+        .px(sp(12.))
+        .rounded_full()
+        .bg(ca(SURFACE_HOVER))
+        .border_1()
+        .border_color(ca(BORDER_MEDIUM))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(sp(8.))
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(ca(FG_PRIMARY))
+        .cursor_pointer()
+        .hover(|s| s.bg(ca(SURFACE_STRONG)))
+        .child(icons::icon(icon_bytes, 14., cha(FG_PRIMARY)))
+        .child(label)
+        .on_click(cx.listener(move |s, _, _, cx| {
+            cx.stop_propagation();
+            action(s, cx);
+            cx.notify();
+        }))
+}
+
 impl Session {
-    pub fn render_player(&mut self, window: &mut Window, cx: &Context<Self>) -> Div {
+    pub fn render_player(&mut self, window: &mut Window, cx: &Context<Self>) -> Stateful<Div> {
         let Some(entry) = self.playing.clone() else {
-            return div().size_full().bg(c(PURE_BLACK));
+            return div().id("player-empty").size_full().bg(c(PURE_BLACK));
         };
 
+        let mouse = window.mouse_position();
+        self.player_overlay
+            .seed_mouse_pos((f32::from(mouse.x), f32::from(mouse.y)));
+        self.arm_player_overlay_timer(cx);
+        let overlay_hidden = self.player_overlay.is_hidden();
+        let overlay_visible = !overlay_hidden || self.player_menu != PlayerMenu::None;
+
         let video_layer = self.render_player_video_surface(&entry, cx);
-        let top_bar = self.render_player_top_bar(&entry, window, cx);
+        let top_bar = overlay_visible.then(|| self.render_player_top_bar(&entry, window, cx));
         let debug_overlay = self
             .player_stats_open
             .then(|| self.render_player_debug_overlay(&entry, cx));
 
         let has_videos = !entry.meta.videos.is_empty();
-        let side_tab = (self.player_menu != PlayerMenu::SideDrawer && has_videos)
+        let side_tab = (!overlay_hidden && has_videos && self.player_menu == PlayerMenu::None)
             .then(|| self.render_player_side_tab(cx));
         let side_drawer = (self.player_menu == PlayerMenu::SideDrawer)
             .then(|| self.render_player_side_drawer(&entry, cx));
 
-        let bottom_bar = self.render_player_bottom_bar(&entry, cx);
+        let bottom_bar = overlay_visible.then(|| self.render_player_bottom_bar(&entry, cx));
         let popup_menu = self.render_player_popup_menu(cx);
         let next_episode_card = (self.player_menu == PlayerMenu::None)
             .then(|| self.render_next_episode_overlay(&entry, cx))
@@ -308,47 +470,26 @@ impl Session {
                     .right_0()
                     .flex()
                     .justify_center()
-                    .child(
-                        div()
-                            .id("player-toast")
-                            .px(sp(16.))
-                            .py(sp(9.))
-                            .rounded_full()
-                            .bg(c(MODAL_BG))
-                            .border_1()
-                            .border_color(ca(BORDER_MEDIUM))
-                            .shadow_lg()
-                            .flex()
-                            .items_center()
-                            .gap(sp(8.))
-                            .cursor_pointer()
-                            .child(div().size(sp(7.)).rounded_full().bg(c(ACCENT)))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(ca(FG_PRIMARY))
-                                    .child(msg),
-                            )
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                cx.stop_propagation();
-                                s.toast = None;
-                                cx.notify();
-                            })),
-                    )
+                    .child(toast_banner_pill("player-toast", msg, cx, |s, _| {
+                        s.dismiss_toast();
+                    }))
             });
 
         div()
+            .id("player-stage")
             .size_full()
             .relative()
             .bg(c(PURE_BLACK))
             .overflow_hidden()
+            .on_mouse_move(cx.listener(|s, ev: &MouseMoveEvent, _, cx| {
+                s.on_player_mouse_move(ev.position, cx);
+            }))
             .child(video_layer)
-            .child(top_bar)
-            .children(debug_overlay)
+            .children(top_bar)
             .children(side_tab)
+            .children(bottom_bar)
+            .children(debug_overlay)
             .children(side_drawer)
-            .child(bottom_bar)
             .children(next_episode_card)
             .children(popup_menu)
             .children(toast)
@@ -367,6 +508,12 @@ impl Session {
             format!("{ep_code} — {}", next_video.title)
         };
 
+        let badge_text = if self.will_autoplay_next() {
+            format!("Playing in {secs_left}s")
+        } else {
+            "Up Next".to_owned()
+        };
+
         Some(
             div()
                 .id("player-next-episode-card")
@@ -374,6 +521,7 @@ impl Session {
                 .right(sp(24.))
                 .bottom(sp(112.))
                 .w(sp(340.))
+                .max_w(relative(0.92))
                 .p(sp(16.))
                 .rounded(sp(16.))
                 .bg(ca(OVERLAY_PANEL))
@@ -383,7 +531,19 @@ impl Session {
                 .flex()
                 .flex_col()
                 .gap(sp(10.))
-                .on_click(|_, _, cx| cx.stop_propagation())
+                .on_hover(cx.listener(|s, hovered, _, cx| {
+                    s.player_hud_hovered = *hovered;
+                    if *hovered {
+                        s.wake_player_overlay();
+                    } else {
+                        s.arm_player_overlay_timer(cx);
+                    }
+                }))
+                .on_click(cx.listener(|s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.wake_player_overlay();
+                    cx.notify();
+                }))
                 .child(
                     row()
                         .justify_between()
@@ -403,7 +563,7 @@ impl Session {
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(ca(FG_PRIMARY))
-                                .child(format!("Playing in {secs_left}s")),
+                                .child(badge_text),
                         ),
                 )
                 .child(
@@ -461,7 +621,10 @@ impl Session {
                                 .child("Cancel")
                                 .on_click(cx.listener(|s, _, _, cx| {
                                     cx.stop_propagation();
+                                    s.player_hud_hovered = false;
+                                    s.wake_player_overlay();
                                     s.dismiss_next_episode_overlay();
+                                    s.arm_player_overlay_timer(cx);
                                     cx.notify();
                                 })),
                         ),
@@ -479,14 +642,18 @@ impl Session {
                 .child(img(frame).size_full().object_fit(ObjectFit::Contain))
         } else {
             let backdrop = self.art_cover(entry.meta.background.as_ref());
-            let logo_view = if entry.meta.logo.is_some() {
+            let logo_image = entry.meta.logo.as_deref().and_then(|url| {
+                self.request_art(url);
+                self.loaded_art(url).cloned()
+            });
+            let logo_view = if let Some(image) = logo_image {
                 div()
                     .w(sp(340.))
                     .h(sp(120.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(self.art_contain(entry.meta.logo.as_ref()))
+                    .child(img(image).size_full().object_fit(ObjectFit::Contain))
             } else {
                 div()
                     .flex()
@@ -530,11 +697,18 @@ impl Session {
             .on_click(cx.listener(|s, ev: &ClickEvent, window, cx| {
                 if s.player_menu != PlayerMenu::None {
                     s.player_menu = PlayerMenu::None;
+                    s.wake_player_overlay();
+                    s.arm_player_overlay_timer(cx);
+                } else if s.player_overlay.is_hidden() {
+                    s.wake_player_overlay();
+                    s.arm_player_overlay_timer(cx);
                 } else {
+                    s.wake_player_overlay();
                     s.send_control(Control::Pause);
-                    if ev.click_count() >= 2 {
+                    if ev.click_count() == 2 {
                         window.toggle_fullscreen();
                     }
+                    s.arm_player_overlay_timer(cx);
                 }
                 cx.notify();
             }))
@@ -552,26 +726,30 @@ impl Session {
             .iter()
             .find(|v| v.id == entry.video_id)
             .map(|v| {
-                format!(
-                    "{} · S{:02}E{:02} · {}",
-                    entry.meta.name, v.season, v.episode, v.title
-                )
+                let ep_title = v.title.trim();
+                if ep_title.is_empty() {
+                    format!("{} · S{:02}E{:02}", entry.meta.name, v.season, v.episode)
+                } else {
+                    format!(
+                        "{} · S{:02}E{:02} · {ep_title}",
+                        entry.meta.name, v.season, v.episode
+                    )
+                }
             })
             .unwrap_or_else(|| entry.meta.name.clone());
 
-        let stats = &self.player_stats;
-        let metrics = &self.frame_metrics;
-        let total_drops = stats.pipe_drops + stats.mpv_vo_drops + stats.mpv_decoder_drops;
-        let (_, status_color, _) = telemetry_status(stats, metrics);
-
-        let stats_pill = if self.player_stats_open {
+        let stats_pill = self.player_stats_open.then(|| {
+            let stats = &self.player_stats;
+            let metrics = &self.frame_metrics;
+            let total_drops = stats.pipe_drops + stats.mpv_vo_drops + stats.mpv_decoder_drops;
+            let (_, status_color, _) = telemetry_status(stats, metrics);
             let drop_hex = drop_color(total_drops);
             div()
                 .id("player-fps-pill")
                 .h(sp(34.))
                 .px(sp(12.))
                 .rounded_full()
-                .bg(ca(0x0c0c0cd8))
+                .bg(ca(OVERLAY_PANEL))
                 .border_1()
                 .border_color(c(status_color))
                 .flex()
@@ -600,50 +778,11 @@ impl Session {
                 })
                 .on_click(cx.listener(|s, _, _, cx| {
                     cx.stop_propagation();
-                    s.player_stats_open = !s.player_stats_open;
+                    s.wake_player_overlay();
+                    s.player_stats_open = false;
                     cx.notify();
                 }))
-        } else {
-            div()
-                .id("player-fps-pill")
-                .h(sp(34.))
-                .px(sp(12.))
-                .rounded_full()
-                .bg(ca(SURFACE))
-                .border_1()
-                .border_color(if total_drops > 0 {
-                    c(drop_color(total_drops))
-                } else {
-                    ca(BORDER_SUBTLE)
-                })
-                .flex()
-                .items_center()
-                .gap(sp(6.))
-                .cursor_pointer()
-                .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                .child(icons::icon(icons::NETWORK_STATS, 14., cha(FG_SECONDARY)))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(ca(FG_SECONDARY))
-                        .whitespace_nowrap()
-                        .child("Debug (D)"),
-                )
-                .when(total_drops > 0, |d| {
-                    d.child(
-                        div()
-                            .size(sp(6.))
-                            .rounded_full()
-                            .bg(c(drop_color(total_drops))),
-                    )
-                })
-                .on_click(cx.listener(|s, _, _, cx| {
-                    cx.stop_propagation();
-                    s.player_stats_open = !s.player_stats_open;
-                    cx.notify();
-                }))
-        };
+        });
 
         let clock_pill = self.data.show_player_clock.then(|| {
             let now = chrono::Local::now().format("%H:%M").to_string();
@@ -677,12 +816,25 @@ impl Session {
             .flex()
             .items_center()
             .justify_between()
-            .on_click(|_, _, cx| cx.stop_propagation())
+            .on_hover(cx.listener(|s, hovered, _, cx| {
+                s.player_hud_hovered = *hovered;
+                if *hovered {
+                    s.wake_player_overlay();
+                } else {
+                    s.arm_player_overlay_timer(cx);
+                }
+            }))
+            .on_click(cx.listener(|s, _, _, cx| {
+                cx.stop_propagation();
+                s.player_menu = PlayerMenu::None;
+                s.wake_player_overlay();
+                cx.notify();
+            }))
             .child(
                 div()
                     .id("player-back")
-                    .size(sp(44.))
-                    .rounded(sp(12.))
+                    .size(sp(42.))
+                    .rounded(sp(10.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -691,7 +843,7 @@ impl Session {
                     .child(icons::icon(icons::CHEVRON_BACK, 22., cha(FG_PRIMARY)))
                     .on_click(cx.listener(|s, _, _, cx| {
                         cx.stop_propagation();
-                        s.send_control(Control::Stop);
+                        s.stop_playback();
                         cx.notify();
                     })),
             )
@@ -708,13 +860,13 @@ impl Session {
             .child(
                 row()
                     .gap(sp(10.))
-                    .child(stats_pill)
+                    .children(stats_pill)
                     .children(clock_pill)
                     .child(
                         div()
                             .id("player-fullscreen")
-                            .size(sp(44.))
-                            .rounded(sp(12.))
+                            .size(sp(42.))
+                            .rounded(sp(10.))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -729,10 +881,12 @@ impl Session {
                                 20.,
                                 cha(FG_PRIMARY),
                             ))
-                            .on_click(|_, w, cx| {
+                            .on_click(cx.listener(|s, _, w, cx| {
                                 cx.stop_propagation();
+                                s.wake_player_overlay();
                                 w.toggle_fullscreen();
-                            }),
+                                cx.notify();
+                            })),
                     ),
             )
     }
@@ -804,8 +958,8 @@ impl Session {
         } else {
             format!("{}", stats.pipe_drops)
         };
-        let show_sw_hint = (renderer == "Embedded SW Pipe" || renderer == "embedded (pipe)")
-            && (stats.width >= 1920 || stats.pipe_drops > 0);
+        let show_sw_hint =
+            renderer == "embedded (pipe)" && (stats.width >= 1920 || stats.pipe_drops > 0);
 
         let report_text = build_debug_report(
             entry,
@@ -818,21 +972,34 @@ impl Session {
         div()
             .id("player-debug-overlay")
             .absolute()
-            .top(sp(72.))
+            .top(sp(76.))
+            .bottom(sp(116.))
             .left(sp(20.))
             .w(sp(404.))
-            .max_h(sp(620.))
+            .max_w(relative(0.92))
             .overflow_y_scroll()
             .p(sp(12.))
             .rounded(sp(14.))
-            .bg(ca(0x0c0c0ce8))
+            .bg(ca(OVERLAY_PANEL))
             .border_1()
             .border_color(ca(BORDER_MEDIUM))
             .shadow_lg()
             .flex()
             .flex_col()
             .gap(sp(8.))
-            .on_click(|_, _, cx| cx.stop_propagation())
+            .on_hover(cx.listener(|s, hovered, _, cx| {
+                s.player_hud_hovered = *hovered;
+                if *hovered {
+                    s.wake_player_overlay();
+                } else {
+                    s.arm_player_overlay_timer(cx);
+                }
+            }))
+            .on_click(cx.listener(|s, _, _, cx| {
+                cx.stop_propagation();
+                s.wake_player_overlay();
+                cx.notify();
+            }))
             // Header
             .child(
                 row()
@@ -880,17 +1047,20 @@ impl Session {
                     .child(
                         div()
                             .id("debug-close")
-                            .size(sp(28.))
+                            .size(sp(32.))
                             .rounded_full()
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
                             .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                            .child(icons::icon(icons::CLOSE, 14., cha(FG_SECONDARY)))
+                            .child(icons::icon(icons::CLOSE, 15., cha(FG_SECONDARY)))
                             .on_click(cx.listener(|s, _, _, cx| {
                                 cx.stop_propagation();
                                 s.player_stats_open = false;
+                                s.player_hud_hovered = false;
+                                s.wake_player_overlay();
+                                s.arm_player_overlay_timer(cx);
                                 cx.notify();
                             })),
                     ),
@@ -1020,7 +1190,7 @@ impl Session {
                                 .rounded(sp(8.))
                                 .bg(ca(WARNING_SOFT))
                                 .border_1()
-                                .border_color(ca(0xdc971866))
+                                .border_color(ca(WARNING_BORDER))
                                 .child(icons::icon(icons::WARNING, 14., ch(WARNING)))
                                 .child(
                                     div()
@@ -1094,34 +1264,17 @@ impl Session {
                             }),
                     ),
             )
-            // Footer Actions
-            .child(
-                div()
-                    .id("debug-copy-report")
-                    .w_full()
-                    .h(sp(36.))
-                    .rounded_full()
-                    .bg(ca(SURFACE_HOVER))
-                    .border_1()
-                    .border_color(ca(BORDER_MEDIUM))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(sp(8.))
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ca(FG_PRIMARY))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_STRONG)))
-                    .child(icons::icon(icons::LINK, 14., cha(FG_PRIMARY)))
-                    .child("Copy Debug Report")
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        cx.stop_propagation();
-                        cx.write_to_clipboard(ClipboardItem::new_string(report_text.clone()));
-                        s.show_toast("Debug report copied to clipboard.");
-                        cx.notify();
-                    })),
-            )
+            .child(popup_action_pill(
+                "debug-copy-report",
+                icons::COPY,
+                "Copy Debug Report",
+                cx,
+                move |s, cx| {
+                    s.wake_player_overlay();
+                    cx.write_to_clipboard(ClipboardItem::new_string(report_text.clone()));
+                    s.show_toast("Debug report copied to clipboard.");
+                },
+            ))
     }
 
     fn render_player_side_tab(&self, cx: &Context<Self>) -> Stateful<Div> {
@@ -1142,9 +1295,19 @@ impl Session {
             .justify_center()
             .cursor_pointer()
             .hover(|s| s.bg(ca(SURFACE_STRONG)))
+            .on_hover(cx.listener(|s, hovered, _, cx| {
+                s.player_hud_hovered = *hovered;
+                if *hovered {
+                    s.wake_player_overlay();
+                } else {
+                    s.arm_player_overlay_timer(cx);
+                }
+            }))
             .child(icons::icon(icons::CHEVRON_BACK, 18., cha(FG_PRIMARY)))
             .on_click(cx.listener(|s, _, _, cx| {
                 cx.stop_propagation();
+                s.player_hud_hovered = false;
+                s.wake_player_overlay();
                 s.player_menu = PlayerMenu::SideDrawer;
                 cx.notify();
             }))
@@ -1187,7 +1350,14 @@ impl Session {
         }
         let release_info = meta_parts.join("  ·  ");
 
-        let mut season_pills = row().flex_wrap().gap(sp(6.));
+        let mut season_pills = div()
+            .id("drawer-seasons")
+            .max_h(sp(104.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(sp(6.));
         for (idx, season) in seasons.iter().copied().enumerate() {
             let active = season == selected_season;
             let label = if season == 0 {
@@ -1198,10 +1368,12 @@ impl Session {
             season_pills = season_pills.child(
                 div()
                     .id(("drawer-season", idx))
-                    .h(sp(30.))
+                    .h(sp(32.))
                     .px(sp(12.))
                     .rounded_full()
                     .bg(if active { c(ACCENT) } else { ca(SURFACE) })
+                    .border_1()
+                    .border_color(if active { c(ACCENT) } else { ca(BORDER_SUBTLE) })
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1216,10 +1388,12 @@ impl Session {
                     } else {
                         ca(FG_SECONDARY)
                     })
+                    .whitespace_nowrap()
+                    .flex_shrink_0()
                     .cursor_pointer()
                     .hover(move |s| {
                         if active {
-                            s.bg(c(ACCENT_HOVER))
+                            s.bg(c(ACCENT_HOVER)).border_color(c(ACCENT_HOVER))
                         } else {
                             s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
                         }
@@ -1253,9 +1427,31 @@ impl Session {
         for (idx, video) in episodes.into_iter().enumerate() {
             let is_current = video.id == entry.video_id;
             let watched = self.is_watched(&video.id);
-            let thumb = self.art_cover(video.thumbnail.as_ref());
+            let thumb = if let Some(url) = video.thumbnail.as_ref() {
+                self.request_art(url);
+                if let Some(image) = self.loaded_art(url).cloned() {
+                    div().size_full().rounded(sp(8.)).overflow_hidden().child(
+                        img(image)
+                            .size_full()
+                            .rounded(sp(8.))
+                            .object_fit(ObjectFit::Cover),
+                    )
+                } else {
+                    div().size_full().rounded(sp(8.)).bg(c(CARD_BG))
+                }
+            } else {
+                div()
+                    .size_full()
+                    .rounded(sp(8.))
+                    .bg(c(CARD_BG))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icons::icon(icons::TV, 18., cha(FG_MUTED)))
+            };
             let meta_for_click = entry.meta.clone();
             let ep_id = video.id.clone();
+            let ep_season = video.season;
 
             ep_list = ep_list.child(
                 div()
@@ -1277,14 +1473,20 @@ impl Session {
                     .items_center()
                     .gap(sp(10.))
                     .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                    .hover(move |s| {
+                        if is_current {
+                            s.bg(ca(ACCENT_SOFT)).border_color(c(ACCENT_HOVER))
+                        } else {
+                            s.bg(ca(SURFACE_HOVER))
+                        }
+                    })
                     .child(
                         div()
                             .relative()
                             .w(sp(88.))
                             .h(sp(50.))
                             .flex_shrink_0()
-                            .rounded(sp(6.))
+                            .rounded(sp(8.))
                             .overflow_hidden()
                             .bg(c(CARD_BG))
                             .child(thumb)
@@ -1293,7 +1495,8 @@ impl Session {
                                     div()
                                         .absolute()
                                         .inset_0()
-                                        .bg(ca(0x00000066))
+                                        .rounded(sp(8.))
+                                        .bg(ca(THUMB_SCRIM))
                                         .flex()
                                         .items_center()
                                         .justify_center()
@@ -1352,11 +1555,10 @@ impl Session {
                     )
                     .on_click(cx.listener(move |s, _, _, cx| {
                         cx.stop_propagation();
-                        s.send_control(Control::Stop);
-                        s.playing = None;
-                        s.controls = None;
-                        s.player_menu = PlayerMenu::None;
+                        s.stop_playback();
+                        s.screen.autoplay_group = None;
                         s.screen.page = Page::Details;
+                        s.screen.season = ep_season;
                         s.fetch_streams(Arc::new(meta_for_click.clone()), ep_id.clone());
                         cx.notify();
                     })),
@@ -1367,6 +1569,7 @@ impl Session {
             .id("player-side-drawer")
             .absolute()
             .w(sp(390.))
+            .max_w(relative(0.92))
             .top(sp(76.))
             .bottom(sp(116.))
             .right(sp(20.))
@@ -1410,9 +1613,10 @@ impl Session {
                             .justify_center()
                             .cursor_pointer()
                             .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                            .child(icons::icon(icons::CLOSE, 16., cha(FG_SECONDARY)))
+                            .child(icons::icon(icons::CLOSE, 15., cha(FG_SECONDARY)))
                             .on_click(cx.listener(|s, _, _, cx| {
                                 cx.stop_propagation();
+                                s.wake_player_overlay();
                                 s.player_menu = PlayerMenu::None;
                                 cx.notify();
                             })),
@@ -1445,9 +1649,11 @@ impl Session {
             .child(
                 div()
                     .w(sp(68.))
+                    .flex_shrink_0()
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(ca(FG_PRIMARY))
+                    .whitespace_nowrap()
                     .child(clock(entry.position)),
             )
             .child(
@@ -1486,12 +1692,18 @@ impl Session {
                     )
                     .on_click(cx.listener(|s, ev: &ClickEvent, w, cx| {
                         cx.stop_propagation();
+                        s.wake_player_overlay();
+                        if !s.playing.as_ref().is_some_and(|e| e.duration > 0.0) {
+                            cx.notify();
+                            return;
+                        }
                         let scale = w.rem_size() / px(16.0);
                         let inset = px(106.0 * scale);
-                        let track_w = w.viewport_size().width - px(212.0 * scale);
+                        let track_w = w.viewport_size().width - px(218.0 * scale);
                         if track_w > px(1.) {
                             let pos = ((ev.position().x - inset) / track_w).clamp(0., 1.);
-                            s.send_control(Control::Seek(pos * 100.));
+                            let pct = (pos * 100.0).clamp(0.0, 99.8);
+                            s.send_control(Control::Seek(pct));
                         }
                         cx.notify();
                     })),
@@ -1500,15 +1712,18 @@ impl Session {
                 div()
                     .id("time-toggle")
                     .w(sp(74.))
+                    .flex_shrink_0()
                     .text_right()
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(ca(FG_SECONDARY))
+                    .whitespace_nowrap()
                     .cursor_pointer()
                     .hover(|s| s.text_color(ca(FG_PRIMARY)))
                     .child(right_time)
                     .on_click(cx.listener(|s, _, _, cx| {
                         cx.stop_propagation();
+                        s.wake_player_overlay();
                         s.player_time_remaining = !s.player_time_remaining;
                         cx.notify();
                     })),
@@ -1519,7 +1734,6 @@ impl Session {
             .videos
             .windows(2)
             .any(|w| w[0].id == entry.video_id);
-        let has_videos = !entry.meta.videos.is_empty();
         let seek_secs = self.data.seek_seconds.max(1);
         let vol = if state.muted { 0.0 } else { state.volume };
         let vol_frac = (vol / 100.0).clamp(0.0, 1.0) as f32;
@@ -1529,7 +1743,7 @@ impl Session {
             div()
                 .id(id)
                 .w(sp(48.))
-                .h(sp(36.))
+                .h(sp(42.))
                 .rounded(sp(10.))
                 .bg(ca(TRANSPARENT))
                 .flex()
@@ -1543,6 +1757,7 @@ impl Session {
                 .child(label)
                 .on_click(cx.listener(move |s, _, _, cx| {
                     cx.stop_propagation();
+                    s.wake_player_overlay();
                     s.send_control(Control::SeekRelative(delta));
                     cx.notify();
                 }))
@@ -1584,61 +1799,98 @@ impl Session {
             ));
         }
 
-        left_controls = left_controls
-            .child(control_icon_btn(
-                "ctrl-mute",
-                if state.muted || state.volume <= 0.0 {
-                    icons::VOLUME_MUTE
-                } else {
-                    icons::VOLUME_HIGH
-                },
-                20.,
-                false,
-                cx,
-                |s| s.send_control(Control::ToggleMute),
-            ))
-            .child(
-                div()
-                    .id("vol-bar")
-                    .w(sp(100.))
-                    .py(sp(10.))
-                    .cursor_pointer()
-                    .child(
-                        div()
-                            .w_full()
-                            .h(sp(5.))
-                            .rounded_full()
-                            .bg(ca(SURFACE_STRONG))
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(vol_frac))
-                                    .rounded_full()
-                                    .bg(ca(FG_PRIMARY)),
-                            ),
-                    )
-                    .on_click(cx.listener(move |s, ev: &ClickEvent, w, cx| {
-                        cx.stop_propagation();
-                        let scale = w.rem_size() / px(16.0);
-                        let ratio = ((ev.position().x - px(vol_bar_left * scale))
-                            / px(100.0 * scale))
-                        .clamp(0., 1.);
-                        s.send_control(Control::SetVolume(f64::from(ratio) * 100.));
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .w(sp(36.))
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(ca(FG_TERTIARY))
-                    .child(format!("{vol:.0}%")),
-            );
+        left_controls = left_controls.child(
+            row()
+                .id("vol-controls")
+                .gap(sp(6.))
+                .items_center()
+                .on_scroll(cx.listener(|s, ev: &ScrollEvent, _, cx| {
+                    cx.stop_propagation();
+                    let steps = volume_scroll_steps(ev.delta, &mut s.player_volume_scroll_accum);
+                    if steps > 0 {
+                        if s.playback_state.muted {
+                            s.playback_state.muted = false;
+                            s.send_control(Control::SetMute(false));
+                        }
+                        for _ in 0..steps {
+                            s.send_control(Control::Louder);
+                        }
+                    } else if steps < 0 {
+                        if s.playback_state.muted {
+                            return;
+                        }
+                        for _ in 0..(-steps) {
+                            s.send_control(Control::Quieter);
+                        }
+                    } else {
+                        return;
+                    }
+                    s.wake_player_overlay();
+                    cx.notify();
+                }))
+                .child(control_icon_btn(
+                    "ctrl-mute",
+                    if state.muted || state.volume <= 0.0 {
+                        icons::VOLUME_MUTE
+                    } else {
+                        icons::VOLUME_HIGH
+                    },
+                    20.,
+                    false,
+                    cx,
+                    |s| s.send_control(Control::ToggleMute),
+                ))
+                .child(
+                    div()
+                        .id("vol-bar")
+                        .w(sp(100.))
+                        .py(sp(10.))
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .w_full()
+                                .h(sp(5.))
+                                .rounded_full()
+                                .bg(ca(SURFACE_STRONG))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(vol_frac))
+                                        .rounded_full()
+                                        .bg(ca(FG_PRIMARY)),
+                                ),
+                        )
+                        .on_click(cx.listener(move |s, ev: &ClickEvent, w, cx| {
+                            cx.stop_propagation();
+                            s.wake_player_overlay();
+                            let scale = w.rem_size() / px(16.0);
+                            let ratio = ((ev.position().x - px(vol_bar_left * scale))
+                                / px(100.0 * scale))
+                            .clamp(0., 1.);
+                            let target = (f64::from(ratio) * 100.).round();
+                            if target > 0.0 && s.playback_state.muted {
+                                s.playback_state.muted = false;
+                                s.send_control(Control::SetMute(false));
+                            }
+                            s.send_control(Control::SetVolume(target));
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .w(sp(42.))
+                        .flex_shrink_0()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ca(FG_TERTIARY))
+                        .whitespace_nowrap()
+                        .child(format!("{vol:.0}%")),
+                ),
+        );
 
         let menu = self.player_menu;
-        let mut right_controls = row()
+        let right_controls = row()
             .gap(sp(4.))
             .child(control_icon_btn(
                 "ctrl-pip",
@@ -1681,9 +1933,7 @@ impl Session {
                         s.player_menu = PlayerMenu::None;
                     } else {
                         s.player_menu = PlayerMenu::Cast;
-                        s.generation += 1;
-                        let g = s.generation;
-                        s.task(move || Message::Devices(g, server::devices()));
+                        s.discover_cast_devices();
                     }
                 },
             ))
@@ -1714,39 +1964,21 @@ impl Session {
                         PlayerMenu::Audio
                     };
                 },
-            ));
-
-        if has_videos {
-            right_controls = right_controls.child(control_icon_btn(
-                "ctrl-episodes",
-                icons::EPISODES,
+            ))
+            .child(control_icon_btn(
+                "ctrl-options",
+                icons::MORE_HORIZONTAL,
                 20.,
-                menu == PlayerMenu::SideDrawer,
+                menu == PlayerMenu::Options,
                 cx,
                 |s| {
-                    s.player_menu = if s.player_menu == PlayerMenu::SideDrawer {
+                    s.player_menu = if s.player_menu == PlayerMenu::Options {
                         PlayerMenu::None
                     } else {
-                        PlayerMenu::SideDrawer
+                        PlayerMenu::Options
                     };
                 },
             ));
-        }
-
-        right_controls = right_controls.child(control_icon_btn(
-            "ctrl-options",
-            icons::MORE_HORIZONTAL,
-            20.,
-            menu == PlayerMenu::Options,
-            cx,
-            |s| {
-                s.player_menu = if s.player_menu == PlayerMenu::Options {
-                    PlayerMenu::None
-                } else {
-                    PlayerMenu::Options
-                };
-            },
-        ));
 
         div()
             .id("player-bottom-bar")
@@ -1761,7 +1993,20 @@ impl Session {
             .flex()
             .flex_col()
             .gap(sp(8.))
-            .on_click(|_, _, cx| cx.stop_propagation())
+            .on_hover(cx.listener(|s, hovered, _, cx| {
+                s.player_hud_hovered = *hovered;
+                if *hovered {
+                    s.wake_player_overlay();
+                } else {
+                    s.arm_player_overlay_timer(cx);
+                }
+            }))
+            .on_click(cx.listener(|s, _, _, cx| {
+                cx.stop_propagation();
+                s.player_menu = PlayerMenu::None;
+                s.wake_player_overlay();
+                cx.notify();
+            }))
             .child(seek_row)
             .child(
                 div()
@@ -1791,6 +2036,9 @@ impl Session {
             .right(sp(28.))
             .bottom(sp(108.))
             .w(sp(width))
+            .max_w(relative(0.92))
+            .max_h(relative(0.72))
+            .overflow_y_scroll()
             .p(sp(14.))
             .rounded(sp(14.))
             .bg(c(MODAL_BG))
@@ -1812,28 +2060,13 @@ impl Session {
             .collect();
 
         let body = if tracks.is_empty() {
-            div().child(
-                div()
-                    .id("audio-cycle-fallback")
-                    .h(sp(38.))
-                    .px(sp(12.))
-                    .rounded(sp(8.))
-                    .bg(ca(SURFACE))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(ca(FG_PRIMARY))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                    .child("Cycle Audio (A)")
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        cx.stop_propagation();
-                        s.send_control(Control::Audio);
-                        cx.notify();
-                    })),
-            )
+            div().child(popup_action_pill(
+                "audio-cycle-fallback",
+                icons::AUDIO_TRACKS,
+                "Cycle Audio Track",
+                cx,
+                |s, _| s.send_control(Control::Audio),
+            ))
         } else {
             let mut list = div()
                 .id("audio-track-list")
@@ -1901,7 +2134,7 @@ impl Session {
                 div()
                     .id(("audio-leveler", idx))
                     .flex_1()
-                    .h(sp(30.))
+                    .h(sp(32.))
                     .px(sp(8.))
                     .rounded_full()
                     .bg(if active { c(ACCENT) } else { ca(SURFACE) })
@@ -1921,10 +2154,11 @@ impl Session {
                     } else {
                         ca(FG_SECONDARY)
                     })
+                    .whitespace_nowrap()
                     .cursor_pointer()
                     .hover(move |s| {
                         if active {
-                            s.bg(c(ACCENT_HOVER))
+                            s.bg(c(ACCENT_HOVER)).border_color(c(ACCENT_HOVER))
                         } else {
                             s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
                         }
@@ -1984,8 +2218,8 @@ impl Session {
             .child(
                 div()
                     .id("sub-off")
-                    .h(sp(36.))
-                    .px(sp(10.))
+                    .h(sp(38.))
+                    .px(sp(12.))
                     .rounded(sp(8.))
                     .bg(if !any_selected {
                         ca(SURFACE)
@@ -1995,6 +2229,7 @@ impl Session {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(sp(8.))
                     .text_sm()
                     .font_weight(if !any_selected {
                         FontWeight::SEMIBOLD
@@ -2025,8 +2260,8 @@ impl Session {
             list = list.child(
                 div()
                     .id(("sub-track", idx))
-                    .h(sp(36.))
-                    .px(sp(10.))
+                    .h(sp(38.))
+                    .px(sp(12.))
                     .rounded(sp(8.))
                     .bg(if selected {
                         ca(SURFACE)
@@ -2091,10 +2326,13 @@ impl Session {
             |id: &'static str, label: &'static str, action: Box<dyn Fn(&mut Session) + 'static>| {
                 div()
                     .id(id)
-                    .h(sp(30.))
+                    .h(sp(32.))
+                    .min_w(sp(32.))
                     .px(sp(10.))
-                    .rounded(sp(6.))
+                    .rounded(sp(8.))
                     .bg(ca(SURFACE_HOVER))
+                    .border_1()
+                    .border_color(ca(BORDER_SUBTLE))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -2124,6 +2362,13 @@ impl Session {
                     .border_2()
                     .border_color(if active { c(ACCENT) } else { ca(BORDER_MEDIUM) })
                     .cursor_pointer()
+                    .hover(move |s| {
+                        s.border_color(if active {
+                            c(ACCENT_HOVER)
+                        } else {
+                            ca(BORDER_ACTIVE)
+                        })
+                    })
                     .on_click(cx.listener(move |s, _, _, cx| {
                         cx.stop_propagation();
                         s.set_sub_color(hex);
@@ -2140,8 +2385,8 @@ impl Session {
             bg_swatches = bg_swatches.child(
                 div()
                     .id(("pop-sub-bg", idx))
-                    .h(sp(26.))
-                    .px(sp(8.))
+                    .h(sp(32.))
+                    .px(sp(10.))
                     .rounded_full()
                     .bg(if active {
                         ca(SURFACE_HOVER)
@@ -2154,7 +2399,13 @@ impl Session {
                     .items_center()
                     .gap(sp(5.))
                     .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                    .hover(move |s| {
+                        if active {
+                            s.bg(ca(SURFACE_STRONG)).border_color(c(ACCENT_HOVER))
+                        } else {
+                            s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
+                        }
+                    })
                     .child(
                         div()
                             .size(sp(11.))
@@ -2174,11 +2425,17 @@ impl Session {
                     .child(
                         div()
                             .text_xs()
+                            .font_weight(if active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
                             .text_color(if active {
                                 ca(FG_PRIMARY)
                             } else {
                                 ca(FG_SECONDARY)
                             })
+                            .whitespace_nowrap()
                             .child(label),
                     )
                     .on_click(cx.listener(move |s, _, _, cx| {
@@ -2211,7 +2468,7 @@ impl Session {
                         .gap(sp(4.))
                         .child(stepper_btn(
                             "sub-delay-minus",
-                            "-0.25s",
+                            "−0.25s",
                             Box::new(|s| s.send_control(Control::AddSubDelay(-0.25))),
                         ))
                         .child(
@@ -2239,7 +2496,7 @@ impl Session {
                         .gap(sp(4.))
                         .child(stepper_btn(
                             "sub-size-minus",
-                            "-",
+                            "−",
                             Box::new(move |s| {
                                 let next =
                                     sub_size_pct.saturating_sub(SUB_SIZE_STEP).max(SUB_SIZE_MIN);
@@ -2278,7 +2535,7 @@ impl Session {
                             .gap(sp(4.))
                             .child(stepper_btn(
                                 "sub-pos-minus",
-                                "-",
+                                "−",
                                 Box::new(move |s| {
                                     let next = sub_offset_pct.saturating_sub(SUB_OFFSET_STEP);
                                     s.set_sub_offset_pct(next);
@@ -2348,33 +2605,26 @@ impl Session {
 
     fn render_speed_popup(&self, cx: &Context<Self>) -> Stateful<Div> {
         let current = self.playback_state.speed;
-        let presets: [(f64, &str); 8] = [
-            (0.5, "0.5x"),
-            (0.75, "0.75x"),
-            (1.0, "1x"),
-            (1.25, "1.25x"),
-            (1.5, "1.5x"),
-            (1.75, "1.75x"),
-            (2.0, "2x"),
-            (2.5, "2.5x"),
-        ];
 
         let mut grid = row().flex_wrap().justify_center().gap(sp(8.));
-        for (idx, (val, label)) in presets.into_iter().enumerate() {
+        for (idx, &val) in PLAYBACK_SPEED_PRESETS.iter().enumerate() {
             let active = (current - val).abs() < 0.01;
+            let label = format_speed_label(val);
             grid = grid.child(
                 div()
                     .id(("speed-preset", idx))
                     .w(sp(64.))
-                    .h(sp(34.))
+                    .h(sp(32.))
                     .rounded_full()
                     .bg(if active { c(ACCENT) } else { ca(SURFACE) })
+                    .border_1()
+                    .border_color(if active { c(ACCENT) } else { ca(BORDER_SUBTLE) })
                     .flex()
                     .items_center()
                     .justify_center()
                     .text_xs()
                     .font_weight(if active {
-                        FontWeight::BOLD
+                        FontWeight::SEMIBOLD
                     } else {
                         FontWeight::MEDIUM
                     })
@@ -2383,10 +2633,11 @@ impl Session {
                     } else {
                         ca(FG_SECONDARY)
                     })
+                    .whitespace_nowrap()
                     .cursor_pointer()
                     .hover(move |s| {
                         if active {
-                            s.bg(c(ACCENT_HOVER))
+                            s.bg(c(ACCENT_HOVER)).border_color(c(ACCENT_HOVER))
                         } else {
                             s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
                         }
@@ -2423,7 +2674,13 @@ impl Session {
     }
 
     fn render_cast_popup(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let mut list = column().gap(sp(4.));
+        let mut list = div()
+            .id("cast-device-list")
+            .max_h(sp(240.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(sp(4.));
         if self.screen.devices.is_empty() {
             list = list.child(
                 div()
@@ -2440,7 +2697,7 @@ impl Session {
                     div()
                         .id(("cast-device", idx))
                         .h(sp(38.))
-                        .px(sp(10.))
+                        .px(sp(12.))
                         .rounded(sp(8.))
                         .bg(ca(SURFACE))
                         .flex()
@@ -2492,11 +2749,10 @@ impl Session {
                                 return;
                             }
                             let target = dev.clone();
-                            s.generation += 1;
-                            let g = s.generation;
                             s.show_toast(format!("Casting to {}…", target.name));
                             s.player_menu = PlayerMenu::None;
-                            s.task(move || Message::Cast(g, server::cast(&target, &url)));
+                            s.wake_player_overlay();
+                            s.cast_to_device(target, url);
                             cx.notify();
                         })),
                 );
@@ -2522,31 +2778,13 @@ impl Session {
                     ),
             )
             .child(list)
-            .child(
-                div()
-                    .id("cast-refresh")
-                    .h(sp(36.))
-                    .rounded_full()
-                    .bg(ca(SURFACE_HOVER))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(sp(8.))
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ca(FG_PRIMARY))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_STRONG)))
-                    .child(icons::icon(icons::REFRESH, 14., cha(FG_PRIMARY)))
-                    .child("Refresh Devices")
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        cx.stop_propagation();
-                        s.generation += 1;
-                        let g = s.generation;
-                        s.task(move || Message::Devices(g, server::devices()));
-                        cx.notify();
-                    })),
-            )
+            .child(popup_action_pill(
+                "cast-refresh",
+                icons::REFRESH,
+                "Refresh Devices",
+                cx,
+                |s, _| s.discover_cast_devices(),
+            ))
     }
 
     fn render_options_popup(&self, cx: &Context<Self>) -> Stateful<Div> {
@@ -2567,12 +2805,12 @@ impl Session {
                         div()
                             .id("opt-copy-stream")
                             .h(sp(38.))
-                            .px(sp(10.))
+                            .px(sp(12.))
                             .rounded(sp(8.))
                             .bg(ca(SURFACE))
                             .flex()
                             .items_center()
-                            .gap(sp(10.))
+                            .gap(sp(8.))
                             .text_sm()
                             .text_color(ca(FG_PRIMARY))
                             .cursor_pointer()
@@ -2588,13 +2826,15 @@ impl Session {
                                     s.show_toast("No stream link available.");
                                 }
                                 s.player_menu = PlayerMenu::None;
+                                s.wake_player_overlay();
                                 cx.notify();
                             })),
                     )
                     .child(
                         div()
                             .id("opt-dl-video")
-                            .p(sp(10.))
+                            .px(sp(12.))
+                            .py(sp(9.))
                             .rounded(sp(8.))
                             .bg(ca(SURFACE))
                             .flex()
@@ -2605,7 +2845,7 @@ impl Session {
                             .hover(|s| s.bg(ca(SURFACE_HOVER)))
                             .child(
                                 row()
-                                    .gap(sp(10.))
+                                    .gap(sp(8.))
                                     .child(icons::icon(icons::DOWNLOAD, 16., cha(FG_SECONDARY)))
                                     .child(
                                         div()
@@ -2619,13 +2859,15 @@ impl Session {
                                 cx.stop_propagation();
                                 s.show_toast("Download Video is not yet implemented.");
                                 s.player_menu = PlayerMenu::None;
+                                s.wake_player_overlay();
                                 cx.notify();
                             })),
                     )
                     .child(
                         div()
                             .id("opt-dl-subs")
-                            .p(sp(10.))
+                            .px(sp(12.))
+                            .py(sp(9.))
                             .rounded(sp(8.))
                             .bg(ca(SURFACE))
                             .flex()
@@ -2636,7 +2878,7 @@ impl Session {
                             .hover(|s| s.bg(ca(SURFACE_HOVER)))
                             .child(
                                 row()
-                                    .gap(sp(10.))
+                                    .gap(sp(8.))
                                     .child(icons::icon(icons::SUBTITLES, 16., cha(FG_SECONDARY)))
                                     .child(
                                         div()
@@ -2650,6 +2892,7 @@ impl Session {
                                 cx.stop_propagation();
                                 s.show_toast("Download Subtitles is not yet implemented.");
                                 s.player_menu = PlayerMenu::None;
+                                s.wake_player_overlay();
                                 cx.notify();
                             })),
                     )
@@ -2657,12 +2900,12 @@ impl Session {
                         div()
                             .id("opt-ext-mpv")
                             .h(sp(38.))
-                            .px(sp(10.))
+                            .px(sp(12.))
                             .rounded(sp(8.))
                             .bg(ca(SURFACE))
                             .flex()
                             .items_center()
-                            .gap(sp(10.))
+                            .gap(sp(8.))
                             .text_sm()
                             .text_color(ca(FG_PRIMARY))
                             .cursor_pointer()
@@ -2671,9 +2914,8 @@ impl Session {
                             .child("Switch to External mpv")
                             .on_click(cx.listener(|s, _, _, cx| {
                                 cx.stop_propagation();
-                                s.send_control(Control::Stop);
+                                s.stop_playback();
                                 s.data.external_player = true;
-                                s.player_menu = PlayerMenu::None;
                                 s.save();
                                 s.show_toast(
                                     "Switched to External mpv. Select a stream to play externally.",
@@ -2682,5 +2924,124 @@ impl Session {
                             })),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_speed_label, track_label, volume_scroll_steps};
+    use crate::{player::Track, store::PLAYBACK_SPEED_PRESETS};
+    use gpui::{ScrollDelta, point, px};
+
+    #[test]
+    fn volume_scroll_steps_handles_lines() {
+        let mut accum = 12.0;
+        assert_eq!(
+            volume_scroll_steps(ScrollDelta::Lines(point(0.0, 1.0)), &mut accum),
+            1
+        );
+        assert_eq!(accum, 0.0);
+        assert_eq!(
+            volume_scroll_steps(ScrollDelta::Lines(point(0.0, -1.0)), &mut accum),
+            -1
+        );
+        assert_eq!(
+            volume_scroll_steps(ScrollDelta::Lines(point(0.0, 0.0)), &mut accum),
+            0
+        );
+        assert_eq!(
+            volume_scroll_steps(ScrollDelta::Lines(point(3.0, 0.0)), &mut accum),
+            0
+        );
+    }
+
+    #[test]
+    fn volume_scroll_steps_accumulates_pixels_and_resets_on_reversal() {
+        let mut accum = 0.0;
+        assert_eq!(
+            volume_scroll_steps(ScrollDelta::Pixels(point(px(0.0), px(3.9))), &mut accum),
+            0
+        );
+        assert_eq!(
+            volume_scroll_steps(ScrollDelta::Pixels(point(px(0.0), px(10.0))), &mut accum),
+            0
+        );
+        assert_eq!(
+            volume_scroll_steps(ScrollDelta::Pixels(point(px(0.0), px(10.1))), &mut accum),
+            1
+        );
+        assert!((accum - 0.0).abs() < 1e-4);
+
+        assert_eq!(
+            volume_scroll_steps(ScrollDelta::Pixels(point(px(0.0), px(30.0))), &mut accum),
+            1
+        );
+        assert!((accum - 6.0).abs() < 1e-4);
+
+        assert_eq!(
+            volume_scroll_steps(ScrollDelta::Pixels(point(px(0.0), px(-10.0))), &mut accum),
+            0
+        );
+        assert!((accum - (-10.0)).abs() < 1e-4);
+        assert_eq!(
+            volume_scroll_steps(ScrollDelta::Pixels(point(px(0.0), px(-14.0))), &mut accum),
+            -1
+        );
+        assert!((accum - 0.0).abs() < 1e-4);
+
+        assert_eq!(
+            volume_scroll_steps(ScrollDelta::Pixels(point(px(0.0), px(50.0))), &mut accum),
+            2
+        );
+        assert!((accum - 2.0).abs() < 1e-4);
+
+        assert_eq!(
+            volume_scroll_steps(ScrollDelta::Pixels(point(px(0.0), px(0.0))), &mut accum),
+            0
+        );
+    }
+
+    #[test]
+    fn track_label_formats_languages_and_titles_consistently() {
+        let mk = |id, title: &str, lang: &str| Track {
+            id,
+            kind: "audio".into(),
+            title: title.into(),
+            lang: lang.into(),
+            selected: false,
+        };
+        assert_eq!(track_label(&mk(3, "", "")), "Track 3");
+        assert_eq!(track_label(&mk(1, "", "eng")), "English");
+        assert_eq!(track_label(&mk(1, "", "fre")), "French");
+        assert_eq!(track_label(&mk(1, "", "ger")), "German");
+        assert_eq!(track_label(&mk(1, "", "jpn")), "Japanese");
+        assert_eq!(track_label(&mk(1, "", "pt-BR")), "Portuguese (BR)");
+        assert_eq!(track_label(&mk(1, "eng", "eng")), "English");
+        assert_eq!(track_label(&mk(1, "English 5.1", "eng")), "English 5.1");
+        assert_eq!(
+            track_label(&mk(1, "Surround 5.1 (eng)", "eng")),
+            "Surround 5.1 (eng)"
+        );
+        assert_eq!(
+            track_label(&mk(1, "Commentary", "en")),
+            "Commentary (English)"
+        );
+        assert_eq!(track_label(&mk(1, "SDH", "spa")), "SDH (Spanish)");
+        assert_eq!(track_label(&mk(1, "Director's Cut", "")), "Director's Cut");
+    }
+
+    #[test]
+    fn speed_preset_labels_match_store_presets() {
+        let labels: Vec<String> = PLAYBACK_SPEED_PRESETS
+            .iter()
+            .copied()
+            .map(format_speed_label)
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                "0.5x", "0.75x", "1x", "1.25x", "1.5x", "1.75x", "2x", "2.5x"
+            ]
+        );
     }
 }

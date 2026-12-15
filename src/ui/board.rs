@@ -18,8 +18,84 @@ fn capitalize_kind(kind: &str) -> String {
     }
 }
 
-fn see_all_btn(
+pub(crate) fn episode_code(meta: &Meta, video_id: &str) -> Option<String> {
+    if let Some(v) = meta.videos.iter().find(|v| v.id == video_id) {
+        return Some(format!("S{:02}E{:02}", v.season, v.episode));
+    }
+    if video_id == meta.id {
+        return None;
+    }
+    if let Some(rest) = video_id
+        .strip_prefix(meta.id.as_str())
+        .and_then(|s| s.strip_prefix(':'))
+        && let Some((season_s, ep_s)) = rest.split_once(':')
+        && let (Ok(season), Ok(ep)) = (season_s.parse::<u32>(), ep_s.parse::<u32>())
+    {
+        return Some(format!("S{season:02}E{ep:02}"));
+    }
+    if meta.kind == "series" {
+        let mut parts = video_id.split(':');
+        if let (Some(prefix), Some(season_s), Some(ep_s), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+            && !prefix.is_empty()
+            && let (Ok(season), Ok(ep)) = (season_s.parse::<u32>(), ep_s.parse::<u32>())
+        {
+            return Some(format!("S{season:02}E{ep:02}"));
+        }
+    }
+    None
+}
+
+pub(crate) fn art_cover_rounded(session: &mut Session, url: Option<&String>, radius: f32) -> Div {
+    let mut node = div()
+        .size_full()
+        .rounded(sp(radius))
+        .bg(c(CARD_BG))
+        .overflow_hidden();
+    if let Some(url) = url {
+        session.request_art(url);
+        if let Some(image) = session.loaded_art(url).cloned() {
+            node = node.child(
+                img(image)
+                    .size_full()
+                    .rounded(sp(radius))
+                    .object_fit(ObjectFit::Cover),
+            );
+        }
+    }
+    node
+}
+
+pub(crate) fn open_genre_in_discover(s: &mut Session, kind: &str, genre: String) {
+    let target = s
+        .catalogs()
+        .find(|(_, c)| {
+            c.kind == kind
+                && c.required.iter().all(|r| r == "genre")
+                && c.genres.iter().any(|g| g.eq_ignore_ascii_case(&genre))
+        })
+        .map(|(idx, cat)| {
+            let exact = cat
+                .genres
+                .iter()
+                .find(|g| g.eq_ignore_ascii_case(&genre))
+                .cloned()
+                .unwrap_or_else(|| genre.clone());
+            (idx, cat.clone(), exact)
+        });
+    if let Some((addon_idx, cat, exact)) = target {
+        s.screen.discover_epg_mode = false;
+        s.discover(addon_idx, cat, exact);
+    } else {
+        s.input = genre;
+        s.search();
+    }
+}
+
+fn shelf_action_btn(
     id: impl Into<ElementId>,
+    label: &'static str,
+    show_chevron: bool,
     cx: &Context<Session>,
     action: impl Fn(&mut Session, &mut Context<Session>) + 'static,
 ) -> Stateful<Div> {
@@ -38,31 +114,26 @@ fn see_all_btn(
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(ca(FG_SECONDARY))
+        .whitespace_nowrap()
+        .flex_shrink_0()
         .cursor_pointer()
         .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
-        .child("See All")
-        .child(icons::icon(icons::CHEVRON_FORWARD, 14., cha(FG_SECONDARY)))
+        .child(label)
+        .when(show_chevron, |d| {
+            d.child(icons::icon(icons::CHEVRON_FORWARD, 14., cha(FG_SECONDARY)))
+        })
         .on_click(cx.listener(move |s, _, _, cx| {
             action(s, cx);
             cx.notify();
         }))
 }
 
-fn skeleton_card() -> Div {
-    div()
-        .w(sp(162.))
-        .flex_shrink_0()
-        .flex()
-        .flex_col()
-        .gap(sp(8.))
-        .child(
-            div()
-                .w(sp(162.))
-                .h(sp(237.))
-                .rounded(sp(12.))
-                .bg(ca(SURFACE)),
-        )
-        .child(div().w(sp(116.)).h(sp(13.)).rounded(sp(4.)).bg(ca(SURFACE)))
+fn see_all_btn(
+    id: impl Into<ElementId>,
+    cx: &Context<Session>,
+    action: impl Fn(&mut Session, &mut Context<Session>) + 'static,
+) -> Stateful<Div> {
+    shelf_action_btn(id, "See All", true, cx, action)
 }
 
 impl Session {
@@ -84,8 +155,9 @@ impl Session {
             vec![]
         };
 
-        let first_loading =
-            self.data.show_spotlight && self.screen.shelves.first().is_some_and(|s| s.loading);
+        let first_loading = self.data.show_spotlight
+            && (self.screen.shelves.first().is_some_and(|s| s.loading)
+                || (self.screen.shelves.is_empty() && self.installing));
 
         let has_spotlight = if !spotlight_items.is_empty() {
             scroll = scroll.child(self.render_spotlight_hero(&spotlight_items, cx));
@@ -139,6 +211,8 @@ impl Session {
                     .child(
                         row()
                             .mt(sp(8.))
+                            .flex_wrap()
+                            .justify_center()
                             .gap(sp(12.))
                             .child(action_pill_btn(
                                 "board-install-cinemeta",
@@ -147,20 +221,50 @@ impl Session {
                                 cx,
                                 |s, _| s.install(CINEMA.into(), true),
                             ))
-                            .child(surface_pill_btn(
-                                "board-open-addons",
-                                Some(icons::ADDONS_OUTLINE),
-                                "Browse Addons",
-                                cx,
-                                |s, _| s.navigate(Page::Addons),
-                            )),
+                            .child(
+                                surface_pill_btn(
+                                    "board-open-addons",
+                                    Some(icons::ADDONS_OUTLINE),
+                                    "Browse Addons",
+                                    cx,
+                                    |s, _| s.navigate(Page::Addons),
+                                )
+                                .h(sp(44.)),
+                            ),
                     ),
             );
+        } else if shelves.is_empty() && self.installing {
+            let skel_count = cols.max(6);
+            for row_idx in 0..2usize {
+                let mut strip = div()
+                    .id(("board-init-skel", row_idx))
+                    .w_full()
+                    .overflow_x_scroll()
+                    .flex()
+                    .gap(sp(16.))
+                    .pb(sp(8.));
+                for _ in 0..skel_count {
+                    strip = strip.child(skeleton_card(162.));
+                }
+                rows_body = rows_body.child(
+                    column()
+                        .w_full()
+                        .gap(sp(14.))
+                        .child(div().w(sp(200.)).h(sp(24.)).rounded(sp(8.)).bg(ca(SURFACE)))
+                        .child(strip),
+                );
+            }
         } else {
             let skel_count = cols.max(6);
             for (i, shelf) in shelves.into_iter().enumerate() {
-                rows_body =
-                    rows_body.child(self.render_catalog_row("board", i, shelf, skel_count, 16, cx));
+                rows_body = rows_body.child(self.render_catalog_row(
+                    "board",
+                    i,
+                    shelf,
+                    skel_count,
+                    Some(16),
+                    cx,
+                ));
             }
         }
 
@@ -168,7 +272,9 @@ impl Session {
             rows_body = rows_body.child(
                 row()
                     .w_full()
+                    .flex_wrap()
                     .justify_between()
+                    .gap(sp(12.))
                     .px(sp(18.))
                     .py(sp(14.))
                     .rounded(sp(12.))
@@ -209,8 +315,8 @@ impl Session {
         let logo_loaded = item
             .logo
             .as_ref()
-            .and_then(|u| self.art.get(u))
-            .is_some_and(Option::is_some);
+            .and_then(|u| self.loaded_art(u))
+            .is_some();
 
         let title_item = item.clone();
         let title_block = if logo_loaded && let Some(logo) = logo_el {
@@ -279,13 +385,13 @@ impl Session {
             .relative()
             .child(circle_icon_btn(
                 "spotlight-library",
-                48.,
+                44.,
                 if in_library {
                     icons::LIBRARY
                 } else {
                     icons::LIBRARY_OUTLINE
                 },
-                20.,
+                18.,
                 in_library,
                 cx,
                 move |s, _| s.toggle_library(lib_item.clone()),
@@ -324,9 +430,9 @@ impl Session {
             let url = trailer.to_string();
             actions = actions.child(circle_icon_btn(
                 "spotlight-trailer",
-                48.,
+                44.,
                 icons::TRAILER,
-                20.,
+                18.,
                 false,
                 cx,
                 move |_, cx| cx.open_url(&url),
@@ -334,10 +440,9 @@ impl Session {
         }
 
         let mut content = div()
-            .absolute()
-            .left(sp(44.))
-            .bottom(sp(56.))
-            .w(sp(560.))
+            .flex_1()
+            .min_w_0()
+            .max_w(sp(560.))
             .flex()
             .flex_col()
             .gap(sp(14.))
@@ -364,7 +469,11 @@ impl Session {
                     .h(sp(5.))
                     .w(sp(if active { 36. } else { 18. }))
                     .rounded_full()
-                    .bg(if active { c(ACCENT) } else { ca(0xffffff4d) })
+                    .bg(if active {
+                        c(ACCENT)
+                    } else {
+                        ca(PROGRESS_TRACK)
+                    })
                     .cursor_pointer()
                     .hover(move |s| {
                         if active {
@@ -380,11 +489,8 @@ impl Session {
             );
         }
 
-        let paused = self.screen.spotlight_paused;
         let pager = div()
-            .absolute()
-            .right(sp(36.))
-            .bottom(sp(58.))
+            .flex_shrink_0()
             .flex()
             .items_center()
             .gap(sp(8.))
@@ -411,18 +517,19 @@ impl Session {
                 move |s, _| {
                     s.screen.spotlight_index = (s.screen.spotlight_index % count + 1) % count;
                 },
-            ))
-            .child(circle_icon_btn(
-                "spotlight-pause",
-                38.,
-                if paused { icons::PLAY } else { icons::PAUSE },
-                14.,
-                paused,
-                cx,
-                |s, _| {
-                    s.screen.spotlight_paused = !s.screen.spotlight_paused;
-                },
             ));
+
+        let bottom_bar = div()
+            .absolute()
+            .left(sp(44.))
+            .right(sp(36.))
+            .bottom(sp(56.))
+            .flex()
+            .items_end()
+            .justify_between()
+            .gap(sp(24.))
+            .child(content)
+            .child(pager);
 
         div()
             .w_full()
@@ -435,8 +542,7 @@ impl Session {
             .child(div().absolute().inset_0().bg(scrim_left()))
             .child(div().absolute().inset_0().bg(scrim_bottom()))
             .child(div().absolute().inset_0().bg(scrim_top()))
-            .child(content)
-            .child(pager)
+            .child(bottom_bar)
     }
 
     fn render_spotlight_skeleton(&self) -> Div {
@@ -472,8 +578,8 @@ impl Session {
                         row()
                             .mt(sp(6.))
                             .gap(sp(12.))
-                            .child(div().w(sp(124.)).h(sp(48.)).rounded_full().bg(ca(SURFACE)))
-                            .child(div().size(sp(48.)).rounded_full().bg(ca(SURFACE))),
+                            .child(div().w(sp(124.)).h(sp(44.)).rounded_full().bg(ca(SURFACE)))
+                            .child(div().size(sp(44.)).rounded_full().bg(ca(SURFACE))),
                     ),
             )
     }
@@ -497,6 +603,8 @@ impl Session {
                     .child(icons::icon(icons::WARNING, 20., ch(WARNING)))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .text_sm()
                             .text_color(ca(FG_PRIMARY))
                             .child(
@@ -547,7 +655,8 @@ impl Session {
         let header = row()
             .w_full()
             .justify_between()
-            .child(heading("Continue Watching"))
+            .gap(sp(12.))
+            .child(heading("Continue Watching").flex_1().min_w_0().truncate())
             .child(see_all_btn("cw-see-all", cx, |s, _| {
                 s.navigate(Page::ContinueWatching);
             }));
@@ -561,11 +670,8 @@ impl Session {
             .pb(sp(6.));
 
         for (idx, entry) in entries.into_iter().enumerate() {
-            let pct = if entry.duration > 0. {
-                (entry.position / entry.duration) as f32
-            } else {
-                0.05
-            };
+            let progress = (entry.duration > 0.).then(|| (entry.position / entry.duration) as f32);
+            let subtitle = episode_code(&entry.meta, &entry.video_id).map(SharedString::from);
             let click_meta = entry.meta.clone();
             let click_video = entry.video_id.clone();
             let dismiss_kind = entry.meta.kind.clone();
@@ -575,9 +681,11 @@ impl Session {
                 entry.meta,
                 CardOptions {
                     width: 162.,
-                    progress: Some(pct),
+                    progress,
                     show_dismiss: true,
                     show_play_overlay: true,
+                    dismiss_id: Some(("board-cw-dismiss", idx).into()),
+                    subtitle,
                     ..Default::default()
                 },
                 cx,
@@ -601,7 +709,7 @@ impl Session {
         shelf_idx: usize,
         shelf: Shelf,
         skel_count: usize,
-        item_cap: usize,
+        item_cap: Option<usize>,
         cx: &Context<Self>,
     ) -> Div {
         let addon_idx = shelf.addon;
@@ -612,17 +720,59 @@ impl Session {
             capitalize_kind(&shelf.catalog.kind)
         );
 
+        let action_btn: Option<AnyElement> = if prefix == "search" {
+            if shelf.more && !shelf.loading && !shelf.items.is_empty() {
+                Some(
+                    shelf_action_btn(
+                        SharedString::from(format!("{prefix}-load-more-{shelf_idx}")),
+                        "Load more",
+                        false,
+                        cx,
+                        move |s, _| s.load(shelf_idx),
+                    )
+                    .into_any_element(),
+                )
+            } else if shelf.more && shelf.loading && !shelf.items.is_empty() {
+                Some(
+                    div()
+                        .h(sp(34.))
+                        .px(sp(14.))
+                        .rounded_full()
+                        .bg(ca(SURFACE))
+                        .border_1()
+                        .border_color(ca(BORDER_SUBTLE))
+                        .flex()
+                        .items_center()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ca(FG_TERTIARY))
+                        .whitespace_nowrap()
+                        .flex_shrink_0()
+                        .child("Loading…")
+                        .into_any_element(),
+                )
+            } else {
+                None
+            }
+        } else {
+            Some(
+                see_all_btn(
+                    SharedString::from(format!("{prefix}-see-all-{shelf_idx}")),
+                    cx,
+                    move |s, _| s.discover(addon_idx, catalog_for_click.clone(), String::new()),
+                )
+                .into_any_element(),
+            )
+        };
+
         let header = row()
             .w_full()
             .justify_between()
-            .child(heading(title))
-            .child(see_all_btn(
-                SharedString::from(format!("{prefix}-see-all-{shelf_idx}")),
-                cx,
-                move |s, _| s.discover(addon_idx, catalog_for_click.clone(), String::new()),
-            ));
+            .gap(sp(12.))
+            .child(heading(title).flex_1().min_w_0().truncate())
+            .children(action_btn);
 
-        let body: AnyElement = if shelf.loading {
+        let body: AnyElement = if shelf.loading && shelf.items.is_empty() {
             let mut strip = div()
                 .id(SharedString::from(format!("{prefix}-skel-{shelf_idx}")))
                 .w_full()
@@ -631,13 +781,16 @@ impl Session {
                 .gap(sp(16.))
                 .pb(sp(8.));
             for _ in 0..skel_count {
-                strip = strip.child(skeleton_card());
+                strip = strip.child(skeleton_card(162.));
             }
             strip.into_any_element()
-        } else if let Some(err) = shelf.error {
+        } else if let Some(ref err) = shelf.error
+            && shelf.items.is_empty()
+        {
             row()
                 .w_full()
                 .justify_between()
+                .gap(sp(12.))
                 .p(sp(16.))
                 .rounded(sp(12.))
                 .bg(ca(SURFACE))
@@ -645,17 +798,22 @@ impl Session {
                 .border_color(ca(BORDER_SUBTLE))
                 .child(
                     row()
+                        .flex_1()
+                        .min_w_0()
                         .gap(sp(10.))
                         .child(icons::icon(icons::WARNING, 18., ch(WARNING)))
-                        .child(caption(err)),
+                        .child(caption(err.clone()).flex_1().min_w_0().truncate()),
                 )
-                .child(surface_pill_btn(
-                    SharedString::from(format!("{prefix}-retry-{shelf_idx}")),
-                    Some(icons::REFRESH),
-                    "Retry",
-                    cx,
-                    move |s, _| s.load(shelf_idx),
-                ))
+                .child(
+                    surface_pill_btn(
+                        SharedString::from(format!("{prefix}-retry-{shelf_idx}")),
+                        Some(icons::REFRESH),
+                        "Retry",
+                        cx,
+                        move |s, _| s.load(shelf_idx),
+                    )
+                    .flex_shrink_0(),
+                )
                 .into_any_element()
         } else if shelf.items.is_empty() {
             div()
@@ -675,8 +833,9 @@ impl Session {
                 .flex()
                 .gap(sp(16.))
                 .pb(sp(8.));
-            for (j, item) in shelf.items.into_iter().take(item_cap).enumerate() {
-                let watched = self.is_watched(item.video_id());
+            let limit = item_cap.unwrap_or(shelf.items.len());
+            for (j, item) in shelf.items.into_iter().take(limit).enumerate() {
+                let watched = self.is_meta_watched(&item);
                 let click_item = item.clone();
                 strip = strip.child(self.poster_card(
                     SharedString::from(format!("{prefix}-card-{shelf_idx}-{j}")),
@@ -691,7 +850,49 @@ impl Session {
                     None,
                 ));
             }
-            strip.into_any_element()
+            if shelf.loading {
+                for _ in 0..2 {
+                    strip = strip.child(skeleton_card(162.));
+                }
+            }
+            if let Some(err) = shelf.error {
+                column()
+                    .w_full()
+                    .gap(sp(10.))
+                    .child(strip)
+                    .child(
+                        row()
+                            .w_full()
+                            .justify_between()
+                            .gap(sp(12.))
+                            .p(sp(12.))
+                            .rounded(sp(12.))
+                            .bg(ca(SURFACE))
+                            .border_1()
+                            .border_color(ca(BORDER_SUBTLE))
+                            .child(
+                                row()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(sp(10.))
+                                    .child(icons::icon(icons::WARNING, 16., ch(WARNING)))
+                                    .child(caption(err).flex_1().min_w_0().truncate()),
+                            )
+                            .child(
+                                surface_pill_btn(
+                                    SharedString::from(format!("{prefix}-more-retry-{shelf_idx}")),
+                                    Some(icons::REFRESH),
+                                    "Retry",
+                                    cx,
+                                    move |s, _| s.load(shelf_idx),
+                                )
+                                .flex_shrink_0(),
+                            ),
+                    )
+                    .into_any_element()
+            } else {
+                strip.into_any_element()
+            }
         };
 
         column().w_full().gap(sp(14.)).child(header).child(body)
@@ -851,22 +1052,28 @@ impl Session {
                 row()
                     .w_full()
                     .justify_between()
-                    .child(heading(format!(
-                        "Search results for \"{}\"",
-                        self.screen.query
-                    )))
-                    .child(surface_pill_btn(
-                        "search-clear-query",
-                        Some(icons::CLOSE),
-                        "Clear",
-                        cx,
-                        |s, _| {
-                            s.input.clear();
-                            s.screen.query.clear();
-                            s.screen.shelves.clear();
-                            s.active_input = ActiveInput::Search;
-                        },
-                    )),
+                    .gap(sp(12.))
+                    .child(
+                        heading(format!("Search results for \"{}\"", self.screen.query))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .child(
+                        surface_pill_btn(
+                            "search-clear-query",
+                            Some(icons::CLOSE),
+                            "Clear",
+                            cx,
+                            |s, _| {
+                                s.input.clear();
+                                s.screen.query.clear();
+                                s.screen.shelves.clear();
+                                s.active_input = ActiveInput::Search;
+                            },
+                        )
+                        .flex_shrink_0(),
+                    ),
             );
 
         let shelves = self.screen.shelves.clone();
@@ -894,10 +1101,9 @@ impl Session {
             );
         } else {
             let skel_count = cols.max(6);
-            let item_cap = cols.max(5) * 2;
             for (i, shelf) in shelves.into_iter().enumerate() {
                 results = results
-                    .child(self.render_catalog_row("search", i, shelf, skel_count, item_cap, cx));
+                    .child(self.render_catalog_row("search", i, shelf, skel_count, None, cx));
             }
         }
 

@@ -1,9 +1,57 @@
 use crate::{
-    ActiveInput, Dropdown, Modal, Page, Session,
+    ActiveInput, Dropdown, Modal, Page, Session, SettingsSection,
     store::NavStyle,
     ui::{components::*, icons, theme::*},
 };
 use gpui::{prelude::*, *};
+
+fn render_search_query_text(query: &str, focused: bool) -> Div {
+    let mut wrap = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .text_sm()
+        .font_weight(FontWeight::MEDIUM);
+
+    if query.is_empty() {
+        if focused {
+            wrap = wrap
+                .child(div().flex_shrink_0().text_color(ca(FG_PRIMARY)).child("│"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(ca(FG_TERTIARY))
+                        .child("Search or paste link"),
+                );
+        } else {
+            wrap = wrap.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(ca(FG_TERTIARY))
+                    .child("Search or paste link"),
+            );
+        }
+    } else {
+        wrap = wrap.child(
+            div()
+                .w_full()
+                .min_w_0()
+                .truncate()
+                .text_color(ca(FG_PRIMARY))
+                .child(if focused {
+                    format!("{query}│")
+                } else {
+                    query.to_owned()
+                }),
+        );
+    }
+    wrap
+}
 
 impl Session {
     pub fn render_nav_chrome(&self, window: &Window, cx: &Context<Self>) -> Div {
@@ -13,19 +61,29 @@ impl Session {
         }
     }
 
-    /// Mode B (Default): Stremio 6.2.0 Minimalistic FloatingNavBar (matches live Stremio Desktop window).
+    fn profile_menu_max_height(&self, window: &Window) -> Pixels {
+        let vh = window.viewport_size().height;
+        let top_clearance = px(88.0 * self.ui_scale_factor());
+        (vh - top_clearance).min(vh * 0.82).max(px(160.0))
+    }
+
+    fn suppress_empty_search_dropdown(&self) -> bool {
+        self.screen.page == Page::Search && self.screen.shelves.is_empty()
+    }
+
     fn render_floating_nav(&self, window: &Window, cx: &Context<Self>) -> Div {
         let page = self.screen.page;
         let is_details = page == Page::Details;
         let simplified = matches!(page, Page::Details | Page::UserProfiles | Page::Intro);
         let is_search = page == Page::Search;
         let fullscreen = window.is_fullscreen();
+        let profile_max_h = self.profile_menu_max_height(window);
 
-        // Left circular frosted pill: Back `<` on Details/secondary pages, Logo on top-level tabs.
         let left_pill = if is_details || !self.back.is_empty() {
             div()
                 .id("float-back-btn")
                 .size(sp(46.))
+                .flex_shrink_0()
                 .rounded_full()
                 .bg(ca(OVERLAY_NAV))
                 .border_1()
@@ -44,6 +102,7 @@ impl Session {
             div()
                 .id("float-logo-btn")
                 .size(sp(46.))
+                .flex_shrink_0()
                 .rounded_full()
                 .bg(ca(OVERLAY_NAV))
                 .border_1()
@@ -60,7 +119,6 @@ impl Session {
                 }))
         };
 
-        // Center frosted RoutePill (or expanded search pill on Search).
         let center_slot = if simplified {
             div()
         } else if is_search {
@@ -76,6 +134,7 @@ impl Session {
                 .flex()
                 .items_center()
                 .gap(sp(2.))
+                .flex_shrink_0()
                 .shadow_md();
 
             for (idx, (p, _label, filled_ic, outline_ic)) in [
@@ -110,6 +169,11 @@ impl Session {
                         .h(sp(38.))
                         .rounded_full()
                         .bg(if active { c(ACCENT) } else { ca(TRANSPARENT) })
+                        .text_color(if active {
+                            cha(FG_PRIMARY)
+                        } else {
+                            cha(FG_SECONDARY)
+                        })
                         .flex()
                         .items_center()
                         .justify_center()
@@ -118,7 +182,7 @@ impl Session {
                             if active {
                                 s.bg(c(ACCENT_HOVER))
                             } else {
-                                s.bg(ca(SURFACE_HOVER))
+                                s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
                             }
                         })
                         .child(icons::icon(
@@ -145,11 +209,12 @@ impl Session {
                         .w(sp(46.))
                         .h(sp(38.))
                         .rounded_full()
+                        .text_color(cha(FG_SECONDARY))
                         .flex()
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                        .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
                         .child(icons::icon(icons::SEARCH, 19., cha(FG_SECONDARY)))
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.open_search();
@@ -159,17 +224,21 @@ impl Session {
             pill
         };
 
-        // Right circular frosted action pills: Fullscreen + Profile Avatar trigger.
         let menu_open = self.dropdown == Dropdown::ProfileMenu;
+        let profile_active = menu_open
+            || self.data.account.is_some()
+            || matches!(page, Page::Addons | Page::Settings);
         let right_slot = div()
             .relative()
             .flex()
             .items_center()
             .gap(sp(8.))
+            .flex_shrink_0()
             .child(
                 div()
                     .id("float-fullscreen")
                     .size(sp(46.))
+                    .flex_shrink_0()
                     .rounded_full()
                     .bg(ca(OVERLAY_NAV))
                     .border_1()
@@ -194,10 +263,11 @@ impl Session {
                 div()
                     .id("float-profile-btn")
                     .size(sp(46.))
+                    .flex_shrink_0()
                     .rounded_full()
                     .bg(ca(OVERLAY_NAV))
                     .border_2()
-                    .border_color(if menu_open || self.data.account.is_some() {
+                    .border_color(if profile_active {
                         c(ACCENT)
                     } else {
                         ca(BORDER_MEDIUM)
@@ -218,7 +288,9 @@ impl Session {
                         cx.notify();
                     })),
             )
-            .when(menu_open, |d| d.child(self.render_profile_menu(cx)));
+            .when(menu_open, |d| {
+                d.child(self.render_profile_menu(profile_max_h, cx))
+            });
 
         div()
             .absolute()
@@ -229,11 +301,20 @@ impl Session {
             .flex()
             .items_center()
             .justify_between()
-            .child(div().flex_1().flex().items_center().child(left_pill))
+            .gap(sp(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .child(left_pill),
+            )
             .child(center_slot)
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .justify_end()
@@ -244,14 +325,22 @@ impl Session {
     fn render_floating_search_pill(&self, cx: &Context<Self>) -> Div {
         let focused = self.active_input == ActiveInput::Search;
         let query = self.input.clone();
+        let has_query = !query.is_empty();
         let show_dropdown = self.dropdown == Dropdown::SearchDropdown
-            && (!self.data.search_history.is_empty() || !query.is_empty());
+            && !self.data.search_history.is_empty()
+            && !self.suppress_empty_search_dropdown();
+
         div()
             .relative()
+            .w(sp(420.))
+            .max_w(relative(0.56))
+            .min_w_0()
+            .flex_shrink(1.)
             .child(
                 div()
                     .id("float-search-pill")
-                    .w(sp(420.))
+                    .w_full()
+                    .min_w_0()
                     .h(sp(46.))
                     .p(sp(4.))
                     .rounded_full()
@@ -266,16 +355,25 @@ impl Session {
                     .items_center()
                     .gap(sp(6.))
                     .shadow_md()
+                    .cursor_text()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
                     .on_click(cx.listener(|s, _, _, cx| {
                         cx.stop_propagation();
                         s.active_input = ActiveInput::Search;
-                        s.dropdown = Dropdown::SearchDropdown;
+                        s.dropdown = if !s.data.search_history.is_empty()
+                            && !s.suppress_empty_search_dropdown()
+                        {
+                            Dropdown::SearchDropdown
+                        } else {
+                            Dropdown::None
+                        };
                         cx.notify();
                     }))
                     .child(
                         div()
                             .id("float-search-back")
                             .size(sp(38.))
+                            .flex_shrink_0()
                             .rounded_full()
                             .flex()
                             .items_center()
@@ -285,58 +383,72 @@ impl Session {
                             .child(icons::icon(icons::CHEVRON_BACK, 18., cha(FG_PRIMARY)))
                             .on_click(cx.listener(|s, _, _, cx| {
                                 cx.stop_propagation();
-                                s.navigate(Page::Board);
+                                s.previous();
                                 cx.notify();
                             })),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if query.is_empty() {
-                                ca(FG_TERTIARY)
-                            } else {
-                                ca(FG_PRIMARY)
-                            })
-                            .child(if query.is_empty() {
-                                "Search or paste link".to_owned()
-                            } else if focused {
-                                format!("{query}│")
-                            } else {
-                                query.clone()
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("float-search-action")
-                            .size(sp(38.))
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                            .child(icons::icon(
-                                if query.is_empty() {
-                                    icons::SEARCH
-                                } else {
-                                    icons::CLOSE
-                                },
-                                17.,
-                                cha(FG_SECONDARY),
-                            ))
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                cx.stop_propagation();
-                                if s.input.is_empty() {
-                                    s.search();
-                                } else {
+                    .child(render_search_query_text(&query, focused))
+                    .when(has_query, |d| {
+                        d.child(
+                            div()
+                                .id("float-search-clear")
+                                .size(sp(30.))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(ca(SURFACE_STRONG)))
+                                .child(icons::icon(icons::CLOSE, 15., cha(FG_SECONDARY)))
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    cx.stop_propagation();
                                     s.input.clear();
                                     s.screen.query.clear();
                                     s.screen.shelves.clear();
                                     s.active_input = ActiveInput::Search;
+                                    s.dropdown = Dropdown::None;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("float-search-submit")
+                            .size(sp(38.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(if has_query {
+                                c(ACCENT)
+                            } else {
+                                ca(TRANSPARENT)
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(move |s| {
+                                if has_query {
+                                    s.bg(c(ACCENT_HOVER))
+                                } else {
+                                    s.bg(ca(SURFACE_HOVER))
+                                }
+                            })
+                            .child(icons::icon(
+                                icons::SEARCH,
+                                17.,
+                                if has_query {
+                                    cha(FG_PRIMARY)
+                                } else {
+                                    cha(FG_SECONDARY)
+                                },
+                            ))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                cx.stop_propagation();
+                                if s.input.trim().is_empty() {
+                                    s.active_input = ActiveInput::Search;
+                                } else {
+                                    s.submit_search();
                                 }
                                 cx.notify();
                             })),
@@ -345,16 +457,17 @@ impl Session {
             .when(show_dropdown, |d| d.child(self.render_search_dropdown(cx)))
     }
 
-    /// Mode A: Stremio 6.2.0 Standard Top HorizontalNavBar.
     fn render_standard_top_bar(&self, window: &Window, cx: &Context<Self>) -> Div {
         let page = self.screen.page;
         let is_details = page == Page::Details;
         let fullscreen = window.is_fullscreen();
         let menu_open = self.dropdown == Dropdown::ProfileMenu;
+        let profile_max_h = self.profile_menu_max_height(window);
 
         let left = if is_details || !self.back.is_empty() {
             div()
                 .w(sp(84.))
+                .flex_shrink_0()
                 .h_full()
                 .flex()
                 .items_center()
@@ -378,6 +491,7 @@ impl Session {
         } else {
             div()
                 .w(sp(84.))
+                .flex_shrink_0()
                 .h_full()
                 .flex()
                 .items_center()
@@ -391,6 +505,7 @@ impl Session {
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
+                        .hover(|s| s.bg(ca(SURFACE_HOVER)))
                         .child(icons::icon(icons::BRAND, 34., ch(ACCENT)))
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.navigate(Page::Board);
@@ -407,17 +522,26 @@ impl Session {
         } else {
             let focused = self.active_input == ActiveInput::Search;
             let query = self.input.clone();
+            let has_query = !query.is_empty();
             let show_dropdown = self.dropdown == Dropdown::SearchDropdown
                 && page == Page::Search
-                && !self.data.search_history.is_empty();
+                && !self.data.search_history.is_empty()
+                && !self.suppress_empty_search_dropdown();
+
             div()
                 .relative()
+                .flex_1()
+                .min_w_0()
+                .max_w(sp(440.))
+                .mx(sp(12.))
                 .child(
                     div()
                         .id("std-search-bar")
-                        .w(sp(440.))
+                        .w_full()
+                        .min_w_0()
                         .h(sp(44.))
-                        .px(sp(20.))
+                        .pl(sp(18.))
+                        .pr(sp(5.))
                         .rounded_full()
                         .bg(ca(SURFACE))
                         .border_1()
@@ -428,7 +552,7 @@ impl Session {
                         })
                         .flex()
                         .items_center()
-                        .justify_between()
+                        .gap(sp(6.))
                         .cursor_text()
                         .hover(|s| s.bg(ca(SURFACE_HOVER)))
                         .on_click(cx.listener(|s, _, _, cx| {
@@ -436,27 +560,74 @@ impl Session {
                             s.open_search();
                             cx.notify();
                         }))
+                        .child(render_search_query_text(&query, focused))
+                        .when(has_query, |d| {
+                            d.child(
+                                div()
+                                    .id("std-search-clear")
+                                    .size(sp(30.))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(ca(SURFACE_STRONG)))
+                                    .child(icons::icon(icons::CLOSE, 15., cha(FG_SECONDARY)))
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        cx.stop_propagation();
+                                        s.input.clear();
+                                        if s.screen.page == Page::Search {
+                                            s.screen.query.clear();
+                                            s.screen.shelves.clear();
+                                        }
+                                        s.active_input = ActiveInput::Search;
+                                        s.dropdown = Dropdown::None;
+                                        cx.notify();
+                                    })),
+                            )
+                        })
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(if query.is_empty() {
-                                    ca(FG_TERTIARY)
+                                .id("std-search-submit")
+                                .size(sp(34.))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(if has_query {
+                                    c(ACCENT)
                                 } else {
-                                    ca(FG_PRIMARY)
+                                    ca(TRANSPARENT)
                                 })
-                                .child(if query.is_empty() {
-                                    "Search or paste link".to_owned()
-                                } else if focused {
-                                    format!("{query}│")
-                                } else {
-                                    query.clone()
-                                }),
-                        )
-                        .child(icons::icon(icons::SEARCH, 18., cha(FG_SECONDARY))),
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(move |s| {
+                                    if has_query {
+                                        s.bg(c(ACCENT_HOVER))
+                                    } else {
+                                        s.bg(ca(SURFACE_STRONG))
+                                    }
+                                })
+                                .child(icons::icon(
+                                    icons::SEARCH,
+                                    16.,
+                                    if has_query {
+                                        cha(FG_PRIMARY)
+                                    } else {
+                                        cha(FG_SECONDARY)
+                                    },
+                                ))
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if s.input.trim().is_empty() {
+                                        s.open_search();
+                                    } else {
+                                        s.submit_search();
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
                 )
                 .when(show_dropdown, |d| d.child(self.render_search_dropdown(cx)))
         };
@@ -467,10 +638,12 @@ impl Session {
             .items_center()
             .gap(sp(8.))
             .pr(sp(16.))
+            .flex_shrink_0()
             .child(
                 div()
                     .id("std-fullscreen")
                     .size(sp(44.))
+                    .flex_shrink_0()
                     .rounded(sp(12.))
                     .flex()
                     .items_center()
@@ -484,7 +657,7 @@ impl Session {
                             icons::MAXIMIZE
                         },
                         20.,
-                        cha(FG_SECONDARY),
+                        cha(FG_PRIMARY),
                     ))
                     .on_click(|_, w, _| w.toggle_fullscreen()),
             )
@@ -507,10 +680,15 @@ impl Session {
                     .child(
                         div()
                             .size(sp(32.))
+                            .flex_shrink_0()
                             .rounded_full()
                             .bg(ca(SURFACE))
                             .border_2()
-                            .border_color(c(ACCENT))
+                            .border_color(if menu_open || self.data.account.is_some() {
+                                c(ACCENT)
+                            } else {
+                                ca(BORDER_MEDIUM)
+                            })
                             .flex()
                             .items_center()
                             .justify_center()
@@ -527,7 +705,9 @@ impl Session {
                         cx.notify();
                     })),
             )
-            .when(menu_open, |d| d.child(self.render_profile_menu(cx)));
+            .when(menu_open, |d| {
+                d.child(self.render_profile_menu(profile_max_h, cx))
+            });
 
         div()
             .absolute()
@@ -543,7 +723,6 @@ impl Session {
             .child(right)
     }
 
-    /// Mode A: Stremio 6.2.0 Standard Left VerticalNavBar (icon rail with 6 tabs).
     pub fn render_standard_side_rail(&self, cx: &Context<Self>) -> Div {
         let page = self.screen.page;
         let mut rail = div()
@@ -577,7 +756,12 @@ impl Session {
                 icons::CALENDAR,
                 icons::CALENDAR_OUTLINE,
             ),
-            (Page::Addons, "Addons", icons::ADDONS, icons::ADDONS_OUTLINE),
+            (
+                Page::Addons,
+                "Add-ons",
+                icons::ADDONS,
+                icons::ADDONS_OUTLINE,
+            ),
             (
                 Page::Settings,
                 "Settings",
@@ -601,20 +785,21 @@ impl Session {
                     .justify_center()
                     .gap(sp(5.))
                     .bg(if active { ca(SURFACE) } else { ca(TRANSPARENT) })
+                    .text_color(if active { ch(ACCENT) } else { cha(FG_TERTIARY) })
                     .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                    .hover(move |s| {
+                        if active {
+                            s.bg(ca(SURFACE_HOVER))
+                        } else {
+                            s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
+                        }
+                    })
                     .child(icons::icon(
                         if active { filled_ic } else { outline_ic },
                         24.,
                         if active { ch(ACCENT) } else { cha(FG_TERTIARY) },
                     ))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if active { ch(ACCENT) } else { cha(FG_TERTIARY) })
-                            .child(label),
-                    )
+                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(label))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.navigate(p);
                         cx.notify();
@@ -625,24 +810,32 @@ impl Session {
     }
 
     fn render_search_dropdown(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let mut hist = row().flex_wrap().gap(sp(8.));
+        let mut hist = row().w_full().min_w_0().flex_wrap().gap(sp(8.));
         for (i, q) in self.data.search_history.iter().take(8).enumerate() {
             let q_clone = q.clone();
             hist = hist.child(
                 div()
                     .id(("search-hist", i))
                     .h(sp(32.))
+                    .max_w_full()
                     .px(sp(14.))
                     .rounded_full()
                     .bg(ca(SURFACE))
+                    .overflow_hidden()
                     .flex()
                     .items_center()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(ca(FG_PRIMARY))
                     .cursor_pointer()
                     .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                    .child(q.clone())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .max_w_full()
+                            .truncate()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ca(FG_PRIMARY))
+                            .child(q.clone()),
+                    )
                     .on_click(cx.listener(move |s, _, _, cx| {
                         cx.stop_propagation();
                         s.input = q_clone.clone();
@@ -699,7 +892,7 @@ impl Session {
             .child(hist)
     }
 
-    fn render_profile_menu(&self, cx: &Context<Self>) -> Stateful<Div> {
+    fn render_profile_menu(&self, max_h: Pixels, cx: &Context<Self>) -> Stateful<Div> {
         let linked = self.data.account.is_some();
         let menu_row = |id: &'static str,
                         ic: &'static [u8],
@@ -709,6 +902,7 @@ impl Session {
             div()
                 .id(id)
                 .h(sp(42.))
+                .flex_shrink_0()
                 .px(sp(12.))
                 .rounded(sp(10.))
                 .flex()
@@ -719,10 +913,15 @@ impl Session {
                 .hover(|s| s.bg(ca(SURFACE_HOVER)))
                 .child(
                     row()
+                        .flex_1()
+                        .min_w_0()
                         .gap(sp(12.))
                         .child(icons::icon(ic, 18., cha(FG_SECONDARY)))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
                                 .text_sm()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(ca(FG_PRIMARY))
@@ -730,16 +929,7 @@ impl Session {
                         ),
                 )
                 .when_some(badge, |d, b| {
-                    d.child(
-                        div()
-                            .px(sp(6.))
-                            .py(sp(2.))
-                            .rounded_full()
-                            .bg(ca(WARNING_SOFT))
-                            .text_xs()
-                            .text_color(c(WARNING))
-                            .child(b),
-                    )
+                    d.child(status_badge(b, WARNING_SOFT, WARNING_BORDER, ch(WARNING)))
                 })
                 .on_click(cx.listener(move |s, _, _, cx| {
                     cx.stop_propagation();
@@ -749,22 +939,8 @@ impl Session {
                 }))
         };
 
-        div()
-            .id("profile-menu-dropdown")
-            .absolute()
-            .top(sp(54.))
-            .right_0()
-            .w(sp(296.))
-            .p(sp(10.))
-            .rounded(sp(18.))
-            .bg(c(MODAL_BG))
-            .border_1()
-            .border_color(ca(BORDER_MEDIUM))
-            .shadow_lg()
-            .flex()
-            .flex_col()
+        let content = column()
             .gap(sp(4.))
-            .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 column()
                     .p(sp(12.))
@@ -778,10 +954,15 @@ impl Session {
                             .child(
                                 div()
                                     .size(sp(44.))
+                                    .flex_shrink_0()
                                     .rounded_full()
                                     .bg(ca(SURFACE_HOVER))
                                     .border_2()
-                                    .border_color(c(ACCENT))
+                                    .border_color(if linked {
+                                        c(ACCENT)
+                                    } else {
+                                        ca(BORDER_MEDIUM)
+                                    })
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -794,6 +975,9 @@ impl Session {
                                     .min_w_0()
                                     .child(
                                         div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .truncate()
                                             .text_sm()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(ca(FG_PRIMARY))
@@ -803,13 +987,19 @@ impl Session {
                                                 "Guest Profile"
                                             }),
                                     )
-                                    .child(div().text_xs().text_color(ca(FG_TERTIARY)).child(
-                                        if linked {
-                                            "Linked via device code"
-                                        } else {
-                                            "Local profile"
-                                        },
-                                    )),
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(ca(FG_TERTIARY))
+                                            .child(if linked {
+                                                "Linked via device code"
+                                            } else {
+                                                "Local profile"
+                                            }),
+                                    ),
                             ),
                     )
                     .child(
@@ -829,6 +1019,7 @@ impl Session {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(ca(FG_PRIMARY))
+                                    .whitespace_nowrap()
                                     .cursor_pointer()
                                     .hover(|s| s.bg(ca(SURFACE_STRONG)))
                                     .child("Switch profile")
@@ -853,6 +1044,7 @@ impl Session {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(ca(FG_PRIMARY))
+                                    .whitespace_nowrap()
                                     .cursor_pointer()
                                     .hover(move |s| {
                                         if linked {
@@ -870,9 +1062,7 @@ impl Session {
                                         cx.stop_propagation();
                                         s.dropdown = Dropdown::None;
                                         if linked {
-                                            s.data.account = None;
-                                            s.save();
-                                            s.show_toast("Unlinked Stremio account.");
+                                            s.unlink_account();
                                         } else {
                                             s.navigate(Page::Intro);
                                         }
@@ -884,7 +1074,7 @@ impl Session {
             .child(menu_row(
                 "menu-addons",
                 icons::ADDONS_OUTLINE,
-                "Addons",
+                "Add-ons",
                 None,
                 Box::new(|s, _| s.navigate(Page::Addons)),
             ))
@@ -927,14 +1117,34 @@ impl Session {
                 icons::KEYBOARD,
                 "Keyboard Shortcuts",
                 None,
-                Box::new(|s, _| s.modal = Modal::Shortcuts),
+                Box::new(|s, _| s.open_modal(Modal::Shortcuts)),
             ))
             .child(menu_row(
                 "menu-help",
                 icons::HELP,
                 "Help & Feedback",
                 None,
-                Box::new(|_, cx| cx.open_url("https://stremio.zendesk.com/hc/en-us")),
-            ))
+                Box::new(|s, _| {
+                    s.navigate(Page::Settings);
+                    s.screen.settings_section = SettingsSection::Help;
+                }),
+            ));
+
+        div()
+            .id("profile-menu-dropdown")
+            .absolute()
+            .top(sp(54.))
+            .right_0()
+            .w(sp(296.))
+            .max_h(max_h)
+            .overflow_y_scroll()
+            .p(sp(10.))
+            .rounded(sp(18.))
+            .bg(c(MODAL_BG))
+            .border_1()
+            .border_color(ca(BORDER_MEDIUM))
+            .shadow_lg()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(content)
     }
 }

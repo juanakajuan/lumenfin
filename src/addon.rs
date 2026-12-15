@@ -2,7 +2,7 @@ use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, io::Read, sync::OnceLock, time::Duration};
-use url::Url;
+use url::{Host, Url};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Addon {
@@ -124,6 +124,41 @@ fn youtube(v: &Value) -> Option<Url> {
     }
     Url::parse(&format!("https://www.youtube.com/watch?v={id}")).ok()
 }
+fn is_loopback_url(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Some(Host::Ipv6(ip)) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
+        }
+        Some(Host::Domain(host)) => {
+            host.eq_ignore_ascii_case("localhost")
+                || host.to_ascii_lowercase().ends_with(".localhost")
+        }
+        None => false,
+    }
+}
+
+fn redirect_allowed(previous: &[Url], next: &Url) -> Result<(), &'static str> {
+    const MAX_REDIRECTS: usize = 5;
+    if previous.len() > MAX_REDIRECTS {
+        return Err("Too many redirects");
+    }
+    if !matches!(next.scheme(), "http" | "https") {
+        return Err("Unsupported redirect scheme");
+    }
+    if previous.iter().any(|u| u.scheme() == "https") && next.scheme() != "https" {
+        return Err("Blocked HTTPS-to-HTTP redirect");
+    }
+    if previous.iter().any(|u| !is_loopback_url(u)) && is_loopback_url(next) {
+        return Err("Blocked redirect to loopback host");
+    }
+    Ok(())
+}
+
 fn fetch(url: &Url) -> Result<Value, String> {
     static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
     let client = CLIENT
@@ -131,6 +166,12 @@ fn fetch(url: &Url) -> Result<Value, String> {
             Client::builder()
                 .connect_timeout(Duration::from_secs(10))
                 .timeout(Duration::from_secs(90))
+                .redirect(reqwest::redirect::Policy::custom(
+                    |attempt| match redirect_allowed(attempt.previous(), attempt.url()) {
+                        Ok(()) => attempt.follow(),
+                        Err(reason) => attempt.error(reason),
+                    },
+                ))
                 .referer(false)
                 .user_agent("Lumenfin/0.1")
                 .build()
@@ -210,19 +251,29 @@ impl Catalog {
     }
 }
 impl Addon {
-    pub fn install(input: &str) -> Result<Addon, String> {
-        let url = manifest(input)?;
-        let v = fetch(&url)?;
+    fn parse_manifest(url: Url, v: &Value) -> Result<Addon, String> {
         if v["behaviorHints"]["configurationRequired"] == true {
             return Err("Configure this add-on first. Then copy its install link.".into());
         }
+        let top_types = strings(&v["types"]);
+        let top_prefixes = strings(&v["idPrefixes"]);
         let resources = items(&v["resources"])
             .filter_map(|r| {
-                let data = if r.is_string() { &v } else { r };
+                let name = text(r).or_else(|| text(&r["name"]))?;
+                let types = if r.get("types").is_some_and(Value::is_array) {
+                    strings(&r["types"])
+                } else {
+                    top_types.clone()
+                };
+                let prefixes = if r.get("idPrefixes").is_some_and(Value::is_array) {
+                    strings(&r["idPrefixes"])
+                } else {
+                    top_prefixes.clone()
+                };
                 Some(Resource {
-                    name: text(r).or_else(|| text(&r["name"]))?,
-                    types: strings(&data["types"]),
-                    prefixes: strings(&data["idPrefixes"]),
+                    name,
+                    types,
+                    prefixes,
                 })
             })
             .collect::<Vec<_>>();
@@ -235,11 +286,17 @@ impl Addon {
             version: text(&v["version"]),
             description: text(&v["description"]),
             logo: http(&v["logo"]).map(Into::into),
-            types: strings(&v["types"]),
+            types: top_types,
             configurable: v["behaviorHints"]["configurable"] == true,
             catalogs: items(&v["catalogs"]).filter_map(Catalog::parse).collect(),
             resources,
         })
+    }
+
+    pub fn install(input: &str) -> Result<Addon, String> {
+        let url = manifest(input)?;
+        let v = fetch(&url)?;
+        Self::parse_manifest(url, &v)
     }
     pub fn supports(&self, resource: &str, kind: &str, id: &str) -> bool {
         if resource == "catalog" {
@@ -336,8 +393,13 @@ impl Meta {
     }
 
     fn parse(v: &Value, kind: &str) -> Option<Self> {
+        let resolved_kind = text(&v["type"]).unwrap_or_else(|| kind.to_owned());
         let mut videos: Vec<_> = items(&v["videos"]).filter_map(Video::parse).collect();
-        if kind == "series" {
+        if resolved_kind == "series"
+            || videos
+                .iter()
+                .any(|video| video.season > 0 || video.episode > 0)
+        {
             videos.sort_by_key(|video| (video.season, video.episode));
         }
         let genres = if v["genres"].is_array() {
@@ -359,7 +421,7 @@ impl Meta {
         let writers = strings(&v["writer"]);
         Some(Self {
             id: text(&v["id"])?,
-            kind: text(&v["type"]).unwrap_or_else(|| kind.to_owned()),
+            kind: resolved_kind,
             name: text(&v["name"])?,
             local: None,
             poster: http(&v["poster"]).map(Into::into),
@@ -412,16 +474,34 @@ impl Subtitle {
         })
     }
 }
+fn parse_file_idx(v: &Value) -> Option<String> {
+    if v.is_null() {
+        return Some("-1".into());
+    }
+    if let Some(n) = v.as_i64() {
+        if n == -1 {
+            return Some("-1".into());
+        }
+        return u16::try_from(n).ok().map(|idx| idx.to_string());
+    }
+    if let Some(n) = v.as_u64() {
+        return u16::try_from(n).ok().map(|idx| idx.to_string());
+    }
+    if let Some(s) = text(v) {
+        if s == "-1" {
+            return Some("-1".into());
+        }
+        return s.parse::<u16>().ok().map(|idx| idx.to_string());
+    }
+    None
+}
+
 fn torrent(v: &Value) -> Option<Url> {
     let hash = v["infoHash"].as_str()?;
     if hash.len() != 40 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    let index = if v["fileIdx"].is_null() {
-        "-1".into()
-    } else {
-        u16::try_from(v["fileIdx"].as_u64()?).ok()?.to_string()
-    };
+    let index = parse_file_idx(&v["fileIdx"])?;
     let mut url = Url::parse(&format!(
         "{}{}/{index}",
         crate::server::LOCAL,
@@ -433,10 +513,21 @@ fn torrent(v: &Value) -> Option<Url> {
     } else {
         &v["sources"]
     };
-    for (name, list) in [("tr", trackers), ("f", &v["fileMustInclude"])] {
-        for value in items(list).filter_map(text) {
-            url.query_pairs_mut().append_pair(name, &value);
-        }
+    for value in items(trackers).filter_map(text) {
+        url.query_pairs_mut().append_pair("tr", &value);
+    }
+    let mut filters = if let Some(single) = text(&v["fileMustInclude"]) {
+        vec![single]
+    } else {
+        strings(&v["fileMustInclude"])
+    };
+    if filters.is_empty()
+        && let Some(filename) = text(&v["behaviorHints"]["filename"])
+    {
+        filters.push(filename);
+    }
+    for value in filters {
+        url.query_pairs_mut().append_pair("f", &value);
     }
     Some(url)
 }
@@ -481,7 +572,7 @@ impl Stream {
         }
         let mut name = text(&v["name"]).unwrap_or_else(|| "Play".into());
         if v["infoHash"].is_string() && !v["url"].is_string() {
-            name = format!("P2P via Stremio Service · {name}");
+            name = format!("P2P Torrent · {name}");
         }
         let description = text(&v["description"])
             .or_else(|| text(&v["title"]))
@@ -735,5 +826,175 @@ mod tests {
                 .iter()
                 .any(|v| v.id == "tt0903747:1:1" && v.episode == 1)
         );
+    }
+
+    #[test]
+    fn object_resources_inherit_missing_top_level_types_and_prefixes() {
+        let manifest_url = Url::parse("https://addon.example/manifest.json").unwrap();
+        let addon = Addon::parse_manifest(
+            manifest_url,
+            &json!({
+                "id": "demo.inherit",
+                "name": "Demo",
+                "types": ["movie", "series"],
+                "idPrefixes": ["tt", "kitsu:"],
+                "resources": [
+                    {"name": "meta", "types": ["series"]},
+                    {"name": "stream", "idPrefixes": ["tt"]},
+                    {"name": "subtitles", "types": ["movie"], "idPrefixes": []},
+                    "catalog"
+                ],
+                "catalogs": []
+            }),
+        )
+        .unwrap();
+
+        assert!(addon.supports("meta", "series", "tt123"));
+        assert!(addon.supports("meta", "series", "kitsu:99"));
+        assert!(!addon.supports("meta", "movie", "tt123"));
+        assert!(!addon.supports("meta", "series", "tmdb:1"));
+
+        assert!(addon.supports("stream", "movie", "tt123"));
+        assert!(addon.supports("stream", "series", "tt123"));
+        assert!(!addon.supports("stream", "movie", "kitsu:99"));
+
+        assert!(addon.supports("subtitles", "movie", "anything:1"));
+        assert!(!addon.supports("subtitles", "series", "anything:1"));
+    }
+
+    #[test]
+    fn torrent_accepts_string_filters_filename_fallback_and_flexible_file_idx() {
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+
+        let s_str = Stream::parse(&json!({
+            "name": "4K",
+            "infoHash": hash,
+            "fileIdx": -1,
+            "fileMustInclude": "S01E02.*1080p"
+        }))
+        .unwrap();
+        assert_eq!(s_str.name, "P2P Torrent · 4K");
+        assert_eq!(
+            s_str.url.as_str(),
+            format!("http://127.0.0.1:11470/{hash}/-1?f=S01E02.*1080p")
+        );
+
+        let s_num_str = Stream::parse(&json!({
+            "infoHash": hash,
+            "fileIdx": "7",
+            "behaviorHints": {"filename": "Show.S01E07.mkv"}
+        }))
+        .unwrap();
+        assert_eq!(
+            s_num_str.url.as_str(),
+            format!("http://127.0.0.1:11470/{hash}/7?f=Show.S01E07.mkv")
+        );
+
+        let s_neg_str = Stream::parse(&json!({
+            "infoHash": hash,
+            "fileIdx": "-1"
+        }))
+        .unwrap();
+        assert!(s_neg_str.url.path().ends_with("/-1"));
+
+        assert!(Stream::parse(&json!({"infoHash": hash, "fileIdx": -2})).is_none());
+        assert!(Stream::parse(&json!({"infoHash": hash, "fileIdx": "abc"})).is_none());
+        assert!(Stream::parse(&json!({"infoHash": hash, "fileIdx": 70000})).is_none());
+    }
+
+    #[test]
+    fn meta_sorts_videos_using_resolved_kind_or_numbered_episodes() {
+        let m_resolved = Meta::parse(
+            &json!({
+                "id": "show1",
+                "type": "series",
+                "name": "Resolved Series",
+                "videos": [
+                    {"id": "e2", "season": 1, "episode": 2},
+                    {"id": "e1", "season": 1, "episode": 1}
+                ]
+            }),
+            "other",
+        )
+        .unwrap();
+        assert_eq!(m_resolved.kind, "series");
+        assert_eq!(
+            m_resolved
+                .videos
+                .iter()
+                .map(|v| v.id.as_str())
+                .collect::<Vec<_>>(),
+            ["e1", "e2"]
+        );
+
+        let m_anime = Meta::parse(
+            &json!({
+                "id": "anime1",
+                "type": "anime",
+                "name": "Anime",
+                "videos": [
+                    {"id": "ep10", "season": 1, "episode": 10},
+                    {"id": "ep2", "season": 1, "episode": 2}
+                ]
+            }),
+            "anime",
+        )
+        .unwrap();
+        assert_eq!(
+            m_anime
+                .videos
+                .iter()
+                .map(|v| v.id.as_str())
+                .collect::<Vec<_>>(),
+            ["ep2", "ep10"]
+        );
+    }
+
+    #[test]
+    fn redirect_policy_blocks_downgrades_ssrf_and_excess_hops() {
+        let ext_https = Url::parse("https://addon.example/manifest.json").unwrap();
+        let ext_https_2 = Url::parse("https://cdn.example/manifest.json").unwrap();
+        let ext_http = Url::parse("http://cdn.example/manifest.json").unwrap();
+        let local_http = Url::parse("http://127.0.0.1:8080/secret").unwrap();
+        let local_https = Url::parse("https://localhost:8443/secret").unwrap();
+        let local_v6 = Url::parse("https://[::1]/secret").unwrap();
+        let unspec = Url::parse("https://0.0.0.0/secret").unwrap();
+
+        assert!(redirect_allowed(std::slice::from_ref(&ext_https), &ext_https_2).is_ok());
+        assert!(redirect_allowed(&vec![ext_https.clone(); 5], &ext_https_2).is_ok());
+        assert!(redirect_allowed(&vec![ext_https.clone(); 6], &ext_https_2).is_err());
+
+        assert!(redirect_allowed(std::slice::from_ref(&ext_https), &ext_http).is_err());
+        assert!(redirect_allowed(std::slice::from_ref(&ext_https), &local_https).is_err());
+        assert!(redirect_allowed(std::slice::from_ref(&ext_http), &local_http).is_err());
+        assert!(redirect_allowed(std::slice::from_ref(&ext_https), &local_v6).is_err());
+        assert!(redirect_allowed(std::slice::from_ref(&ext_https), &unspec).is_err());
+
+        assert!(redirect_allowed(std::slice::from_ref(&local_http), &local_http).is_ok());
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let task = std::thread::spawn(move || {
+            for hop in 0..6 {
+                let (mut conn, _) = server.accept().unwrap();
+                let mut reader = BufReader::new(&conn);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                for l in reader.lines() {
+                    if l.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                let next = hop + 1;
+                write!(
+                    conn,
+                    "HTTP/1.1 302 Found\r\nLocation: http://{addr}/hop/{next}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+            }
+        });
+        let start_url = Url::parse(&format!("http://{addr}/hop/0")).unwrap();
+        assert!(fetch(&start_url).is_err());
+        task.join().unwrap();
     }
 }

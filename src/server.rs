@@ -24,11 +24,14 @@ const SSDP_TARGETS: [&str; 2] = [
     "urn:schemas-upnp-org:device:MediaRenderer:1",
     "urn:schemas-upnp-org:service:AVTransport:1",
 ];
-const SSDP_LISTEN_WINDOW: Duration = Duration::from_millis(1500);
+const SSDP_MX_SECS: u64 = 1;
+const SSDP_LISTEN_WINDOW: Duration = Duration::from_millis(1800);
 const SSDP_READ_TIMEOUT: Duration = Duration::from_millis(200);
 const DESCRIPTOR_TIMEOUT: Duration = Duration::from_secs(2);
 const STREMIO_PROBE_TIMEOUT: Duration = Duration::from_millis(300);
 const SOAP_TIMEOUT: Duration = Duration::from_secs(10);
+const RELAY_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+const RELAY_UPSTREAM_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_DESCRIPTOR_BYTES: usize = 256 * 1024;
 const MAX_FAULT_BYTES: u64 = 16 * 1024;
 const MAX_RELAY_HEADER_BYTES: usize = 16 * 1024;
@@ -86,6 +89,8 @@ fn relay_http_client() -> Result<Client, String> {
         .no_gzip()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(5))
+        .timeout(RELAY_UPSTREAM_READ_TIMEOUT)
+        .tcp_keepalive(Some(Duration::from_secs(30)))
         .build()
         .map_err(|e| format!("Cannot initialize relay HTTP client: {e}"))
 }
@@ -109,15 +114,30 @@ pub fn cast(device: &Device, url: &Url) -> Result<(), String> {
         DeviceKind::Dlna {
             control_url,
             service_type,
-        } => {
-            let media_url = if is_loopback_url(url) {
-                global_relay()?.publish(url, control_url)?
-            } else {
-                url.clone()
-            };
-            cast_dlna(control_url, service_type, &media_url)
-        }
+        } => cast_dlna_with_relay(None, control_url, service_type, url),
         DeviceKind::StremioService => send(LOCAL, device, url),
+    }
+}
+
+fn cast_dlna_with_relay(
+    relay: Option<&RelayServer>,
+    control_url: &Url,
+    service_type: &str,
+    url: &Url,
+) -> Result<(), String> {
+    if is_loopback_url(url) {
+        let relay = match relay {
+            Some(server) => server,
+            None => global_relay()?,
+        };
+        let (media_url, token, previous) = relay.publish_with_previous(url, control_url)?;
+        let result = cast_dlna(control_url, service_type, &media_url);
+        if result.is_err() {
+            relay.restore(previous, &token);
+        }
+        result
+    } else {
+        cast_dlna(control_url, service_type, url)
     }
 }
 
@@ -152,6 +172,18 @@ fn discover_stremio_service(base: &str) -> Result<Vec<Device>, String> {
         .collect())
 }
 
+fn build_ssdp_search_packet(target: &str) -> String {
+    format!(
+        "M-SEARCH * HTTP/1.1\r\n\
+         HOST: {SSDP_MULTICAST}\r\n\
+         MAN: \"ssdp:discover\"\r\n\
+         MX: {SSDP_MX_SECS}\r\n\
+         ST: {target}\r\n\
+         USER-AGENT: Lumenfin/0.1 UPnP/1.1\r\n\
+         \r\n"
+    )
+}
+
 fn discover_dlna() -> Result<Vec<Device>, String> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
         .map_err(|e| format!("LAN discovery failed: {e}"))?;
@@ -162,15 +194,7 @@ fn discover_dlna() -> Result<Vec<Device>, String> {
     let mut sent = 0usize;
     let mut last_send_err = None;
     for target in SSDP_TARGETS {
-        let packet = format!(
-            "M-SEARCH * HTTP/1.1\r\n\
-             HOST: {SSDP_MULTICAST}\r\n\
-             MAN: \"ssdp:discover\"\r\n\
-             MX: 2\r\n\
-             ST: {target}\r\n\
-             USER-AGENT: Lumenfin/0.1 UPnP/1.1\r\n\
-             \r\n"
-        );
+        let packet = build_ssdp_search_packet(target);
         match socket.send_to(packet.as_bytes(), SSDP_MULTICAST) {
             Ok(_) => sent += 1,
             Err(e) => last_send_err = Some(e),
@@ -763,25 +787,50 @@ impl RelayServer {
         })
     }
 
+    #[cfg(test)]
     fn publish(&self, upstream: &Url, renderer_url: &Url) -> Result<Url, String> {
+        self.publish_with_previous(upstream, renderer_url)
+            .map(|(url, _, _)| url)
+    }
+
+    fn publish_with_previous(
+        &self,
+        upstream: &Url,
+        renderer_url: &Url,
+    ) -> Result<(Url, String, Option<RelayTarget>), String> {
         let lan_ip = local_ip_for_renderer(renderer_url)?;
+        let host = ipv4_relay_host(lan_ip)?;
         let token = random_hex_token();
-        {
+        let url = Url::parse(&format!("http://{host}:{}/cast/{token}/media", self.port))
+            .map_err(|e| format!("Cannot construct LAN relay URL: {e}"))?;
+        let previous = {
             let mut guard = self
                 .target
                 .write()
                 .map_err(|_| "LAN relay state poisoned.".to_owned())?;
-            *guard = Some(RelayTarget {
+            guard.replace(RelayTarget {
                 token: token.clone(),
                 upstream: upstream.clone(),
-            });
-        }
-        let host = match lan_ip {
-            IpAddr::V4(v4) => v4.to_string(),
-            IpAddr::V6(v6) => format!("[{v6}]"),
+            })
         };
-        Url::parse(&format!("http://{host}:{}/cast/{token}/media", self.port))
-            .map_err(|e| format!("Cannot construct LAN relay URL: {e}"))
+        Ok((url, token, previous))
+    }
+
+    fn restore(&self, previous: Option<RelayTarget>, expected_token: &str) {
+        if let Ok(mut guard) = self.target.write()
+            && guard.as_ref().is_some_and(|t| t.token == expected_token)
+        {
+            *guard = previous;
+        }
+    }
+}
+
+fn ipv4_relay_host(lan_ip: IpAddr) -> Result<Ipv4Addr, String> {
+    match lan_ip {
+        IpAddr::V4(v4) => Ok(v4),
+        IpAddr::V6(v6) => Err(format!(
+            "Cannot relay local stream to IPv6 renderer address {v6}: LAN stream relay listens on IPv4 only."
+        )),
     }
 }
 
@@ -867,10 +916,10 @@ fn handle_relay_connection(
     target: Arc<RwLock<Option<RelayTarget>>>,
     client: Client,
 ) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
+    let _ = stream.set_read_timeout(Some(RELAY_HEADER_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(RELAY_HEADER_TIMEOUT));
 
-    let Some(req_bytes) = read_http_header_block(&mut stream) else {
+    let Some(req_bytes) = read_http_header_block(&mut stream, RELAY_HEADER_TIMEOUT) else {
         return;
     };
     let req_text = String::from_utf8_lossy(&req_bytes);
@@ -981,15 +1030,19 @@ fn handle_relay_connection(
         return;
     }
     if method == "GET" {
+        let _ = stream.set_write_timeout(None);
         let _ = std::io::copy(&mut upstream_resp, &mut stream);
     }
     let _ = stream.flush();
 }
 
-fn read_http_header_block(stream: &mut TcpStream) -> Option<Vec<u8>> {
+fn read_http_header_block(stream: &mut TcpStream, timeout: Duration) -> Option<Vec<u8>> {
+    let deadline = Instant::now() + timeout;
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 512];
     loop {
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        let _ = stream.set_read_timeout(Some(remaining));
         let n = stream.read(&mut chunk).ok()?;
         if n == 0 {
             return None;
@@ -1494,5 +1547,93 @@ mod tests {
         )
         .unwrap();
         task.join().unwrap();
+    }
+
+    #[test]
+    fn ssdp_listen_window_strictly_exceeds_mx_and_uses_mx_1() {
+        assert!(SSDP_LISTEN_WINDOW > Duration::from_secs(SSDP_MX_SECS));
+        assert_eq!(SSDP_MX_SECS, 1);
+        let packet = build_ssdp_search_packet(SSDP_TARGETS[0]);
+        assert!(packet.contains("MX: 1\r\n"));
+    }
+
+    #[test]
+    fn relay_rejects_ipv6_renderer_without_overwriting_active_target() {
+        let err = ipv4_relay_host(IpAddr::V6(Ipv6Addr::LOCALHOST)).unwrap_err();
+        assert!(err.contains("IPv4 only"));
+
+        let relay = RelayServer::start().unwrap();
+        let origin = Url::parse("http://127.0.0.1:11470/torrent/a/0").unwrap();
+        let v4_renderer = Url::parse("http://127.0.0.1:8200/control").unwrap();
+        let active_url = relay.publish(&origin, &v4_renderer).unwrap();
+        let active_token = relay.target.read().unwrap().as_ref().unwrap().token.clone();
+
+        let v6_renderer = Url::parse("http://[::1]:8200/control").unwrap();
+        if local_ip_for_renderer(&v6_renderer).is_ok() {
+            assert!(relay.publish(&origin, &v6_renderer).is_err());
+        }
+        assert_eq!(
+            relay.target.read().unwrap().as_ref().unwrap().token,
+            active_token
+        );
+        assert!(active_url.path().contains(&active_token));
+    }
+
+    #[test]
+    fn failed_dlna_cast_restores_previous_relay_target() {
+        let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin_addr = origin.local_addr().unwrap();
+        let origin_url = Url::parse(&format!("http://{origin_addr}/torrent/prev/0")).unwrap();
+        let origin_task = thread::spawn(move || {
+            let (mut stream, _) = origin.accept().unwrap();
+            let _ = read_http_request(&stream);
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 4\r\nConnection: close\r\n\r\nprev"
+            )
+            .unwrap();
+        });
+
+        let failing_renderer = TcpListener::bind("127.0.0.1:0").unwrap();
+        let renderer_addr = failing_renderer.local_addr().unwrap();
+        let control_url = Url::parse(&format!("http://{renderer_addr}/control")).unwrap();
+        let renderer_task = thread::spawn(move || {
+            let (mut stream, _) = failing_renderer.accept().unwrap();
+            let (_, _, body) = read_http_request(&stream);
+            let body_str = String::from_utf8(body).unwrap();
+            let failed_uri = find_xml_text(&body_str, "CurrentURI").unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            failed_uri
+        });
+
+        let relay = RelayServer::start().unwrap();
+        let previous_url = relay.publish(&origin_url, &control_url).unwrap();
+        let replacement_origin = Url::parse("http://127.0.0.1:11470/torrent/new/0").unwrap();
+
+        let err = cast_dlna_with_relay(
+            Some(&relay),
+            &control_url,
+            "urn:schemas-upnp-org:service:AVTransport:1",
+            &replacement_origin,
+        )
+        .unwrap_err();
+        assert!(err.contains("500"));
+
+        let failed_url = Url::parse(&renderer_task.join().unwrap()).unwrap();
+        assert_ne!(failed_url, previous_url);
+
+        let client = relay_http_client().unwrap();
+        let failed_resp = client.get(failed_url).send().unwrap();
+        assert_eq!(failed_resp.status().as_u16(), 404);
+
+        let restored_resp = client.get(previous_url).send().unwrap();
+        assert_eq!(restored_resp.status().as_u16(), 200);
+        assert_eq!(restored_resp.bytes().unwrap().as_ref(), b"prev");
+
+        origin_task.join().unwrap();
     }
 }

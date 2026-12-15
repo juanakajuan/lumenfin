@@ -14,6 +14,7 @@ use gpui::{prelude::*, *};
 use std::{
     collections::{HashMap, VecDeque},
     io::Read,
+    rc::Rc,
     sync::Arc,
     thread,
     time::{Duration, Instant},
@@ -22,6 +23,11 @@ use store::{Data, Entry};
 
 pub const CINEMA: &str = "https://v3-cinemeta.strem.io/manifest.json";
 pub const APP_ID: &str = "lumenfin";
+pub const PLAYER_OVERLAY_IDLE_TIMEOUT: Duration = Duration::from_secs(3);
+pub const TOAST_AUTO_DISMISS: Duration = Duration::from_millis(3500);
+const ART_CACHE_LIMIT: usize = 450;
+const ART_RETRY_COOLDOWN: Duration = Duration::from_secs(30);
+const VOLUME_SAVE_DEBOUNCE: Duration = Duration::from_millis(350);
 
 const ICON_SVG: &[u8] = include_bytes!("../assets/lumenfin.svg");
 const ICON_PNG_256: &[u8] = include_bytes!("../assets/lumenfin-256.png");
@@ -145,7 +151,53 @@ pub enum Dropdown {
     AddonsType,
     DetailsSeason,
     DetailsAddon,
-    CardMenu(String),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SyncOp {
+    #[default]
+    None,
+    Link,
+    Login,
+    Download,
+    Upload,
+}
+
+pub enum ArtEntry {
+    Pending,
+    Loaded(Arc<Image>),
+    Failed(Instant),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SearchAction {
+    Empty,
+    InstallAddon(String),
+    PlayDirectUrl(String),
+    SearchQuery,
+}
+
+pub(crate) fn classify_search_input(raw: &str) -> SearchAction {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return SearchAction::Empty;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("stremio://") {
+        return SearchAction::InstallAddon(trimmed.to_owned());
+    }
+    if lower.starts_with("magnet:") {
+        return SearchAction::PlayDirectUrl(trimmed.to_owned());
+    }
+    if (lower.starts_with("http://") || lower.starts_with("https://"))
+        && let Ok(parsed) = url::Url::parse(trimmed)
+    {
+        if parsed.path().ends_with("/manifest.json") {
+            return SearchAction::InstallAddon(trimmed.to_owned());
+        }
+        return SearchAction::PlayDirectUrl(trimmed.to_owned());
+    }
+    SearchAction::SearchQuery
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -202,6 +254,81 @@ pub enum PlayerMenu {
     SideDrawer,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct PlayerOverlayIdle {
+    hidden: bool,
+    seq: u64,
+    armed_seq: u64,
+    last_mouse_pos: Option<(f32, f32)>,
+}
+
+impl PlayerOverlayIdle {
+    pub fn is_hidden(&self) -> bool {
+        self.hidden
+    }
+
+    pub fn wake(&mut self) {
+        self.hidden = false;
+        self.seq = self.seq.wrapping_add(1);
+    }
+
+    pub fn seed_mouse_pos(&mut self, pos: (f32, f32)) {
+        if self.last_mouse_pos.is_none() {
+            self.last_mouse_pos = Some(pos);
+        }
+    }
+
+    pub fn on_mouse_move(&mut self, pos: (f32, f32)) -> bool {
+        if let Some((lx, ly)) = self.last_mouse_pos
+            && (pos.0 - lx).hypot(pos.1 - ly) < 1.0
+        {
+            return false;
+        }
+        self.last_mouse_pos = Some(pos);
+        self.wake();
+        true
+    }
+
+    pub fn defer_hide(&mut self) {
+        if !self.hidden {
+            self.armed_seq = self.seq.wrapping_sub(1);
+        }
+    }
+
+    pub fn take_timer_to_arm(&mut self, keep_visible: bool) -> Option<u64> {
+        if self.hidden || keep_visible || self.armed_seq == self.seq {
+            return None;
+        }
+        self.armed_seq = self.seq;
+        Some(self.seq)
+    }
+
+    pub fn try_hide(
+        &mut self,
+        seq: u64,
+        playing: bool,
+        external_player: bool,
+        keep_visible: bool,
+    ) -> bool {
+        if self.hidden || self.seq != seq || !playing || external_player {
+            return false;
+        }
+        if keep_visible {
+            self.armed_seq = self.seq.wrapping_sub(1);
+            return false;
+        }
+        self.hidden = true;
+        true
+    }
+
+    pub fn reset(&mut self) {
+        self.hidden = false;
+        self.seq = self.seq.wrapping_add(1);
+        self.armed_seq = self.seq;
+        self.last_mouse_pos = None;
+    }
+}
+
 #[derive(Default)]
 pub struct FrameMetrics {
     pub presented_frames: u64,
@@ -218,22 +345,31 @@ impl FrameMetrics {
         *self = Self::default();
     }
 
+    pub fn clear_gap(&mut self) {
+        self.last_frame_at = None;
+    }
+
     pub fn record_frame(&mut self) {
-        let now = Instant::now();
+        self.record_frame_at(Instant::now());
+    }
+
+    pub fn record_frame_at(&mut self, now: Instant) {
         self.presented_frames += 1;
         if let Some(prev) = self.last_frame_at {
             let dt = now.duration_since(prev).as_secs_f64() * 1000.0;
-            self.recent_deltas_ms.push_back(dt);
-            while self.recent_deltas_ms.len() > 60 {
-                self.recent_deltas_ms.pop_front();
+            if dt <= 500.0 {
+                self.recent_deltas_ms.push_back(dt);
+                while self.recent_deltas_ms.len() > 60 {
+                    self.recent_deltas_ms.pop_front();
+                }
+                let sum: f64 = self.recent_deltas_ms.iter().sum();
+                self.frame_ms_avg = sum / self.recent_deltas_ms.len() as f64;
+                self.frame_ms_max = self
+                    .recent_deltas_ms
+                    .iter()
+                    .copied()
+                    .fold(0.0_f64, f64::max);
             }
-            let sum: f64 = self.recent_deltas_ms.iter().sum();
-            self.frame_ms_avg = sum / self.recent_deltas_ms.len() as f64;
-            self.frame_ms_max = self
-                .recent_deltas_ms
-                .iter()
-                .copied()
-                .fold(0.0_f64, f64::max);
         }
         self.last_frame_at = Some(now);
         self.window_times.push_back(now);
@@ -349,11 +485,11 @@ impl Screen {
 }
 
 pub enum Message {
-    CalendarLoaded(u64, Vec<(String, Vec<addon::Video>)>),
-    Link(Result<account::Link, String>),
-    Login(Result<account::Account, String>),
-    Download(Result<Vec<account::Record>, String>),
-    Upload(Result<usize, String>),
+    CalendarLoaded(u64, calendar::CalendarFetchReport),
+    Link(u64, Result<account::Link, String>),
+    Login(u64, Result<account::Account, String>),
+    Download(u64, Result<Vec<account::Record>, String>),
+    Upload(u64, Result<usize, String>),
     Devices(u64, Result<Vec<server::Device>, String>),
     EngineReady(Result<Arc<engine::StreamingEngine>, String>),
     EngineStats(engine::EngineStats),
@@ -365,7 +501,7 @@ pub enum Message {
     Details(u64, Result<Box<Meta>, String>),
     Sources(u64, usize, Result<Vec<Stream>, String>),
     Subs(u64, Result<Vec<Subtitle>, String>),
-    Playback(player::Event),
+    Playback(u64, player::Event),
     Art(String, Option<Arc<Image>>),
 }
 
@@ -373,34 +509,50 @@ pub struct Session {
     pub data: Data,
     pub link: Option<account::Link>,
     pub syncing: bool,
+    pub sync_op: SyncOp,
     pub calendar_loading: bool,
     pub calendar_fetched: bool,
     calendar_generation: u64,
-    calendar_fetched_series: Vec<String>,
+    calendar_fetched_series: Vec<(String, String)>,
     pub screen: Screen,
     pub back: Vec<Screen>,
     pub generation: u64,
     pub streams_generation: u64,
+    pub playback_generation: u64,
+    pub account_generation: u64,
+    pub devices_generation: u64,
+    pub cast_generation: u64,
     pub focus: FocusHandle,
     pub tx: Sender<Message>,
     pub art_tx: Sender<String>,
-    pub art: HashMap<String, Option<Arc<Image>>>,
+    pub art: HashMap<String, ArtEntry>,
+    art_order: VecDeque<String>,
     pub status: String,
     pub toast: Option<String>,
+    toast_seq: u64,
+    toast_armed_seq: u64,
+    toast_timer: Option<Task<()>>,
     pub installing: bool,
     pub playing: Option<Entry>,
     pub playing_stream_url: Option<String>,
     pub playing_stream_label: Option<String>,
     pub frame: Option<Arc<RenderImage>>,
-    pub frames: player::VideoSink,
+    stale_frames: Vec<Arc<RenderImage>>,
+    pub frames: async_channel::Sender<(u64, Arc<RenderImage>)>,
     pub controls: Option<std::sync::mpsc::Sender<player::Control>>,
+    player_thread: Option<thread::JoinHandle<()>>,
     pub playback_state: player::PlaybackState,
     pub player_stats: player::PlayerStats,
     pub frame_metrics: FrameMetrics,
     pub player_menu: PlayerMenu,
+    pub player_overlay: PlayerOverlayIdle,
+    pub player_hud_hovered: bool,
+    pub player_volume_scroll_accum: f32,
+    player_overlay_timer: Option<Task<()>>,
     pub player_stats_open: bool,
     pub player_time_remaining: bool,
     pub next_episode_dismissed_for: Option<String>,
+    pub platform: Rc<dyn Platform>,
     pub input: String,
     pub addon_url_input: String,
     pub active_input: ActiveInput,
@@ -408,12 +560,16 @@ pub struct Session {
     pub modal: Modal,
     pub server_online: Option<bool>,
     pub engine: Option<Arc<engine::StreamingEngine>>,
+    pub engine_starting: bool,
     pub engine_stats: engine::EngineStats,
     pub read_only: bool,
     opened_at: Instant,
     awaiting_initial_maximize: bool,
     window_save_dirty: bool,
     window_save_gen: u64,
+    volume_save_dirty: bool,
+    volume_save_gen: u64,
+    volume_save_timer: Option<Task<()>>,
 }
 
 fn fetch_art(client: &reqwest::blocking::Client, src: &str) -> Option<Arc<Image>> {
@@ -426,25 +582,26 @@ fn fetch_art(client: &reqwest::blocking::Client, src: &str) -> Option<Arc<Image>
     let format = match bytes.as_slice() {
         [255, 216, ..] => ImageFormat::Jpeg,
         [137, 80, 78, 71, ..] => ImageFormat::Png,
-        [82, 73, 70, 70, ..] => ImageFormat::Webp,
+        [82, 73, 70, 70, ..] if bytes.get(8..12) == Some(b"WEBP") => ImageFormat::Webp,
         _ => return None,
     };
     Some(Arc::new(Image::from_bytes(format, bytes)))
 }
 
 impl Session {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(platform: Rc<dyn Platform>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (tx, rx) = async_channel::unbounded();
-        let (frames, video) = async_channel::bounded::<image::RgbaImage>(1);
+        let (frames, video) = async_channel::bounded::<(u64, Arc<RenderImage>)>(1);
         cx.spawn(async move |this, cx| {
-            while let Ok(buffer) = video.recv().await {
+            while let Ok((frame_gen, frame)) = video.recv().await {
                 if this
                     .update(cx, |s, cx| {
-                        if s.playing.is_none() {
+                        s.flush_stale_frames(cx);
+                        if s.playing.is_none() || s.playback_generation != frame_gen {
+                            cx.drop_image(frame, None);
                             return;
                         }
                         s.frame_metrics.record_frame();
-                        let frame = Arc::new(RenderImage::new([image::Frame::new(buffer)]));
                         if let Some(old) = s.frame.replace(frame) {
                             cx.drop_image(old, None)
                         }
@@ -457,7 +614,7 @@ impl Session {
             }
         })
         .detach();
-        let (art_tx, requests) = async_channel::unbounded::<String>();
+        let (art_tx, requests) = async_channel::bounded::<String>(256);
         for _ in 0..8 {
             let requests = requests.clone();
             let sender = tx.clone();
@@ -480,12 +637,18 @@ impl Session {
             while let Ok(msg) = rx.recv().await {
                 if this
                     .update(cx, |s, cx| {
+                        let vol_gen_before = s.volume_save_gen;
                         s.receive(msg);
-                        if s.playing.is_none()
-                            && let Some(old) = s.frame.take()
+                        if s.volume_save_dirty
+                            && (vol_gen_before != s.volume_save_gen
+                                || s.volume_save_timer.is_none())
                         {
-                            cx.drop_image(old, None)
+                            s.schedule_volume_save(cx);
                         }
+                        if s.playing.is_none() {
+                            s.clear_frame();
+                        }
+                        s.flush_stale_frames(cx);
                         cx.notify()
                     })
                     .is_err()
@@ -510,10 +673,12 @@ impl Session {
         let awaiting_initial_maximize = data.window.maximized;
         window.set_rem_size(px(16.0 * f32::from(data.ui_scale) / 100.0));
         let show_stats_default = data.show_player_stats;
+        let initial_volume = data.player_prefs.volume;
         let mut s = Self {
             data,
             link: None,
             syncing: false,
+            sync_op: SyncOp::None,
             calendar_loading: false,
             calendar_fetched: false,
             calendar_generation: 0,
@@ -522,26 +687,44 @@ impl Session {
             back: vec![],
             generation: 0,
             streams_generation: 0,
+            playback_generation: 0,
+            account_generation: 0,
+            devices_generation: 0,
+            cast_generation: 0,
             focus,
             tx,
             art_tx,
             art: HashMap::new(),
+            art_order: VecDeque::new(),
             status,
             toast: None,
+            toast_seq: 0,
+            toast_armed_seq: 0,
+            toast_timer: None,
             installing: false,
             playing: None,
             playing_stream_url: None,
             playing_stream_label: None,
             frame: None,
+            stale_frames: vec![],
             frames,
             controls: None,
-            playback_state: player::PlaybackState::default(),
+            player_thread: None,
+            playback_state: player::PlaybackState {
+                volume: initial_volume,
+                ..Default::default()
+            },
             player_stats: player::PlayerStats::default(),
             frame_metrics: FrameMetrics::default(),
             player_menu: PlayerMenu::None,
+            player_overlay: PlayerOverlayIdle::default(),
+            player_hud_hovered: false,
+            player_volume_scroll_accum: 0.0,
+            player_overlay_timer: None,
             player_stats_open: show_stats_default,
             player_time_remaining: false,
             next_episode_dismissed_for: None,
+            platform,
             input: String::new(),
             addon_url_input: String::new(),
             active_input: ActiveInput::None,
@@ -549,12 +732,16 @@ impl Session {
             modal: Modal::None,
             server_online: None,
             engine: None,
+            engine_starting: false,
             engine_stats: engine::EngineStats::default(),
             read_only,
             opened_at: Instant::now(),
             awaiting_initial_maximize,
             window_save_dirty: false,
             window_save_gen: 0,
+            volume_save_dirty: false,
+            volume_save_gen: 0,
+            volume_save_timer: None,
         };
         cx.spawn(async move |this, cx| {
             loop {
@@ -621,6 +808,9 @@ impl Session {
     }
 
     pub fn start_engine(&mut self) {
+        if self.engine_starting {
+            return;
+        }
         if let Some(eng) = self.engine.clone() {
             self.task(move || Message::EngineStats(eng.stats()));
             return;
@@ -628,6 +818,7 @@ impl Session {
         let profile = self.data.torrent_profile;
         let cache_gb = self.data.cache_size_gb;
         let cache_dir = engine::default_cache_dir();
+        self.engine_starting = true;
         self.server_online = None;
         self.task(move || {
             Message::EngineReady(engine::StreamingEngine::start(cache_dir, profile, cache_gb))
@@ -635,10 +826,11 @@ impl Session {
     }
 
     pub fn set_torrent_profile(&mut self, profile: store::TorrentProfile) {
-        if self.data.torrent_profile != profile {
-            self.data.torrent_profile = profile;
-            self.save();
+        if self.data.torrent_profile == profile {
+            return;
         }
+        self.data.torrent_profile = profile;
+        self.save();
         if let Some(eng) = &self.engine {
             eng.set_profile(profile);
         }
@@ -646,10 +838,11 @@ impl Session {
     }
 
     pub fn set_cache_size_gb(&mut self, cache_size_gb: Option<u32>) {
-        if self.data.cache_size_gb != cache_size_gb {
-            self.data.cache_size_gb = cache_size_gb;
-            self.save();
+        if self.data.cache_size_gb == cache_size_gb {
+            return;
         }
+        self.data.cache_size_gb = cache_size_gb;
+        self.save();
         if let Some(eng) = &self.engine {
             eng.set_cache_size_gb(cache_size_gb);
         }
@@ -662,6 +855,10 @@ impl Session {
     }
 
     pub fn clear_torrent_cache(&mut self) {
+        if self.playing.is_some() {
+            self.show_toast("Stop current playback before clearing the torrent cache.");
+            return;
+        }
         let Some(eng) = self.engine.clone() else {
             self.show_toast("Built-in streaming engine is not running.");
             return;
@@ -730,10 +927,11 @@ impl Session {
 
     pub fn set_ui_scale(&mut self, scale: u16) {
         let clamped = store::clamp_ui_scale(scale);
-        if self.data.ui_scale != clamped {
-            self.data.ui_scale = clamped;
-            self.save();
+        if self.data.ui_scale == clamped {
+            return;
         }
+        self.data.ui_scale = clamped;
+        self.save();
         self.show_toast(format!("Zoom: {clamped}%"));
     }
 
@@ -752,14 +950,55 @@ impl Session {
     }
 
     pub fn show_toast(&mut self, msg: impl Into<String>) {
+        self.toast_seq = self.toast_seq.wrapping_add(1);
         self.toast = Some(msg.into());
     }
 
+    pub fn dismiss_toast(&mut self) {
+        self.toast_seq = self.toast_seq.wrapping_add(1);
+        self.toast = None;
+        self.toast_timer = None;
+        self.status.clear();
+    }
+
+    pub fn arm_toast_timer(&mut self, cx: &Context<Self>) {
+        if self.toast.is_none() {
+            self.toast_timer = None;
+            self.toast_armed_seq = self.toast_seq;
+            return;
+        }
+        if self.toast_armed_seq == self.toast_seq {
+            return;
+        }
+        let seq = self.toast_seq;
+        self.toast_armed_seq = seq;
+        self.toast_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TOAST_AUTO_DISMISS).await;
+            let _ = this.update(cx, |s, cx| {
+                if s.toast_seq == seq {
+                    s.toast = None;
+                    s.toast_timer = None;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    pub fn open_modal(&mut self, modal: Modal) {
+        self.dropdown = Dropdown::None;
+        self.active_input = if matches!(modal, Modal::AddAddon) {
+            ActiveInput::AddAddonUrl
+        } else {
+            ActiveInput::None
+        };
+        self.modal = modal;
+    }
+
     pub fn show_not_implemented(&mut self, feature: impl Into<String>, detail: impl Into<String>) {
-        self.modal = Modal::NotImplemented {
+        self.open_modal(Modal::NotImplemented {
             feature: feature.into(),
             detail: detail.into(),
-        };
+        });
     }
 
     pub fn close_modal(&mut self) {
@@ -769,10 +1008,275 @@ impl Session {
         }
     }
 
+    fn clear_frame(&mut self) {
+        if let Some(old) = self.frame.take() {
+            self.stale_frames.push(old);
+        }
+    }
+
+    pub fn flush_stale_frames(&mut self, cx: &mut Context<Self>) {
+        for old in self.stale_frames.drain(..) {
+            cx.drop_image(old, None);
+        }
+    }
+
+    fn schedule_volume_save(&mut self, cx: &Context<Self>) {
+        self.volume_save_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(VOLUME_SAVE_DEBOUNCE).await;
+            let _ = this.update(cx, |s, _| {
+                if s.volume_save_dirty {
+                    s.volume_save_dirty = false;
+                    s.volume_save_timer = None;
+                    s.save();
+                }
+            });
+        }));
+    }
+
+    fn flush_volume_save(&mut self) {
+        if self.volume_save_dirty {
+            self.volume_save_dirty = false;
+            self.volume_save_timer = None;
+            self.save();
+        }
+    }
+
+    pub fn loaded_art(&self, url: &str) -> Option<&Arc<Image>> {
+        match self.art.get(url) {
+            Some(ArtEntry::Loaded(img)) => Some(img),
+            _ => None,
+        }
+    }
+
+    fn evict_art_if_needed(&mut self) {
+        while self.art.len() >= ART_CACHE_LIMIT {
+            let Some(oldest) = self.art_order.pop_front() else {
+                break;
+            };
+            self.art.remove(&oldest);
+        }
+    }
+
+    pub fn request_art(&mut self, url: &str) {
+        match self.art.get(url) {
+            Some(ArtEntry::Loaded(_) | ArtEntry::Pending) => return,
+            Some(ArtEntry::Failed(at)) if at.elapsed() < ART_RETRY_COOLDOWN => return,
+            Some(ArtEntry::Failed(_)) => {
+                if self.art_tx.try_send(url.to_owned()).is_ok()
+                    && let Some(entry) = self.art.get_mut(url)
+                {
+                    *entry = ArtEntry::Pending;
+                }
+                return;
+            }
+            None => {}
+        }
+        if self.art_tx.try_send(url.to_owned()).is_ok() {
+            self.evict_art_if_needed();
+            let owned = url.to_owned();
+            self.art.insert(owned.clone(), ArtEntry::Pending);
+            self.art_order.push_back(owned);
+        }
+    }
+
+    pub fn begin_account_link(&mut self) {
+        if self.syncing {
+            return;
+        }
+        self.account_generation = self.account_generation.wrapping_add(1);
+        let g = self.account_generation;
+        self.syncing = true;
+        self.sync_op = SyncOp::Link;
+        self.task(move || Message::Link(g, account::begin()));
+    }
+
+    pub fn finish_account_link(&mut self, code: String) {
+        if self.syncing {
+            return;
+        }
+        self.account_generation = self.account_generation.wrapping_add(1);
+        let g = self.account_generation;
+        self.syncing = true;
+        self.sync_op = SyncOp::Login;
+        self.task(move || Message::Login(g, account::finish(&code)));
+    }
+
+    pub fn cancel_account_link(&mut self) {
+        self.account_generation = self.account_generation.wrapping_add(1);
+        self.link = None;
+        self.syncing = false;
+        self.sync_op = SyncOp::None;
+    }
+
+    pub fn download_account_library(&mut self) {
+        if self.syncing {
+            return;
+        }
+        let Some(acc) = self.data.account.clone() else {
+            return;
+        };
+        self.account_generation = self.account_generation.wrapping_add(1);
+        let g = self.account_generation;
+        self.syncing = true;
+        self.sync_op = SyncOp::Download;
+        self.task(move || Message::Download(g, acc.download()));
+    }
+
+    pub fn upload_account_library(&mut self) {
+        if self.syncing {
+            return;
+        }
+        let Some(acc) = self.data.account.clone() else {
+            return;
+        };
+        let library = self.data.library.clone();
+        self.account_generation = self.account_generation.wrapping_add(1);
+        let g = self.account_generation;
+        self.syncing = true;
+        self.sync_op = SyncOp::Upload;
+        self.task(move || Message::Upload(g, acc.upload_new(library)));
+    }
+
+    pub fn unlink_account(&mut self) {
+        self.account_generation = self.account_generation.wrapping_add(1);
+        self.data.account = None;
+        self.link = None;
+        self.syncing = false;
+        self.sync_op = SyncOp::None;
+        self.save();
+        self.show_toast("Stremio account unlinked.");
+    }
+
+    pub fn discover_cast_devices(&mut self) {
+        self.devices_generation = self.devices_generation.wrapping_add(1);
+        let g = self.devices_generation;
+        self.task(move || Message::Devices(g, server::devices()));
+    }
+
+    pub fn cast_to_device(&mut self, device: server::Device, url: url::Url) {
+        self.cast_generation = self.cast_generation.wrapping_add(1);
+        let g = self.cast_generation;
+        self.task(move || Message::Cast(g, server::cast(&device, &url)));
+    }
+
+    pub fn clear_episode_streams(&mut self) {
+        self.streams_generation = self.streams_generation.wrapping_add(1);
+        self.screen.video.clear();
+        self.screen.sources.clear();
+        self.screen.subtitles.clear();
+        self.screen.errors.clear();
+        self.screen.streams_pending = 0;
+        self.screen.waiting_subs = 0;
+        self.screen.selected = None;
+        self.screen.autoplay_group = None;
+        self.screen.details_addon_filter = None;
+        self.screen.torbox_only = false;
+        self.screen.limit = 40;
+        self.dropdown = Dropdown::None;
+    }
+
+    pub fn stop_playback(&mut self) {
+        let mut needs_save = self.volume_save_dirty;
+        if let Some(entry) = self.playing.take()
+            && entry.duration > 0.0
+        {
+            self.data.record(entry);
+            needs_save = true;
+        }
+        self.volume_save_dirty = false;
+        self.volume_save_timer = None;
+        if needs_save {
+            self.save();
+        }
+        self.send_control(player::Control::Stop);
+        self.controls = None;
+        self.playback_generation = self.playback_generation.wrapping_add(1);
+        self.playing_stream_url = None;
+        self.playing_stream_label = None;
+        self.clear_frame();
+        self.player_menu = PlayerMenu::None;
+        self.player_hud_hovered = false;
+        self.player_volume_scroll_accum = 0.0;
+        self.player_overlay.reset();
+        self.player_overlay_timer = None;
+        self.next_episode_dismissed_for = None;
+        self.toast_seq = self.toast_seq.wrapping_add(1);
+        self.toast = None;
+        self.toast_timer = None;
+    }
+
+    pub fn shutdown_player(&mut self) {
+        self.stop_playback();
+        self.flush_volume_save();
+        if let Some(handle) = self.player_thread.take() {
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while !handle.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            }
+        }
+    }
+
     pub fn send_control(&self, control: player::Control) {
         if let Some(tx) = &self.controls {
             let _ = tx.send(control);
         }
+    }
+
+    pub fn keep_player_overlay_visible(&self) -> bool {
+        self.player_menu != PlayerMenu::None
+            || self.playback_state.paused
+            || self.frame.is_none()
+            || self.player_hud_hovered
+    }
+
+    pub fn on_player_mouse_move(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let was_hidden = self.player_overlay.is_hidden();
+        if self
+            .player_overlay
+            .on_mouse_move((f32::from(pos.x), f32::from(pos.y)))
+        {
+            self.arm_player_overlay_timer(cx);
+            if was_hidden {
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn wake_player_overlay(&mut self) {
+        self.player_overlay.wake();
+    }
+
+    pub fn arm_player_overlay_timer(&mut self, cx: &Context<Self>) {
+        let keep_visible = self.keep_player_overlay_visible();
+        if keep_visible {
+            self.player_overlay_timer = None;
+            self.player_overlay.defer_hide();
+            return;
+        }
+        let Some(seq) = self.player_overlay.take_timer_to_arm(false) else {
+            return;
+        };
+        self.player_overlay_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(PLAYER_OVERLAY_IDLE_TIMEOUT)
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                let keep_visible = s.keep_player_overlay_visible();
+                if s.player_overlay.try_hide(
+                    seq,
+                    s.playing.is_some(),
+                    s.data.external_player,
+                    keep_visible,
+                ) {
+                    s.player_overlay_timer = None;
+                    s.platform.hide_cursor_until_mouse_moves();
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     pub fn set_sub_size_pct(&mut self, pct: u16) {
@@ -835,15 +1339,14 @@ impl Session {
     }
 
     pub fn set_playback_speed(&mut self, speed: f64) {
-        let live_speed = if speed.is_finite() {
-            speed.clamp(0.1, 4.0)
+        let clamped = if speed.is_finite() {
+            speed.clamp(store::PLAYBACK_SPEED_MIN, store::PLAYBACK_SPEED_MAX)
         } else {
             store::PLAYBACK_SPEED_DEFAULT
         };
-        let persisted = live_speed.clamp(store::PLAYBACK_SPEED_MIN, store::PLAYBACK_SPEED_MAX);
-        self.data.player_prefs.playback_speed = persisted;
-        self.playback_state.speed = live_speed;
-        self.send_control(player::Control::SetSpeed(live_speed));
+        self.data.player_prefs.playback_speed = clamped;
+        self.playback_state.speed = clamped;
+        self.send_control(player::Control::SetSpeed(clamped));
         self.save();
     }
 
@@ -867,9 +1370,14 @@ impl Session {
         self.next_episode_dismissed_for = self.playing.as_ref().map(|e| e.video_id.clone());
     }
 
+    pub fn will_autoplay_next(&self) -> bool {
+        self.data.autoplay && self.screen.autoplay_group.is_some()
+    }
+
     pub fn next_episode_countdown<'a>(&self, entry: &'a Entry) -> Option<(&'a addon::Video, u64)> {
         let countdown_secs = self.data.player_prefs.next_video_countdown_secs;
         if !self.data.autoplay
+            || self.playback_state.paused
             || countdown_secs == 0
             || self.next_episode_dismissed_for.as_deref() == Some(entry.video_id.as_str())
             || entry.duration <= 60.0
@@ -924,12 +1432,23 @@ impl Session {
             prompt: Some("Add media to library".into()),
         });
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return;
+            let paths = match paths.await {
+                Ok(Ok(Some(paths))) => paths,
+                Ok(Ok(None)) => return,
+                Ok(Err(_)) | Err(_) => {
+                    let _ = this.update(cx, |s, cx| {
+                        s.show_toast("Could not open the file picker.");
+                        cx.notify();
+                    });
+                    return;
+                }
             };
             let _ = this.update(cx, |s, cx| {
+                let mut added = 0usize;
+                let mut skipped = 0usize;
                 for path in paths {
                     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+                        skipped += 1;
                         continue;
                     };
                     if ![
@@ -938,13 +1457,15 @@ impl Session {
                     ]
                     .contains(&ext.to_lowercase().as_str())
                     {
-                        s.show_toast("Skipped a file with an unsupported extension.");
+                        skipped += 1;
                         continue;
                     }
                     let Ok(url) = url::Url::from_file_path(&path) else {
+                        skipped += 1;
                         continue;
                     };
                     let Some(name) = path.file_name() else {
+                        skipped += 1;
                         continue;
                     };
                     let meta = Meta {
@@ -956,8 +1477,26 @@ impl Session {
                     };
                     s.data.library.retain(|m| m.id != meta.id);
                     s.data.library.insert(0, meta);
+                    added += 1;
                 }
-                s.save();
+                if added > 0 {
+                    s.save();
+                }
+                match (added, skipped) {
+                    (a, 0) if a > 0 => s.show_toast(format!(
+                        "Added {a} local file{} to Library.",
+                        if a == 1 { "" } else { "s" }
+                    )),
+                    (a, sk) if a > 0 => s.show_toast(format!(
+                        "Added {a} local file{} to Library ({sk} skipped).",
+                        if a == 1 { "" } else { "s" }
+                    )),
+                    (0, sk) if sk > 0 => s.show_toast(format!(
+                        "Skipped {sk} unsupported file{}.",
+                        if sk == 1 { "" } else { "s" }
+                    )),
+                    _ => {}
+                }
                 cx.notify();
             });
         })
@@ -969,20 +1508,46 @@ impl Session {
             return;
         }
         self.installing = true;
+        self.toast_seq = self.toast_seq.wrapping_add(1);
+        self.toast = None;
+        self.toast_timer = None;
         self.status = "Checking the add-on manifest…".into();
         self.task(move || Message::Installed(Addon::install(url.trim()), initial));
     }
 
-    pub fn fetch_calendar(&mut self, force: bool) {
-        if self.calendar_loading && !force {
+    pub fn uninstall_addon(&mut self, url: &str) {
+        if url == CINEMA {
+            self.show_toast("Cinemeta is a core add-on and cannot be removed.");
             return;
         }
-        let mut series_ids: Vec<String> = self
+        let before = self.data.addons.len();
+        self.data.addons.retain(|a| a.url.as_str() != url);
+        if self.data.addons.len() == before {
+            return;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.streams_generation = self.streams_generation.wrapping_add(1);
+        self.calendar_fetched = false;
+        self.back.clear();
+        self.save();
+        self.show_toast("Add-on uninstalled.");
+    }
+
+    pub fn fetch_calendar(&mut self, force: bool) {
+        if self.calendar_loading {
+            return;
+        }
+        let mut series_ids: Vec<(String, String)> = self
             .data
             .library
             .iter()
-            .filter(|m| m.kind == "series" && m.local.is_none())
-            .map(|m| m.id.clone())
+            .filter(|m| {
+                m.local.is_none()
+                    && (m.kind == "series"
+                        || m.kind == "anime"
+                        || (m.kind != "movie" && !m.videos.is_empty()))
+            })
+            .map(|m| (m.kind.clone(), m.id.clone()))
             .collect();
         series_ids.sort();
         series_ids.dedup();
@@ -1002,11 +1567,17 @@ impl Session {
         let library = self.data.library.clone();
         let addons = self.data.addons.clone();
         self.task(move || {
-            Message::CalendarLoaded(g, calendar::fetch_library_series_metas(&library, &addons))
+            Message::CalendarLoaded(
+                g,
+                calendar::fetch_library_series_metas_report(&library, &addons),
+            )
         });
     }
 
     pub fn refresh_calendar(&mut self) {
+        if self.calendar_loading {
+            return;
+        }
         self.calendar_fetched = false;
         self.fetch_calendar(true);
     }
@@ -1018,11 +1589,8 @@ impl Session {
         season: u32,
         cx: &mut Context<Self>,
     ) {
-        self.details(meta);
+        self.open_details(meta, Some(video_id));
         self.screen.season = season;
-        if let Some(arc) = self.screen.title.clone() {
-            self.fetch_streams(arc, video_id);
-        }
         cx.notify();
     }
 
@@ -1064,8 +1632,12 @@ impl Session {
     }
 
     pub fn play_direct_url(&mut self, raw: &str) {
+        if self.playing.is_some() {
+            self.show_toast("Close the current player first.");
+            return;
+        }
         let trimmed = raw.trim();
-        let (url, label) = if trimmed.starts_with("magnet:") {
+        let (url, canonical_id, label) = if trimmed.to_ascii_lowercase().starts_with("magnet:") {
             let Some(eng) = &self.engine else {
                 self.show_toast(
                     "Built-in streaming engine is still starting. Try again in a moment.",
@@ -1073,7 +1645,29 @@ impl Session {
                 return;
             };
             match eng.resolve_magnet(trimmed) {
-                Ok(stream_url) => (stream_url, "Magnet Torrent".to_owned()),
+                Ok(stream_url) => {
+                    let hash = stream_url
+                        .path_segments()
+                        .and_then(|mut s| {
+                            let _ = s.next();
+                            s.next()
+                        })
+                        .filter(|h| h.len() == 40)
+                        .map(str::to_ascii_lowercase);
+                    let canonical = hash
+                        .map(|h| format!("magnet:btih:{h}"))
+                        .unwrap_or_else(|| stream_url.to_string());
+                    let display_name = url::Url::parse(trimmed)
+                        .ok()
+                        .and_then(|u| {
+                            u.query_pairs()
+                                .find(|(k, _)| k == "dn")
+                                .map(|(_, v)| v.trim().to_owned())
+                        })
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| "Magnet Torrent".to_owned());
+                    (stream_url, canonical, display_name)
+                }
                 Err(e) => {
                     self.show_toast(e);
                     return;
@@ -1094,45 +1688,55 @@ impl Session {
                 .filter(|s| !s.is_empty())
                 .unwrap_or("Direct Stream")
                 .to_owned();
-            (url, title)
+            let canonical = url.to_string();
+            (url, canonical, title)
         };
-        let meta = Meta {
-            id: url.to_string(),
+        let meta = Arc::new(Meta {
+            id: canonical_id.clone(),
             kind: "other".into(),
             name: label,
             ..Default::default()
-        };
-        self.screen.title = Some(Arc::new(meta.clone()));
-        self.screen.video = meta.id;
-        self.play(Stream {
-            binge_group: None,
-            name: "Direct URL".into(),
-            description: url.to_string(),
-            label: url.to_string(),
-            url,
-            external: false,
-            headers: Default::default(),
-            subtitles: vec![],
         });
+        self.screen.subtitles.clear();
+        self.start_playback(
+            meta,
+            canonical_id,
+            Stream {
+                binge_group: None,
+                name: "Direct URL".into(),
+                description: url.to_string(),
+                label: url.to_string(),
+                url,
+                external: false,
+                headers: Default::default(),
+                subtitles: vec![],
+            },
+            None,
+        );
     }
 
     fn receive(&mut self, msg: Message) {
         match msg {
-            Message::EngineReady(result) => match result {
-                Ok(eng) => {
-                    self.engine_stats = eng.stats();
-                    self.engine = Some(eng);
-                    self.server_online = Some(true);
+            Message::EngineReady(result) => {
+                self.engine_starting = false;
+                match result {
+                    Ok(eng) => {
+                        self.engine_stats = eng.stats();
+                        if let Some(old) = self.engine.replace(eng) {
+                            thread::spawn(move || old.shutdown());
+                        }
+                        self.server_online = Some(true);
+                    }
+                    Err(err) => {
+                        self.server_online = Some(false);
+                        self.engine_stats = engine::EngineStats {
+                            online: false,
+                            error: Some(err),
+                            ..Default::default()
+                        };
+                    }
                 }
-                Err(err) => {
-                    self.server_online = Some(false);
-                    self.engine_stats = engine::EngineStats {
-                        online: false,
-                        error: Some(err),
-                        ..Default::default()
-                    };
-                }
-            },
+            }
             Message::EngineStats(stats) => {
                 self.server_online = Some(stats.online);
                 self.engine_stats = stats;
@@ -1146,33 +1750,39 @@ impl Session {
                 }
                 Err(e) => self.show_toast(e),
             },
-            Message::CalendarLoaded(g, results) if g == self.calendar_generation => {
+            Message::CalendarLoaded(g, report) if g == self.calendar_generation => {
                 self.calendar_loading = false;
-                self.calendar_fetched = true;
+                self.calendar_fetched = report.attempted == 0 || report.failed < report.attempted;
                 let mut count = 0usize;
-                for (id, videos) in results {
+                for (kind, id, videos) in report.updated {
+                    if videos.is_empty() {
+                        continue;
+                    }
                     if let Some(old) = self
                         .data
                         .library
                         .iter_mut()
-                        .find(|old| old.kind == "series" && old.id == id)
+                        .find(|old| old.kind == kind && old.id == id)
                     {
                         old.videos = videos;
                         count += 1;
                     }
                 }
-                self.save();
                 if count > 0 {
+                    self.save();
                     self.show_toast(format!(
                         "Updated calendar for {count} show{}.",
                         if count == 1 { "" } else { "s" }
                     ));
+                } else if report.attempted > 0 && report.failed == report.attempted {
+                    self.show_toast("Could not update series schedules.");
                 } else {
                     self.show_toast("No series schedule updates found.");
                 }
             }
-            Message::Link(result) => {
+            Message::Link(g, result) if g == self.account_generation => {
                 self.syncing = false;
+                self.sync_op = SyncOp::None;
                 match result {
                     Ok(link) => {
                         self.link = Some(link);
@@ -1181,8 +1791,9 @@ impl Session {
                     Err(e) => self.show_toast(e),
                 }
             }
-            Message::Login(result) => {
+            Message::Login(g, result) if g == self.account_generation => {
                 self.syncing = false;
+                self.sync_op = SyncOp::None;
                 match result {
                     Ok(account) => {
                         self.link = None;
@@ -1193,8 +1804,9 @@ impl Session {
                     Err(e) => self.show_toast(e),
                 }
             }
-            Message::Download(result) => {
+            Message::Download(g, result) if g == self.account_generation => {
                 self.syncing = false;
+                self.sync_op = SyncOp::None;
                 match result {
                     Ok(records) => {
                         let (titles, history) = account::merge(&mut self.data, records);
@@ -1207,15 +1819,16 @@ impl Session {
                     Err(e) => self.show_toast(e),
                 }
             }
-            Message::Upload(result) => {
+            Message::Upload(g, result) if g == self.account_generation => {
                 self.syncing = false;
+                self.sync_op = SyncOp::None;
                 let msg = match result {
                     Ok(count) => format!("Sent {count} new titles to Stremio."),
                     Err(e) => e,
                 };
                 self.show_toast(msg);
             }
-            Message::Devices(g, result) if self.generation == g => match result {
+            Message::Devices(g, result) if g == self.devices_generation => match result {
                 Ok(devices) => {
                     let msg = if devices.is_empty() {
                         "No cast devices found."
@@ -1227,7 +1840,7 @@ impl Session {
                 }
                 Err(e) => self.show_toast(e),
             },
-            Message::Cast(g, result) if self.generation == g => {
+            Message::Cast(g, result) if g == self.cast_generation => {
                 let msg = result
                     .map(|_| "Sent to the selected device.".to_owned())
                     .unwrap_or_else(|e| e);
@@ -1245,14 +1858,20 @@ impl Session {
                 self.status.clear();
                 match result {
                     Ok(addon) => {
+                        let was_installed = self.data.addons.iter().any(|a| a.url == addon.url);
                         let name = addon.name.clone();
                         self.data.install(addon);
+                        self.calendar_fetched = false;
                         self.back.clear();
                         if initial && self.screen.page == Page::Board {
                             self.navigate(Page::Board)
                         }
                         if !initial {
-                            self.show_toast(format!("Installed {name}"));
+                            self.show_toast(if was_installed {
+                                format!("Refreshed {name}")
+                            } else {
+                                format!("Installed {name}")
+                            });
                         }
                         self.save();
                     }
@@ -1260,7 +1879,15 @@ impl Session {
                 }
             }
             Message::Art(url, image) => {
-                self.art.insert(url, image);
+                let entry = match image {
+                    Some(img) => ArtEntry::Loaded(img),
+                    None => ArtEntry::Failed(Instant::now()),
+                };
+                if !self.art.contains_key(&url) {
+                    self.evict_art_if_needed();
+                    self.art_order.push_back(url.clone());
+                }
+                self.art.insert(url, entry);
             }
             Message::Shelf(g, i, res) if g == self.generation => {
                 if let Some(row) = self.screen.shelves.get_mut(i) {
@@ -1273,7 +1900,7 @@ impl Session {
                                     row.items.push(item)
                                 }
                             }
-                            row.more = row.items.len() > before;
+                            row.more = row.catalog.paginate && row.items.len() > before;
                         }
                         Err(e) => row.error = Some(e),
                     }
@@ -1284,7 +1911,11 @@ impl Session {
                 match result {
                     Ok(m) => {
                         let m = *m;
-                        let last = self.data.history.iter().find(|e| e.meta.id == m.id);
+                        let last = self
+                            .data
+                            .history
+                            .iter()
+                            .find(|e| e.meta.kind == m.kind && e.meta.id == m.id);
                         let target_video =
                             (!self.screen.video.is_empty()).then_some(self.screen.video.as_str());
                         self.screen.season = target_video
@@ -1297,20 +1928,28 @@ impl Session {
                             .or_else(|| m.videos.iter().find(|v| v.season > 0))
                             .or(m.videos.first())
                             .map_or(self.screen.season, |v| v.season);
+                        let mut library_changed = false;
                         for saved in &mut self.data.library {
-                            if saved.id == m.id && saved.kind == m.kind {
-                                *saved = m.clone()
+                            if saved.id == m.id
+                                && saved.kind == m.kind
+                                && serde_json::to_string(saved).ok()
+                                    != serde_json::to_string(&m).ok()
+                            {
+                                *saved = m.clone();
+                                library_changed = true;
                             }
                         }
                         let arc = Arc::new(m);
                         let is_movie = arc.videos.is_empty();
                         let default_vid = arc.video_id().to_owned();
                         self.screen.title = Some(arc.clone());
-                        self.save();
-                        // Stremio 1:1 behavior: movies automatically fetch streams inside Details right panel.
+                        if library_changed {
+                            self.save();
+                        }
                         if is_movie
-                            && self.screen.video.is_empty()
-                            && self.screen.sources.is_empty()
+                            && ((self.screen.video.is_empty() && self.screen.sources.is_empty())
+                                || (!self.screen.video.is_empty()
+                                    && default_vid != self.screen.video))
                         {
                             self.fetch_streams(arc, default_vid);
                         }
@@ -1328,42 +1967,59 @@ impl Session {
                         {
                             self.screen.selected = Some((provider, stream.clone()));
                         }
-                        self.screen
+                        let insert_at = self
+                            .screen
                             .sources
-                            .extend(streams.into_iter().map(|s| (provider, s)));
+                            .iter()
+                            .position(|(p, _)| *p > provider)
+                            .unwrap_or(self.screen.sources.len());
+                        self.screen.sources.splice(
+                            insert_at..insert_at,
+                            streams.into_iter().map(|s| (provider, s)),
+                        );
                         self.start_selected()
                     }
-                    Err(e) => self
-                        .screen
-                        .errors
-                        .push(format!("{} · {e}", self.data.addons[provider].name)),
+                    Err(e) => {
+                        let name = self
+                            .data
+                            .addons
+                            .get(provider)
+                            .map_or("Add-on", |a| a.name.as_str());
+                        self.screen.errors.push(format!("{name} · {e}"));
+                    }
                 }
             }
             Message::Subs(g, res) if g == self.streams_generation => {
                 self.screen.waiting_subs = self.screen.waiting_subs.saturating_sub(1);
                 match res {
-                    Ok(v) => self.screen.subtitles.extend(v),
+                    Ok(v) => {
+                        for sub in v {
+                            if !self.screen.subtitles.iter().any(|s| s.url == sub.url) {
+                                self.screen.subtitles.push(sub);
+                            }
+                        }
+                    }
                     Err(e) => self.screen.errors.push(e),
                 }
                 self.start_selected();
             }
-            Message::Playback(event) => self.playback(event),
+            Message::Playback(g, event) if g == self.playback_generation => self.playback(event),
             _ => {}
         }
     }
 
     pub fn reset(&mut self, page: Page) {
-        self.generation += 1;
-        self.streams_generation += 1;
+        self.generation = self.generation.wrapping_add(1);
+        self.streams_generation = self.streams_generation.wrapping_add(1);
         self.screen = Screen::new(page);
         self.status.clear();
+        self.toast_seq = self.toast_seq.wrapping_add(1);
         self.toast = None;
+        self.toast_timer = None;
         self.input.clear();
         self.dropdown = Dropdown::None;
+        self.modal = Modal::None;
         self.active_input = ActiveInput::None;
-        if self.art.len() > 450 {
-            self.art.clear()
-        }
     }
 
     pub fn push(&mut self, page: Page) {
@@ -1375,13 +2031,25 @@ impl Session {
         if let Some(screen) = self.back.pop() {
             self.reset(screen.page);
             self.screen = screen;
+            self.screen.pending = 0;
+            self.screen.streams_pending = 0;
+            self.screen.waiting_subs = 0;
+            self.screen.selected = None;
             self.input = self.screen.query.clone();
             for i in 0..self.screen.shelves.len() {
                 if self.screen.shelves[i].loading {
                     self.load(i)
                 }
             }
-        } else {
+            if self.screen.page == Page::Details
+                && let Some(meta) = self.screen.title.clone()
+                && meta.local.is_none()
+                && meta.videos.is_empty()
+                && meta.kind == "series"
+            {
+                self.fetch_details_meta((*meta).clone());
+            }
+        } else if self.screen.page != Page::Board {
             self.navigate(Page::Board)
         }
     }
@@ -1396,11 +2064,21 @@ impl Session {
 
     pub fn open_search(&mut self) {
         if self.screen.page != Page::Search {
-            self.navigate(Page::Search);
+            self.push(Page::Search);
         }
         self.active_input = ActiveInput::Search;
         if !self.data.search_history.is_empty() {
             self.dropdown = Dropdown::SearchDropdown;
+        }
+    }
+
+    pub fn submit_search(&mut self) {
+        self.dropdown = Dropdown::None;
+        match classify_search_input(&self.input) {
+            SearchAction::Empty => {}
+            SearchAction::InstallAddon(url) => self.install(url, false),
+            SearchAction::PlayDirectUrl(url) => self.play_direct_url(&url),
+            SearchAction::SearchQuery => self.search(),
         }
     }
 
@@ -1449,12 +2127,17 @@ impl Session {
         self.data.search_history.truncate(12);
         self.save();
 
-        self.navigate(Page::Search);
+        if self.screen.page == Page::Search {
+            self.reset(Page::Search);
+        } else {
+            self.push(Page::Search);
+        }
+        self.active_input = ActiveInput::Search;
         self.input = query.clone();
         self.screen.query = query;
         let choices: Vec<_> = self
             .catalogs()
-            .filter(|(_, c)| c.search)
+            .filter(|(_, c)| c.search && c.required.iter().all(|r| r == "search"))
             .map(|(i, c)| (i, c.clone()))
             .collect();
         for (i, c) in choices {
@@ -1477,22 +2160,29 @@ impl Session {
 
     pub fn add_row(&mut self, i: usize, catalog: Catalog) {
         let index = self.screen.shelves.len();
+        let more = catalog.paginate;
         self.screen.shelves.push(Shelf {
             addon: i,
             catalog,
             items: vec![],
             error: None,
             loading: true,
-            more: true,
+            more,
         });
         self.load(index)
     }
 
     pub fn load(&mut self, index: usize) {
-        let row = &mut self.screen.shelves[index];
+        let Some(row) = self.screen.shelves.get_mut(index) else {
+            return;
+        };
+        let Some(addon) = self.data.addons.get(row.addon).cloned() else {
+            row.loading = false;
+            row.more = false;
+            return;
+        };
         row.loading = true;
         row.error = None;
-        let addon = self.data.addons[row.addon].clone();
         let catalog = row.catalog.clone();
         let skip = row.items.len();
         let g = self.generation;
@@ -1501,21 +2191,10 @@ impl Session {
         self.task(move || Message::Shelf(g, index, addon.catalog(&catalog, &query, &genre, skip)));
     }
 
-    pub fn details(&mut self, m: Meta) {
-        self.push(Page::Details);
-        let arc = Arc::new(m.clone());
-        self.screen.title = Some(arc.clone());
-        if m.local.is_some() {
-            self.screen.video = m.video_id().to_owned();
-            return;
-        }
+    fn fetch_details_meta(&mut self, m: Meta) {
         let g = self.generation;
         let addons = self.data.addons.clone();
         self.screen.pending = 1;
-        // For movies we can start fetching streams right away if we already have an id.
-        if m.kind == "movie" {
-            self.fetch_streams(arc, m.video_id().to_owned());
-        }
         self.task(move || {
             let mut result = Err("No metadata provider for this title.".into());
             for a in addons.iter().filter(|a| a.supports("meta", &m.kind, &m.id)) {
@@ -1525,14 +2204,49 @@ impl Session {
                 }
             }
             Message::Details(g, result.map(Box::new))
-        })
+        });
+    }
+
+    fn open_details(&mut self, m: Meta, prefetch_video: Option<String>) {
+        self.push(Page::Details);
+        let arc = Arc::new(m.clone());
+        self.screen.title = Some(arc.clone());
+        if !m.videos.is_empty() {
+            let last = self
+                .data
+                .history
+                .iter()
+                .find(|e| e.meta.kind == m.kind && e.meta.id == m.id);
+            self.screen.season = prefetch_video
+                .as_deref()
+                .and_then(|vid| m.videos.iter().find(|v| v.id == vid))
+                .or_else(|| {
+                    m.videos
+                        .iter()
+                        .find(|v| last.is_some_and(|e| e.video_id == v.id))
+                })
+                .or_else(|| m.videos.iter().find(|v| v.season > 0))
+                .or(m.videos.first())
+                .map_or(1, |v| v.season);
+        }
+        if m.local.is_some() {
+            self.screen.video = prefetch_video.unwrap_or_else(|| m.video_id().to_owned());
+            return;
+        }
+        self.fetch_details_meta(m.clone());
+        if let Some(video_id) = prefetch_video {
+            self.fetch_streams(arc, video_id);
+        } else if m.kind == "movie" {
+            self.fetch_streams(arc, m.video_id().to_owned());
+        }
+    }
+
+    pub fn details(&mut self, m: Meta) {
+        self.open_details(m, None);
     }
 
     pub fn details_with_episode(&mut self, m: Meta, video_id: String) {
-        self.details(m.clone());
-        if let Some(arc) = self.screen.title.clone() {
-            self.fetch_streams(arc, video_id);
-        }
+        self.open_details(m, Some(video_id));
     }
 
     /// Fetch streams in-place inside `Page::Details` (1:1 Stremio right panel behavior).
@@ -1601,16 +2315,30 @@ impl Session {
     }
 
     pub fn resume(&mut self, meta: Arc<Meta>, video_id: String) {
+        if self.playing.is_some() {
+            self.show_toast("Close the current player first.");
+            return;
+        }
+        if let Some(path) = &meta.local
+            && !path.is_file()
+        {
+            self.show_toast("The local file is no longer available.");
+            return;
+        }
         let saved = self
             .data
             .history
             .iter()
-            .find(|e| e.video_id == video_id && !e.watched && e.last_stream.is_some())
+            .find(|e| {
+                e.meta.kind == meta.kind
+                    && e.video_id == video_id
+                    && !e.watched
+                    && e.last_stream.is_some()
+            })
             .or_else(|| {
-                self.data
-                    .history
-                    .iter()
-                    .find(|e| e.video_id == video_id && e.last_stream.is_some())
+                self.data.history.iter().find(|e| {
+                    e.meta.kind == meta.kind && e.video_id == video_id && e.last_stream.is_some()
+                })
             })
             .and_then(|e| e.last_stream.clone());
 
@@ -1620,8 +2348,6 @@ impl Session {
             return;
         };
 
-        // If streams for this exact video are already loaded, prefer the fresh matching stream
-        // (avoids stale expiring tokens on AIOStreams/Debrid addons).
         if self.screen.video == video_id && !self.screen.sources.is_empty() {
             let candidates: Vec<(usize, &Stream)> =
                 self.screen.sources.iter().map(|(p, s)| (*p, s)).collect();
@@ -1632,18 +2358,25 @@ impl Session {
             }
         }
 
-        // Otherwise immediately resume the saved stream directly at the saved timestamp.
-        self.screen.title = Some(meta);
-        self.screen.video = video_id;
+        if self.screen.video != video_id {
+            self.screen.subtitles.clear();
+        }
+        self.screen.autoplay_group = saved.binge_group.clone().and_then(|group| {
+            let provider = saved
+                .provider_url
+                .as_ref()
+                .and_then(|pu| self.data.addons.iter().position(|a| &a.url == pu))?;
+            Some((provider, group))
+        });
         let provider_url = saved.provider_url.clone();
-        self.play_with_provider(saved.to_stream(), provider_url);
+        self.start_playback(meta, video_id, saved.to_stream(), provider_url);
     }
 
     pub fn play(&mut self, stream: Stream) {
         self.play_with_provider(stream, None);
     }
 
-    pub fn play_with_provider(&mut self, mut stream: Stream, provider_url: Option<url::Url>) {
+    pub fn play_with_provider(&mut self, stream: Stream, provider_url: Option<url::Url>) {
         if self.playing.is_some() {
             self.show_toast("Close the current player first.");
             return;
@@ -1651,6 +2384,25 @@ impl Session {
         let Some(meta) = self.screen.title.clone() else {
             return;
         };
+        let id = if self.screen.video.is_empty() {
+            meta.video_id().to_owned()
+        } else {
+            self.screen.video.clone()
+        };
+        self.start_playback(meta, id, stream, provider_url);
+    }
+
+    fn start_playback(
+        &mut self,
+        meta: Arc<Meta>,
+        id: String,
+        mut stream: Stream,
+        provider_url: Option<url::Url>,
+    ) {
+        if self.playing.is_some() {
+            self.show_toast("Close the current player first.");
+            return;
+        }
         let saved_stream = store::SavedStream::from_stream(&stream, provider_url);
         if engine::is_local_torrent_url(&stream.url) {
             if let Some(eng) = &self.engine {
@@ -1665,34 +2417,35 @@ impl Session {
                 return;
             }
         }
-        let id = if self.screen.video.is_empty() {
-            meta.video_id().to_owned()
-        } else {
-            self.screen.video.clone()
-        };
-        let (start, prev_duration) = self
-            .data
-            .history
-            .iter()
-            .find(|e| e.video_id == id && !e.watched)
+        let existing = self.data.history_entry(&meta.kind, &id);
+        let (start, prev_duration) = existing
+            .filter(|e| !e.watched)
             .map_or((0., 0.), |e| (e.position, e.duration));
+        let prev_times = existing.map_or(0, |e| e.times_watched);
         let entry = Entry {
             meta: (*meta).clone(),
             video_id: id,
             position: start,
             duration: prev_duration,
             watched: false,
+            times_watched: prev_times,
             last_stream: Some(saved_stream),
         };
-        // Persist last_stream immediately so Resume & "Last used" work even after brief playback.
-        self.data.record(entry.clone());
-        self.save();
         let prefs = self.data.player_prefs.sanitized();
+        self.playback_generation = self.playback_generation.wrapping_add(1);
+        let playback_gen = self.playback_generation;
+        self.clear_frame();
+        if let Some(handle) = self.player_thread.take()
+            && handle.is_finished()
+        {
+            let _ = handle.join();
+        }
         self.playing = Some(entry);
         self.playing_stream_url = Some(stream.url.to_string());
         self.playing_stream_label = Some(stream.label.clone());
         self.next_episode_dismissed_for = None;
         self.playback_state = player::PlaybackState {
+            volume: prefs.volume,
             speed: prefs.playback_speed,
             sub_scale: prefs.mpv_sub_scale(),
             ..Default::default()
@@ -1701,12 +2454,17 @@ impl Session {
             render_mode: if self.data.external_player {
                 "External mpv".into()
             } else {
-                "Embedded SW Pipe".into()
+                String::new()
             },
             ..Default::default()
         };
         self.frame_metrics.reset();
         self.player_menu = PlayerMenu::None;
+        self.player_hud_hovered = false;
+        self.player_volume_scroll_accum = 0.0;
+        self.player_overlay.reset();
+        self.player_overlay.wake();
+        self.player_overlay_timer = None;
         self.player_stats_open = self.data.show_player_stats;
         stream.subtitles.extend(self.screen.subtitles.clone());
         let config = player::PlaybackConfig {
@@ -1715,37 +2473,59 @@ impl Session {
         };
         let tx = self.tx.clone();
         self.status.clear();
+        self.toast_seq = self.toast_seq.wrapping_add(1);
         self.toast = None;
+        self.toast_timer = None;
         let (control, rx) = std::sync::mpsc::channel();
         self.controls = Some(control);
-        let video = (!self.data.external_player).then(|| self.frames.clone());
-        thread::spawn(move || {
-            player::play(stream, start, config, video, rx, |e| {
-                let _ = tx.send_blocking(Message::Playback(e));
-            })
+        let frame_sink = (!self.data.external_player).then(|| self.frames.clone());
+        let handle = thread::spawn(move || {
+            if let Some(sink) = frame_sink {
+                let (raw_tx, raw_rx) = async_channel::bounded::<image::RgbaImage>(1);
+                thread::scope(|scope| {
+                    scope.spawn(move || {
+                        while let Ok(buffer) = raw_rx.recv_blocking() {
+                            let render_img =
+                                Arc::new(RenderImage::new([image::Frame::new(buffer)]));
+                            if let Err(async_channel::TrySendError::Closed(_)) =
+                                sink.try_send((playback_gen, render_img))
+                            {
+                                break;
+                            }
+                        }
+                    });
+                    player::play(stream, start, config, Some(raw_tx), rx, |e| {
+                        let _ = tx.send_blocking(Message::Playback(playback_gen, e));
+                    });
+                });
+            } else {
+                player::play(stream, start, config, None, rx, |e| {
+                    let _ = tx.send_blocking(Message::Playback(playback_gen, e));
+                });
+            }
         });
+        self.player_thread = Some(handle);
     }
 
     pub fn play_next_episode(&mut self) {
         let Some(current) = self.playing.as_ref() else {
             return;
         };
-        let Some(next) = current
+        let Some((next_meta, next_id, next_season)) = current
             .meta
             .videos
             .windows(2)
             .find(|v| v[0].id == current.video_id)
-            .map(|v| (Arc::new(current.meta.clone()), v[1].id.clone()))
+            .map(|v| (Arc::new(current.meta.clone()), v[1].id.clone(), v[1].season))
         else {
             self.show_toast("No next episode available.");
             return;
         };
         let group = self.screen.autoplay_group.take();
-        self.next_episode_dismissed_for = None;
-        self.send_control(player::Control::Stop);
-        self.playing = None;
-        self.controls = None;
-        self.fetch_streams(next.0, next.1);
+        self.stop_playback();
+        self.screen.page = Page::Details;
+        self.screen.season = next_season;
+        self.fetch_streams(next_meta, next_id);
         self.screen.autoplay_group = group;
     }
 
@@ -1753,7 +2533,18 @@ impl Session {
         use player::Event::*;
         match event {
             State(state) => {
-                self.playback_state = state;
+                let prev_paused = self.playback_state.paused;
+                let now_paused = state.paused;
+                if apply_playback_state(&mut self.data, &mut self.playback_state, state) {
+                    self.volume_save_dirty = true;
+                    self.volume_save_gen = self.volume_save_gen.wrapping_add(1);
+                }
+                if prev_paused != now_paused {
+                    self.frame_metrics.clear_gap();
+                    if now_paused && self.player_overlay.is_hidden() {
+                        self.player_overlay.wake();
+                    }
+                }
                 return;
             }
             Stats(stats) => {
@@ -1765,6 +2556,14 @@ impl Session {
         let dismissed_for = if !matches!(event, Progress(..)) {
             self.controls = None;
             self.player_menu = PlayerMenu::None;
+            self.player_hud_hovered = false;
+            self.player_volume_scroll_accum = 0.0;
+            self.player_overlay.reset();
+            self.player_overlay_timer = None;
+            self.playing_stream_url = None;
+            self.playing_stream_label = None;
+            self.clear_frame();
+            self.flush_volume_save();
             self.next_episode_dismissed_for.take()
         } else {
             None
@@ -1774,13 +2573,17 @@ impl Session {
         };
         match event {
             Progress(pos, dur) => {
+                if dur <= 0.0 {
+                    e.position = pos;
+                    self.playing = Some(e);
+                    return;
+                }
                 let save = self
                     .data
-                    .history
-                    .iter()
-                    .find(|h| h.video_id == e.video_id && h.meta.kind == e.meta.kind)
+                    .history_entry(&e.meta.kind, &e.video_id)
                     .is_none_or(|h| {
                         h.watched
+                            || h.last_stream != e.last_stream
                             || (h.position - pos).abs() >= 5.
                             || (h.duration == 0. && dur > 0.)
                     });
@@ -1808,18 +2611,31 @@ impl Session {
         }
         if e.watched
             && self.data.autoplay
-            && self.screen.video == e.video_id
+            && (self.screen.video.is_empty() || self.screen.video == e.video_id)
             && dismissed_for.as_deref() != Some(e.video_id.as_str())
             && let Some(next) = e.meta.videos.windows(2).find(|v| v[0].id == e.video_id)
         {
             let id = next[1].id.clone();
+            let season = next[1].season;
             let group = self.screen.autoplay_group.take();
+            self.screen.page = Page::Details;
+            self.screen.season = season;
             self.fetch_streams(Arc::new(e.meta.clone()), id);
             self.screen.autoplay_group = group;
         }
         self.data.record(e);
         self.save();
     }
+}
+
+fn apply_playback_state(
+    data: &mut Data,
+    playback_state: &mut player::PlaybackState,
+    state: player::PlaybackState,
+) -> bool {
+    let volume_changed = data.player_prefs.update_volume(state.volume);
+    *playback_state = state;
+    volume_changed
 }
 
 fn import_addon(check: bool) -> Result<(), String> {
@@ -1942,7 +2758,8 @@ fn main() {
         return;
     }
     install_desktop_integration();
-    gpui_platform::application().run(|cx| {
+    let platform = gpui_platform::current_platform(false);
+    gpui::Application::with_platform(platform.clone()).run(move |cx| {
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit()
@@ -1962,6 +2779,7 @@ fn main() {
         } else {
             WindowBounds::Windowed(rect)
         };
+        let window_platform = platform.clone();
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(window_bounds),
@@ -1969,12 +2787,13 @@ fn main() {
                 icon: load_window_icon(),
                 ..Default::default()
             },
-            |w, cx| {
+            move |w, cx| {
                 w.set_window_title("Lumenfin");
-                let entity = cx.new(|cx| Session::new(w, cx));
+                let entity = cx.new(|cx| Session::new(window_platform.clone(), w, cx));
                 let close_entity = entity.downgrade();
                 w.on_window_should_close(cx, move |w, cx| {
                     let _ = close_entity.update(cx, |s, _| {
+                        s.shutdown_player();
                         s.flush_window_state(w);
                         s.shutdown_engine();
                     });
@@ -1986,4 +2805,273 @@ fn main() {
         .detach_and_log_err(cx);
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Data, FrameMetrics, PLAYER_OVERLAY_IDLE_TIMEOUT, PlayerOverlayIdle, SearchAction,
+        apply_playback_state, classify_search_input, player, store,
+    };
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn timeout_is_three_seconds() {
+        assert_eq!(PLAYER_OVERLAY_IDLE_TIMEOUT, Duration::from_secs(3));
+    }
+
+    #[test]
+    fn wake_reveals_overlay_and_arms_timer_once() {
+        let mut idle = PlayerOverlayIdle::default();
+        assert!(!idle.is_hidden());
+        assert_eq!(idle.take_timer_to_arm(false), None);
+
+        idle.wake();
+        assert!(!idle.is_hidden());
+        let seq = idle.take_timer_to_arm(false);
+        assert!(seq.is_some());
+        assert_eq!(idle.take_timer_to_arm(false), None);
+
+        let seq = seq.unwrap();
+        assert!(idle.try_hide(seq, true, false, false));
+        assert!(idle.is_hidden());
+        assert_eq!(idle.take_timer_to_arm(false), None);
+
+        idle.wake();
+        assert!(!idle.is_hidden());
+        let next_seq = idle.take_timer_to_arm(false);
+        assert!(next_seq.is_some());
+        assert_ne!(next_seq, Some(seq));
+    }
+
+    #[test]
+    fn try_hide_requires_matching_seq_embedded_playback_and_closed_menu() {
+        let mut idle = PlayerOverlayIdle::default();
+        idle.wake();
+        let seq = idle.take_timer_to_arm(false).unwrap();
+
+        assert!(!idle.try_hide(seq, false, false, false));
+        assert!(!idle.is_hidden());
+
+        assert!(!idle.try_hide(seq, true, true, false));
+        assert!(!idle.is_hidden());
+
+        assert!(!idle.try_hide(seq.wrapping_add(1), true, false, false));
+        assert!(!idle.is_hidden());
+
+        assert!(idle.try_hide(seq, true, false, false));
+        assert!(idle.is_hidden());
+
+        assert!(!idle.try_hide(seq, true, false, false));
+        assert!(idle.is_hidden());
+    }
+
+    #[test]
+    fn stale_timer_does_not_hide_after_mouse_move() {
+        let mut idle = PlayerOverlayIdle::default();
+        idle.wake();
+        let first_seq = idle.take_timer_to_arm(false).unwrap();
+
+        assert!(idle.on_mouse_move((120.0, 200.0)));
+        let second_seq = idle.take_timer_to_arm(false).unwrap();
+        assert_ne!(first_seq, second_seq);
+
+        assert!(!idle.try_hide(first_seq, true, false, false));
+        assert!(!idle.is_hidden());
+
+        assert!(idle.try_hide(second_seq, true, false, false));
+        assert!(idle.is_hidden());
+    }
+
+    #[test]
+    fn mouse_move_ignores_subpixel_jitter_and_wakes_on_real_motion() {
+        let mut idle = PlayerOverlayIdle::default();
+        assert!(idle.on_mouse_move((300.0, 400.0)));
+        let seq = idle.take_timer_to_arm(false).unwrap();
+        assert!(idle.try_hide(seq, true, false, false));
+        assert!(idle.is_hidden());
+
+        assert!(!idle.on_mouse_move((300.0, 400.0)));
+        assert!(idle.is_hidden());
+
+        assert!(!idle.on_mouse_move((300.6, 400.7)));
+        assert!(idle.is_hidden());
+
+        assert!(idle.on_mouse_move((301.0, 400.0)));
+        assert!(!idle.is_hidden());
+        assert!(idle.take_timer_to_arm(false).is_some());
+    }
+
+    #[test]
+    fn seed_mouse_pos_blocks_synthetic_same_coordinate_move_after_hide() {
+        let mut idle = PlayerOverlayIdle::default();
+        idle.reset();
+        idle.wake();
+        idle.seed_mouse_pos((500.0, 350.0));
+        let seq = idle.take_timer_to_arm(false).unwrap();
+        assert!(idle.try_hide(seq, true, false, false));
+        assert!(idle.is_hidden());
+
+        assert!(!idle.on_mouse_move((500.0, 350.0)));
+        assert!(idle.is_hidden());
+
+        assert!(idle.on_mouse_move((501.5, 350.0)));
+        assert!(!idle.is_hidden());
+    }
+
+    #[test]
+    fn open_menu_defers_hiding_and_rearms_when_closed() {
+        let mut idle = PlayerOverlayIdle::default();
+        idle.wake();
+        assert_eq!(idle.take_timer_to_arm(true), None);
+
+        let seq = idle.take_timer_to_arm(false).unwrap();
+        assert!(!idle.try_hide(seq, true, false, true));
+        assert!(!idle.is_hidden());
+
+        assert_eq!(idle.take_timer_to_arm(true), None);
+        let rearmed = idle.take_timer_to_arm(false);
+        assert_eq!(rearmed, Some(seq));
+        assert_eq!(idle.take_timer_to_arm(false), None);
+
+        assert!(idle.try_hide(seq, true, false, false));
+        assert!(idle.is_hidden());
+    }
+
+    #[test]
+    fn reset_clears_hidden_state_and_invalidates_prior_timers() {
+        let mut idle = PlayerOverlayIdle::default();
+        assert!(idle.on_mouse_move((50.0, 60.0)));
+        let seq = idle.take_timer_to_arm(false).unwrap();
+        assert!(idle.try_hide(seq, true, false, false));
+        assert!(idle.is_hidden());
+
+        idle.reset();
+        assert!(!idle.is_hidden());
+        assert_eq!(idle.take_timer_to_arm(false), None);
+        assert!(!idle.try_hide(seq, true, false, false));
+        assert!(!idle.is_hidden());
+
+        assert!(idle.on_mouse_move((50.0, 60.0)));
+        let next_seq = idle.take_timer_to_arm(false).unwrap();
+        assert_ne!(next_seq, seq);
+    }
+
+    #[test]
+    fn playback_state_updates_persisted_volume_only_on_change() {
+        let mut data = Data::default();
+        let mut playback_state = player::PlaybackState {
+            volume: data.player_prefs.volume,
+            ..Default::default()
+        };
+
+        assert!(!apply_playback_state(
+            &mut data,
+            &mut playback_state,
+            player::PlaybackState {
+                paused: true,
+                volume: 100.005,
+                ..Default::default()
+            },
+        ));
+        assert!(playback_state.paused);
+        assert_eq!(data.player_prefs.volume, store::VOLUME_DEFAULT);
+
+        assert!(apply_playback_state(
+            &mut data,
+            &mut playback_state,
+            player::PlaybackState {
+                volume: 62.0,
+                ..Default::default()
+            },
+        ));
+        assert_eq!(data.player_prefs.volume, 62.0);
+        assert_eq!(playback_state.volume, 62.0);
+
+        assert!(!apply_playback_state(
+            &mut data,
+            &mut playback_state,
+            player::PlaybackState {
+                volume: 62.0,
+                muted: true,
+                ..Default::default()
+            },
+        ));
+        assert!(playback_state.muted);
+        assert_eq!(data.player_prefs.volume, 62.0);
+
+        assert!(apply_playback_state(
+            &mut data,
+            &mut playback_state,
+            player::PlaybackState {
+                volume: 180.0,
+                ..Default::default()
+            },
+        ));
+        assert_eq!(data.player_prefs.volume, store::VOLUME_MAX);
+    }
+
+    #[test]
+    fn overlay_stays_visible_while_paused_loading_or_hovered_then_rearms() {
+        let mut idle = PlayerOverlayIdle::default();
+        idle.wake();
+        assert_eq!(idle.take_timer_to_arm(true), None);
+
+        let seq = idle.take_timer_to_arm(false).unwrap();
+        assert!(!idle.try_hide(seq, true, false, true));
+        assert!(!idle.is_hidden());
+
+        idle.defer_hide();
+        let rearmed = idle.take_timer_to_arm(false).unwrap();
+        assert_eq!(rearmed, seq);
+        assert!(idle.try_hide(rearmed, true, false, false));
+        assert!(idle.is_hidden());
+    }
+
+    #[test]
+    fn frame_metrics_ignores_pause_and_seek_gaps_over_500ms() {
+        let mut metrics = FrameMetrics::default();
+        let t0 = Instant::now();
+        metrics.record_frame_at(t0);
+        metrics.record_frame_at(t0 + Duration::from_millis(16));
+        metrics.record_frame_at(t0 + Duration::from_millis(33));
+        assert!(metrics.frame_ms_max < 20.0);
+
+        let t_resume = t0 + Duration::from_secs(4);
+        metrics.record_frame_at(t_resume);
+        metrics.record_frame_at(t_resume + Duration::from_millis(16));
+        assert!(
+            metrics.frame_ms_max < 25.0,
+            "pause gap should not poison frame_ms_max: {}",
+            metrics.frame_ms_max
+        );
+        assert!(metrics.frame_ms_avg < 25.0);
+    }
+
+    #[test]
+    fn submit_search_classifies_addon_manifests_magnets_urls_and_queries() {
+        assert_eq!(classify_search_input("   "), SearchAction::Empty);
+        assert_eq!(
+            classify_search_input("stremio://v3-cinemeta.strem.io/manifest.json"),
+            SearchAction::InstallAddon("stremio://v3-cinemeta.strem.io/manifest.json".into())
+        );
+        assert_eq!(
+            classify_search_input("https://addon.example/config/manifest.json?key=1"),
+            SearchAction::InstallAddon("https://addon.example/config/manifest.json?key=1".into())
+        );
+        assert_eq!(
+            classify_search_input("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"),
+            SearchAction::PlayDirectUrl(
+                "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".into()
+            )
+        );
+        assert_eq!(
+            classify_search_input("https://cdn.example/video/movie.mp4"),
+            SearchAction::PlayDirectUrl("https://cdn.example/video/movie.mp4".into())
+        );
+        assert_eq!(
+            classify_search_input("Blade Runner 2049"),
+            SearchAction::SearchQuery
+        );
+    }
 }

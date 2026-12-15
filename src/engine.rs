@@ -13,11 +13,14 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader},
-    net::{TcpListener, TcpStream},
+    io::{
+        AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt,
+        BufReader,
+    },
+    net::{TcpListener, TcpStream, tcp::OwnedReadHalf},
     runtime::Runtime,
     sync::watch,
 };
@@ -59,11 +62,9 @@ struct EngineState {
     cache_limit_bytes: Option<u64>,
     active_hash: Option<String>,
     active_file: Option<String>,
-    /// Most-recently-used torrent info hashes (back = newest).
     lru: VecDeque<String>,
-    /// Map info_hash -> librqbit handle.
     handles: HashMap<String, ManagedTorrentHandle>,
-    /// Per-hash mutex so concurrent HTTP probes from mpv don't race torrent initialization.
+    selected_files: HashMap<String, usize>,
     init_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
 }
 
@@ -76,6 +77,7 @@ impl EngineState {
             active_file: None,
             lru: VecDeque::new(),
             handles: HashMap::new(),
+            selected_files: HashMap::new(),
             init_locks: HashMap::new(),
         }
     }
@@ -90,6 +92,11 @@ impl EngineState {
             .entry(hash.to_owned())
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
             .clone()
+    }
+
+    fn prune_init_locks(&mut self) {
+        self.init_locks
+            .retain(|_, lock| Arc::strong_count(lock) > 1);
     }
 }
 
@@ -187,8 +194,9 @@ impl StreamingEngine {
                         let sess = srv_session.clone();
                         let st = srv_state.clone();
                         let cache = srv_cache.clone();
+                        let conn_shutdown = shutdown_rx.clone();
                         tokio::spawn(async move {
-                            let _ = handle_http_connection(stream, sess, st, cache).await;
+                            let _ = handle_http_connection(stream, sess, st, cache, conn_shutdown).await;
                         });
                     }
                 }
@@ -238,9 +246,12 @@ impl StreamingEngine {
 
     pub fn set_cache_size_gb(&self, cache_size_gb: Option<u32>) {
         let limit = cache_size_gb.map(|gb| u64::from(gb) * 1024 * 1024 * 1024);
-        if let Ok(mut st) = self.state.lock() {
+        let active_hash = if let Ok(mut st) = self.state.lock() {
             st.cache_limit_bytes = limit;
-        }
+            st.active_hash.clone()
+        } else {
+            None
+        };
         let session = self.session.clone();
         let state = self.state.clone();
         let cache_dir = self.cache_dir.clone();
@@ -248,7 +259,7 @@ impl StreamingEngine {
             && let Some(rt) = guard.as_ref()
         {
             rt.spawn(async move {
-                enforce_cache_limit(&session, &state, &cache_dir, None).await;
+                enforce_cache_limit(&session, &state, &cache_dir, active_hash.as_deref()).await;
             });
         }
     }
@@ -271,21 +282,25 @@ impl StreamingEngine {
             }
             if let Ok(mut st) = state.lock() {
                 st.handles.clear();
+                st.selected_files.clear();
                 st.lru.clear();
                 st.active_hash = None;
                 st.active_file = None;
+                st.prune_init_locks();
             }
-            // Remove any leftover files inside cache_dir without deleting the directory itself.
-            if let Ok(entries) = fs::read_dir(&cache_dir) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        let _ = fs::remove_dir_all(path);
-                    } else {
-                        let _ = fs::remove_file(path);
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(entries) = fs::read_dir(&cache_dir) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.is_dir() {
+                            let _ = fs::remove_dir_all(path);
+                        } else {
+                            let _ = fs::remove_file(path);
+                        }
                     }
                 }
-            }
+            })
+            .await;
         });
         Ok(())
     }
@@ -382,7 +397,10 @@ impl StreamingEngine {
                             for id in ids {
                                 let _ = session.delete(TorrentIdOrHash::Id(id), true).await;
                             }
-                            let _ = fs::remove_dir_all(&cache_dir);
+                            session.stop().await;
+                            let dir = cache_dir.clone();
+                            let _ =
+                                tokio::task::spawn_blocking(move || fs::remove_dir_all(dir)).await;
                         } else {
                             session.stop().await;
                         }
@@ -722,8 +740,169 @@ fn normalize_tracker(raw: &str) -> Option<String> {
     }
 }
 
-async fn write_simple_response(
-    stream: &mut TcpStream,
+const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
+const HTTP_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+
+enum HeaderReadOutcome {
+    Eof,
+    Parsed {
+        method: String,
+        target: String,
+        range_header: Option<String>,
+    },
+    TooLarge,
+    Malformed,
+}
+
+async fn read_line_limited<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    limit: usize,
+) -> std::io::Result<Option<String>> {
+    let mut buf = Vec::new();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            break;
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if buf.len() + take > limit {
+                return Ok(None);
+            }
+            buf.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            return Ok(Some(String::from_utf8_lossy(&buf).into_owned()));
+        }
+        if buf.len() + available.len() > limit {
+            return Ok(None);
+        }
+        buf.extend_from_slice(available);
+        let consumed = available.len();
+        reader.consume(consumed);
+    }
+    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
+}
+
+async fn read_http_request_headers<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+) -> std::io::Result<HeaderReadOutcome> {
+    let mut remaining = MAX_HTTP_HEADER_BYTES;
+    let Some(request_line) = read_line_limited(reader, remaining).await? else {
+        return Ok(HeaderReadOutcome::TooLarge);
+    };
+    if request_line.is_empty() {
+        return Ok(HeaderReadOutcome::Eof);
+    }
+    remaining -= request_line.len();
+    let mut parts = request_line.split_whitespace();
+    let (Some(method), Some(target), Some(version), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Ok(HeaderReadOutcome::Malformed);
+    };
+    if !version.starts_with("HTTP/") {
+        return Ok(HeaderReadOutcome::Malformed);
+    }
+    let method = method.to_owned();
+    let target = target.to_owned();
+
+    let mut range_header = None;
+    loop {
+        let Some(line) = read_line_limited(reader, remaining).await? else {
+            return Ok(HeaderReadOutcome::TooLarge);
+        };
+        if line.is_empty() || line == "\r\n" || line == "\n" {
+            break;
+        }
+        remaining -= line.len();
+        if let Some((name, value)) = line.split_once(':')
+            && name.trim().eq_ignore_ascii_case("range")
+        {
+            range_header = Some(value.trim().to_owned());
+        }
+    }
+
+    Ok(HeaderReadOutcome::Parsed {
+        method,
+        target,
+        range_header,
+    })
+}
+
+fn parse_request_target(target: &str) -> Option<Url> {
+    if target.is_empty() || target.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return None;
+    }
+    if target.starts_with('/') {
+        if target.starts_with("//") {
+            return None;
+        }
+        Url::parse(&format!("http://127.0.0.1{target}")).ok()
+    } else if target.len() >= 7 && target[..7].eq_ignore_ascii_case("http://") {
+        let url = Url::parse(target).ok()?;
+        if url.scheme() != "http" {
+            return None;
+        }
+        let host = url.host_str()?;
+        if host != "127.0.0.1" && host != "localhost" {
+            return None;
+        }
+        Some(url)
+    } else {
+        None
+    }
+}
+
+async fn wait_for_shutdown(shutdown_rx: &mut watch::Receiver<bool>) {
+    if *shutdown_rx.borrow() {
+        return;
+    }
+    while shutdown_rx.changed().await.is_ok() {
+        if *shutdown_rx.borrow() {
+            return;
+        }
+    }
+}
+
+struct CancelSignal<'a> {
+    reader: &'a mut BufReader<OwnedReadHalf>,
+    shutdown_rx: &'a mut watch::Receiver<bool>,
+}
+
+impl CancelSignal<'_> {
+    async fn cancelled(&mut self) {
+        if *self.shutdown_rx.borrow() {
+            return;
+        }
+        let mut discard = [0u8; 64];
+        loop {
+            tokio::select! {
+                changed = self.shutdown_rx.changed() => {
+                    if changed.is_err() || *self.shutdown_rx.borrow() {
+                        return;
+                    }
+                }
+                read = self.reader.read(&mut discard) => {
+                    match read {
+                        Ok(0) | Err(_) => return,
+                        Ok(_) => {}
+                    }
+                }
+            }
+        }
+    }
+
+    async fn is_cancelled_now(&mut self) -> bool {
+        tokio::select! {
+            biased;
+            _ = self.cancelled() => true,
+            _ = std::future::ready(()) => false,
+        }
+    }
+}
+
+async fn write_simple_response<W: AsyncWrite + Unpin>(
+    stream: &mut W,
     status: &str,
     content_type: &str,
     body: &[u8],
@@ -738,50 +917,56 @@ async fn write_simple_response(
 }
 
 async fn handle_http_connection(
-    mut stream: TcpStream,
+    stream: TcpStream,
     session: Arc<RqSession>,
     state: Arc<Mutex<EngineState>>,
     cache_dir: PathBuf,
+    mut shutdown_rx: watch::Receiver<bool>,
 ) -> Result<(), String> {
-    let (method, target, range_header) = {
-        let mut reader = BufReader::new(&mut stream);
-        let mut request_line = String::new();
-        let read =
-            tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut request_line))
-                .await
-                .map_err(|_| "HTTP request timeout".to_owned())?
-                .map_err(|e| format!("HTTP read error: {e}"))?;
-        if read == 0 {
+    let (read_half, mut write_half) = stream.into_split();
+    let mut reader = BufReader::new(read_half);
+
+    let header_outcome = tokio::select! {
+        biased;
+        _ = wait_for_shutdown(&mut shutdown_rx) => return Ok(()),
+        res = tokio::time::timeout(HTTP_HEADER_TIMEOUT, read_http_request_headers(&mut reader)) => {
+            res.map_err(|_| "HTTP request timeout".to_owned())?
+                .map_err(|e| format!("HTTP read error: {e}"))?
+        }
+    };
+
+    let (method, target, range_header) = match header_outcome {
+        HeaderReadOutcome::Eof => return Ok(()),
+        HeaderReadOutcome::TooLarge => {
+            let _ = write_simple_response(
+                &mut write_half,
+                "431 Request Header Fields Too Large",
+                "text/plain",
+                b"Request header fields too large",
+            )
+            .await;
             return Ok(());
         }
-        let mut parts = request_line.split_whitespace();
-        let method = parts.next().unwrap_or("").to_owned();
-        let target = parts.next().unwrap_or("").to_owned();
-
-        let mut range_header = None;
-        let mut header_bytes = request_line.len();
-        loop {
-            let mut line = String::new();
-            let n = reader
-                .read_line(&mut line)
-                .await
-                .map_err(|e| format!("HTTP header error: {e}"))?;
-            header_bytes += n;
-            if n == 0 || line == "\r\n" || line == "\n" || header_bytes > 16 * 1024 {
-                break;
-            }
-            if let Some((name, value)) = line.split_once(':')
-                && name.trim().eq_ignore_ascii_case("range")
-            {
-                range_header = Some(value.trim().to_owned());
-            }
+        HeaderReadOutcome::Malformed => {
+            let _ = write_simple_response(
+                &mut write_half,
+                "400 Bad Request",
+                "text/plain",
+                b"Bad request",
+            )
+            .await;
+            return Ok(());
         }
-        (method, target, range_header)
+        HeaderReadOutcome::Parsed {
+            method,
+            target,
+            range_header,
+        } => (method, target, range_header),
     };
 
     if method != "GET" && method != "HEAD" {
         let _ = write_simple_response(
-            &mut stream,
+            &mut write_half,
             "405 Method Not Allowed",
             "text/plain",
             b"Method not allowed",
@@ -790,18 +975,36 @@ async fn handle_http_connection(
         return Ok(());
     }
 
-    let full_url = Url::parse(&format!("http://127.0.0.1{target}"))
-        .map_err(|_| "Malformed request path".to_owned())?;
+    let Some(full_url) = parse_request_target(&target) else {
+        let _ = write_simple_response(
+            &mut write_half,
+            "400 Bad Request",
+            "text/plain",
+            b"Invalid request path",
+        )
+        .await;
+        return Ok(());
+    };
 
     if full_url.path() == "/health" {
         let body = br#"{"ok":true,"engine":"lumenfin-rust"}"#;
-        let _ = write_simple_response(&mut stream, "200 OK", "application/json", body).await;
+        if method == "HEAD" {
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = write_half.write_all(header.as_bytes()).await;
+            let _ = write_half.flush().await;
+        } else {
+            let _ =
+                write_simple_response(&mut write_half, "200 OK", "application/json", body).await;
+        }
         return Ok(());
     }
 
     let Some((info_hash, idx_str)) = extract_torrent_route(&full_url) else {
-        let _ =
-            write_simple_response(&mut stream, "404 Not Found", "text/plain", b"Not found").await;
+        let _ = write_simple_response(&mut write_half, "404 Not Found", "text/plain", b"Not found")
+            .await;
         return Ok(());
     };
 
@@ -812,7 +1015,7 @@ async fn handle_http_connection(
             Ok(i) => Some(i),
             Err(_) => {
                 let _ = write_simple_response(
-                    &mut stream,
+                    &mut write_half,
                     "400 Bad Request",
                     "text/plain",
                     b"Invalid file index",
@@ -834,7 +1037,6 @@ async fn handle_http_connection(
                 }
             }
             "f" => file_must_include.push(v.into_owned()),
-            // Allow loopback-only peer hint for deterministic local testing.
             "peer" => {
                 if let Ok(addr) = v.parse::<SocketAddr>()
                     && addr.ip() == IpAddr::V4(Ipv4Addr::LOCALHOST)
@@ -846,39 +1048,87 @@ async fn handle_http_connection(
         }
     }
 
-    let (handle, file_id, file_name, file_len) = match prepare_torrent_file(
+    let mut cancel = CancelSignal {
+        reader: &mut reader,
+        shutdown_rx: &mut shutdown_rx,
+    };
+
+    let prepared = match prepare_torrent_file(
         &session,
         &state,
         &cache_dir,
-        &info_hash,
-        explicit_idx,
-        &trackers,
-        &file_must_include,
-        &initial_peers,
+        &mut cancel,
+        TorrentRequest {
+            info_hash: &info_hash,
+            explicit_idx,
+            trackers: &trackers,
+            file_must_include: &file_must_include,
+            initial_peers: &initial_peers,
+        },
     )
     .await
     {
         Ok(res) => res,
         Err(e) => {
-            let _ = write_simple_response(
-                &mut stream,
-                "503 Service Unavailable",
-                "text/plain",
-                e.as_bytes(),
-            )
-            .await;
+            if !cancel.is_cancelled_now().await {
+                let _ = write_simple_response(
+                    &mut write_half,
+                    "503 Service Unavailable",
+                    "text/plain",
+                    e.as_bytes(),
+                )
+                .await;
+            }
             return Err(e);
         }
     };
 
+    serve_torrent_response(
+        &mut write_half,
+        &mut cancel,
+        prepared,
+        &method,
+        range_header.as_deref(),
+    )
+    .await
+}
+
+struct TorrentRequest<'a> {
+    info_hash: &'a str,
+    explicit_idx: Option<usize>,
+    trackers: &'a [String],
+    file_must_include: &'a [String],
+    initial_peers: &'a [SocketAddr],
+}
+
+struct PreparedTorrentFile {
+    handle: ManagedTorrentHandle,
+    file_id: usize,
+    file_name: String,
+    file_len: u64,
+}
+
+async fn serve_torrent_response<W: AsyncWrite + Unpin>(
+    write_half: &mut W,
+    cancel: &mut CancelSignal<'_>,
+    prepared: PreparedTorrentFile,
+    method: &str,
+    range_header: Option<&str>,
+) -> Result<(), String> {
+    let PreparedTorrentFile {
+        handle,
+        file_id,
+        file_name,
+        file_len,
+    } = prepared;
     let mime = mime_for_filename(&file_name);
-    let range = parse_range_header(range_header.as_deref(), file_len);
+    let range = parse_range_header(range_header, file_len);
     let (status_line, start, length, content_range_hdr) = match range {
         ByteRange::Unsatisfiable => {
             let hdr = format!(
                 "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{file_len}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             );
-            let _ = stream.write_all(hdr.as_bytes()).await;
+            let _ = write_half.write_all(hdr.as_bytes()).await;
             return Ok(());
         }
         ByteRange::Full => ("200 OK", 0u64, file_len, None),
@@ -895,6 +1145,48 @@ async fn handle_http_connection(
         ),
     };
 
+    let mut opened_stream = if method != "HEAD" && length > 0 {
+        let mut file_stream = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Ok(()),
+            res = handle.stream(file_id) => match res {
+                Ok(fs) => fs,
+                Err(e) => {
+                    let msg = format!("Cannot open torrent stream: {e}");
+                    let _ = write_simple_response(
+                        write_half,
+                        "503 Service Unavailable",
+                        "text/plain",
+                        msg.as_bytes(),
+                    )
+                    .await;
+                    return Err(msg);
+                }
+            }
+        };
+        if start > 0 {
+            let seek_res = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Ok(()),
+                res = file_stream.seek(SeekFrom::Start(start)) => res,
+            };
+            if let Err(e) = seek_res {
+                let msg = format!("Seek failed: {e}");
+                let _ = write_simple_response(
+                    write_half,
+                    "503 Service Unavailable",
+                    "text/plain",
+                    msg.as_bytes(),
+                )
+                .await;
+                return Err(msg);
+            }
+        }
+        Some(file_stream)
+    } else {
+        None
+    };
+
     let mut headers = format!(
         "HTTP/1.1 {status_line}\r\nAccept-Ranges: bytes\r\nContent-Type: {mime}\r\nContent-Length: {length}\r\nConnection: close\r\n"
     );
@@ -902,74 +1194,100 @@ async fn handle_http_connection(
         headers.push_str(&cr);
     }
     headers.push_str("\r\n");
-    if stream.write_all(headers.as_bytes()).await.is_err() {
+    if write_half.write_all(headers.as_bytes()).await.is_err() {
         return Ok(());
     }
-    if method == "HEAD" || length == 0 {
-        let _ = stream.flush().await;
+    let Some(mut file_stream) = opened_stream.take() else {
+        let _ = write_half.flush().await;
         return Ok(());
-    }
-
-    let mut file_stream = match handle.stream(file_id).await {
-        Ok(fs) => fs,
-        Err(e) => return Err(format!("Cannot open torrent stream: {e}")),
     };
-    if start > 0
-        && let Err(e) = file_stream.seek(SeekFrom::Start(start)).await
-    {
-        return Err(format!("Seek failed: {e}"));
-    }
 
     let mut remaining = length;
     let mut buf = vec![0u8; 64 * 1024];
     while remaining > 0 {
         let want = usize::try_from(remaining.min(buf.len() as u64)).unwrap_or(buf.len());
-        let n = match file_stream.read(&mut buf[..want]).await {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(_) => break,
+        let n = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => break,
+            res = file_stream.read(&mut buf[..want]) => match res {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(_) => break,
+            }
         };
-        if stream.write_all(&buf[..n]).await.is_err() {
-            // Player closed connection on seek/stop — normal for mpv.
+        if write_half.write_all(&buf[..n]).await.is_err() {
             break;
         }
         remaining -= n as u64;
     }
-    let _ = stream.flush().await;
+    let _ = write_half.flush().await;
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+async fn cleanup_dead_handle(
+    session: &Arc<RqSession>,
+    state: &Arc<Mutex<EngineState>>,
+    info_hash: &str,
+    handle: &ManagedTorrentHandle,
+) {
+    if let Ok(mut st) = state.lock()
+        && st
+            .handles
+            .get(info_hash)
+            .is_some_and(|h| Arc::ptr_eq(h, handle))
+    {
+        st.handles.remove(info_hash);
+        st.selected_files.remove(info_hash);
+        st.lru.retain(|h| h != info_hash);
+        if st.active_hash.as_deref() == Some(info_hash) {
+            st.active_hash = None;
+            st.active_file = None;
+        }
+    }
+    let _ = session.delete(TorrentIdOrHash::Id(handle.id()), true).await;
+}
+
 async fn prepare_torrent_file(
     session: &Arc<RqSession>,
     state: &Arc<Mutex<EngineState>>,
     cache_dir: &Path,
-    info_hash: &str,
-    explicit_idx: Option<usize>,
-    trackers: &[String],
-    file_must_include: &[String],
-    initial_peers: &[SocketAddr],
-) -> Result<(ManagedTorrentHandle, usize, String, u64), String> {
+    cancel: &mut CancelSignal<'_>,
+    req: TorrentRequest<'_>,
+) -> Result<PreparedTorrentFile, String> {
+    let TorrentRequest {
+        info_hash,
+        explicit_idx,
+        trackers,
+        file_must_include,
+        initial_peers,
+    } = req;
+    if cancel.is_cancelled_now().await {
+        return Err("Client disconnected".to_owned());
+    }
     let init_lock = state
         .lock()
         .map_err(|_| "Engine lock poisoned".to_owned())?
         .lock_for(info_hash);
-    let _guard = init_lock.lock().await;
+    let _guard = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err("Client disconnected".to_owned()),
+        guard = init_lock.lock() => guard,
+    };
 
-    let (existing_handle, peer_limit, switched_hash) = {
+    if cancel.is_cancelled_now().await {
+        return Err("Client disconnected".to_owned());
+    }
+
+    let (existing_handle, peer_limit) = {
         let st = state
             .lock()
             .map_err(|_| "Engine lock poisoned".to_owned())?;
-        (
-            st.handles.get(info_hash).cloned(),
-            st.profile.peer_limit(),
-            st.active_hash.as_deref() != Some(info_hash),
-        )
+        (st.handles.get(info_hash).cloned(), st.profile.peer_limit())
     };
 
-    let handle = if let Some(h) = existing_handle {
+    let (handle, newly_added) = if let Some(h) = existing_handle {
         let _ = session.unpause(&h).await;
-        h
+        (h, false)
     } else {
         let mut magnet = format!("magnet:?xt=urn:btih:{info_hash}");
         for tr in trackers {
@@ -995,30 +1313,48 @@ async fn prepare_torrent_file(
             },
             ..Default::default()
         };
-        let added = session
-            .add_torrent(AddTorrent::from_url(magnet), Some(opts))
-            .await
-            .map_err(|e| format!("Failed to start torrent {info_hash}: {e}"))?;
+        let added = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err("Client disconnected".to_owned()),
+            res = session.add_torrent(AddTorrent::from_url(magnet), Some(opts)) => {
+                res.map_err(|e| format!("Failed to start torrent {info_hash}: {e}"))?
+            }
+        };
         let h = added
             .into_handle()
             .ok_or_else(|| "Torrent returned no handle.".to_owned())?;
         if let Ok(mut st) = state.lock() {
             st.handles.insert(info_hash.to_owned(), h.clone());
         }
-        h
+        (h, true)
     };
 
-    // Wait for torrent metadata from peers/DHT/trackers (45s ceiling).
     let start_wait = Instant::now();
-    tokio::time::timeout(Duration::from_secs(45), handle.wait_until_initialized())
-        .await
-        .map_err(|_| {
-            format!(
+    let init_res = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {
+            if newly_added {
+                cleanup_dead_handle(session, state, info_hash, &handle).await;
+            }
+            return Err("Client disconnected".to_owned());
+        }
+        res = tokio::time::timeout(Duration::from_secs(45), handle.wait_until_initialized()) => res,
+    };
+
+    match init_res {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            cleanup_dead_handle(session, state, info_hash, &handle).await;
+            return Err(format!("Torrent initialization failed: {e}"));
+        }
+        Err(_) => {
+            cleanup_dead_handle(session, state, info_hash, &handle).await;
+            return Err(format!(
                 "Timed out waiting for torrent peers/metadata after {}s.",
                 start_wait.elapsed().as_secs()
-            )
-        })?
-        .map_err(|e| format!("Torrent initialization failed: {e}"))?;
+            ));
+        }
+    }
 
     let files: Vec<(usize, String, u64)> = handle
         .with_metadata(|meta| {
@@ -1040,16 +1376,49 @@ async fn prepare_torrent_file(
         select_target_file(&files, explicit_idx, file_must_include)
             .ok_or_else(|| "Torrent contains no playable files.".to_owned())?;
 
-    // Download only the selected video file instead of an entire season pack.
-    let mut only = HashSet::new();
-    only.insert(file_id);
-    let _ = session.update_only_files(&handle, &only).await;
+    if cancel.is_cancelled_now().await {
+        return Err("Client disconnected".to_owned());
+    }
 
-    // Pause other idle torrents when switching streams so bandwidth stays on the active video.
+    let already_selected = state
+        .lock()
+        .ok()
+        .is_some_and(|st| st.selected_files.get(info_hash) == Some(&file_id));
+    if !already_selected {
+        let mut only = HashSet::new();
+        only.insert(file_id);
+        let update_res = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err("Client disconnected".to_owned()),
+            res = session.update_only_files(&handle, &only) => res,
+        };
+        if update_res.is_ok()
+            && let Ok(mut st) = state.lock()
+            && st
+                .handles
+                .get(info_hash)
+                .is_some_and(|h| Arc::ptr_eq(h, &handle))
+        {
+            st.selected_files.insert(info_hash.to_owned(), file_id);
+        }
+    }
+
+    if cancel.is_cancelled_now().await {
+        return Err("Client disconnected".to_owned());
+    }
+
     let to_pause: Vec<ManagedTorrentHandle> = {
         let mut st = state
             .lock()
             .map_err(|_| "Engine lock poisoned".to_owned())?;
+        if !st
+            .handles
+            .get(info_hash)
+            .is_some_and(|h| Arc::ptr_eq(h, &handle))
+        {
+            return Err("Torrent was removed from cache.".to_owned());
+        }
+        let switched_hash = st.active_hash.as_deref() != Some(info_hash);
         st.touch_lru(info_hash);
         st.active_hash = Some(info_hash.to_owned());
         st.active_file = Some(file_name.clone());
@@ -1069,7 +1438,69 @@ async fn prepare_torrent_file(
 
     enforce_cache_limit(session, state, cache_dir, Some(info_hash)).await;
 
-    Ok((handle, file_id, file_name, file_len))
+    Ok(PreparedTorrentFile {
+        handle,
+        file_id,
+        file_name,
+        file_len,
+    })
+}
+
+async fn dir_size_async(path: PathBuf) -> u64 {
+    tokio::task::spawn_blocking(move || dir_size(&path))
+        .await
+        .unwrap_or(0)
+}
+
+async fn remove_path_async(path: PathBuf) {
+    let _ = tokio::task::spawn_blocking(move || {
+        if path.is_dir() {
+            let _ = fs::remove_dir_all(&path);
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+    })
+    .await;
+}
+
+fn evict_untracked_entries(cache_dir: &Path, max_bytes: u64, protected: &HashSet<String>) {
+    let mut used = dir_size(cache_dir);
+    if used <= max_bytes {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(cache_dir) else {
+        return;
+    };
+    let mut untracked: Vec<(SystemTime, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if protected.contains(&name) {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        untracked.push((mtime, entry.path()));
+    }
+    untracked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+    for (_, path) in untracked {
+        if used <= max_bytes {
+            break;
+        }
+        let entry_bytes = if path.is_dir() {
+            dir_size(&path)
+        } else {
+            path.metadata().map(|m| m.len()).unwrap_or(0)
+        };
+        if path.is_dir() {
+            let _ = fs::remove_dir_all(&path);
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+        used = used.saturating_sub(entry_bytes);
+    }
 }
 
 async fn enforce_cache_limit(
@@ -1079,7 +1510,10 @@ async fn enforce_cache_limit(
     keep_hash: Option<&str>,
 ) {
     let limit = match state.lock() {
-        Ok(st) => st.cache_limit_bytes,
+        Ok(mut st) => {
+            st.prune_init_locks();
+            st.cache_limit_bytes
+        }
         Err(_) => return,
     };
     let Some(max_bytes) = limit else {
@@ -1087,16 +1521,16 @@ async fn enforce_cache_limit(
     };
 
     loop {
-        let used = dir_size(cache_dir);
+        let used = dir_size_async(cache_dir.to_path_buf()).await;
         if used <= max_bytes {
-            break;
+            return;
         }
         let victim = state.lock().ok().and_then(|mut st| {
-            let pos = st
-                .lru
-                .iter()
-                .position(|h| keep_hash.is_none_or(|k| h != k))?;
+            let pos = st.lru.iter().position(|h| {
+                keep_hash.is_none_or(|k| h != k) && st.active_hash.as_deref() != Some(h.as_str())
+            })?;
             let hash = st.lru.remove(pos)?;
+            st.selected_files.remove(&hash);
             let handle = st.handles.remove(&hash)?;
             Some((hash, handle))
         });
@@ -1104,8 +1538,31 @@ async fn enforce_cache_limit(
             break;
         };
         let _ = session.delete(TorrentIdOrHash::Id(handle.id()), true).await;
-        let _ = fs::remove_dir_all(cache_dir.join(&victim_hash));
+        remove_path_async(cache_dir.join(&victim_hash)).await;
     }
+
+    let protected: HashSet<String> = {
+        let mut set = HashSet::new();
+        if let Some(k) = keep_hash {
+            set.insert(k.to_owned());
+        }
+        if let Ok(mut st) = state.lock() {
+            st.prune_init_locks();
+            if let Some(ref active) = st.active_hash {
+                set.insert(active.clone());
+            }
+            for hash in st.handles.keys() {
+                set.insert(hash.clone());
+            }
+        }
+        set
+    };
+
+    let dir = cache_dir.to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || {
+        evict_untracked_entries(&dir, max_bytes, &protected);
+    })
+    .await;
 }
 
 #[cfg(test)]
@@ -1350,5 +1807,245 @@ mod tests {
 
         engine.shutdown();
         rt.block_on(async { seeder.stop().await });
+    }
+
+    #[test]
+    fn rejects_oversized_headers_with_431_and_accepts_absolute_uri() {
+        use std::io::{Read, Write};
+
+        let cache_dir = tempfile::tempdir().unwrap();
+        let engine = StreamingEngine::start_with_dht(
+            cache_dir.path().to_path_buf(),
+            TorrentProfile::Default,
+            Some(1),
+            false,
+        )
+        .unwrap();
+
+        let send_raw = |raw: &str| -> String {
+            let mut conn = std::net::TcpStream::connect(engine.bind_addr).unwrap();
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            conn.write_all(raw.as_bytes()).unwrap();
+            let mut resp = String::new();
+            let _ = conn.read_to_string(&mut resp);
+            resp
+        };
+
+        let big_val = "x".repeat(MAX_HTTP_HEADER_BYTES + 256);
+        let resp_431 = send_raw(&format!(
+            "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Pad: {big_val}\r\n\r\n"
+        ));
+        assert!(
+            resp_431.starts_with("HTTP/1.1 431 Request Header Fields Too Large\r\n"),
+            "unexpected response: {resp_431}"
+        );
+
+        let resp_abs = send_raw(&format!(
+            "GET {}/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+            engine.endpoint()
+        ));
+        assert!(
+            resp_abs.starts_with("HTTP/1.1 200 OK\r\n"),
+            "unexpected response: {resp_abs}"
+        );
+
+        let resp_bad_host =
+            send_raw("GET http://evil.example/health HTTP/1.1\r\nHost: evil.example\r\n\r\n");
+        assert!(
+            resp_bad_host.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+            "unexpected response: {resp_bad_host}"
+        );
+
+        let resp_bad_path =
+            send_raw("GET //evil.example/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        assert!(
+            resp_bad_path.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+            "unexpected response: {resp_bad_path}"
+        );
+
+        engine.shutdown();
+    }
+
+    #[test]
+    fn returns_503_before_headers_when_stream_open_fails() {
+        let seed_dir = tempfile::tempdir().unwrap();
+        fs::write(seed_dir.path().join("clip.mkv"), b"0123456789abcdef").unwrap();
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let torrent = create_torrent(
+                seed_dir.path(),
+                CreateTorrentOptions {
+                    name: Some("clip"),
+                    piece_length: Some(4096),
+                    ..Default::default()
+                },
+                &BlockingSpawner::new(1),
+            )
+            .await
+            .unwrap();
+            let session = RqSession::new_with_opts(
+                seed_dir.path().into(),
+                SessionOptions {
+                    dht: None,
+                    disable_trackers: true,
+                    disable_local_service_discovery: true,
+                    persistence: None,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            let handle = session
+                .add_torrent(
+                    AddTorrent::from_bytes(torrent.as_bytes().unwrap()),
+                    Some(AddTorrentOptions {
+                        paused: false,
+                        output_folder: Some(seed_dir.path().to_string_lossy().into_owned()),
+                        overwrite: true,
+                        ..Default::default()
+                    }),
+                )
+                .await
+                .unwrap()
+                .into_handle()
+                .unwrap();
+            handle.wait_until_completed().await.unwrap();
+
+            let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+                .await
+                .unwrap();
+            let addr = listener.local_addr().unwrap();
+            let client_task = tokio::spawn(async move {
+                let mut client = TcpStream::connect(addr).await.unwrap();
+                let mut out = String::new();
+                client.read_to_string(&mut out).await.unwrap();
+                out
+            });
+            let (server_stream, _) = listener.accept().await.unwrap();
+            let (read_half, mut write_half) = server_stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            let (_tx, mut shutdown_rx) = watch::channel(false);
+            let mut cancel = CancelSignal {
+                reader: &mut reader,
+                shutdown_rx: &mut shutdown_rx,
+            };
+
+            let res = serve_torrent_response(
+                &mut write_half,
+                &mut cancel,
+                PreparedTorrentFile {
+                    handle,
+                    file_id: 999,
+                    file_name: "clip.mkv".to_owned(),
+                    file_len: 16,
+                },
+                "GET",
+                Some("bytes=0-15"),
+            )
+            .await;
+            drop(write_half);
+            assert!(res.is_err());
+
+            let raw_resp = client_task.await.unwrap();
+            assert!(
+                raw_resp.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+                "expected 503 before headers, got: {raw_resp}"
+            );
+            assert!(!raw_resp.contains("200 OK"));
+            assert!(!raw_resp.contains("206 Partial Content"));
+            session.stop().await;
+        });
+    }
+
+    #[test]
+    fn evicts_oldest_untracked_cache_dirs_and_prunes_unused_init_locks() {
+        let dir = tempfile::tempdir().unwrap();
+        let oldest = dir.path().join("1111111111111111111111111111111111111111");
+        let newer = dir.path().join("2222222222222222222222222222222222222222");
+        let active = dir.path().join("3333333333333333333333333333333333333333");
+        fs::create_dir_all(&oldest).unwrap();
+        fs::write(oldest.join("a.bin"), vec![1u8; 4096]).unwrap();
+        thread::sleep(Duration::from_millis(25));
+        fs::create_dir_all(&newer).unwrap();
+        fs::write(newer.join("b.bin"), vec![2u8; 4096]).unwrap();
+        thread::sleep(Duration::from_millis(25));
+        fs::create_dir_all(&active).unwrap();
+        fs::write(active.join("c.bin"), vec![3u8; 4096]).unwrap();
+
+        let mut protected = HashSet::new();
+        protected.insert("3333333333333333333333333333333333333333".into());
+
+        evict_untracked_entries(dir.path(), 8192, &protected);
+        assert!(
+            !oldest.exists(),
+            "oldest untracked dir should be evicted first"
+        );
+        assert!(newer.exists(), "newer dir fits within remaining budget");
+        assert!(active.exists(), "protected active dir must not be evicted");
+
+        evict_untracked_entries(dir.path(), 0, &protected);
+        assert!(
+            !newer.exists(),
+            "newer untracked dir should be evicted when budget is 0"
+        );
+        assert!(
+            active.exists(),
+            "protected active dir stays even when budget is 0"
+        );
+
+        let mut st = EngineState::new(TorrentProfile::Default, Some(1024));
+        let held = st.lock_for("held");
+        let _unused = st.lock_for("unused");
+        drop(_unused);
+        assert_eq!(st.init_locks.len(), 2);
+        st.prune_init_locks();
+        assert_eq!(st.init_locks.len(), 1);
+        assert!(st.init_locks.contains_key("held"));
+        drop(held);
+        st.prune_init_locks();
+        assert!(st.init_locks.is_empty());
+    }
+
+    #[test]
+    fn client_disconnect_aborts_uninitialized_torrent_and_cleans_up_handle() {
+        use std::io::Write;
+
+        let cache_dir = tempfile::tempdir().unwrap();
+        let engine = StreamingEngine::start_with_dht(
+            cache_dir.path().to_path_buf(),
+            TorrentProfile::Default,
+            Some(1),
+            false,
+        )
+        .unwrap();
+
+        let dead_hash = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+        let mut conn = std::net::TcpStream::connect(engine.bind_addr).unwrap();
+        write!(
+            conn,
+            "GET /torrent/{dead_hash}/-1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        )
+        .unwrap();
+        thread::sleep(Duration::from_millis(120));
+        drop(conn);
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if engine.stats().active_torrents == 0 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(30));
+        }
+        assert_eq!(engine.stats().active_torrents, 0);
+        assert!(engine.state.lock().unwrap().handles.is_empty());
+        assert!(engine.state.lock().unwrap().active_hash.is_none());
+
+        engine.shutdown();
     }
 }

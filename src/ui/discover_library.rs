@@ -1,8 +1,13 @@
 use crate::{
-    Dropdown, LibrarySort, Message, Page, Session, SettingsSection, account,
+    Dropdown, LibrarySort, Page, Session, SettingsSection,
     addon::{Catalog, Meta},
     calendar::{self, CalendarEpisode},
-    ui::{components::*, icons, theme::*},
+    ui::{
+        board::{art_cover_rounded, episode_code, open_genre_in_discover},
+        components::*,
+        icons,
+        theme::*,
+    },
 };
 use chrono::{Datelike, Local, NaiveDate};
 use gpui::{prelude::*, *};
@@ -82,57 +87,11 @@ fn relative_date_label(date: NaiveDate, today: NaiveDate) -> String {
     }
 }
 
-fn weekday_short(weekday: chrono::Weekday) -> &'static str {
-    match weekday {
-        chrono::Weekday::Mon => "Mon",
-        chrono::Weekday::Tue => "Tue",
-        chrono::Weekday::Wed => "Wed",
-        chrono::Weekday::Thu => "Thu",
-        chrono::Weekday::Fri => "Fri",
-        chrono::Weekday::Sat => "Sat",
-        chrono::Weekday::Sun => "Sun",
-    }
-}
-
-fn metadata_pill_group(title: &'static str, items: &[String]) -> Option<Div> {
-    if items.is_empty() {
-        return None;
-    }
-    let mut pills = row().flex_wrap().gap(sp(6.));
-    for value in items.iter().take(4) {
-        pills = pills.child(
-            div()
-                .px(sp(10.))
-                .py(sp(4.))
-                .rounded_full()
-                .bg(ca(SURFACE))
-                .border_1()
-                .border_color(ca(BORDER_SUBTLE))
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(ca(FG_PRIMARY))
-                .child(value.clone()),
-        );
-    }
-    Some(
-        column()
-            .gap(sp(6.))
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(ca(FG_TERTIARY))
-                    .child(title),
-            )
-            .child(pills),
-    )
-}
-
 struct LibraryItem {
     orig_idx: usize,
     meta: Meta,
     last_hist: Option<usize>,
-    times_watched: usize,
+    times_watched: u32,
     watched: bool,
     progress: Option<f32>,
 }
@@ -253,46 +212,58 @@ impl Session {
                 .flex_col()
                 .gap(sp(2.))
                 .on_click(|_, _, cx| cx.stop_propagation());
-            for (idx, (addon_idx, cat)) in matching_catalogs.iter().enumerate() {
-                let duplicate_name = matching_catalogs
-                    .iter()
-                    .filter(|(_, other)| other.name == cat.name)
-                    .count()
-                    > 1;
-                let label = if duplicate_name {
-                    let addon_name = self
-                        .data
-                        .addons
-                        .get(*addon_idx)
-                        .map(|a| a.name.as_str())
-                        .unwrap_or("Addon");
-                    format!("{} · {addon_name}", cat.name)
-                } else {
-                    cat.name.clone()
-                };
-                let selected = active_addon == Some(*addon_idx)
-                    && active_catalog
-                        .as_ref()
-                        .is_some_and(|c| c.id == cat.id && c.kind == cat.kind);
-                let addon_i = *addon_idx;
-                let cat_clone = cat.clone();
-                list = list.child(dropdown_option(
-                    ("discover-cat-opt", idx),
-                    label,
-                    selected,
-                    cx,
-                    move |s, _| {
-                        s.screen.discover_epg_mode = false;
-                        s.discover(addon_i, cat_clone.clone(), String::new());
-                    },
-                ));
+            if matching_catalogs.is_empty() {
+                list = list.child(
+                    div()
+                        .px(sp(12.))
+                        .py(sp(10.))
+                        .child(muted("No catalogs installed")),
+                );
+            } else {
+                for (idx, (addon_idx, cat)) in matching_catalogs.iter().enumerate() {
+                    let duplicate_name = matching_catalogs
+                        .iter()
+                        .filter(|(_, other)| other.name == cat.name)
+                        .count()
+                        > 1;
+                    let label = if duplicate_name {
+                        let addon_name = self
+                            .data
+                            .addons
+                            .get(*addon_idx)
+                            .map(|a| a.name.as_str())
+                            .unwrap_or("Addon");
+                        format!("{} · {addon_name}", cat.name)
+                    } else {
+                        cat.name.clone()
+                    };
+                    let selected = active_addon == Some(*addon_idx)
+                        && active_catalog
+                            .as_ref()
+                            .is_some_and(|c| c.id == cat.id && c.kind == cat.kind);
+                    let addon_i = *addon_idx;
+                    let cat_clone = cat.clone();
+                    list = list.child(dropdown_option(
+                        ("discover-cat-opt", idx),
+                        label,
+                        selected,
+                        cx,
+                        move |s, _| {
+                            s.screen.discover_epg_mode = false;
+                            s.discover(addon_i, cat_clone.clone(), String::new());
+                        },
+                    ));
+                }
             }
             catalog_dropdown =
                 catalog_dropdown.child(deferred(dropdown_panel(220.).child(list)).with_priority(1));
         }
 
         // 3. Genre dropdown
-        let genre_open = self.dropdown == Dropdown::DiscoverGenre;
+        let has_genres = active_catalog
+            .as_ref()
+            .is_some_and(|c| !c.genres.is_empty());
+        let genre_open = has_genres && self.dropdown == Dropdown::DiscoverGenre;
         let genre_label = if current_genre.is_empty() {
             "All".to_owned()
         } else {
@@ -354,7 +325,10 @@ impl Session {
             .gap(sp(14.))
             .child(type_dropdown);
         if !epg_mode {
-            filter_bar = filter_bar.child(catalog_dropdown).child(genre_dropdown);
+            filter_bar = filter_bar.child(catalog_dropdown);
+            if has_genres {
+                filter_bar = filter_bar.child(genre_dropdown);
+            }
         }
 
         if epg_mode {
@@ -384,7 +358,7 @@ impl Session {
         let mut grid = div().w_full().flex().flex_wrap().gap(sp(16.));
         for (idx, meta) in items.iter().enumerate() {
             let selected = idx == selected_idx;
-            let watched = self.is_watched(meta.video_id());
+            let watched = self.is_meta_watched(meta);
             let meta_click = meta.clone();
             let card = self.poster_card(
                 ("discover-card", idx),
@@ -410,24 +384,8 @@ impl Session {
 
         if loading {
             let skeleton_count = (cols * 2).clamp(8, 16);
-            for idx in 0..skeleton_count {
-                grid = grid.child(
-                    div()
-                        .id(("discover-skel", idx))
-                        .w(sp(152.))
-                        .flex_shrink_0()
-                        .flex()
-                        .flex_col()
-                        .gap(sp(8.))
-                        .child(
-                            div()
-                                .w(sp(152.))
-                                .h(sp(152. * 1.464))
-                                .rounded(sp(12.))
-                                .bg(ca(SURFACE)),
-                        )
-                        .child(div().w(sp(108.)).h(sp(14.)).rounded(sp(6.)).bg(ca(SURFACE))),
-                );
+            for _ in 0..skeleton_count {
+                grid = grid.child(skeleton_card(152.));
             }
         }
 
@@ -442,7 +400,8 @@ impl Session {
             .flex_col()
             .gap(sp(20.));
 
-        if let Some(err) = error
+        let has_inline_error = error.is_some() && !items.is_empty();
+        if let Some(ref err) = error
             && items.is_empty()
         {
             scroll_body = scroll_body.child(
@@ -455,7 +414,7 @@ impl Session {
                     .items_start()
                     .gap(sp(12.))
                     .child(heading("Could not load catalog"))
-                    .child(caption(err))
+                    .child(caption(err.clone()))
                     .child(surface_pill_btn(
                         "discover-retry",
                         Some(icons::REFRESH),
@@ -484,25 +443,80 @@ impl Session {
             );
         } else {
             scroll_body = scroll_body.child(grid);
+            if let Some(err) = error {
+                scroll_body = scroll_body.child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .gap(sp(12.))
+                        .p(sp(14.))
+                        .rounded(sp(12.))
+                        .bg(ca(SURFACE))
+                        .border_1()
+                        .border_color(ca(BORDER_SUBTLE))
+                        .child(
+                            row()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(sp(10.))
+                                .child(icons::icon(icons::WARNING, 18., ch(WARNING)))
+                                .child(caption(err).flex_1().min_w_0().truncate()),
+                        )
+                        .child(
+                            surface_pill_btn(
+                                "discover-load-more-retry",
+                                Some(icons::REFRESH),
+                                "Retry",
+                                cx,
+                                |s, _| {
+                                    if let Some(shelf) = s.screen.shelves.first()
+                                        && !shelf.loading
+                                    {
+                                        s.load(0);
+                                    }
+                                },
+                            )
+                            .flex_shrink_0(),
+                        ),
+                );
+            }
         }
 
-        if more && !items.is_empty() {
-            scroll_body =
-                scroll_body.child(div().pt(sp(8.)).w_full().flex().justify_center().child(
-                    surface_pill_btn(
-                        "discover-load-more",
-                        None,
-                        if loading { "Loading…" } else { "Load more" },
-                        cx,
-                        |s, _| {
-                            if let Some(shelf) = s.screen.shelves.first()
-                                && !shelf.loading
-                            {
-                                s.load(0);
-                            }
-                        },
-                    ),
-                ));
+        if more && !items.is_empty() && !has_inline_error {
+            let load_more_node: AnyElement = if loading {
+                div()
+                    .h(sp(40.))
+                    .px(sp(18.))
+                    .rounded_full()
+                    .bg(ca(SURFACE))
+                    .border_1()
+                    .border_color(ca(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ca(FG_TERTIARY))
+                    .cursor_default()
+                    .child("Loading…")
+                    .into_any_element()
+            } else {
+                surface_pill_btn("discover-load-more", None, "Load more", cx, |s, _| {
+                    if let Some(shelf) = s.screen.shelves.first()
+                        && !shelf.loading
+                    {
+                        s.load(0);
+                    }
+                })
+                .into_any_element()
+            };
+            scroll_body = scroll_body.child(
+                div()
+                    .pt(sp(8.))
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(load_more_node),
+            );
         }
 
         let left_col = div()
@@ -521,84 +535,6 @@ impl Session {
     }
 
     fn render_discover_epg(&self, cx: &Context<Self>) -> Div {
-        let today = Local::now().date_naive();
-        let mut day_row = row().gap(sp(8.));
-        let mut cur = today;
-        for idx in 0..7usize {
-            let active = idx == 0;
-            let label = if idx == 0 {
-                format!("Today · {} {}", weekday_short(cur.weekday()), cur.day())
-            } else {
-                format!("{} {}", weekday_short(cur.weekday()), cur.day())
-            };
-            day_row = day_row.child(
-                div()
-                    .h(sp(36.))
-                    .px(sp(14.))
-                    .rounded_full()
-                    .bg(if active { c(ACCENT) } else { ca(SURFACE) })
-                    .border_1()
-                    .border_color(if active { c(ACCENT) } else { ca(BORDER_SUBTLE) })
-                    .flex()
-                    .items_center()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if active {
-                        ca(FG_PRIMARY)
-                    } else {
-                        ca(FG_SECONDARY)
-                    })
-                    .child(label),
-            );
-            cur = cur.succ_opt().unwrap_or(cur);
-        }
-
-        let mut timeline_header = div()
-            .w_full()
-            .h(sp(40.))
-            .px(sp(14.))
-            .rounded(sp(10.))
-            .bg(ca(SURFACE))
-            .border_1()
-            .border_color(ca(BORDER_SUBTLE))
-            .flex()
-            .items_center();
-        timeline_header = timeline_header.child(
-            div()
-                .w(sp(160.))
-                .flex_shrink_0()
-                .text_xs()
-                .font_weight(FontWeight::BOLD)
-                .text_color(ca(FG_TERTIARY))
-                .child("CHANNELS"),
-        );
-        for (slot_idx, hour) in ["18:00", "19:00", "20:00", "21:00", "22:00", "23:00"]
-            .into_iter()
-            .enumerate()
-        {
-            timeline_header = timeline_header.child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .gap(sp(6.))
-                    .when(slot_idx == 1, |d| {
-                        d.child(div().size(sp(7.)).rounded_full().bg(c(LIVE_RED)))
-                    })
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if slot_idx == 1 {
-                                ca(FG_PRIMARY)
-                            } else {
-                                ca(FG_TERTIARY)
-                            })
-                            .child(hour),
-                    ),
-            );
-        }
-
         div()
             .flex_1()
             .min_h_0()
@@ -606,9 +542,6 @@ impl Session {
             .pb(sp(28.))
             .flex()
             .flex_col()
-            .gap(sp(16.))
-            .child(day_row)
-            .child(timeline_header)
             .child(
                 div()
                     .flex_1()
@@ -663,7 +596,7 @@ impl Session {
             .h_full()
             .pr(sp(24.))
             .pb(sp(24.))
-            .pt(sp(8.));
+            .pt(sp(14.));
 
         let Some(m) = meta else {
             return panel_outer.child(
@@ -686,33 +619,55 @@ impl Session {
 
         let in_lib = self.is_in_library(&m);
         let video_id = m.video_id().to_owned();
-        let watched = self.is_watched(&video_id);
+        let watched = self.is_meta_watched(&m);
+        let can_toggle_watched = !(m.kind == "series" && m.videos.is_empty());
         let backdrop_url = m.background.clone().or_else(|| m.poster.clone());
 
         let header_art = div()
             .relative()
             .w_full()
-            .h(sp(118.))
+            .h(sp(112.))
             .flex_shrink_0()
-            .rounded(sp(14.))
+            .rounded(sp(12.))
             .overflow_hidden()
             .bg(c(CARD_BG))
-            .child(self.art_cover(backdrop_url.as_ref()))
-            .child(div().absolute().inset_0().bg(ca(0x0b0b0b66)))
-            .child(div().absolute().inset_0().bg(scrim_bottom()));
+            .child(art_cover_rounded(self, backdrop_url.as_ref(), 12.))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(sp(12.))
+                    .bg(ca(THUMB_SCRIM)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(sp(12.))
+                    .bg(scrim_bottom()),
+            );
 
-        let title_block = if m.logo.is_some() {
+        let logo_img = m.logo.as_ref().and_then(|url| {
+            self.request_art(url);
+            self.loaded_art(url).cloned()
+        });
+        let title_block = if let Some(image) = logo_img {
             div()
                 .w_full()
-                .h(sp(76.))
+                .h(sp(68.))
                 .flex_shrink_0()
-                .child(self.art_contain(m.logo.as_ref()))
+                .overflow_hidden()
+                .child(img(image).size_full().object_fit(ObjectFit::Contain))
         } else {
             div()
+                .w_full()
+                .min_w_0()
                 .flex_shrink_0()
+                .overflow_hidden()
                 .text_2xl()
                 .font_weight(FontWeight::BOLD)
                 .text_color(ca(FG_PRIMARY))
+                .text_ellipsis()
                 .line_clamp(2)
                 .child(m.name.clone())
         };
@@ -740,30 +695,65 @@ impl Session {
             facts = facts.child(imdb_badge(rating));
         }
 
-        let mut details_scroll = div()
-            .id(("discover-preview-scroll", selected_idx))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(sp(14.));
+        let mut details_content = div().w_full().flex().flex_col().gap(sp(14.)).pb(sp(4.));
 
         if let Some(desc) = &m.description {
-            details_scroll = details_scroll.child(
+            details_content = details_content.child(
                 div()
+                    .w_full()
                     .text_sm()
                     .text_color(ca(FG_SECONDARY))
-                    .line_clamp(6)
                     .child(desc.clone()),
             );
         }
-        if let Some(genres_group) = metadata_pill_group("GENRES", &m.genres) {
-            details_scroll = details_scroll.child(genres_group);
+        if !m.genres.is_empty() {
+            let kind = m.kind.clone();
+            details_content = details_content.child(metadata_pill_group(
+                "discover-genre",
+                "GENRES",
+                &m.genres,
+                6,
+                cx,
+                move |s, genre, _| open_genre_in_discover(s, &kind, genre),
+            ));
         }
-        if let Some(cast_group) = metadata_pill_group("CAST", &m.cast) {
-            details_scroll = details_scroll.child(cast_group);
+        if !m.cast.is_empty() {
+            details_content = details_content.child(metadata_pill_group(
+                "discover-cast",
+                "CAST",
+                &m.cast,
+                6,
+                cx,
+                |s, name, _| {
+                    s.input = name;
+                    s.search();
+                },
+            ));
         }
+        if !m.directors.is_empty() {
+            details_content = details_content.child(metadata_pill_group(
+                "discover-director",
+                "DIRECTORS",
+                &m.directors,
+                4,
+                cx,
+                |s, name, _| {
+                    s.input = name;
+                    s.search();
+                },
+            ));
+        }
+
+        let details_scroll = div()
+            .id(SharedString::from(format!(
+                "discover-preview-{}-{}",
+                self.generation, selected_idx
+            )))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .pr(sp(4.))
+            .child(details_content);
 
         // Bottom action bar
         let mut left_actions = row().gap(sp(10.));
@@ -782,99 +772,86 @@ impl Session {
         let m_lib = m.clone();
         let m_watch = m.clone();
         let m_show = m;
+        let lib_icon = if in_lib {
+            icons::LIBRARY
+        } else {
+            icons::LIBRARY_OUTLINE
+        };
 
-        let joined_group = div()
-            .h(sp(44.))
-            .px(sp(4.))
-            .rounded_full()
-            .bg(ca(SURFACE))
-            .border_1()
-            .border_color(ca(BORDER_SUBTLE))
-            .flex()
-            .items_center()
-            .gap(sp(2.))
-            .child(
+        if can_toggle_watched {
+            left_actions = left_actions.child(joined_icon_pill(
+                IconHalf::new("discover-preview-lib", lib_icon, in_lib, move |s, _| {
+                    s.toggle_library(m_lib.clone())
+                }),
+                IconHalf::new(
+                    "discover-preview-watched",
+                    icons::EYE,
+                    watched,
+                    move |s, _| {
+                        if !m_watch.videos.is_empty() {
+                            s.toggle_series_watched(m_watch.clone());
+                        } else {
+                            s.toggle_watched(m_watch.clone(), video_id.clone());
+                        }
+                    },
+                ),
+                cx,
+            ));
+        } else {
+            left_actions = left_actions.child(
                 div()
                     .id("discover-preview-lib")
                     .relative()
-                    .w(sp(42.))
-                    .h(sp(36.))
+                    .size(sp(44.))
                     .rounded_full()
+                    .bg(if in_lib {
+                        ca(SURFACE_HOVER)
+                    } else {
+                        ca(SURFACE)
+                    })
+                    .border_1()
+                    .border_color(ca(BORDER_SUBTLE))
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                    .hover(|s| s.bg(ca(SURFACE_STRONG)))
                     .child(icons::icon(
-                        if in_lib {
-                            icons::LIBRARY
-                        } else {
-                            icons::LIBRARY_OUTLINE
-                        },
+                        lib_icon,
                         18.,
-                        cha(FG_PRIMARY),
+                        if in_lib { ch(NOTICE) } else { cha(FG_PRIMARY) },
                     ))
                     .when(in_lib, |d| {
                         d.child(
                             div()
                                 .absolute()
-                                .top(sp(5.))
-                                .right(sp(6.))
+                                .top(sp(7.))
+                                .right(sp(7.))
                                 .size(sp(7.))
                                 .rounded_full()
                                 .bg(c(NOTICE)),
                         )
                     })
                     .on_click(cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
                         s.toggle_library(m_lib.clone());
                         cx.notify();
                     })),
-            )
-            .child(div().w(sp(1.)).h(sp(18.)).bg(ca(BORDER_SUBTLE)))
-            .child(
-                div()
-                    .id("discover-preview-watched")
-                    .relative()
-                    .w(sp(42.))
-                    .h(sp(36.))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                    .child(icons::icon(icons::EYE, 18., cha(FG_PRIMARY)))
-                    .when(watched, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .top(sp(5.))
-                                .right(sp(6.))
-                                .size(sp(7.))
-                                .rounded_full()
-                                .bg(c(NOTICE)),
-                        )
-                    })
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.toggle_watched(m_watch.clone(), video_id.clone());
-                        cx.notify();
-                    })),
             );
-
-        left_actions = left_actions.child(joined_group);
+        }
 
         let action_bar = div()
             .flex_shrink_0()
-            .pt(sp(16.))
+            .pt(sp(12.))
             .flex()
             .items_center()
             .justify_between()
             .gap(sp(10.))
             .child(left_actions)
-            .child(action_pill_btn(
-                "discover-preview-show",
+            .child(accent_pill_btn(
+                "discover-preview-details",
                 Some(icons::PLAY),
-                "Show",
+                "Details",
                 cx,
                 move |s, _| s.details(m_show.clone()),
             ));
@@ -886,10 +863,10 @@ impl Session {
                 .bg(ca(OVERLAY_PANEL))
                 .border_1()
                 .border_color(ca(BORDER_SUBTLE))
-                .p(sp(24.))
+                .p(sp(20.))
                 .flex()
                 .flex_col()
-                .gap(sp(14.))
+                .gap(sp(12.))
                 .child(header_art)
                 .child(title_block)
                 .child(facts)
@@ -928,14 +905,17 @@ impl Session {
                 .map(kind_label)
                 .unwrap_or_else(|| "All".into());
 
-            let mut type_dropdown = div().relative().child(dropdown_trigger(
-                "library-type-trigger",
-                type_label,
-                170.,
-                type_open,
-                Dropdown::LibraryType,
-                cx,
-            ));
+            let mut type_dropdown = div().relative().child(
+                dropdown_trigger(
+                    "library-type-trigger",
+                    type_label,
+                    170.,
+                    type_open,
+                    Dropdown::LibraryType,
+                    cx,
+                )
+                .h(sp(40.)),
+            );
             if type_open {
                 let mut list = div()
                     .id("library-type-list")
@@ -973,15 +953,18 @@ impl Session {
 
             let mut sort_chips = row().flex_wrap().gap(sp(4.));
             for (idx, sort) in LibrarySort::ALL.into_iter().enumerate() {
-                sort_chips = sort_chips.child(chip_btn(
-                    ("library-sort-chip", idx),
-                    sort.label(),
-                    self.screen.library_sort == sort,
-                    cx,
-                    move |s, _| {
-                        s.screen.library_sort = sort;
-                    },
-                ));
+                sort_chips = sort_chips.child(
+                    chip_btn(
+                        ("library-sort-chip", idx),
+                        sort.label(),
+                        self.screen.library_sort == sort,
+                        cx,
+                        move |s, _| {
+                            s.screen.library_sort = sort;
+                        },
+                    )
+                    .h(sp(40.)),
+                );
             }
 
             header_left = header_left.child(type_dropdown).child(sort_chips);
@@ -994,16 +977,18 @@ impl Session {
             .justify_between()
             .gap(sp(14.))
             .child(header_left.flex_1().min_w_0())
-            .child(
-                surface_pill_btn(
-                    "library-add-local",
-                    Some(icons::ADD),
-                    "Add local files",
-                    cx,
-                    |s, cx| s.open_files(cx),
+            .when(!continue_only, |d| {
+                d.child(
+                    surface_pill_btn(
+                        "library-add-local",
+                        Some(icons::ADD),
+                        "Add local files",
+                        cx,
+                        |s, cx| s.open_files(cx),
+                    )
+                    .flex_shrink_0(),
                 )
-                .flex_shrink_0(),
-            );
+            });
 
         let mut grid_scroll = div()
             .id(("library-grid", self.generation))
@@ -1026,12 +1011,16 @@ impl Session {
                     icons::PLAY,
                     "Nothing in Continue Watching",
                     "Movies and episodes you start playing will appear here so you can pick up right where you left off.",
+                    false,
                     cx,
                 ));
             } else {
                 let mut grid = div().w_full().flex().flex_wrap().gap(sp(16.));
                 for (idx, entry) in entries.into_iter().enumerate() {
-                    let progress = (entry.position / entry.duration.max(1.)) as f32;
+                    let progress =
+                        (entry.duration > 0.).then(|| (entry.position / entry.duration) as f32);
+                    let subtitle =
+                        episode_code(&entry.meta, &entry.video_id).map(SharedString::from);
                     let click_meta = entry.meta.clone();
                     let click_vid = entry.video_id.clone();
                     let dismiss_vid = entry.video_id;
@@ -1041,9 +1030,11 @@ impl Session {
                         entry.meta,
                         CardOptions {
                             width: 162.,
-                            progress: Some(progress),
+                            progress,
                             show_dismiss: true,
                             show_play_overlay: true,
+                            dismiss_id: Some(("cw-dismiss", idx).into()),
+                            subtitle,
                             ..Default::default()
                         },
                         cx,
@@ -1076,13 +1067,21 @@ impl Session {
                         .history
                         .iter()
                         .position(|h| h.meta.id == m.id && h.meta.kind == m.kind);
-                    let times_watched = self
+                    let times_watched: u32 = self
                         .data
                         .history
                         .iter()
-                        .filter(|h| h.meta.id == m.id && h.meta.kind == m.kind && h.watched)
-                        .count();
-                    let watched = times_watched > 0;
+                        .filter(|h| h.meta.id == m.id && h.meta.kind == m.kind)
+                        .map(|h| {
+                            if h.times_watched > 0 {
+                                h.times_watched
+                            } else if h.watched {
+                                1
+                            } else {
+                                0
+                            }
+                        })
+                        .fold(0u32, u32::saturating_add);
                     let progress = self
                         .data
                         .history
@@ -1093,7 +1092,8 @@ impl Session {
                                 && !h.watched
                                 && h.duration > 0.
                         })
-                        .map(|h| (h.position / h.duration.max(1.)) as f32);
+                        .map(|h| (h.position / h.duration) as f32);
+                    let watched = progress.is_none() && self.is_meta_watched(m);
                     LibraryItem {
                         orig_idx,
                         meta: m.clone(),
@@ -1154,15 +1154,29 @@ impl Session {
             }
 
             if items.is_empty() {
-                let title = if self.data.library.is_empty() {
-                    "Your library is empty"
+                let filtered_empty =
+                    !self.data.library.is_empty() && self.screen.library_type.is_some();
+                let (title, subtitle) = if filtered_empty {
+                    (
+                        "No matching titles in your library",
+                        "No saved titles match the active type filter.",
+                    )
+                } else if self.data.account.is_some() {
+                    (
+                        "Your library is empty",
+                        "Save movies and series from Discover or sync your library in Account Settings.",
+                    )
                 } else {
-                    "No matching titles in your library"
+                    (
+                        "Your library is empty",
+                        "Save movies and series from Discover or link your Stremio account to sync your library.",
+                    )
                 };
                 grid_scroll = grid_scroll.child(self.render_library_empty(
                     icons::LIBRARY_OUTLINE,
                     title,
-                    "Save movies and series from Discover or link your Stremio account to sync your library.",
+                    subtitle,
+                    filtered_empty,
                     cx,
                 ));
             } else {
@@ -1187,6 +1201,11 @@ impl Session {
                             s.data
                                 .library
                                 .retain(|m| !(m.id == dismiss_id && m.kind == dismiss_kind));
+                            if let Some(wanted) = s.screen.library_type.as_deref()
+                                && !s.data.library.iter().any(|m| m.kind == wanted)
+                            {
+                                s.screen.library_type = None;
+                            }
                             s.save();
                             s.show_toast("Removed from Library.");
                         })),
@@ -1212,8 +1231,40 @@ impl Session {
         icon_bytes: &'static [u8],
         title: &'static str,
         subtitle: &'static str,
+        filtered_empty: bool,
         cx: &Context<Self>,
     ) -> Div {
+        let mut actions = row().pt(sp(6.)).flex_wrap().justify_center().gap(sp(10.));
+        if filtered_empty {
+            actions = actions.child(accent_pill_btn(
+                "empty-show-all",
+                None,
+                "Show all",
+                cx,
+                |s, _| s.screen.library_type = None,
+            ));
+        } else {
+            actions = actions.child(accent_pill_btn(
+                "empty-open-discover",
+                Some(icons::DISCOVER_OUTLINE),
+                "Open Discover",
+                cx,
+                |s, _| s.navigate(Page::Discover),
+            ));
+            if self.data.account.is_none() {
+                actions = actions.child(
+                    surface_pill_btn(
+                        "empty-link-stremio",
+                        Some(icons::LINK),
+                        "Link Stremio Account",
+                        cx,
+                        |s, _| s.navigate(Page::Intro),
+                    )
+                    .h(sp(44.)),
+                );
+            }
+        }
+
         div()
             .w_full()
             .py(sp(64.))
@@ -1243,25 +1294,7 @@ impl Session {
                     )
                     .child(heading(title))
                     .child(div().text_center().child(caption(subtitle)))
-                    .child(
-                        row()
-                            .pt(sp(6.))
-                            .gap(sp(10.))
-                            .child(accent_pill_btn(
-                                "empty-open-discover",
-                                Some(icons::DISCOVER_OUTLINE),
-                                "Open Discover",
-                                cx,
-                                |s, _| s.navigate(Page::Discover),
-                            ))
-                            .child(surface_pill_btn(
-                                "empty-link-stremio",
-                                Some(icons::LINK),
-                                "Link Stremio Account",
-                                cx,
-                                |s, _| s.navigate(Page::Intro),
-                            )),
-                    ),
+                    .child(actions),
             )
     }
 
@@ -1275,21 +1308,31 @@ impl Session {
         let first_date = NaiveDate::from_ymd_opt(year, month, 1).unwrap_or(today);
         let leading_blanks = first_date.weekday().num_days_from_monday() as usize;
 
+        let selected_date = NaiveDate::from_ymd_opt(year, month, selected_day);
         let has_library_series = self.data.library.iter().any(|m| m.kind == "series");
         let episodes_by_day =
             calendar::collect_month_episodes(&self.data.library, &self.data.history, year, month);
-        let (upcoming_eps, recent_eps) = calendar::collect_upcoming_and_recent(
+        let (upcoming_all, recent_all) = calendar::collect_upcoming_and_recent(
             &self.data.library,
             &self.data.history,
             today,
             14,
         );
+        let upcoming_eps: Vec<CalendarEpisode> = upcoming_all
+            .into_iter()
+            .filter(|ep| Some(ep.released) != selected_date)
+            .collect();
+        let recent_eps: Vec<CalendarEpisode> = recent_all
+            .into_iter()
+            .filter(|ep| Some(ep.released) != selected_date)
+            .collect();
 
         let month_selector = row()
-            .gap(sp(16.))
+            .flex_shrink_0()
+            .gap(sp(10.))
             .child(circle_icon_btn(
                 "cal-prev-month",
-                38.,
+                40.,
                 icons::CHEVRON_BACK,
                 18.,
                 false,
@@ -1307,7 +1350,8 @@ impl Session {
             ))
             .child(
                 div()
-                    .w(sp(164.))
+                    .min_w(sp(128.))
+                    .px(sp(4.))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -1317,12 +1361,13 @@ impl Session {
                             .text_xl()
                             .font_weight(FontWeight::BOLD)
                             .text_color(ca(FG_PRIMARY))
+                            .whitespace_nowrap()
                             .child(month_name(month)),
                     ),
             )
             .child(circle_icon_btn(
                 "cal-next-month",
-                38.,
+                40.,
                 icons::CHEVRON_FORWARD,
                 18.,
                 false,
@@ -1339,56 +1384,69 @@ impl Session {
                 },
             ));
 
-        let top_bar = div()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(sp(12.))
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .justify_start()
-                    .child(surface_pill_btn(
-                        "cal-jump-today",
-                        Some(icons::CALENDAR_OUTLINE),
-                        "Today",
-                        cx,
-                        |s, _| {
-                            let now = Local::now().date_naive();
-                            s.screen.calendar_year = now.year();
-                            s.screen.calendar_month = now.month();
-                            s.screen.calendar_selected_day = now.day();
-                        },
-                    )),
+        let refresh_btn: AnyElement = if self.calendar_loading {
+            div()
+                .id("cal-refresh-series")
+                .h(sp(40.))
+                .px(sp(16.))
+                .rounded_full()
+                .bg(ca(SURFACE))
+                .border_1()
+                .border_color(ca(BORDER_SUBTLE))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(sp(8.))
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ca(FG_TERTIARY))
+                .whitespace_nowrap()
+                .flex_shrink_0()
+                .cursor_default()
+                .child(icons::icon(icons::REFRESH, 16., cha(FG_TERTIARY)))
+                .child("Syncing…")
+                .into_any_element()
+        } else {
+            surface_pill_btn(
+                "cal-refresh-series",
+                Some(icons::REFRESH),
+                "Refresh",
+                cx,
+                |s, _| s.refresh_calendar(),
             )
-            .child(month_selector)
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .justify_end()
-                    .gap(sp(8.))
-                    .child(surface_pill_btn(
-                        "cal-refresh-series",
-                        Some(icons::REFRESH),
-                        if self.calendar_loading {
-                            "Syncing…"
-                        } else {
-                            "Refresh"
-                        },
-                        cx,
-                        |s, _| s.refresh_calendar(),
-                    ))
-                    .child(surface_pill_btn(
+            .into_any_element()
+        };
+
+        let top_bar =
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(sp(8.))
+                .child(surface_pill_btn(
+                    "cal-jump-today",
+                    Some(icons::CALENDAR_OUTLINE),
+                    "Today",
+                    cx,
+                    |s, _| {
+                        let now = Local::now().date_naive();
+                        s.screen.calendar_year = now.year();
+                        s.screen.calendar_month = now.month();
+                        s.screen.calendar_selected_day = now.day();
+                    },
+                ))
+                .child(month_selector)
+                .child(row().flex_shrink_0().gap(sp(8.)).child(refresh_btn).child(
+                    surface_pill_btn(
                         "cal-export-ics",
                         Some(icons::DOWNLOAD),
                         "Export .ics",
                         cx,
                         |s, cx| s.export_calendar_ics(cx),
-                    )),
-            );
+                    ),
+                ));
 
         // 7-column weekday header
         let mut weekday_header = div().w_full().grid().grid_cols(7).gap(sp(2.));
@@ -1408,7 +1466,7 @@ impl Session {
         // 7-column month day grid
         let mut day_grid = div().w_full().grid().grid_cols(7).gap(sp(4.)).flex_1();
         for _ in 0..leading_blanks {
-            day_grid = day_grid.child(div().min_h(sp(86.)).rounded(sp(10.)).bg(ca(0xffffff05)));
+            day_grid = day_grid.child(div().min_h(sp(92.)).rounded(sp(10.)).bg(ca(CELL_EMPTY_BG)));
         }
 
         for day in 1..=total_days {
@@ -1481,10 +1539,10 @@ impl Session {
                         div()
                             .w(sp(28.))
                             .h(sp(42.))
-                            .rounded(sp(4.))
+                            .rounded(sp(6.))
                             .overflow_hidden()
                             .bg(c(CARD_BG))
-                            .child(self.art_cover(ep.meta.poster.as_ref())),
+                            .child(art_cover_rounded(self, ep.meta.poster.as_ref(), 6.)),
                     );
                 }
                 if eps.len() > 2 {
@@ -1519,6 +1577,7 @@ impl Session {
                     .min_h(sp(92.))
                     .p(sp(6.))
                     .rounded(sp(10.))
+                    .overflow_hidden()
                     .bg(if is_selected {
                         ca(SURFACE_HOVER)
                     } else {
@@ -1549,7 +1608,7 @@ impl Session {
         let used_cells = leading_blanks + total_days as usize;
         let trailing_blanks = (7 - (used_cells % 7)) % 7;
         for _ in 0..trailing_blanks {
-            day_grid = day_grid.child(div().min_h(sp(92.)).rounded(sp(10.)).bg(ca(0xffffff05)));
+            day_grid = day_grid.child(div().min_h(sp(92.)).rounded(sp(10.)).bg(ca(CELL_EMPTY_BG)));
         }
 
         let left_col = div()
@@ -1572,7 +1631,9 @@ impl Session {
 
         // Right side panel
         let mut side_list = div()
-            .id(("cal-side-panel", selected_day))
+            .id(SharedString::from(format!(
+                "cal-side-{year}-{month}-{selected_day}"
+            )))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -1786,48 +1847,25 @@ impl Session {
             .border_color(ca(BORDER_SUBTLE))
             .flex()
             .items_center()
-            .justify_between()
-            .gap(sp(8.))
+            .justify_center()
+            .gap(sp(14.))
             .child(
                 row()
-                    .gap(sp(10.))
-                    .child(
-                        row()
-                            .gap(sp(4.))
-                            .child(div().size(sp(7.)).rounded_full().bg(c(ACTION)))
-                            .child(muted("Watched")),
-                    )
-                    .child(
-                        row()
-                            .gap(sp(4.))
-                            .child(div().size(sp(7.)).rounded_full().bg(c(ACCENT)))
-                            .child(muted("Unwatched")),
-                    )
-                    .child(
-                        row()
-                            .gap(sp(4.))
-                            .child(div().size(sp(7.)).rounded_full().bg(c(NOTICE)))
-                            .child(muted("Upcoming")),
-                    ),
+                    .gap(sp(5.))
+                    .child(div().size(sp(7.)).rounded_full().bg(c(ACTION)))
+                    .child(muted("Watched")),
             )
             .child(
-                div()
-                    .id("cal-footer-export-ics")
-                    .px(sp(10.))
-                    .py(sp(4.))
-                    .rounded_full()
-                    .bg(ca(SURFACE_HOVER))
-                    .flex()
-                    .items_center()
+                row()
                     .gap(sp(5.))
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ca(FG_PRIMARY))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_STRONG)))
-                    .child(icons::icon(icons::DOWNLOAD, 13., cha(FG_PRIMARY)))
-                    .child(".ics")
-                    .on_click(cx.listener(|s, _, _, cx| s.export_calendar_ics(cx))),
+                    .child(div().size(sp(7.)).rounded_full().bg(c(ACCENT)))
+                    .child(muted("Unwatched")),
+            )
+            .child(
+                row()
+                    .gap(sp(5.))
+                    .child(div().size(sp(7.)).rounded_full().bg(c(NOTICE)))
+                    .child(muted("Upcoming")),
             );
 
         let month_total: usize = episodes_by_day.values().map(Vec::len).sum();
@@ -1836,7 +1874,7 @@ impl Session {
             .w(sp(380.))
             .flex_shrink_0()
             .h_full()
-            .rounded(sp(18.))
+            .rounded(sp(24.))
             .bg(ca(OVERLAY_PANEL))
             .border_1()
             .border_color(ca(BORDER_SUBTLE))
@@ -1959,6 +1997,36 @@ impl Session {
             );
         }
 
+        let blur_spoiler = self.data.blur_unwatched && !ep.watched;
+        let thumb_box = div()
+            .relative()
+            .w(sp(96.))
+            .h(sp(56.))
+            .flex_shrink_0()
+            .rounded(sp(8.))
+            .overflow_hidden()
+            .bg(c(CARD_BG))
+            .child(art_cover_rounded(self, thumb_url.as_ref(), 8.))
+            .when(blur_spoiler, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(sp(8.))
+                        .bg(ca(OVERLAY_SCRIM))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ca(FG_TERTIARY))
+                                .child("Spoiler"),
+                        ),
+                )
+            });
+
         div()
             .id(id)
             .w_full()
@@ -1972,16 +2040,7 @@ impl Session {
             .gap(sp(10.))
             .cursor_pointer()
             .hover(|s| s.bg(ca(SURFACE_HOVER)))
-            .child(
-                div()
-                    .w(sp(96.))
-                    .h(sp(56.))
-                    .flex_shrink_0()
-                    .rounded(sp(6.))
-                    .overflow_hidden()
-                    .bg(c(CARD_BG))
-                    .child(self.art_cover(thumb_url.as_ref())),
-            )
+            .child(thumb_box)
             .child(
                 div()
                     .flex_1()
@@ -2012,19 +2071,28 @@ impl Session {
     }
 
     pub fn render_downloads(&self, cx: &Context<Self>) -> Div {
-        let active_filter = self.screen.downloads_filter;
-        let mut chips = row().gap(sp(6.));
+        let mut chips = row().flex_wrap().gap(sp(6.));
         for (idx, label) in ["All", "In Progress", "Downloaded"].into_iter().enumerate() {
-            let filter_val = idx as u8;
-            chips = chips.child(chip_btn(
-                ("downloads-chip", idx),
-                label,
-                active_filter == filter_val,
-                cx,
-                move |s, _| {
-                    s.screen.downloads_filter = filter_val;
-                },
-            ));
+            chips = chips.child(
+                div()
+                    .h(sp(38.))
+                    .px(sp(16.))
+                    .rounded_full()
+                    .bg(if idx == 0 {
+                        ca(SURFACE_HOVER)
+                    } else {
+                        ca(SURFACE)
+                    })
+                    .border_1()
+                    .border_color(ca(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ca(FG_TERTIARY))
+                    .cursor_default()
+                    .child(label),
+            );
         }
 
         let search_placeholder = div()
@@ -2100,6 +2168,8 @@ impl Session {
                     ))
                     .child(
                         row()
+                            .flex_wrap()
+                            .justify_center()
                             .gap(sp(12.))
                             .child(accent_pill_btn(
                                 "downloads-add-local",
@@ -2108,13 +2178,16 @@ impl Session {
                                 cx,
                                 |s, cx| s.open_files(cx),
                             ))
-                            .child(surface_pill_btn(
-                                "downloads-go-library",
-                                Some(icons::LIBRARY_OUTLINE),
-                                "Open Library",
-                                cx,
-                                |s, _| s.navigate(Page::Library),
-                            )),
+                            .child(
+                                surface_pill_btn(
+                                    "downloads-go-library",
+                                    Some(icons::LIBRARY_OUTLINE),
+                                    "Open Library",
+                                    cx,
+                                    |s, _| s.navigate(Page::Library),
+                                )
+                                .h(sp(44.)),
+                            ),
                     ),
             );
 
@@ -2166,19 +2239,21 @@ impl Session {
                     .text_color(ca(FG_PRIMARY))
                     .child(active_name),
             )
-            .child(
-                div()
-                    .px(sp(10.))
-                    .py(sp(3.))
-                    .rounded_full()
-                    .bg(ca(ACCENT_SOFT))
-                    .border_1()
-                    .border_color(c(ACCENT))
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c(ACCENT))
-                    .child("Admin"),
-            )
+            .when(self.data.account.is_some(), |d| {
+                d.child(
+                    div()
+                        .px(sp(10.))
+                        .py(sp(3.))
+                        .rounded_full()
+                        .bg(ca(ACCENT_SOFT))
+                        .border_1()
+                        .border_color(c(ACCENT))
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(c(ACCENT))
+                        .child("Admin"),
+                )
+            })
             .on_click(cx.listener(|s, _, _, cx| {
                 s.navigate(Page::Board);
                 cx.notify();
@@ -2243,29 +2318,40 @@ impl Session {
                 },
             ));
 
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(sp(32.))
-            .p(sp(32.))
-            .child(
-                div()
-                    .text_3xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ca(FG_PRIMARY))
-                    .child("Who's watching?"),
-            )
-            .child(
-                row()
-                    .gap(sp(24.))
-                    .items_start()
-                    .child(active_profile_card)
-                    .child(add_profile_card),
-            )
-            .child(bottom_actions)
+        div().size_full().child(
+            div()
+                .id("user-profiles-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .child(
+                    div()
+                        .min_h_full()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(sp(32.))
+                        .p(sp(32.))
+                        .child(
+                            div()
+                                .text_3xl()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ca(FG_PRIMARY))
+                                .child("Who's watching?"),
+                        )
+                        .child(
+                            row()
+                                .flex_wrap()
+                                .justify_center()
+                                .gap(sp(24.))
+                                .items_start()
+                                .child(active_profile_card)
+                                .child(add_profile_card),
+                        )
+                        .child(bottom_actions),
+                ),
+        )
     }
 
     pub fn render_intro(&self, cx: &Context<Self>) -> Div {
@@ -2403,7 +2489,7 @@ impl Session {
                 div()
                     .id("intro-email-submit")
                     .w_full()
-                    .h(sp(42.))
+                    .h(sp(44.))
                     .rounded_full()
                     .bg(ca(SURFACE_HOVER))
                     .border_1()
@@ -2480,6 +2566,7 @@ impl Session {
                 .child(
                     row()
                         .w_full()
+                        .flex_wrap()
                         .gap(sp(8.))
                         .child(
                             surface_pill_btn(
@@ -2489,6 +2576,7 @@ impl Session {
                                 cx,
                                 move |_, cx| cx.open_url(&open_url),
                             )
+                            .h(sp(44.))
                             .flex_1(),
                         )
                         .child(
@@ -2498,11 +2586,7 @@ impl Session {
                                 if self.syncing { "Linking…" } else { "Finish" },
                                 cx,
                                 move |s, _| {
-                                    if !s.syncing {
-                                        s.syncing = true;
-                                        let code = finish_code.clone();
-                                        s.task(move || Message::Login(account::finish(&code)));
-                                    }
+                                    s.finish_account_link(finish_code.clone());
                                 },
                             )
                             .flex_1(),
@@ -2526,10 +2610,7 @@ impl Session {
                         },
                         cx,
                         |s, _| {
-                            if !s.syncing {
-                                s.syncing = true;
-                                s.task(|| Message::Link(account::begin()));
-                            }
+                            s.begin_account_link();
                         },
                     )
                     .w_full(),
@@ -2564,7 +2645,7 @@ impl Session {
             .child(device_code_section);
 
         let right_card = div()
-            .w(sp(320.))
+            .w(sp(340.))
             .p(sp(24.))
             .rounded(sp(16.))
             .bg(ca(SURFACE))
@@ -2572,119 +2653,151 @@ impl Session {
             .border_color(ca(BORDER_SUBTLE))
             .flex()
             .flex_col()
+            .justify_between()
             .gap(sp(12.))
             .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ca(FG_SECONDARY))
-                    .child("Other sign-in options"),
-            )
-            .child(
-                div()
-                    .id("intro-facebook-btn")
+                column()
                     .w_full()
-                    .h(sp(44.))
-                    .px(sp(18.))
-                    .rounded_full()
-                    .bg(c(FACEBOOK_BLUE))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ca(FG_PRIMARY))
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.9))
-                    .child("Continue with Facebook")
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.show_not_implemented(
-                            "Continue with Facebook",
-                            "Facebook OAuth sign-in is not yet implemented in Lumenfin. Use Device Code linking or Guest Login.",
-                        );
-                        cx.notify();
-                    })),
+                    .gap(sp(12.))
+                    .child(
+                        row()
+                            .w_full()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(ca(FG_SECONDARY))
+                                    .child("Other sign-in options"),
+                            )
+                            .child(not_implemented_badge()),
+                    )
+                    .child(
+                        div()
+                            .id("intro-facebook-btn")
+                            .w_full()
+                            .h(sp(44.))
+                            .px(sp(18.))
+                            .rounded_full()
+                            .bg(c(FACEBOOK_BLUE))
+                            .opacity(0.6)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ca(FG_PRIMARY))
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.75))
+                            .child("Continue with Facebook")
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.show_not_implemented(
+                                    "Continue with Facebook",
+                                    "Facebook OAuth sign-in is not yet implemented in Lumenfin. Use Device Code linking or Guest Login.",
+                                );
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("intro-apple-btn")
+                            .w_full()
+                            .h(sp(44.))
+                            .px(sp(18.))
+                            .rounded_full()
+                            .bg(ca(SURFACE_HOVER))
+                            .border_1()
+                            .border_color(ca(BORDER_SUBTLE))
+                            .opacity(0.75)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ca(FG_SECONDARY))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(ca(SURFACE_STRONG)))
+                            .child("Continue with Apple")
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.show_not_implemented(
+                                    "Continue with Apple",
+                                    "Apple OAuth sign-in is not yet implemented in Lumenfin. Use Device Code linking or Guest Login.",
+                                );
+                                cx.notify();
+                            })),
+                    ),
             )
             .child(
-                div()
-                    .id("intro-apple-btn")
+                column()
                     .w_full()
-                    .h(sp(44.))
-                    .px(sp(18.))
-                    .rounded_full()
-                    .bg(ca(FG_PRIMARY))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c(PURE_BLACK))
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.9))
-                    .child("Continue with Apple")
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.show_not_implemented(
-                            "Continue with Apple",
-                            "Apple OAuth sign-in is not yet implemented in Lumenfin. Use Device Code linking or Guest Login.",
-                        );
-                        cx.notify();
-                    })),
-            )
-            .child(
-                row()
-                    .my(sp(4.))
-                    .gap(sp(10.))
-                    .child(div().flex_1().h(sp(1.)).bg(ca(BORDER_SUBTLE)))
-                    .child(muted("or"))
-                    .child(div().flex_1().h(sp(1.)).bg(ca(BORDER_SUBTLE))),
-            )
-            .child(
-                div()
-                    .id("intro-guest-btn")
-                    .w_full()
-                    .h(sp(44.))
-                    .px(sp(18.))
-                    .rounded_full()
-                    .bg(ca(TRANSPARENT))
-                    .border_1()
-                    .border_color(ca(BORDER_MEDIUM))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ca(FG_PRIMARY))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                    .child("Guest Login")
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.navigate(Page::Board);
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .pt(sp(4.))
-                    .text_center()
-                    .child(muted("Use Lumenfin locally without an account.")),
+                    .gap(sp(12.))
+                    .child(
+                        row()
+                            .my(sp(4.))
+                            .gap(sp(10.))
+                            .child(div().flex_1().h(sp(1.)).bg(ca(BORDER_SUBTLE)))
+                            .child(muted("or"))
+                            .child(div().flex_1().h(sp(1.)).bg(ca(BORDER_SUBTLE))),
+                    )
+                    .child(
+                        div()
+                            .id("intro-guest-btn")
+                            .w_full()
+                            .h(sp(44.))
+                            .px(sp(18.))
+                            .rounded_full()
+                            .bg(ca(TRANSPARENT))
+                            .border_1()
+                            .border_color(ca(BORDER_MEDIUM))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ca(FG_PRIMARY))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                            .child("Guest Login")
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.navigate(Page::Board);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .pt(sp(4.))
+                            .text_center()
+                            .child(muted("Use Lumenfin locally without an account.")),
+                    ),
             );
 
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(sp(28.))
-            .p(sp(32.))
-            .child(brand_header)
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(sp(28.))
-                    .child(left_card)
-                    .child(right_card),
-            )
+        div().size_full().child(
+            div()
+                .id("intro-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .child(
+                    div()
+                        .min_h_full()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(sp(28.))
+                        .p(sp(32.))
+                        .child(brand_header)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .justify_center()
+                                .items_stretch()
+                                .gap(sp(28.))
+                                .child(left_card)
+                                .child(right_card),
+                        ),
+                ),
+        )
     }
 }

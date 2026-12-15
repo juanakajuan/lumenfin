@@ -1,10 +1,12 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <arpa/inet.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <mpv/client.h>
 #include <mpv/render.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -16,11 +18,14 @@
 
 #define SHM_SLOTS 3u
 #define SHM_PAGE_SIZE 4096u
+#define SHM_SLOT_HEADER_BYTES 64u
+#define SHM_SLOT_TRAILER_BYTES 8u
 
 typedef struct {
     int size[2];
     size_t stride;
     size_t frame_bytes;
+    size_t trailer_offset;
     size_t slot_bytes;
     size_t map_bytes;
     size_t shm_file_bytes;
@@ -28,6 +33,44 @@ typedef struct {
     uint8_t *pixels;
     uint32_t seq;
 } Surface;
+
+static uint64_t shm_writing_stamp(uint32_t seq) {
+    return (uint64_t)seq * 2u + 1u;
+}
+
+static uint64_t shm_done_stamp(uint32_t seq) {
+    return (uint64_t)seq * 2u + 2u;
+}
+
+static size_t shm_trailer_rel_offset(size_t frame_bytes) {
+    return (SHM_SLOT_HEADER_BYTES + frame_bytes + 7u) & ~(size_t)7u;
+}
+
+static int shm_grow(int fd, size_t bytes) {
+    if (bytes == 0 || bytes > (size_t)INT32_MAX) return -1;
+    off_t len = (off_t)bytes;
+    int err;
+    do {
+        err = posix_fallocate(fd, 0, len);
+    } while (err == EINTR);
+    if (err == 0) return 0;
+    if (err == EOPNOTSUPP || err == EINVAL) {
+        return ftruncate(fd, len) == 0 ? 0 : -1;
+    }
+    return -1;
+}
+
+static void surface_invalidate_slots(Surface *surface) {
+    if (surface->shm_fd < 0 || !surface->pixels || surface->pixels == MAP_FAILED) return;
+    for (uint32_t s = 0; s < SHM_SLOTS; s++) {
+        size_t slot_off = (size_t)s * surface->slot_bytes;
+        if (slot_off + sizeof(uint64_t) <= surface->map_bytes) {
+            _Atomic uint64_t *pre = (_Atomic uint64_t *)(void *)(surface->pixels + slot_off);
+            atomic_store_explicit(pre, 0u, memory_order_release);
+        }
+    }
+    atomic_thread_fence(memory_order_seq_cst);
+}
 
 static void surface_release_buffer(Surface *surface) {
     if (!surface->pixels) return;
@@ -61,11 +104,14 @@ static int resize(mpv_handle *player, Surface *surface) {
     size_t frame_bytes = stride * (size_t)height;
 
     if (surface->shm_fd >= 0) {
-        size_t slot_bytes = (frame_bytes + (size_t)(SHM_PAGE_SIZE - 1u)) & ~(size_t)(SHM_PAGE_SIZE - 1u);
+        size_t trailer_offset = shm_trailer_rel_offset(frame_bytes);
+        size_t slot_used = trailer_offset + SHM_SLOT_TRAILER_BYTES;
+        size_t slot_bytes = (slot_used + (size_t)(SHM_PAGE_SIZE - 1u)) & ~(size_t)(SHM_PAGE_SIZE - 1u);
         size_t map_bytes = slot_bytes * (size_t)SHM_SLOTS;
+        surface_invalidate_slots(surface);
         surface_release_buffer(surface);
         if (map_bytes > surface->shm_file_bytes) {
-            if (ftruncate(surface->shm_fd, (off_t)map_bytes) != 0) return -1;
+            if (shm_grow(surface->shm_fd, map_bytes) != 0) return -1;
             surface->shm_file_bytes = map_bytes;
         }
         void *mapped = mmap(NULL, map_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, surface->shm_fd, 0);
@@ -74,6 +120,7 @@ static int resize(mpv_handle *player, Surface *surface) {
         surface->size[1] = (int)height;
         surface->stride = stride;
         surface->frame_bytes = frame_bytes;
+        surface->trailer_offset = trailer_offset;
         surface->slot_bytes = slot_bytes;
         surface->map_bytes = map_bytes;
         surface->pixels = (uint8_t *)mapped;
@@ -86,6 +133,7 @@ static int resize(mpv_handle *player, Surface *surface) {
         surface->size[1] = (int)height;
         surface->stride = stride;
         surface->frame_bytes = frame_bytes;
+        surface->trailer_offset = 0;
         surface->slot_bytes = frame_bytes;
         surface->map_bytes = alloc_bytes;
         surface->pixels = pixels;
@@ -116,11 +164,19 @@ static int frame(mpv_render_context *renderer, Surface *surface) {
 
     uint32_t slot = 0;
     uint64_t offset = 0;
+    uint32_t seq = surface->seq;
     uint8_t *dst = surface->pixels;
+    _Atomic uint64_t *pre_stamp = NULL;
+    _Atomic uint64_t *post_stamp = NULL;
     if (surface->shm_fd >= 0) {
-        slot = surface->seq % SHM_SLOTS;
+        slot = seq % SHM_SLOTS;
         offset = (uint64_t)slot * (uint64_t)surface->slot_bytes;
-        dst = surface->pixels + (size_t)offset;
+        uint8_t *slot_base = surface->pixels + (size_t)offset;
+        dst = slot_base + SHM_SLOT_HEADER_BYTES;
+        pre_stamp = (_Atomic uint64_t *)(void *)slot_base;
+        post_stamp = (_Atomic uint64_t *)(void *)(slot_base + surface->trailer_offset);
+        atomic_store_explicit(pre_stamp, shm_writing_stamp(seq), memory_order_release);
+        atomic_thread_fence(memory_order_seq_cst);
     }
 
     mpv_render_param target[] = {
@@ -136,17 +192,21 @@ static int frame(mpv_render_context *renderer, Surface *surface) {
     set_opaque_alpha(dst, pixel_count);
 
     if (surface->shm_fd >= 0) {
+        uint64_t committed = shm_done_stamp(seq);
+        atomic_thread_fence(memory_order_release);
+        atomic_store_explicit(post_stamp, committed, memory_order_release);
+        atomic_store_explicit(pre_stamp, committed, memory_order_release);
         uint32_t desc[6] = {
             htonl(slot),
             htonl((uint32_t)surface->size[0]),
             htonl((uint32_t)surface->size[1]),
             htonl((uint32_t)(offset & 0xFFFFFFFFu)),
             htonl((uint32_t)(offset >> 32)),
-            htonl(surface->seq),
+            htonl(seq),
         };
         surface->seq++;
         if (fwrite(desc, sizeof(desc), 1, stdout) != 1) return -1;
-        return fflush(stdout);
+        return fflush(stdout) == 0 ? 0 : -1;
     }
 
     uint32_t header[2] = {
@@ -155,10 +215,12 @@ static int frame(mpv_render_context *renderer, Surface *surface) {
     };
     if (fwrite(header, sizeof(header), 1, stdout) != 1) return -1;
     if (fwrite(dst, surface->frame_bytes, 1, stdout) != 1) return -1;
-    return fflush(stdout);
+    return fflush(stdout) == 0 ? 0 : -1;
 }
 
 int main(int argc, char **argv) {
+    (void)signal(SIGPIPE, SIG_IGN);
+
     bool no_audio = false;
     const char *shm_path = NULL;
     const char *hwdec_mode = "auto-copy-safe";

@@ -1,13 +1,20 @@
 use crate::{
     addon::Stream,
-    store::{AudioLeveler, PlayerPrefs, css_hex_to_mpv_argb},
+    store::{AudioLeveler, PlayerPrefs, css_hex_to_mpv_argb, sanitize_volume},
 };
 use serde_json::json;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc::Receiver,
 };
+
+const SPEED_MIN: f64 = 0.25;
+const SPEED_MAX: f64 = 2.5;
+const SPEED_DEFAULT: f64 = 1.0;
+const SUB_SCALE_MIN: f64 = 0.5;
+const SUB_SCALE_MAX: f64 = 2.5;
+const SUB_SCALE_DEFAULT: f64 = 1.0;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlaybackConfig {
@@ -18,7 +25,7 @@ pub struct PlaybackConfig {
 impl PlaybackConfig {
     fn startup_commands(&self) -> Vec<serde_json::Value> {
         let prefs = self.prefs.sanitized();
-        let mut cmds = Vec::with_capacity(11);
+        let mut cmds = Vec::with_capacity(12);
         let slang = prefs.mpv_slang(&self.language);
         if !slang.is_empty() {
             let langs: Vec<&str> = slang.split(',').collect();
@@ -49,6 +56,7 @@ impl PlaybackConfig {
             prefs.mpv_sub_ass_override()
         ]));
         cmds.push(json!(["set_property", "speed", prefs.playback_speed]));
+        cmds.push(json!(["set_property", "volume", prefs.volume]));
         cmds.push(json!(["set_property", "af", prefs.mpv_af()]));
         cmds
     }
@@ -59,15 +67,13 @@ pub enum Control {
     Pause,
     Seek(f32),
     SeekRelative(f64),
-    Back,
-    Forward,
     Audio,
     Subtitle,
-    FullScreen,
     Quieter,
     Louder,
     SetVolume(f64),
     ToggleMute,
+    SetMute(bool),
     SetSpeed(f64),
     SelectAudio(i64),
     SelectSub(Option<i64>),
@@ -84,29 +90,67 @@ pub enum Control {
     Stop,
 }
 impl Control {
-    fn command(self) -> serde_json::Value {
+    fn into_command(self, sub_scale: &AtomicU64) -> serde_json::Value {
         match self {
             Self::Seek(percent) => {
-                json!(["seek", percent.clamp(0., 100.), "absolute-percent+exact"])
+                let pct = if percent.is_finite() {
+                    percent.clamp(0., 100.)
+                } else {
+                    0.
+                };
+                json!(["seek", pct, "absolute-percent+exact"])
             }
-            Self::SeekRelative(secs) => json!(["seek", secs, "relative+exact"]),
+            Self::SeekRelative(secs) => {
+                let secs = if secs.is_finite() { secs } else { 0. };
+                json!(["seek", secs, "relative+exact"])
+            }
             Self::Pause => json!(["cycle", "pause"]),
-            Self::Back => json!(["seek", -10, "relative+exact"]),
-            Self::Forward => json!(["seek", 10, "relative+exact"]),
             Self::Audio => json!(["cycle", "audio"]),
             Self::Subtitle => json!(["cycle", "sub"]),
-            Self::FullScreen => json!(["cycle", "fullscreen"]),
             Self::Quieter => json!(["add", "volume", -5]),
             Self::Louder => json!(["add", "volume", 5]),
-            Self::SetVolume(vol) => json!(["set_property", "volume", vol.clamp(0., 200.)]),
+            Self::SetVolume(vol) => json!(["set_property", "volume", sanitize_volume(vol)]),
             Self::ToggleMute => json!(["cycle", "mute"]),
-            Self::SetSpeed(speed) => json!(["set_property", "speed", speed.clamp(0.1, 4.0)]),
+            Self::SetMute(muted) => json!(["set_property", "mute", muted]),
+            Self::SetSpeed(speed) => {
+                let speed = if speed.is_finite() {
+                    speed.clamp(SPEED_MIN, SPEED_MAX)
+                } else {
+                    SPEED_DEFAULT
+                };
+                json!(["set_property", "speed", speed])
+            }
             Self::SelectAudio(id) => json!(["set_property", "aid", id]),
             Self::SelectSub(Some(id)) => json!(["set_property", "sid", id]),
             Self::SelectSub(None) => json!(["set_property", "sid", "no"]),
-            Self::AddSubDelay(delta) => json!(["add", "sub-delay", delta]),
-            Self::AddSubScale(delta) => json!(["add", "sub-scale", delta]),
-            Self::SetSubScale(scale) => json!(["set_property", "sub-scale", scale.clamp(0.5, 2.0)]),
+            Self::AddSubDelay(delta) => {
+                let delta = if delta.is_finite() { delta } else { 0. };
+                json!(["add", "sub-delay", delta])
+            }
+            Self::AddSubScale(delta) => {
+                let current = f64::from_bits(sub_scale.load(Ordering::Relaxed));
+                let base = if current.is_finite() {
+                    current.clamp(SUB_SCALE_MIN, SUB_SCALE_MAX)
+                } else {
+                    SUB_SCALE_DEFAULT
+                };
+                let next = if delta.is_finite() {
+                    (((base + delta) * 100.0).round() / 100.0).clamp(SUB_SCALE_MIN, SUB_SCALE_MAX)
+                } else {
+                    base
+                };
+                sub_scale.store(next.to_bits(), Ordering::Relaxed);
+                json!(["set_property", "sub-scale", next])
+            }
+            Self::SetSubScale(scale) => {
+                let scale = if scale.is_finite() {
+                    scale.clamp(SUB_SCALE_MIN, SUB_SCALE_MAX)
+                } else {
+                    SUB_SCALE_DEFAULT
+                };
+                sub_scale.store(scale.to_bits(), Ordering::Relaxed);
+                json!(["set_property", "sub-scale", scale])
+            }
             Self::SetSubPos(pos) => json!(["set_property", "sub-pos", pos.clamp(0, 100)]),
             Self::SetSubColor(color) => {
                 json!(["set_property", "sub-color", css_hex_to_mpv_argb(&color)])
@@ -136,6 +180,12 @@ impl Control {
             Self::SetAudioLeveler(leveler) => json!(["set_property", "af", leveler.mpv_af()]),
             Self::Stop => json!(["stop"]),
         }
+    }
+
+    #[cfg(test)]
+    fn command(self) -> serde_json::Value {
+        let sub_scale = AtomicU64::new(SUB_SCALE_DEFAULT.to_bits());
+        self.into_command(&sub_scale)
     }
 }
 
@@ -238,6 +288,11 @@ pub enum Event {
 pub type VideoSink = async_channel::Sender<image::RgbaImage>;
 
 const SHM_SLOTS: u32 = 3;
+const SHM_SLOT_HEADER_BYTES: u64 = 64;
+const SHM_SLOT_TRAILER_BYTES: u64 = 8;
+const MAX_SUBTITLE_BYTES: u64 = 16 * 1024 * 1024;
+const QUIT_WAIT_TIMEOUT: Duration = Duration::from_millis(250);
+const QUIT_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FrameProtocol {
@@ -316,10 +371,65 @@ fn read_lf3_desc(output: &mut impl Read) -> io::Result<ShmFrameDesc> {
     })
 }
 
-fn read_lf3_frame(shm: &File, desc: &ShmFrameDesc) -> io::Result<image::RgbaImage> {
+fn shm_done_stamp(seq: u32) -> u64 {
+    u64::from(seq) * 2 + 2
+}
+
+fn shm_trailer_rel_offset(frame_bytes: u64) -> Option<u64> {
+    SHM_SLOT_HEADER_BYTES
+        .checked_add(frame_bytes)?
+        .checked_add(7)
+        .map(|n| n & !7)
+}
+
+fn read_u64_at(shm: &File, offset: u64) -> io::Result<u64> {
+    let mut buf = [0u8; 8];
+    shm.read_exact_at(&mut buf, offset)?;
+    Ok(u64::from_ne_bytes(buf))
+}
+
+fn read_lf3_frame(
+    shm: &File,
+    desc: &ShmFrameDesc,
+    cached_shm_len: &mut u64,
+) -> io::Result<Option<image::RgbaImage>> {
+    if desc.slot >= SHM_SLOTS {
+        return Ok(None);
+    }
+    let frame_bytes = u64::from(desc.width)
+        .checked_mul(u64::from(desc.height))
+        .and_then(|px| px.checked_mul(4))
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let Some(pixel_offset) = desc.offset.checked_add(SHM_SLOT_HEADER_BYTES) else {
+        return Ok(None);
+    };
+    let Some(trailer_rel) = shm_trailer_rel_offset(frame_bytes) else {
+        return Ok(None);
+    };
+    let Some(trailer_offset) = desc.offset.checked_add(trailer_rel) else {
+        return Ok(None);
+    };
+    let Some(end_offset) = trailer_offset.checked_add(SHM_SLOT_TRAILER_BYTES) else {
+        return Ok(None);
+    };
+    if end_offset > *cached_shm_len {
+        *cached_shm_len = shm.metadata()?.len();
+        if end_offset > *cached_shm_len {
+            return Ok(None);
+        }
+    }
+    let expected = shm_done_stamp(desc.seq);
+    if read_u64_at(shm, desc.offset)? != expected {
+        return Ok(None);
+    }
     let mut frame = image::RgbaImage::new(desc.width, desc.height);
-    shm.read_exact_at(frame.as_mut(), desc.offset)?;
-    Ok(frame)
+    shm.read_exact_at(frame.as_mut(), pixel_offset)?;
+    let post_after = read_u64_at(shm, trailer_offset)?;
+    let pre_after = read_u64_at(shm, desc.offset)?;
+    if post_after != expected || pre_after != expected {
+        return Ok(None);
+    }
+    Ok(Some(frame))
 }
 
 fn negotiate_protocol(output: &mut impl Read, has_shm: bool) -> io::Result<FrameProtocol> {
@@ -344,6 +454,7 @@ fn pump_frames(
             let Some(shm_file) = shm else {
                 return;
             };
+            let mut cached_shm_len = 0u64;
             while !tx.is_closed() {
                 let Ok(desc) = read_lf3_desc(&mut output) else {
                     break;
@@ -354,8 +465,13 @@ fn pump_frames(
                     continue;
                 }
                 let started = Instant::now();
-                let Ok(frame) = read_lf3_frame(shm_file, &desc) else {
-                    break;
+                let frame = match read_lf3_frame(shm_file, &desc, &mut cached_shm_len) {
+                    Ok(Some(frame)) => frame,
+                    Ok(None) => {
+                        counters.drops.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    Err(_) => break,
                 };
                 let copy_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
                 counters.record_copy_us(copy_us);
@@ -389,14 +505,19 @@ fn frames(
     counters
         .shm
         .store(protocol == FrameProtocol::ShmLf3, Ordering::Relaxed);
+    let shm_file = match (protocol, shm) {
+        (FrameProtocol::ShmLf3, Some(named)) => {
+            let (file, path) = named.into_parts();
+            drop(path);
+            Some(file)
+        }
+        (_, named) => {
+            drop(named);
+            None
+        }
+    };
     Ok(std::thread::spawn(move || {
-        pump_frames(
-            output,
-            protocol,
-            shm.as_ref().map(tempfile::NamedTempFile::as_file),
-            &tx,
-            &counters,
-        );
+        pump_frames(output, protocol, shm_file.as_ref(), &tx, &counters);
     }))
 }
 
@@ -437,7 +558,7 @@ fn run(
         }
         headers.push(format!("{key}: {value}"));
     }
-    let (mut ipc, child_socket) = UnixStream::pair()?;
+    let (ipc, child_socket) = UnixStream::pair()?;
     ipc.set_write_timeout(Some(Duration::from_secs(10)))?;
     let mut shm_file = None;
     let mut command = if video.is_some() {
@@ -482,6 +603,10 @@ fn run(
         .stderr(Stdio::null())
         .spawn()?;
     drop(command);
+    let ipc_reader = ipc.try_clone()?;
+    let ipc_writer = Arc::new(Mutex::new(ipc));
+    let session_done = Arc::new(AtomicBool::new(false));
+    let mut sub_temp_dir = None;
     let embedded = video.is_some();
     let counters = Arc::new(PipeCounters::default());
     let mut reader_thread = None;
@@ -495,39 +620,238 @@ fn run(
             )?);
         }
         session(
-            &mut ipc, stream, start, config, headers, controls, embedded, counters, emit,
+            SessionRuntime {
+                ipc_reader,
+                ipc_writer: Arc::clone(&ipc_writer),
+                session_done: Arc::clone(&session_done),
+                controls,
+                embedded,
+                counters,
+            },
+            &mut sub_temp_dir,
+            stream,
+            start,
+            config,
+            headers,
+            emit,
         )
     })();
-    drop(ipc);
-    let _ = child.kill();
-    child.wait()?;
+    session_done.store(true, Ordering::Release);
+    let _ = shutdown_child(&mut child, &ipc_writer);
+    drop(sub_temp_dir);
     if let Some(handle) = reader_thread {
         let _ = handle.join();
     }
     outcome
 }
 
-fn send(ipc: &mut UnixStream, command: serde_json::Value) -> io::Result<()> {
-    writeln!(ipc, "{}", json!({"command":command}))
+fn subtitle_extension(url: &url::Url) -> &str {
+    url.path_segments()
+        .and_then(|mut segments| segments.next_back())
+        .and_then(|name| name.rsplit_once('.'))
+        .map(|(_, ext)| ext)
+        .filter(|ext| {
+            (1..=8).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+        .unwrap_or("srt")
 }
 
-#[allow(clippy::too_many_arguments)]
-fn session(
+fn plan_external_subtitles(
+    stream: &Stream,
+    primary_lang: &str,
+    secondary_lang: &str,
+) -> Vec<(url::Url, &'static str, String)> {
+    let primary_lang = primary_lang.trim();
+    let has_primary_sub = !primary_lang.is_empty()
+        && stream.subtitles.iter().any(|s| {
+            matches!(s.url.scheme(), "http" | "https") && primary_lang.eq_ignore_ascii_case(&s.lang)
+        });
+    let mut preferred = false;
+    let mut planned = Vec::new();
+    for subtitle in &stream.subtitles {
+        if !matches!(subtitle.url.scheme(), "http" | "https") {
+            continue;
+        }
+        let matches_pref = if !primary_lang.is_empty() && has_primary_sub {
+            primary_lang.eq_ignore_ascii_case(&subtitle.lang)
+        } else if !secondary_lang.is_empty() {
+            secondary_lang.eq_ignore_ascii_case(&subtitle.lang)
+        } else {
+            primary_lang.is_empty()
+        };
+        let mode = if !preferred && matches_pref {
+            preferred = true;
+            "select"
+        } else {
+            "auto"
+        };
+        planned.push((subtitle.url.clone(), mode, subtitle.lang.clone()));
+    }
+    planned
+}
+
+fn spawn_headerless_subtitle_loader(
+    mut planned: Vec<(url::Url, &'static str, String)>,
+    ipc_writer: Arc<Mutex<UnixStream>>,
+    session_done: Arc<AtomicBool>,
+) -> Option<Arc<tempfile::TempDir>> {
+    if planned.is_empty() {
+        return None;
+    }
+    planned.sort_by_key(|(_, mode, _)| if *mode == "select" { 0u8 } else { 1u8 });
+    let temp_dir = Arc::new(
+        tempfile::Builder::new()
+            .prefix("lumenfin-subs-")
+            .tempdir()
+            .ok()?,
+    );
+    let worker_dir = Arc::clone(&temp_dir);
+    std::thread::spawn(move || {
+        let Ok(client) = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+        else {
+            return;
+        };
+        for (idx, (url, mode, lang)) in planned.into_iter().enumerate() {
+            if session_done.load(Ordering::Acquire) {
+                break;
+            }
+            let Ok(resp) = client.get(url.as_str()).send() else {
+                continue;
+            };
+            if !resp.status().is_success() {
+                continue;
+            }
+            let mut body = Vec::new();
+            if resp
+                .take(MAX_SUBTITLE_BYTES + 1)
+                .read_to_end(&mut body)
+                .is_err()
+                || body.is_empty()
+                || body.len() as u64 > MAX_SUBTITLE_BYTES
+            {
+                continue;
+            }
+            if session_done.load(Ordering::Acquire) {
+                break;
+            }
+            let ext = subtitle_extension(&url);
+            let file_path = worker_dir.path().join(format!("sub-{idx}.{ext}"));
+            if std::fs::write(&file_path, &body).is_err() {
+                continue;
+            }
+            let Some(path_str) = file_path.to_str() else {
+                continue;
+            };
+            if send(
+                &ipc_writer,
+                json!(["sub-add", path_str, mode, lang, lang]),
+                None,
+            )
+            .is_err()
+            {
+                break;
+            }
+        }
+    });
+    Some(temp_dir)
+}
+
+fn write_command(
     ipc: &mut UnixStream,
+    command: serde_json::Value,
+    request_id: Option<u64>,
+) -> io::Result<()> {
+    match request_id {
+        Some(id) => writeln!(ipc, "{}", json!({"command": command, "request_id": id})),
+        None => writeln!(ipc, "{}", json!({"command": command})),
+    }
+}
+
+fn send(
+    ipc: &Mutex<UnixStream>,
+    command: serde_json::Value,
+    request_id: Option<u64>,
+) -> io::Result<()> {
+    let mut guard = ipc.lock().unwrap_or_else(|e| e.into_inner());
+    write_command(&mut guard, command, request_id)
+}
+
+fn shutdown_child(
+    child: &mut std::process::Child,
+    ipc_writer: &Mutex<UnixStream>,
+) -> Option<std::process::ExitStatus> {
+    let status = match child.try_wait() {
+        Ok(Some(status)) => Some(status),
+        _ => {
+            let _ = send(ipc_writer, json!(["quit"]), None);
+            let deadline = Instant::now() + QUIT_WAIT_TIMEOUT;
+            loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break Some(status),
+                    Ok(None) => {
+                        if Instant::now() >= deadline {
+                            let _ = child.kill();
+                            break child.wait().ok();
+                        }
+                        std::thread::sleep(QUIT_POLL_INTERVAL);
+                    }
+                    Err(_) => {
+                        let _ = child.kill();
+                        break child.wait().ok();
+                    }
+                }
+            }
+        }
+    };
+    if let Ok(guard) = ipc_writer.lock() {
+        let _ = guard.shutdown(std::net::Shutdown::Both);
+    }
+    status
+}
+
+struct SessionRuntime {
+    ipc_reader: UnixStream,
+    ipc_writer: Arc<Mutex<UnixStream>>,
+    session_done: Arc<AtomicBool>,
+    controls: Receiver<Control>,
+    embedded: bool,
+    counters: Arc<PipeCounters>,
+}
+
+fn session(
+    runtime: SessionRuntime,
+    sub_temp_dir: &mut Option<Arc<tempfile::TempDir>>,
     stream: &Stream,
     start: f64,
     config: &PlaybackConfig,
     headers: Vec<String>,
-    controls: Receiver<Control>,
-    embedded: bool,
-    counters: Arc<PipeCounters>,
     emit: &mut impl FnMut(Event),
 ) -> io::Result<Event> {
+    let SessionRuntime {
+        ipc_reader,
+        ipc_writer,
+        session_done,
+        controls,
+        embedded,
+        counters,
+    } = runtime;
+    let mut next_request_id = 1u64;
+    let mut send_startup = |command: serde_json::Value| -> io::Result<()> {
+        let id = next_request_id;
+        next_request_id += 1;
+        send(&ipc_writer, command, Some(id))
+    };
     if !headers.is_empty() {
-        send(ipc, json!(["set_property", "http-header-fields", headers]))?;
+        send_startup(json!(["set_property", "http-header-fields", &headers]))?;
+    }
+    if start.is_finite() && start > 0.0 {
+        send_startup(json!(["set_property", "start", start.to_string()]))?;
     }
     for cmd in config.startup_commands() {
-        send(ipc, cmd)?;
+        send_startup(cmd)?;
     }
     for (id, prop) in [
         (1, "duration"),
@@ -553,18 +877,41 @@ fn session(
         (21, "video-bitrate"),
         (22, "audio-bitrate"),
     ] {
-        send(ipc, json!(["observe_property", id, prop]))?;
+        send_startup(json!(["observe_property", id, prop]))?;
     }
-    send(ipc, json!(["loadfile", stream.url.as_str()]))?;
+    send_startup(json!(["loadfile", stream.url.as_str()]))?;
+    let startup_max_request_id = next_request_id - 1;
+
     let prefs = config.prefs.sanitized();
     let mut duration = 0.;
     let mut last = None;
-    let mut emitted_progress = false;
     let mut state = PlaybackState {
+        volume: prefs.volume,
         speed: prefs.playback_speed,
         sub_scale: prefs.mpv_sub_scale(),
         ..Default::default()
     };
+    let shared_sub_scale = Arc::new(AtomicU64::new(
+        state
+            .sub_scale
+            .clamp(SUB_SCALE_MIN, SUB_SCALE_MAX)
+            .to_bits(),
+    ));
+    let control_ipc = Arc::clone(&ipc_writer);
+    let control_sub_scale = Arc::clone(&shared_sub_scale);
+    let control_done = Arc::clone(&session_done);
+    std::thread::spawn(move || {
+        while let Ok(command) = controls.recv() {
+            if control_done.load(Ordering::Acquire) {
+                break;
+            }
+            let payload = command.into_command(&control_sub_scale);
+            if send(&control_ipc, payload, None).is_err() {
+                break;
+            }
+        }
+    });
+
     let mut stats = PlayerStats {
         render_mode: if embedded {
             embedded_render_mode(counters.shm.load(Ordering::Relaxed), "")
@@ -573,69 +920,45 @@ fn session(
         },
         ..Default::default()
     };
-    let mut controls = Some(controls);
     let mut loaded = false;
     let mut playing = false;
-    for line in BufReader::new(ipc.try_clone()?).lines() {
+    for line in BufReader::new(ipc_reader).lines() {
         let msg: serde_json::Value = serde_json::from_str(&line?)?;
-        if !loaded && msg["error"].as_str().is_some_and(|e| e != "success") {
+        let is_startup_reply = msg["request_id"]
+            .as_u64()
+            .is_some_and(|id| (1..=startup_max_request_id).contains(&id));
+        if !loaded && is_startup_reply && msg["error"].as_str().is_some_and(|e| e != "success") {
             return Ok(Event::Error("mpv rejected the stream settings.".into()));
         }
         match msg["event"].as_str() {
             Some("file-loaded") => {
-                if !loaded && start.is_finite() && start > 0. {
-                    send(ipc, json!(["seek", start, "absolute+exact"]))?;
-                }
-                loaded = true;
-                if !headers.is_empty() && !stream.subtitles.is_empty() {
-                    send(ipc, json!(["set_property", "http-header-fields", []]))?;
-                }
-                let primary_lang = config.language.trim();
-                let secondary_lang = prefs.secondary_sub_language.as_str();
-                let has_primary_sub = !primary_lang.is_empty()
-                    && stream.subtitles.iter().any(|s| {
-                        matches!(s.url.scheme(), "http" | "https")
-                            && primary_lang.eq_ignore_ascii_case(&s.lang)
-                    });
-                let mut preferred = false;
-                for subtitle in &stream.subtitles {
-                    if !matches!(subtitle.url.scheme(), "http" | "https") {
-                        continue;
-                    }
-                    let matches_pref = if !primary_lang.is_empty() && has_primary_sub {
-                        primary_lang.eq_ignore_ascii_case(&subtitle.lang)
-                    } else if !secondary_lang.is_empty() {
-                        secondary_lang.eq_ignore_ascii_case(&subtitle.lang)
-                    } else {
-                        primary_lang.is_empty()
-                    };
-                    let mode = if !preferred && matches_pref {
-                        preferred = true;
-                        "select"
-                    } else {
-                        "auto"
-                    };
-                    send(
-                        ipc,
-                        json!([
-                            "sub-add",
-                            subtitle.url.as_str(),
-                            mode,
-                            subtitle.lang,
-                            subtitle.lang
-                        ]),
-                    )?;
-                }
-                if let Some(rx) = controls.take() {
-                    let mut writer = ipc.try_clone()?;
-                    std::thread::spawn(move || {
-                        while let Ok(command) = rx.recv() {
-                            if send(&mut writer, command.command()).is_err() {
-                                break;
+                if !loaded {
+                    loaded = true;
+                    let planned = plan_external_subtitles(
+                        stream,
+                        &config.language,
+                        &prefs.secondary_sub_language,
+                    );
+                    if !planned.is_empty() {
+                        if headers.is_empty() {
+                            let mut guard = ipc_writer.lock().unwrap_or_else(|e| e.into_inner());
+                            for (url, mode, lang) in planned {
+                                write_command(
+                                    &mut guard,
+                                    json!(["sub-add", url.as_str(), mode, lang, lang]),
+                                    None,
+                                )?;
                             }
+                        } else {
+                            *sub_temp_dir = spawn_headerless_subtitle_loader(
+                                planned,
+                                Arc::clone(&ipc_writer),
+                                Arc::clone(&session_done),
+                            );
                         }
-                    });
+                    }
                 }
+                emit(Event::State(state.clone()));
             }
             Some("playback-restart") => playing = true,
             Some("property-change") => {
@@ -654,10 +977,6 @@ fn session(
                         {
                             emit(Event::Progress(value, duration));
                             last = Some(value);
-                            if !emitted_progress {
-                                emitted_progress = true;
-                                emit(Event::State(state.clone()));
-                            }
                             stats.pipe_received = counters.received.load(Ordering::Relaxed);
                             stats.pipe_drops = counters.drops.load(Ordering::Relaxed);
                             stats.pipe_copy_us = counters.copy_us.load(Ordering::Relaxed);
@@ -703,6 +1022,12 @@ fn session(
                     Some("sub-scale") => {
                         if let Some(v) = data.as_f64() {
                             state.sub_scale = v;
+                            if v.is_finite() {
+                                shared_sub_scale.store(
+                                    v.clamp(SUB_SCALE_MIN, SUB_SCALE_MAX).to_bits(),
+                                    Ordering::Relaxed,
+                                );
+                            }
                             state_changed = true;
                         }
                     }
@@ -802,7 +1127,7 @@ fn session(
                     }
                     _ => {}
                 }
-                if state_changed && emitted_progress {
+                if state_changed && loaded {
                     emit(Event::State(state.clone()));
                 }
             }
@@ -989,6 +1314,7 @@ mod tests {
                 sub_bold: true,
                 ass_styling: false,
                 playback_speed: 1.0,
+                volume: 80.0,
                 next_video_countdown_secs: 10,
                 audio_leveler: AudioLeveler::Off,
             },
@@ -1004,8 +1330,13 @@ mod tests {
         );
         assert_eq!(events.last(), Some(&Event::Ended), "{events:?}");
         response.join().unwrap();
+        let first_progress = events.iter().find(|e| matches!(e, Event::Progress(..)));
         assert!(
-            matches!(events.first(),Some(Event::Progress(t,_)) if *t >= 0.2),
+            matches!(first_progress, Some(Event::Progress(t, _)) if *t >= 0.2),
+            "{events:?}"
+        );
+        assert!(
+            matches!(events.first(), Some(Event::State(_))),
             "{events:?}"
         );
         assert!(
@@ -1031,6 +1362,7 @@ mod tests {
                 sub_bold: true,
                 ass_styling: false,
                 playback_speed: 1.25,
+                volume: 42.0,
                 next_video_countdown_secs: 15,
                 audio_leveler: AudioLeveler::Medium,
             },
@@ -1046,6 +1378,7 @@ mod tests {
         assert!(cmds.contains(&json!(["set_property", "sub-bold", true])));
         assert!(cmds.contains(&json!(["set_property", "sub-ass-override", "force"])));
         assert!(cmds.contains(&json!(["set_property", "speed", 1.25])));
+        assert!(cmds.contains(&json!(["set_property", "volume", 42.0])));
         assert!(cmds.contains(&json!([
             "set_property",
             "af",
@@ -1054,6 +1387,55 @@ mod tests {
 
         let default_cmds = PlaybackConfig::default().startup_commands();
         assert!(default_cmds.contains(&json!(["set_property", "af", ""])));
+        assert!(default_cmds.contains(&json!(["set_property", "volume", 100.0])));
+
+        assert_eq!(
+            Control::SetVolume(200.0).command(),
+            json!(["set_property", "volume", 130.0])
+        );
+        assert_eq!(
+            Control::SetVolume(-5.0).command(),
+            json!(["set_property", "volume", 0.0])
+        );
+        assert_eq!(
+            Control::SetVolume(f64::NAN).command(),
+            json!(["set_property", "volume", 100.0])
+        );
+        assert_eq!(
+            Control::SetMute(true).command(),
+            json!(["set_property", "mute", true])
+        );
+        assert_eq!(
+            Control::SetMute(false).command(),
+            json!(["set_property", "mute", false])
+        );
+        assert_eq!(
+            Control::SetSpeed(0.05).command(),
+            json!(["set_property", "speed", 0.25])
+        );
+        assert_eq!(
+            Control::SetSpeed(4.0).command(),
+            json!(["set_property", "speed", 2.5])
+        );
+        assert_eq!(
+            Control::SetSpeed(f64::NAN).command(),
+            json!(["set_property", "speed", 1.0])
+        );
+        let tracked_scale = AtomicU64::new(1.0_f64.to_bits());
+        for _ in 0..10 {
+            let _ = Control::AddSubScale(-0.1).into_command(&tracked_scale);
+        }
+        assert_eq!(
+            Control::AddSubScale(-0.1).into_command(&tracked_scale),
+            json!(["set_property", "sub-scale", 0.5])
+        );
+        for _ in 0..30 {
+            let _ = Control::AddSubScale(0.1).into_command(&tracked_scale);
+        }
+        assert_eq!(
+            Control::AddSubScale(0.1).into_command(&tracked_scale),
+            json!(["set_property", "sub-scale", 2.5])
+        );
 
         assert_eq!(
             Control::SeekRelative(-15.0).command(),
@@ -1168,6 +1550,122 @@ mod tests {
     }
 
     #[test]
+    fn saved_volume_applies_at_startup_and_persists_across_streams() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("volume.wav");
+        let mut wav = b"RIFF\xa4\x3e\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\x80\x3e\0\0".to_vec();
+        wav.resize(16044, 128);
+        std::fs::write(&path, wav).unwrap();
+        let stream = Stream {
+            binge_group: None,
+            name: "clip".into(),
+            description: String::new(),
+            label: "clip".into(),
+            url: Url::from_file_path(path).unwrap(),
+            external: false,
+            headers: Default::default(),
+            subtitles: vec![],
+        };
+
+        let mut prefs = PlayerPrefs {
+            volume: 35.0,
+            ..Default::default()
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut first_volume = None;
+        let mut sent_set = false;
+        let mut saw_set = false;
+        let mut sent_quieter = false;
+        let mut saw_quieter = false;
+        let mut stopped = false;
+        let mut last = None;
+        play(
+            stream.clone(),
+            0.,
+            PlaybackConfig {
+                language: String::new(),
+                prefs: prefs.clone(),
+            },
+            None,
+            rx,
+            |e| {
+                if let Event::State(state) = &e {
+                    if first_volume.is_none() {
+                        first_volume = Some(state.volume);
+                    }
+                    assert!(
+                        (state.volume - 100.0).abs() > 1.0,
+                        "stream volume unexpectedly reset to 100%: {}",
+                        state.volume
+                    );
+                    prefs.update_volume(state.volume);
+                    if !sent_set && (state.volume - 35.0).abs() < 0.01 {
+                        sent_set = true;
+                        tx.send(Control::SetVolume(55.0)).unwrap();
+                    } else if sent_set && !sent_quieter && (state.volume - 55.0).abs() < 0.01 {
+                        saw_set = true;
+                        sent_quieter = true;
+                        tx.send(Control::Quieter).unwrap();
+                    } else if sent_quieter && !stopped && (state.volume - 50.0).abs() < 0.01 {
+                        saw_quieter = true;
+                        stopped = true;
+                        let _ = tx.send(Control::Stop);
+                    }
+                }
+                last = Some(e);
+            },
+        );
+        assert!(
+            first_volume.is_some_and(|v| (v - 35.0).abs() < 0.01),
+            "expected initial mpv volume 35.0, got {first_volume:?}"
+        );
+        assert!(saw_set, "mpv did not emit updated volume 55.0");
+        assert!(saw_quieter, "mpv did not emit quieter volume 50.0");
+        assert!((prefs.volume - 50.0).abs() < 0.01);
+        assert!(
+            matches!(last, Some(Event::Stopped | Event::Ended)),
+            "{last:?}"
+        );
+
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        let mut second_volumes = Vec::new();
+        let mut stopped2 = false;
+        let mut last2 = None;
+        play(
+            stream,
+            0.,
+            PlaybackConfig {
+                language: String::new(),
+                prefs,
+            },
+            None,
+            rx2,
+            |e| {
+                if let Event::State(state) = &e {
+                    second_volumes.push(state.volume);
+                    if !stopped2 {
+                        stopped2 = true;
+                        let _ = tx2.send(Control::Stop);
+                    }
+                }
+                last2 = Some(e);
+            },
+        );
+        assert!(
+            !second_volumes.is_empty(),
+            "second stream did not emit playback state"
+        );
+        assert!(
+            second_volumes.iter().all(|v| (*v - 50.0).abs() < 0.01),
+            "expected second stream to start at 50.0, got {second_volumes:?}"
+        );
+        assert!(
+            matches!(last2, Some(Event::Stopped | Event::Ended)),
+            "{last2:?}"
+        );
+    }
+
+    #[test]
     fn render_mode_labels_transport_and_hwdec() {
         assert_eq!(embedded_render_mode(true, ""), "embedded (shm)");
         assert_eq!(embedded_render_mode(true, "software"), "embedded (shm)");
@@ -1208,35 +1706,61 @@ mod tests {
         assert_eq!(f1.get_pixel(1, 0).0, [51, 100, 200, 255]);
     }
 
+    fn test_slot_bytes(width: u32, height: u32) -> u64 {
+        let frame_bytes = u64::from(width) * u64::from(height) * 4;
+        let trailer_rel = shm_trailer_rel_offset(frame_bytes).unwrap();
+        let used = trailer_rel + SHM_SLOT_TRAILER_BYTES;
+        (used + 4095) & !4095
+    }
+
+    fn write_shm_slot(shm: &File, offset: u64, pixels: &[u8], pre_stamp: u64, post_stamp: u64) {
+        let trailer_rel = shm_trailer_rel_offset(pixels.len() as u64).unwrap();
+        shm.write_all_at(&pre_stamp.to_ne_bytes(), offset).unwrap();
+        shm.write_all_at(pixels, offset + SHM_SLOT_HEADER_BYTES)
+            .unwrap();
+        shm.write_all_at(&post_stamp.to_ne_bytes(), offset + trailer_rel)
+            .unwrap();
+    }
+
+    fn push_lf3_desc(
+        wire: &mut Vec<u8>,
+        slot: u32,
+        width: u32,
+        height: u32,
+        offset: u64,
+        seq: u32,
+    ) {
+        wire.extend_from_slice(&slot.to_be_bytes());
+        wire.extend_from_slice(&width.to_be_bytes());
+        wire.extend_from_slice(&height.to_be_bytes());
+        wire.extend_from_slice(&(offset as u32).to_be_bytes());
+        wire.extend_from_slice(&((offset >> 32) as u32).to_be_bytes());
+        wire.extend_from_slice(&seq.to_be_bytes());
+    }
+
     #[test]
     fn lf3_shm_decode_reads_triple_buffered_slots() {
-        use std::os::unix::fs::FileExt as _;
-
         let w = 16u32;
         let h = 8u32;
         let frame_bytes = (w * h * 4) as usize;
-        let slot_bytes = (frame_bytes + 4095) & !4095;
+        let slot_bytes = test_slot_bytes(w, h);
         let shm = create_shm_file().unwrap();
         shm.as_file()
-            .set_len((slot_bytes * SHM_SLOTS as usize) as u64)
+            .set_len(slot_bytes * u64::from(SHM_SLOTS))
             .unwrap();
 
         let mut wire = Vec::new();
         wire.extend_from_slice(b"LF3\n");
         for seq in 0u32..4 {
             let slot = seq % SHM_SLOTS;
-            let offset = (slot as u64) * (slot_bytes as u64);
+            let offset = u64::from(slot) * slot_bytes;
             let mut pixels = vec![0u8; frame_bytes];
             for chunk in pixels.as_chunks_mut::<4>().0 {
                 *chunk = [(seq * 40) as u8, (slot * 70) as u8, 180, 255];
             }
-            shm.as_file().write_all_at(&pixels, offset).unwrap();
-            wire.extend_from_slice(&slot.to_be_bytes());
-            wire.extend_from_slice(&w.to_be_bytes());
-            wire.extend_from_slice(&h.to_be_bytes());
-            wire.extend_from_slice(&(offset as u32).to_be_bytes());
-            wire.extend_from_slice(&((offset >> 32) as u32).to_be_bytes());
-            wire.extend_from_slice(&seq.to_be_bytes());
+            let stamp = shm_done_stamp(seq);
+            write_shm_slot(shm.as_file(), offset, &pixels, stamp, stamp);
+            push_lf3_desc(&mut wire, slot, w, h, offset, seq);
         }
 
         let mut cursor = io::Cursor::new(wire);
@@ -1246,17 +1770,86 @@ mod tests {
         let counters = PipeCounters::default();
         pump_frames(&mut cursor, protocol, Some(shm.as_file()), &tx, &counters);
         assert_eq!(counters.received.load(Ordering::Relaxed), 4);
-        assert_eq!(counters.drops.load(Ordering::Relaxed), 0);
-        // Slot 0 was overwritten by seq=3 before pump_frames ran on the pre-built buffer,
-        // while slots 1 and 2 hold seq=1 and seq=2.
-        let frames: Vec<_> = (0..4).map(|_| rx.recv_blocking().unwrap()).collect();
+        assert_eq!(counters.drops.load(Ordering::Relaxed), 1);
+        let frames: Vec<_> = (0..3).map(|_| rx.recv_blocking().unwrap()).collect();
+        assert!(rx.try_recv().is_err());
         for f in &frames {
             assert_eq!(f.dimensions(), (w, h));
             assert!(f.pixels().all(|p| p[3] == 255));
         }
-        assert_eq!(frames[1].get_pixel(0, 0).0, [40, 70, 180, 255]);
-        assert_eq!(frames[2].get_pixel(0, 0).0, [80, 140, 180, 255]);
-        assert_eq!(frames[3].get_pixel(0, 0).0, [120, 0, 180, 255]);
+        assert_eq!(frames[0].get_pixel(0, 0).0, [40, 70, 180, 255]);
+        assert_eq!(frames[1].get_pixel(0, 0).0, [80, 140, 180, 255]);
+        assert_eq!(frames[2].get_pixel(0, 0).0, [120, 0, 180, 255]);
+    }
+
+    #[test]
+    fn lf3_rejects_torn_and_stale_slots() {
+        let w = 3u32;
+        let h = 3u32;
+        let frame_bytes = (w * h * 4) as usize;
+        let slot_bytes = test_slot_bytes(w, h);
+        let shm = create_shm_file().unwrap();
+        shm.as_file()
+            .set_len(slot_bytes * u64::from(SHM_SLOTS))
+            .unwrap();
+
+        let make_pixels = |r: u8| -> Vec<u8> {
+            let mut pixels = vec![0u8; frame_bytes];
+            for chunk in pixels.as_chunks_mut::<4>().0 {
+                *chunk = [r, 90, 180, 255];
+            }
+            pixels
+        };
+
+        let slot0 = 0u64;
+        let slot1 = slot_bytes;
+        let slot2 = slot_bytes * 2;
+
+        write_shm_slot(
+            shm.as_file(),
+            slot0,
+            &make_pixels(11),
+            shm_done_stamp(0),
+            shm_done_stamp(0),
+        );
+        write_shm_slot(
+            shm.as_file(),
+            slot1,
+            &make_pixels(22),
+            u64::from(1u32) * 2 + 1,
+            shm_done_stamp(1),
+        );
+        write_shm_slot(
+            shm.as_file(),
+            slot2,
+            &make_pixels(33),
+            shm_done_stamp(2),
+            u64::from(2u32) * 2 + 1,
+        );
+
+        let mut wire = Vec::new();
+        wire.extend_from_slice(b"LF3\n");
+        push_lf3_desc(&mut wire, 0, w, h, slot0, 0);
+        push_lf3_desc(&mut wire, 1, w, h, slot1, 1);
+        push_lf3_desc(&mut wire, 2, w, h, slot2, 2);
+        push_lf3_desc(&mut wire, 0, w, h, slot0, 99);
+        push_lf3_desc(&mut wire, 0, w, h, slot_bytes * u64::from(SHM_SLOTS), 4);
+        push_lf3_desc(&mut wire, 0, w, h, slot0, 0);
+
+        let mut cursor = io::Cursor::new(wire);
+        let protocol = negotiate_protocol(&mut cursor, true).unwrap();
+        let (tx, rx) = async_channel::bounded(8);
+        let counters = PipeCounters::default();
+        pump_frames(&mut cursor, protocol, Some(shm.as_file()), &tx, &counters);
+
+        assert_eq!(counters.received.load(Ordering::Relaxed), 6);
+        assert_eq!(counters.drops.load(Ordering::Relaxed), 4);
+        let first = rx.recv_blocking().unwrap();
+        let second = rx.recv_blocking().unwrap();
+        assert!(rx.try_recv().is_err());
+        assert_eq!(first.dimensions(), (w, h));
+        assert_eq!(first.get_pixel(0, 0).0, [11, 90, 180, 255]);
+        assert_eq!(second.get_pixel(2, 2).0, [11, 90, 180, 255]);
     }
 
     #[test]
@@ -1293,12 +1886,10 @@ mod tests {
 
     #[test]
     fn bench_1080p_lf3_shm_vs_lf2_pipe() {
-        use std::os::unix::fs::FileExt as _;
-
         let width = 1920u32;
         let height = 1080u32;
         let frame_bytes = (width as usize) * (height as usize) * 4;
-        let slot_bytes = (frame_bytes + 4095) & !4095;
+        let slot_bytes = test_slot_bytes(width, height);
         let frame_count: usize = std::env::var("LUMENFIN_BENCH_FRAMES")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -1319,12 +1910,17 @@ mod tests {
 
         let shm = create_shm_file().unwrap();
         shm.as_file()
-            .set_len((slot_bytes * SHM_SLOTS as usize) as u64)
+            .set_len(slot_bytes * u64::from(SHM_SLOTS))
             .unwrap();
         for slot in 0..SHM_SLOTS {
-            shm.as_file()
-                .write_all_at(&source, u64::from(slot) * (slot_bytes as u64))
-                .unwrap();
+            let stamp = shm_done_stamp(slot);
+            write_shm_slot(
+                shm.as_file(),
+                u64::from(slot) * slot_bytes,
+                &source,
+                stamp,
+                stamp,
+            );
         }
 
         let run_lf2_delivered = || -> (Duration, u64, u64, u64) {
@@ -1379,14 +1975,14 @@ mod tests {
                 writer.write_all(b"LF3\n").unwrap();
                 for seq in 0..frame_count {
                     let slot = (seq as u32) % SHM_SLOTS;
-                    let offset = u64::from(slot) * (slot_bytes as u64);
+                    let offset = u64::from(slot) * slot_bytes;
                     let mut desc = [0u8; 24];
                     desc[0..4].copy_from_slice(&slot.to_be_bytes());
                     desc[4..8].copy_from_slice(&width.to_be_bytes());
                     desc[8..12].copy_from_slice(&height.to_be_bytes());
                     desc[12..16].copy_from_slice(&(offset as u32).to_be_bytes());
                     desc[16..20].copy_from_slice(&((offset >> 32) as u32).to_be_bytes());
-                    desc[20..24].copy_from_slice(&(seq as u32).to_be_bytes());
+                    desc[20..24].copy_from_slice(&slot.to_be_bytes());
                     writer.write_all(&desc).unwrap();
                 }
             });
@@ -1456,14 +2052,14 @@ mod tests {
                 writer.write_all(b"LF3\n").unwrap();
                 for seq in 0..frame_count {
                     let slot = (seq as u32) % SHM_SLOTS;
-                    let offset = u64::from(slot) * (slot_bytes as u64);
+                    let offset = u64::from(slot) * slot_bytes;
                     let mut desc = [0u8; 24];
                     desc[0..4].copy_from_slice(&slot.to_be_bytes());
                     desc[4..8].copy_from_slice(&width.to_be_bytes());
                     desc[8..12].copy_from_slice(&height.to_be_bytes());
                     desc[12..16].copy_from_slice(&(offset as u32).to_be_bytes());
                     desc[16..20].copy_from_slice(&((offset >> 32) as u32).to_be_bytes());
-                    desc[20..24].copy_from_slice(&(seq as u32).to_be_bytes());
+                    desc[20..24].copy_from_slice(&slot.to_be_bytes());
                     writer.write_all(&desc).unwrap();
                 }
             });
@@ -1533,6 +2129,428 @@ mod tests {
             "MEDIAN full-drop ({runs} runs x {frame_count} 1080p): LF2={dmed2:.2} ms/f vs LF3={dmed3:.4} ms/f, speedup={:.1}x",
             dmed2 / dmed3.max(1e-6)
         );
+    }
+
+    fn make_wav_bytes(seconds: u32) -> Vec<u8> {
+        let data_len = 8000u32 * seconds;
+        let riff_len = 36u32 + data_len;
+        let mut wav = Vec::with_capacity(44 + data_len as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&riff_len.to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&8000u32.to_le_bytes());
+        wav.extend_from_slice(&8000u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&8u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_len.to_le_bytes());
+        wav.resize(44 + data_len as usize, 128);
+        wav
+    }
+
+    #[test]
+    fn set_mute_updates_live_mpv_state_idempotently() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mute.wav");
+        std::fs::write(&path, make_wav_bytes(3)).unwrap();
+        let stream = Stream {
+            binge_group: None,
+            name: "clip".into(),
+            description: String::new(),
+            label: "clip".into(),
+            url: Url::from_file_path(path).unwrap(),
+            external: false,
+            headers: Default::default(),
+            subtitles: vec![],
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut sent_mute = false;
+        let mut saw_muted = false;
+        let mut sent_unmute = false;
+        let mut saw_unmuted = false;
+        let mut stopped = false;
+        let mut last = None;
+        play(stream, 0., PlaybackConfig::default(), None, rx, |e| {
+            if let Event::State(state) = &e {
+                if !sent_mute {
+                    assert!(!state.muted);
+                    sent_mute = true;
+                    tx.send(Control::SetMute(true)).unwrap();
+                    tx.send(Control::SetMute(true)).unwrap();
+                } else if state.muted && !sent_unmute {
+                    saw_muted = true;
+                    sent_unmute = true;
+                    tx.send(Control::SetMute(false)).unwrap();
+                } else if saw_muted && !state.muted && !stopped {
+                    saw_unmuted = true;
+                    stopped = true;
+                    let _ = tx.send(Control::Stop);
+                }
+            }
+            last = Some(e);
+        });
+        assert!(saw_muted, "mpv did not emit muted state");
+        assert!(saw_unmuted, "mpv did not emit unmuted state");
+        assert!(
+            matches!(last, Some(Event::Stopped | Event::Ended)),
+            "{last:?}"
+        );
+    }
+
+    #[test]
+    fn stop_cancels_hanging_stream_immediately() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let (accepted_tx, accepted_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let server_thread = thread::spawn(move || {
+            let (socket, _) = server.accept().unwrap();
+            let _ = accepted_tx.send(());
+            let _ = release_rx.recv_timeout(Duration::from_secs(5));
+            drop(socket);
+        });
+
+        let stream = Stream {
+            binge_group: None,
+            name: "hang".into(),
+            description: String::new(),
+            label: "hang".into(),
+            url: Url::parse(&format!("http://{addr}/slow.mp4")).unwrap(),
+            external: false,
+            headers: Default::default(),
+            subtitles: vec![],
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stopper = thread::spawn(move || {
+            accepted_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            thread::sleep(Duration::from_millis(50));
+            let _ = tx.send(Control::Seek(50.0));
+            let _ = tx.send(Control::Stop);
+        });
+
+        let started = Instant::now();
+        let mut events = Vec::new();
+        play(stream, 0.0, PlaybackConfig::default(), None, rx, |e| {
+            events.push(e);
+        });
+        let elapsed = started.elapsed();
+
+        let _ = release_tx.send(());
+        stopper.join().unwrap();
+        server_thread.join().unwrap();
+
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "stop took too long on hanging stream: {elapsed:?}, events={events:?}"
+        );
+        assert_eq!(events.last(), Some(&Event::Stopped), "{events:?}");
+        assert!(
+            !events.iter().any(|e| matches!(e, Event::Progress(..))),
+            "hanging stream should not emit progress: {events:?}"
+        );
+    }
+
+    #[test]
+    fn http_headers_stay_intact_across_seeks_with_external_subtitles() {
+        use crate::addon::Subtitle;
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+        let stop_server = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop_server);
+        let sub_requested = Arc::new(AtomicBool::new(false));
+        let sub_flag = Arc::clone(&sub_requested);
+        let post_seek_seen = Arc::new(AtomicBool::new(false));
+        let post_seek_flag = Arc::clone(&post_seek_seen);
+        let requests = Arc::new(Mutex::new(Vec::<(String, bool)>::new()));
+        let recorded = Arc::clone(&requests);
+        let seg_wav = make_wav_bytes(10);
+        let base_for_srv = base_url.clone();
+
+        let server_thread = thread::spawn(move || {
+            while !stop_flag.load(Ordering::Acquire) {
+                let Ok((mut socket, _)) = server.accept() else {
+                    break;
+                };
+                if stop_flag.load(Ordering::Acquire) {
+                    break;
+                }
+                let _ = socket.set_read_timeout(Some(Duration::from_secs(2)));
+                let req_lines: Vec<String> = BufReader::new(&socket)
+                    .lines()
+                    .map_while(Result::ok)
+                    .take_while(|line| !line.is_empty())
+                    .collect();
+                let Some(first_line) = req_lines.first() else {
+                    continue;
+                };
+                let path = first_line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_owned();
+                let has_header = req_lines
+                    .iter()
+                    .any(|line| line.eq_ignore_ascii_case("X-Test: abc,def"));
+                recorded.lock().unwrap().push((path.clone(), has_header));
+
+                if path == "/sub.srt" {
+                    sub_flag.store(true, Ordering::Release);
+                    let body = "1\r\n00:00:00,000 --> 00:00:10,000\r\nHello\r\n";
+                    let _ = write!(
+                        socket,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                } else if !has_header {
+                    let _ = write!(
+                        socket,
+                        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                } else if path == "/playlist.m3u8" {
+                    let mut m3u = String::from(
+                        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:0\n",
+                    );
+                    for i in 0..50 {
+                        m3u.push_str(&format!("#EXTINF:10.0,\n{base_for_srv}/seg{i}.wav\n"));
+                    }
+                    m3u.push_str("#EXT-X-ENDLIST\n");
+                    let _ = write!(
+                        socket,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        m3u.len(),
+                        m3u
+                    );
+                } else if path.starts_with("/seg") && path.ends_with(".wav") {
+                    if sub_flag.load(Ordering::Acquire)
+                        && path
+                            .strip_prefix("/seg")
+                            .and_then(|s| s.strip_suffix(".wav"))
+                            .and_then(|n| n.parse::<u32>().ok())
+                            .is_some_and(|n| n >= 40)
+                    {
+                        post_seek_flag.store(true, Ordering::Release);
+                    }
+                    let _ = write!(
+                        socket,
+                        "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        seg_wav.len()
+                    );
+                    let _ = socket.write_all(&seg_wav);
+                } else {
+                    let _ = write!(
+                        socket,
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                }
+            }
+        });
+
+        let stream = Stream {
+            binge_group: None,
+            name: "hls".into(),
+            description: String::new(),
+            label: "hls".into(),
+            url: Url::parse(&format!("{base_url}/playlist.m3u8")).unwrap(),
+            external: false,
+            headers: [("X-Test".into(), "abc,def".into())].into(),
+            subtitles: vec![Subtitle {
+                lang: "eng".into(),
+                url: Url::parse(&format!("{base_url}/sub.srt")).unwrap(),
+            }],
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut sought = false;
+        let mut saw_seek_progress = false;
+        let mut events = Vec::new();
+        play(stream, 0.0, PlaybackConfig::default(), None, rx, |e| {
+            match &e {
+                Event::State(state) if !sought && state.tracks.iter().any(|t| t.kind == "sub") => {
+                    sought = true;
+                    let _ = tx.send(Control::Seek(90.0));
+                }
+                Event::Progress(pos, _) if sought && *pos >= 440.0 => {
+                    saw_seek_progress = true;
+                    if post_seek_seen.load(Ordering::Acquire) {
+                        let _ = tx.send(Control::Stop);
+                    }
+                }
+                _ => {}
+            }
+            events.push(e);
+        });
+
+        stop_server.store(true, Ordering::Release);
+        let _ = std::net::TcpStream::connect(addr);
+        server_thread.join().unwrap();
+
+        let log = requests.lock().unwrap();
+        assert!(
+            sought,
+            "subtitle track never loaded; log={log:?}, events={events:?}"
+        );
+        assert!(
+            saw_seek_progress,
+            "seek to 90% did not report progress; log={log:?}, events={events:?}"
+        );
+        assert!(
+            matches!(events.last(), Some(Event::Stopped | Event::Ended)),
+            "{events:?}"
+        );
+        let sub_idx = log
+            .iter()
+            .position(|(p, _)| p == "/sub.srt")
+            .expect("subtitle should be requested");
+        assert!(
+            log.iter()
+                .filter(|(p, _)| p == "/sub.srt")
+                .all(|(_, has_hdr)| !*has_hdr),
+            "stream headers leaked to subtitle request: {log:?}"
+        );
+        assert!(
+            log.iter()
+                .filter(|(p, _)| p != "/sub.srt")
+                .all(|(_, has_hdr)| *has_hdr),
+            "media request lost stream headers: {log:?}"
+        );
+        let post_seek_segs: Vec<&(String, bool)> = log[sub_idx + 1..]
+            .iter()
+            .filter(|(p, _)| {
+                p.strip_prefix("/seg")
+                    .and_then(|s| s.strip_suffix(".wav"))
+                    .and_then(|n| n.parse::<u32>().ok())
+                    .is_some_and(|n| n >= 40)
+            })
+            .collect();
+        assert!(
+            !post_seek_segs.is_empty(),
+            "no post-seek segment requests found after subtitle load: {log:?}"
+        );
+        assert!(
+            post_seek_segs.iter().all(|(_, has_hdr)| *has_hdr),
+            "post-seek segments lost stream headers: {post_seek_segs:?}"
+        );
+    }
+
+    #[test]
+    fn shm_file_is_unlinked_during_and_after_embedded_playback() {
+        let dir = tempfile::tempdir().unwrap();
+        let video_path = dir.path().join("shm_unlink.mp4");
+        assert!(
+            Command::new("ffmpeg")
+                .args([
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=160x120:rate=5",
+                    "-frames:v",
+                    "5",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                ])
+                .arg(&video_path)
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let shm = create_shm_file().unwrap();
+        let shm_path = shm.path().to_path_buf();
+        assert!(shm_path.exists());
+
+        let (ipc, child_socket) = UnixStream::pair().unwrap();
+        ipc.set_write_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        ipc.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+        let helper = std::env::current_exe()
+            .unwrap()
+            .with_file_name("lumenfin-video");
+        let mut command = if helper.is_file() {
+            Command::new(helper)
+        } else {
+            Command::new(env!("LUMENFIN_RENDERER"))
+        };
+        let mut child = command
+            .arg("--shm")
+            .arg(&shm_path)
+            .arg("--no-audio")
+            .stdin(Stdio::from(OwnedFd::from(child_socket)))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+
+        let (tx, rx) = async_channel::bounded(4);
+        let counters = Arc::new(PipeCounters::default());
+        let reader_thread = frames(
+            child.stdout.take().unwrap(),
+            Some(shm),
+            tx,
+            Arc::clone(&counters),
+        )
+        .unwrap();
+
+        assert!(counters.shm.load(Ordering::Relaxed));
+        assert!(
+            !shm_path.exists(),
+            "SHM path should be unlinked immediately after LF3 negotiation: {}",
+            shm_path.display()
+        );
+
+        let stream = Stream {
+            binge_group: None,
+            name: "clip".into(),
+            description: String::new(),
+            label: "clip".into(),
+            url: Url::from_file_path(video_path).unwrap(),
+            external: false,
+            headers: Default::default(),
+            subtitles: vec![],
+        };
+        let ipc_reader = ipc.try_clone().unwrap();
+        let ipc_writer = Arc::new(Mutex::new(ipc));
+        let session_done = Arc::new(AtomicBool::new(false));
+        let mut sub_temp_dir = None;
+        let outcome = session(
+            SessionRuntime {
+                ipc_reader,
+                ipc_writer: Arc::clone(&ipc_writer),
+                session_done: Arc::clone(&session_done),
+                controls: std::sync::mpsc::channel().1,
+                embedded: true,
+                counters,
+            },
+            &mut sub_temp_dir,
+            &stream,
+            0.0,
+            &PlaybackConfig::default(),
+            vec![],
+            &mut |_| {},
+        )
+        .unwrap();
+        session_done.store(true, Ordering::Release);
+        let exit_status = shutdown_child(&mut child, &ipc_writer);
+        drop(sub_temp_dir);
+        reader_thread.join().unwrap();
+
+        assert_eq!(outcome, Event::Ended);
+        assert!(
+            exit_status.is_some_and(|s| s.success()),
+            "lumenfin-video did not exit cleanly on quit: {exit_status:?}"
+        );
+        let frame = rx.recv_blocking().unwrap();
+        assert_eq!(frame.dimensions(), (160, 120));
+        assert!(frame.pixels().all(|p| p[3] == 255));
+        assert!(!shm_path.exists());
     }
 }
 

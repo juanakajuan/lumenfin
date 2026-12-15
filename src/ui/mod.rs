@@ -10,17 +10,28 @@ pub mod player;
 pub mod theme;
 
 use crate::{
-    ActiveInput, Dropdown, Modal, Page, PlayerMenu, Session, player::Control, store::NavStyle,
+    ActiveInput, Dropdown, Modal, Page, PlayerMenu, SearchAction, Session, classify_search_input,
+    player::Control,
+    store::{NavStyle, PLAYBACK_SPEED_MAX, PLAYBACK_SPEED_MIN, SUB_SIZE_STEP},
 };
 use gpui::{prelude::*, *};
 use theme::*;
+
+fn normalize_pasted_text(raw: &str) -> String {
+    raw.chars()
+        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
 
 impl Session {
     pub fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
 
         // Global UI zoom shortcuts (Ctrl + +/-/0, including = and numpad add/subtract).
-        if k.modifiers.control && !k.modifiers.alt {
+        if k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform {
             match k.key.as_str() {
                 "+" | "=" | "add" => {
                     self.zoom_in();
@@ -46,31 +57,52 @@ impl Session {
 
         // Player keyboard controls (matching Stremio Desktop shortcuts + D for Debug/Stats).
         if self.playing.is_some() && !self.data.external_player {
+            if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
+                return;
+            }
             let seek_secs = self.data.seek_seconds as f64;
+            let mut stopping = false;
             match k.key.as_str() {
                 "space" => self.send_control(Control::Pause),
-                "left" => self.send_control(Control::SeekRelative(if k.modifiers.shift {
-                    -(seek_secs / 2.0).max(3.0)
-                } else {
-                    -seek_secs
-                })),
-                "right" => self.send_control(Control::SeekRelative(if k.modifiers.shift {
-                    (seek_secs / 2.0).max(3.0)
-                } else {
-                    seek_secs
-                })),
-                "up" => self.send_control(Control::Louder),
+                "left" => {
+                    self.frame_metrics.clear_gap();
+                    self.send_control(Control::SeekRelative(if k.modifiers.shift {
+                        -(seek_secs / 2.0).max(3.0)
+                    } else {
+                        -seek_secs
+                    }));
+                }
+                "right" => {
+                    self.frame_metrics.clear_gap();
+                    self.send_control(Control::SeekRelative(if k.modifiers.shift {
+                        (seek_secs / 2.0).max(3.0)
+                    } else {
+                        seek_secs
+                    }));
+                }
+                "up" => {
+                    if self.playback_state.muted {
+                        self.send_control(Control::SetMute(false));
+                    }
+                    self.send_control(Control::Louder);
+                }
                 "down" => self.send_control(Control::Quieter),
                 "m" => self.send_control(Control::ToggleMute),
-                "q" => self.send_control(Control::Stop),
+                "q" => {
+                    self.stop_playback();
+                    stopping = true;
+                }
                 "f" => window.toggle_fullscreen(),
                 "escape" => {
                     if self.player_menu != PlayerMenu::None {
                         self.player_menu = PlayerMenu::None;
+                    } else if self.player_stats_open {
+                        self.player_stats_open = false;
                     } else if window.is_fullscreen() {
                         window.toggle_fullscreen();
                     } else {
-                        self.send_control(Control::Stop);
+                        self.stop_playback();
+                        stopping = true;
                     }
                 }
                 "d" => {
@@ -98,37 +130,71 @@ impl Session {
                     };
                 }
                 "i" => {
-                    self.player_menu = if self.player_menu == PlayerMenu::SideDrawer {
-                        PlayerMenu::None
+                    if self
+                        .playing
+                        .as_ref()
+                        .is_some_and(|e| !e.meta.videos.is_empty())
+                    {
+                        self.player_menu = if self.player_menu == PlayerMenu::SideDrawer {
+                            PlayerMenu::None
+                        } else {
+                            PlayerMenu::SideDrawer
+                        };
                     } else {
-                        PlayerMenu::SideDrawer
-                    };
+                        return;
+                    }
                 }
                 "j" | "c" => self.send_control(Control::Subtitle),
                 "g" => self.send_control(Control::AddSubDelay(-0.25)),
                 "h" => self.send_control(Control::AddSubDelay(0.25)),
-                "[" => self.send_control(Control::SetSpeed(
-                    (self.playback_state.speed - 0.25).max(0.25),
-                )),
-                "]" => self.send_control(Control::SetSpeed(
-                    (self.playback_state.speed + 0.25).min(4.0),
-                )),
-                "-" => self.send_control(Control::AddSubScale(-0.1)),
-                "=" => self.send_control(Control::AddSubScale(0.1)),
+                "[" => {
+                    let next = (self.playback_state.speed - 0.25)
+                        .clamp(PLAYBACK_SPEED_MIN, PLAYBACK_SPEED_MAX);
+                    self.set_playback_speed(next);
+                }
+                "]" => {
+                    let next = (self.playback_state.speed + 0.25)
+                        .clamp(PLAYBACK_SPEED_MIN, PLAYBACK_SPEED_MAX);
+                    self.set_playback_speed(next);
+                }
+                "-" => {
+                    let next = self
+                        .data
+                        .player_prefs
+                        .sub_size_pct
+                        .saturating_sub(SUB_SIZE_STEP);
+                    self.set_sub_size_pct(next);
+                }
+                "=" => {
+                    let next = self
+                        .data
+                        .player_prefs
+                        .sub_size_pct
+                        .saturating_add(SUB_SIZE_STEP);
+                    self.set_sub_size_pct(next);
+                }
                 _ => return,
+            }
+            if !stopping {
+                self.wake_player_overlay();
+                self.arm_player_overlay_timer(cx);
             }
             cx.notify();
             return;
         }
 
-        // Escape closes modal -> dropdown -> active input -> navigates back.
+        if self.modal != Modal::None {
+            self.handle_modal_key(k, cx);
+            return;
+        }
+
         if k.key.as_str() == "escape" {
-            if self.modal != Modal::None {
-                self.close_modal();
-            } else if self.dropdown != Dropdown::None {
+            if self.dropdown != Dropdown::None {
                 self.dropdown = Dropdown::None;
             } else if self.active_input != ActiveInput::None && self.screen.page != Page::Search {
                 self.active_input = ActiveInput::None;
+            } else if window.is_fullscreen() {
+                window.toggle_fullscreen();
             } else if self.screen.page == Page::Details
                 && !self.screen.video.is_empty()
                 && self
@@ -137,8 +203,7 @@ impl Session {
                     .as_ref()
                     .is_some_and(|m| !m.videos.is_empty())
             {
-                self.screen.video.clear();
-                self.screen.sources.clear();
+                self.clear_episode_streams();
             } else {
                 self.previous();
             }
@@ -147,7 +212,7 @@ impl Session {
         }
 
         // Global Ctrl shortcuts
-        if k.modifiers.control {
+        if k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform {
             match k.key.as_str() {
                 "k" => {
                     self.open_search();
@@ -155,42 +220,30 @@ impl Session {
                     return;
                 }
                 "/" => {
-                    self.modal = if self.modal == Modal::Shortcuts {
-                        Modal::None
-                    } else {
-                        Modal::Shortcuts
-                    };
+                    self.open_modal(Modal::Shortcuts);
                     cx.notify();
                     return;
                 }
                 "v" => {
                     if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                        let pasted = t.trim();
+                        let pasted = normalize_pasted_text(&t);
                         match self.active_input {
-                            ActiveInput::Search => {
-                                if pasted.starts_with("http://")
-                                    || pasted.starts_with("https://")
-                                    || pasted.starts_with("magnet:")
-                                    || pasted.starts_with("stremio://")
-                                {
-                                    if pasted.ends_with("/manifest.json") {
-                                        self.install(pasted.to_owned(), false);
-                                    } else {
-                                        self.play_direct_url(pasted);
-                                    }
-                                } else {
-                                    self.input.push_str(pasted);
-                                }
-                            }
-                            ActiveInput::AddAddonUrl => self.addon_url_input.push_str(pasted),
+                            ActiveInput::Search => match classify_search_input(&pasted) {
+                                SearchAction::Empty => {}
+                                SearchAction::InstallAddon(url) => self.install(url, false),
+                                SearchAction::PlayDirectUrl(url) => self.play_direct_url(&url),
+                                SearchAction::SearchQuery => self.input.push_str(&pasted),
+                            },
                             ActiveInput::EpisodeSearch => {
-                                self.screen.episode_search.push_str(pasted)
+                                self.screen.episode_search.push_str(&pasted)
                             }
-                            ActiveInput::AddonsSearch => self.screen.addons_filter.push_str(pasted),
+                            ActiveInput::AddonsSearch => {
+                                self.screen.addons_filter.push_str(&pasted)
+                            }
                             ActiveInput::SettingsSearch => {
-                                self.screen.settings_search.push_str(pasted)
+                                self.screen.settings_search.push_str(&pasted)
                             }
-                            ActiveInput::None => {}
+                            ActiveInput::AddAddonUrl | ActiveInput::None => {}
                         }
                         cx.notify();
                     }
@@ -200,34 +253,18 @@ impl Session {
             }
         }
 
-        // Active text input handling
         if self.active_input != ActiveInput::None {
             match k.key.as_str() {
                 "enter" => {
-                    match self.active_input {
-                        ActiveInput::Search => {
-                            self.dropdown = Dropdown::None;
-                            self.search();
-                        }
-                        ActiveInput::AddAddonUrl => {
-                            let url = self.addon_url_input.clone();
-                            if !url.trim().is_empty() {
-                                self.install(url, false);
-                                self.close_modal();
-                            }
-                        }
-                        _ => {}
+                    if self.active_input == ActiveInput::Search {
+                        self.submit_search();
                     }
                     cx.notify();
-                    return;
                 }
                 "backspace" => {
                     match self.active_input {
                         ActiveInput::Search => {
                             self.input.pop();
-                        }
-                        ActiveInput::AddAddonUrl => {
-                            self.addon_url_input.pop();
                         }
                         ActiveInput::EpisodeSearch => {
                             self.screen.episode_search.pop();
@@ -238,43 +275,41 @@ impl Session {
                         ActiveInput::SettingsSearch => {
                             self.screen.settings_search.pop();
                         }
-                        ActiveInput::None => {}
+                        ActiveInput::AddAddonUrl | ActiveInput::None => {}
                     }
                     cx.notify();
-                    return;
                 }
                 "space" => {
                     match self.active_input {
                         ActiveInput::Search => self.input.push(' '),
-                        ActiveInput::AddAddonUrl => self.addon_url_input.push(' '),
                         ActiveInput::EpisodeSearch => self.screen.episode_search.push(' '),
                         ActiveInput::AddonsSearch => self.screen.addons_filter.push(' '),
                         ActiveInput::SettingsSearch => self.screen.settings_search.push(' '),
-                        ActiveInput::None => {}
+                        ActiveInput::AddAddonUrl | ActiveInput::None => {}
                     }
                     cx.notify();
-                    return;
                 }
-                _ if !k.modifiers.control && !k.modifiers.alt => {
-                    if let Some(t) = &k.key_char {
+                _ if !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform => {
+                    if let Some(t) = &k.key_char
+                        && !t.chars().any(char::is_control)
+                    {
                         match self.active_input {
                             ActiveInput::Search => self.input.push_str(t),
-                            ActiveInput::AddAddonUrl => self.addon_url_input.push_str(t),
                             ActiveInput::EpisodeSearch => self.screen.episode_search.push_str(t),
                             ActiveInput::AddonsSearch => self.screen.addons_filter.push_str(t),
                             ActiveInput::SettingsSearch => self.screen.settings_search.push_str(t),
-                            ActiveInput::None => {}
+                            ActiveInput::AddAddonUrl | ActiveInput::None => {}
                         }
                         cx.notify();
-                        return;
                     }
                 }
-                _ => return,
+                _ => {}
             }
+            return;
         }
 
         // Global single-key Stremio navigation shortcuts (when not typing in an input)
-        if !k.modifiers.control && !k.modifiers.alt {
+        if !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform {
             match k.key.as_str() {
                 "1" => self.navigate(Page::Board),
                 "2" => self.navigate(Page::Discover),
@@ -290,10 +325,64 @@ impl Session {
             cx.notify();
         }
     }
+
+    fn handle_modal_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) {
+        if k.key.as_str() == "escape" {
+            self.close_modal();
+            cx.notify();
+            return;
+        }
+        if k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform {
+            if k.key.as_str() == "/" && self.modal == Modal::Shortcuts {
+                self.close_modal();
+                cx.notify();
+            } else if k.key.as_str() == "v"
+                && self.modal == Modal::AddAddon
+                && self.active_input == ActiveInput::AddAddonUrl
+                && let Some(t) = cx.read_from_clipboard().and_then(|c| c.text())
+            {
+                let pasted = normalize_pasted_text(&t);
+                self.addon_url_input.push_str(&pasted);
+                cx.notify();
+            }
+            return;
+        }
+        if self.modal == Modal::AddAddon && self.active_input == ActiveInput::AddAddonUrl {
+            match k.key.as_str() {
+                "enter" => {
+                    if !self.installing && !self.addon_url_input.trim().is_empty() {
+                        let url = self.addon_url_input.clone();
+                        self.install(url, false);
+                        self.close_modal();
+                        cx.notify();
+                    }
+                }
+                "backspace" => {
+                    self.addon_url_input.pop();
+                    cx.notify();
+                }
+                "space" => {
+                    self.addon_url_input.push(' ');
+                    cx.notify();
+                }
+                _ if !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform => {
+                    if let Some(t) = &k.key_char
+                        && !t.chars().any(char::is_control)
+                    {
+                        self.addon_url_input.push_str(t);
+                        cx.notify();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 impl Render for Session {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.flush_stale_frames(cx);
+        self.arm_toast_timer(cx);
         let scale = self.ui_scale_factor();
         window.set_rem_size(px(16.0 * scale));
 
@@ -357,11 +446,14 @@ impl Render for Session {
         let ext_bar = if self.data.external_player
             && let Some(e) = &self.playing
         {
+            let paused = self.playback_state.paused;
+            let left_inset = if standard && !full_bleed { 100. } else { 24. };
             Some(
                 div()
+                    .id("ext-mpv-bar")
                     .absolute()
                     .bottom(sp(16.))
-                    .left(sp(100.))
+                    .left(sp(left_inset))
                     .right(sp(24.))
                     .px(sp(18.))
                     .py(sp(12.))
@@ -373,26 +465,46 @@ impl Render for Session {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(sp(12.))
+                    .on_click(|_, _, cx| cx.stop_propagation())
                     .child(
                         components::row()
+                            .flex_1()
+                            .min_w_0()
                             .gap(sp(12.))
-                            .child(icons::icon(icons::PLAY, 16., ch(ACTION)))
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(
-                                format!(
-                                    "Playing in external mpv: {} · {} / {}",
-                                    e.meta.name,
-                                    components::clock(e.position),
-                                    components::clock(e.duration)
-                                ),
-                            )),
+                            .child(icons::icon(
+                                if paused { icons::PAUSE } else { icons::PLAY },
+                                16.,
+                                if paused { ch(WARNING) } else { ch(ACTION) },
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(format!(
+                                        "{}: {} · {} / {}",
+                                        if paused {
+                                            "Paused in external mpv"
+                                        } else {
+                                            "Playing in external mpv"
+                                        },
+                                        e.meta.name,
+                                        components::clock(e.position),
+                                        components::clock(e.duration)
+                                    )),
+                            ),
                     )
                     .child(
                         components::row()
+                            .flex_shrink_0()
                             .gap(sp(8.))
                             .child(components::surface_pill_btn(
                                 "ext-pause",
                                 None,
-                                "Play / Pause",
+                                if paused { "Resume" } else { "Pause" },
                                 cx,
                                 |s, _| s.send_control(Control::Pause),
                             ))
@@ -401,7 +513,7 @@ impl Render for Session {
                                 None,
                                 "Stop",
                                 cx,
-                                |s, _| s.send_control(Control::Stop),
+                                |s, _| s.stop_playback(),
                             )),
                     ),
             )
@@ -410,6 +522,7 @@ impl Render for Session {
         };
 
         // Floating toast (status or notice)
+        let toast_bottom = if ext_bar.is_some() { 92. } else { 22. };
         let toast_text = self
             .toast
             .as_ref()
@@ -420,39 +533,17 @@ impl Render for Session {
             div()
                 .id("toast-banner")
                 .absolute()
-                .bottom(sp(22.))
+                .bottom(sp(toast_bottom))
                 .left_0()
                 .right_0()
                 .flex()
                 .justify_center()
-                .child(
-                    div()
-                        .id("toast-pill")
-                        .px(sp(18.))
-                        .py(sp(10.))
-                        .rounded_full()
-                        .bg(c(MODAL_BG))
-                        .border_1()
-                        .border_color(ca(BORDER_MEDIUM))
-                        .shadow_lg()
-                        .flex()
-                        .items_center()
-                        .gap(sp(10.))
-                        .cursor_pointer()
-                        .child(div().size(sp(8.)).rounded_full().bg(c(ACCENT)))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(ca(FG_PRIMARY))
-                                .child(msg),
-                        )
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.toast = None;
-                            s.status.clear();
-                            cx.notify();
-                        })),
-                )
+                .child(components::toast_banner_pill(
+                    "toast-pill",
+                    msg,
+                    cx,
+                    |s, _| s.dismiss_toast(),
+                ))
         });
 
         let modal = self.render_modal(cx);
@@ -466,8 +557,19 @@ impl Render for Session {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_click(cx.listener(|s, _, _, cx| {
+                let mut changed = false;
                 if s.dropdown != Dropdown::None {
                     s.dropdown = Dropdown::None;
+                    changed = true;
+                }
+                if s.modal == Modal::None
+                    && s.active_input != ActiveInput::None
+                    && s.screen.page != Page::Search
+                {
+                    s.active_input = ActiveInput::None;
+                    changed = true;
+                }
+                if changed {
                     cx.notify();
                 }
             }))

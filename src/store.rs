@@ -113,6 +113,11 @@ pub const SUB_OFFSET_DEFAULT: u8 = 10;
 pub const PLAYBACK_SPEED_MIN: f64 = 0.25;
 pub const PLAYBACK_SPEED_MAX: f64 = 2.5;
 pub const PLAYBACK_SPEED_DEFAULT: f64 = 1.0;
+pub const PLAYBACK_SPEED_PRESETS: &[f64] = &[0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5];
+
+pub const VOLUME_MIN: f64 = 0.0;
+pub const VOLUME_MAX: f64 = 130.0;
+pub const VOLUME_DEFAULT: f64 = 100.0;
 
 pub const NEXT_VIDEO_COUNTDOWN_DEFAULT: u8 = 10;
 pub const NEXT_VIDEO_COUNTDOWN_MAX: u8 = 30;
@@ -226,6 +231,19 @@ fn default_playback_speed() -> f64 {
     PLAYBACK_SPEED_DEFAULT
 }
 
+fn default_volume() -> f64 {
+    VOLUME_DEFAULT
+}
+
+pub fn sanitize_volume(volume: f64) -> f64 {
+    if volume.is_finite() {
+        let clamped = volume.clamp(VOLUME_MIN, VOLUME_MAX);
+        if clamped == 0.0 { 0.0 } else { clamped }
+    } else {
+        VOLUME_DEFAULT
+    }
+}
+
 fn default_next_video_countdown_secs() -> u8 {
     NEXT_VIDEO_COUNTDOWN_DEFAULT
 }
@@ -307,6 +325,8 @@ pub struct PlayerPrefs {
     pub ass_styling: bool,
     #[serde(default = "default_playback_speed")]
     pub playback_speed: f64,
+    #[serde(default = "default_volume")]
+    pub volume: f64,
     #[serde(default = "default_next_video_countdown_secs")]
     pub next_video_countdown_secs: u8,
     #[serde(default)]
@@ -326,6 +346,7 @@ impl Default for PlayerPrefs {
             sub_bold: false,
             ass_styling: true,
             playback_speed: default_playback_speed(),
+            volume: default_volume(),
             next_video_countdown_secs: default_next_video_countdown_secs(),
             audio_leveler: AudioLeveler::default(),
         }
@@ -351,9 +372,19 @@ impl PlayerPrefs {
             sub_bold: self.sub_bold,
             ass_styling: self.ass_styling,
             playback_speed,
+            volume: sanitize_volume(self.volume),
             next_video_countdown_secs: self.next_video_countdown_secs.min(NEXT_VIDEO_COUNTDOWN_MAX),
             audio_leveler: self.audio_leveler,
         }
+    }
+
+    pub fn update_volume(&mut self, volume: f64) -> bool {
+        let next = sanitize_volume(volume);
+        if (self.volume - next).abs() < 0.01 {
+            return false;
+        }
+        self.volume = next;
+        true
     }
 
     pub fn mpv_slang(&self, primary: &str) -> String {
@@ -585,6 +616,8 @@ pub struct Entry {
     pub duration: f64,
     pub watched: bool,
     #[serde(default)]
+    pub times_watched: u32,
+    #[serde(default)]
     pub last_stream: Option<SavedStream>,
 }
 
@@ -604,15 +637,36 @@ impl Data {
             self.addons.push(addon)
         }
     }
+    pub fn history_entry(&self, kind: &str, video_id: &str) -> Option<&Entry> {
+        self.history
+            .iter()
+            .find(|entry| entry.meta.kind == kind && entry.video_id == video_id)
+    }
+
+    pub fn is_video_watched(&self, kind: &str, video_id: &str) -> bool {
+        self.history_entry(kind, video_id)
+            .is_some_and(|entry| entry.watched)
+    }
+
     pub fn record(&mut self, mut entry: Entry) {
-        if entry.last_stream.is_none()
-            && let Some(old) = self
-                .history
-                .iter()
-                .find(|old| old.meta.kind == entry.meta.kind && old.video_id == entry.video_id)
-        {
-            entry.last_stream = old.last_stream.clone();
-        }
+        let (prev_watched, prev_times) =
+            if let Some(old) = self.history_entry(&entry.meta.kind, &entry.video_id) {
+                if entry.last_stream.is_none() {
+                    entry.last_stream = old.last_stream.clone();
+                }
+                (old.watched, old.times_watched)
+            } else {
+                (false, 0)
+            };
+        entry.times_watched = if entry.watched {
+            if !prev_watched || entry.times_watched > prev_times {
+                prev_times.saturating_add(1).max(entry.times_watched).max(1)
+            } else {
+                prev_times.max(entry.times_watched).max(1)
+            }
+        } else {
+            prev_times.max(entry.times_watched)
+        };
         self.history
             .retain(|old| old.meta.kind != entry.meta.kind || old.video_id != entry.video_id);
         self.history.insert(0, entry);
@@ -697,6 +751,7 @@ mod tests {
             position,
             duration: 90.0,
             watched: false,
+            times_watched: 0,
             last_stream: None,
         }
     }
@@ -869,6 +924,7 @@ mod tests {
         assert_eq!(partial.sub_bg_color, "#000000B3");
         assert_eq!(partial.sub_outline_color, "#000000");
         assert_eq!(partial.playback_speed, 1.0);
+        assert_eq!(partial.volume, VOLUME_DEFAULT);
         assert_eq!(partial.next_video_countdown_secs, 10);
         assert_eq!(partial.audio_leveler, AudioLeveler::Off);
 
@@ -884,6 +940,7 @@ mod tests {
             sub_bold: true,
             ass_styling: false,
             playback_speed: f64::NAN,
+            volume: 250.0,
             next_video_countdown_secs: 120,
             audio_leveler: AudioLeveler::Medium,
         };
@@ -896,6 +953,7 @@ mod tests {
         assert_eq!(clean.sub_bg_color, "#151515CC");
         assert_eq!(clean.sub_outline_color, "#000000");
         assert_eq!(clean.playback_speed, PLAYBACK_SPEED_DEFAULT);
+        assert_eq!(clean.volume, VOLUME_MAX);
         assert_eq!(clean.next_video_countdown_secs, NEXT_VIDEO_COUNTDOWN_MAX);
         assert_eq!(clean.audio_leveler, AudioLeveler::Medium);
 
@@ -954,5 +1012,128 @@ mod tests {
 
         let missing: PlayerPrefs = serde_json::from_str(r#"{}"#).unwrap();
         assert_eq!(missing.audio_leveler, AudioLeveler::Off);
+    }
+
+    #[test]
+    fn volume_sanitizes_updates_and_persists_across_restarts() {
+        assert_eq!(sanitize_volume(-5.0), 0.0);
+        assert_eq!(sanitize_volume(250.0), VOLUME_MAX);
+        assert_eq!(sanitize_volume(f64::NAN), VOLUME_DEFAULT);
+        assert_eq!(sanitize_volume(f64::INFINITY), VOLUME_DEFAULT);
+        let neg_zero = sanitize_volume(-0.0);
+        assert_eq!(neg_zero.to_bits(), 0.0_f64.to_bits());
+
+        let mut prefs = PlayerPrefs::default();
+        assert!(!prefs.update_volume(100.0));
+        assert!(!prefs.update_volume(100.005));
+        assert!(prefs.update_volume(42.0));
+        assert_eq!(prefs.volume, 42.0);
+        assert!(!prefs.update_volume(42.004));
+        assert!(prefs.update_volume(250.0));
+        assert_eq!(prefs.volume, VOLUME_MAX);
+        assert!(prefs.update_volume(-5.0));
+        assert_eq!(prefs.volume.to_bits(), 0.0_f64.to_bits());
+        assert!(prefs.update_volume(f64::NAN));
+        assert_eq!(prefs.volume, VOLUME_DEFAULT);
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("profile");
+        let mut data = Data::default();
+        assert!(data.player_prefs.update_volume(37.0));
+        data.write(&dir).unwrap();
+
+        let reloaded = Data::read(&dir).unwrap();
+        assert_eq!(reloaded.player_prefs.volume, 37.0);
+    }
+
+    #[test]
+    fn shared_playback_and_subtitle_bounds_are_consistent() {
+        const {
+            assert!(SUB_SIZE_MIN < SUB_SIZE_MAX);
+            assert!(SUB_SIZE_STEP > 0);
+        }
+        assert!(!PLAYBACK_SPEED_PRESETS.is_empty());
+        assert!(PLAYBACK_SPEED_PRESETS.contains(&PLAYBACK_SPEED_DEFAULT));
+        for &preset in PLAYBACK_SPEED_PRESETS {
+            assert!((PLAYBACK_SPEED_MIN..=PLAYBACK_SPEED_MAX).contains(&preset));
+        }
+        assert!((SUB_SIZE_MIN..=SUB_SIZE_MAX).contains(&SUB_SIZE_DEFAULT));
+    }
+
+    #[test]
+    fn history_lookup_helpers_distinguish_kind_and_video_id() {
+        let mut data = Data::default();
+        let mut movie_entry = entry("tt42", 120.0);
+        movie_entry.meta.kind = "movie".into();
+        movie_entry.watched = true;
+
+        let mut series_entry = entry("tt42", 30.0);
+        series_entry.meta.kind = "series".into();
+        series_entry.watched = false;
+
+        data.record(movie_entry);
+        data.record(series_entry);
+
+        assert_eq!(
+            data.history_entry("movie", "tt42").map(|e| e.position),
+            Some(120.0)
+        );
+        assert_eq!(
+            data.history_entry("series", "tt42").map(|e| e.position),
+            Some(30.0)
+        );
+        assert!(data.history_entry("anime", "tt42").is_none());
+
+        assert!(data.is_video_watched("movie", "tt42"));
+        assert!(!data.is_video_watched("series", "tt42"));
+        assert!(!data.is_video_watched("anime", "tt42"));
+    }
+
+    #[test]
+    fn times_watched_increments_on_rewatch_and_deserializes_legacy_entries() {
+        let legacy = r#"{
+            "meta":{"id":"tt0133093","kind":"movie","name":"The Matrix","poster":null,"background":null,"description":null,"year":null,"rating":null,"genres":[],"videos":[],"runtime":null,"cast":[],"trailer":null},
+            "video_id":"tt0133093",
+            "position":120.0,
+            "duration":120.0,
+            "watched":true
+        }"#;
+        let parsed: Entry = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.times_watched, 0);
+        assert!(parsed.watched);
+
+        let mut data = Data::default();
+        let make_movie = |position: f64, watched: bool| Entry {
+            meta: Meta {
+                id: "tt0133093".into(),
+                kind: "movie".into(),
+                name: "The Matrix".into(),
+                ..Meta::default()
+            },
+            video_id: "tt0133093".into(),
+            position,
+            duration: 7200.0,
+            watched,
+            times_watched: 0,
+            last_stream: None,
+        };
+
+        data.record(make_movie(100.0, false));
+        assert_eq!(data.history[0].times_watched, 0);
+
+        data.record(make_movie(7200.0, true));
+        assert!(data.history[0].watched);
+        assert_eq!(data.history[0].times_watched, 1);
+
+        data.record(make_movie(7200.0, true));
+        assert_eq!(data.history[0].times_watched, 1);
+
+        data.record(make_movie(600.0, false));
+        assert!(!data.history[0].watched);
+        assert_eq!(data.history[0].times_watched, 1);
+
+        data.record(make_movie(7200.0, true));
+        assert!(data.history[0].watched);
+        assert_eq!(data.history[0].times_watched, 2);
     }
 }

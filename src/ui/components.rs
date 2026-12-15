@@ -1,10 +1,46 @@
 use crate::{
-    Dropdown, Session,
-    addon::Meta,
+    ActiveInput, Dropdown, Session,
+    addon::{Meta, Video},
     store::Entry,
     ui::{icons, theme::*},
 };
 use gpui::{prelude::*, *};
+use std::rc::Rc;
+
+pub const SHORTCUTS_GENERAL: &[(&str, &[&str])] = &[
+    ("Search", &["Ctrl", "K"]),
+    ("Quick Search", &["0"]),
+    ("Board", &["1"]),
+    ("Discover", &["2"]),
+    ("Library", &["3"]),
+    ("Calendar", &["4"]),
+    ("Add-ons", &["5"]),
+    ("Settings", &["6"]),
+    ("Navigate Back", &["Esc", "Backspace"]),
+    ("Toggle Fullscreen", &["F"]),
+    ("Paste URL / Text", &["Ctrl", "V"]),
+    ("Zoom In / Out / Reset", &["Ctrl", "+ / - / 0"]),
+    ("Keyboard Shortcuts", &["Ctrl", "/"]),
+];
+
+pub const SHORTCUTS_PLAYER: &[(&str, &[&str])] = &[
+    ("Play / Pause", &["Space"]),
+    ("Seek Backward / Forward", &["←", "→"]),
+    ("Fine Seek (Half Step)", &["Shift", "← / →"]),
+    ("Volume Up / Down", &["↑", "↓"]),
+    ("Mute / Unmute", &["M"]),
+    ("Toggle Fullscreen", &["F"]),
+    ("Audio Menu", &["A"]),
+    ("Subtitles Menu", &["S"]),
+    ("Cycle Subtitles", &["J", "C"]),
+    ("Subtitle Delay - / +", &["G", "H"]),
+    ("Subtitle Scale - / +", &["-", "="]),
+    ("Playback Speed Menu", &["R"]),
+    ("Playback Speed - / +", &["[", "]"]),
+    ("Episode Drawer (Series)", &["I"]),
+    ("Debug Telemetry", &["D"]),
+    ("Close Menu / Exit Player", &["Esc", "Q"]),
+];
 
 pub fn row() -> Div {
     div().flex().items_center().gap(sp(8.))
@@ -47,19 +83,29 @@ pub fn clock(seconds: f64) -> String {
     }
 }
 
-pub fn not_implemented_badge() -> Div {
+pub fn status_badge(label: impl Into<SharedString>, bg: u32, border: u32, fg: Hsla) -> Div {
     div()
         .px(sp(8.))
         .py(sp(3.))
         .rounded_full()
-        .bg(ca(WARNING_SOFT))
+        .bg(ca(bg))
         .border_1()
-        .border_color(ca(0xdc971866))
+        .border_color(ca(border))
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(c(WARNING))
+        .text_color(fg)
         .whitespace_nowrap()
-        .child("Not yet implemented")
+        .flex_shrink_0()
+        .child(label.into())
+}
+
+pub fn not_implemented_badge() -> Div {
+    status_badge(
+        "Not yet implemented",
+        WARNING_SOFT,
+        WARNING_BORDER,
+        ch(WARNING),
+    )
 }
 
 pub fn not_implemented_banner(
@@ -164,6 +210,8 @@ pub fn surface_pill_btn(
         .text_sm()
         .font_weight(FontWeight::MEDIUM)
         .text_color(ca(FG_PRIMARY))
+        .whitespace_nowrap()
+        .flex_shrink_0()
         .cursor_pointer()
         .hover(|s| s.bg(ca(SURFACE_HOVER)));
     if let Some(svg_bytes) = icon_bytes {
@@ -185,21 +233,23 @@ pub fn accent_pill_btn(
 ) -> Stateful<Div> {
     let mut d = div()
         .id(id)
-        .h(sp(48.))
-        .px(sp(24.))
+        .h(sp(44.))
+        .px(sp(20.))
         .rounded_full()
         .bg(c(ACCENT))
         .flex()
         .items_center()
         .justify_center()
-        .gap(sp(10.))
+        .gap(sp(8.))
         .text_sm()
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(ca(FG_PRIMARY))
+        .whitespace_nowrap()
+        .flex_shrink_0()
         .cursor_pointer()
         .hover(|s| s.bg(c(ACCENT_HOVER)));
     if let Some(svg_bytes) = icon_bytes {
-        d = d.child(icons::icon(svg_bytes, 18., cha(FG_PRIMARY)));
+        d = d.child(icons::icon(svg_bytes, 16., cha(FG_PRIMARY)));
     }
     d.child(label.into())
         .on_click(cx.listener(move |s, _, _, cx| {
@@ -226,8 +276,10 @@ pub fn action_pill_btn(
         .justify_center()
         .gap(sp(8.))
         .text_sm()
-        .font_weight(FontWeight::BOLD)
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(ca(FG_PRIMARY))
+        .whitespace_nowrap()
+        .flex_shrink_0()
         .cursor_pointer()
         .hover(|s| s.bg(c(ACTION_HOVER)));
     if let Some(svg_bytes) = icon_bytes {
@@ -238,6 +290,273 @@ pub fn action_pill_btn(
             action(s, cx);
             cx.notify();
         }))
+}
+
+pub fn danger_pill_btn(
+    id: impl Into<ElementId>,
+    icon_bytes: Option<&'static [u8]>,
+    label: impl Into<SharedString>,
+    cx: &Context<Session>,
+    action: impl Fn(&mut Session, &mut Context<Session>) + 'static,
+) -> Stateful<Div> {
+    let mut d = div()
+        .id(id)
+        .h(sp(40.))
+        .px(sp(16.))
+        .rounded_full()
+        .bg(ca(DANGER_SOFT))
+        .border_1()
+        .border_color(ca(DANGER_BORDER))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(sp(8.))
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(c(DANGER))
+        .whitespace_nowrap()
+        .flex_shrink_0()
+        .cursor_pointer()
+        .hover(|s| {
+            s.bg(c(DANGER))
+                .border_color(c(DANGER))
+                .text_color(ca(FG_PRIMARY))
+        });
+    if let Some(svg_bytes) = icon_bytes {
+        d = d.child(icons::icon(svg_bytes, 16., ch(DANGER)));
+    }
+    d.child(label.into())
+        .on_click(cx.listener(move |s, _, _, cx| {
+            action(s, cx);
+            cx.notify();
+        }))
+}
+
+pub fn skeleton_card(width: f32) -> Div {
+    let height = width * 1.464;
+    div()
+        .w(sp(width))
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .gap(sp(8.))
+        .child(
+            div()
+                .w(sp(width))
+                .h(sp(height))
+                .rounded(sp(12.))
+                .bg(ca(SURFACE))
+                .border_1()
+                .border_color(ca(BORDER_SUBTLE)),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(sp(38.))
+                .px(sp(4.))
+                .pt(sp(4.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(sp(6.))
+                .child(
+                    div()
+                        .w(relative(0.82))
+                        .h(sp(10.))
+                        .rounded_full()
+                        .bg(ca(SURFACE_HOVER)),
+                )
+                .child(
+                    div()
+                        .w(relative(0.54))
+                        .h(sp(10.))
+                        .rounded_full()
+                        .bg(ca(SURFACE)),
+                ),
+        )
+}
+
+pub fn toast_banner_pill(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    cx: &Context<Session>,
+    on_dismiss: impl Fn(&mut Session, &mut Context<Session>) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px(sp(18.))
+        .py(sp(10.))
+        .max_w(relative(0.85))
+        .rounded_full()
+        .bg(c(MODAL_BG))
+        .border_1()
+        .border_color(ca(BORDER_MEDIUM))
+        .shadow_lg()
+        .flex()
+        .items_center()
+        .gap(sp(10.))
+        .cursor_pointer()
+        .hover(|s| s.bg(ca(SURFACE_HOVER)))
+        .child(
+            div()
+                .size(sp(8.))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(c(ACCENT)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ca(FG_PRIMARY))
+                .child(text.into()),
+        )
+        .on_click(cx.listener(move |s, _, _, cx| {
+            cx.stop_propagation();
+            on_dismiss(s, cx);
+            cx.notify();
+        }))
+}
+
+pub struct IconHalf {
+    pub id: ElementId,
+    pub icon: &'static [u8],
+    pub active: bool,
+    pub action: SessionAction,
+}
+
+impl IconHalf {
+    pub fn new(
+        id: impl Into<ElementId>,
+        icon: &'static [u8],
+        active: bool,
+        action: impl Fn(&mut Session, &mut Context<Session>) + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            icon,
+            active,
+            action: Box::new(action),
+        }
+    }
+}
+
+pub fn joined_icon_pill(left: IconHalf, right: IconHalf, cx: &Context<Session>) -> Div {
+    let render_half = |item: IconHalf| -> Stateful<Div> {
+        let cb = item.action;
+        div()
+            .id(item.id)
+            .relative()
+            .w(sp(42.))
+            .h(sp(36.))
+            .rounded_full()
+            .bg(if item.active {
+                ca(SURFACE_HOVER)
+            } else {
+                ca(TRANSPARENT)
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(ca(SURFACE_STRONG)))
+            .child(icons::icon(
+                item.icon,
+                18.,
+                if item.active {
+                    ch(NOTICE)
+                } else {
+                    cha(FG_PRIMARY)
+                },
+            ))
+            .when(item.active, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(sp(5.))
+                        .right(sp(6.))
+                        .size(sp(7.))
+                        .rounded_full()
+                        .bg(c(NOTICE)),
+                )
+            })
+            .on_click(cx.listener(move |s, _, _, cx| {
+                cx.stop_propagation();
+                cb(s, cx);
+                cx.notify();
+            }))
+    };
+
+    div()
+        .h(sp(44.))
+        .px(sp(4.))
+        .rounded_full()
+        .bg(ca(SURFACE))
+        .border_1()
+        .border_color(ca(BORDER_SUBTLE))
+        .flex()
+        .items_center()
+        .gap(sp(2.))
+        .flex_shrink_0()
+        .child(render_half(left))
+        .child(div().w(sp(1.)).h(sp(20.)).bg(ca(BORDER_SUBTLE)))
+        .child(render_half(right))
+}
+
+pub fn metadata_pill_group(
+    prefix: &'static str,
+    label: &'static str,
+    items: &[String],
+    limit: usize,
+    cx: &Context<Session>,
+    on_click: impl Fn(&mut Session, String, &mut Context<Session>) + 'static,
+) -> Div {
+    let cb = Rc::new(on_click);
+    let mut chips = div().flex().flex_wrap().gap(sp(6.));
+    for (idx, item) in items.iter().take(limit).enumerate() {
+        let value = item.clone();
+        let cb_item = Rc::clone(&cb);
+        chips = chips.child(
+            div()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "{prefix}-{idx}"
+                ))))
+                .px(sp(10.))
+                .py(sp(4.))
+                .rounded_full()
+                .bg(ca(SURFACE))
+                .border_1()
+                .border_color(ca(BORDER_SUBTLE))
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ca(FG_SECONDARY))
+                .cursor_pointer()
+                .hover(|s| {
+                    s.bg(ca(SURFACE_HOVER))
+                        .border_color(ca(BORDER_MEDIUM))
+                        .text_color(ca(FG_PRIMARY))
+                })
+                .child(item.clone())
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    cb_item(s, value.clone(), cx);
+                    cx.notify();
+                })),
+        );
+    }
+    column()
+        .gap(sp(6.))
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::BOLD)
+                .text_color(ca(FG_TERTIARY))
+                .child(label),
+        )
+        .child(chips)
 }
 
 pub fn circle_icon_btn(
@@ -339,6 +658,13 @@ pub fn toggle_switch(
         .items_center()
         .when(checked, |d| d.justify_end())
         .cursor_pointer()
+        .hover(move |s| {
+            if checked {
+                s.bg(c(ACTION_HOVER))
+            } else {
+                s.bg(ca(BORDER_MEDIUM))
+            }
+        })
         .child(div().size(sp(20.)).rounded_full().bg(ca(FG_PRIMARY)))
         .on_click(cx.listener(move |s, _, _, cx| {
             action(s, cx);
@@ -357,6 +683,7 @@ pub fn dropdown_trigger(
     div()
         .id(id)
         .w(sp(width))
+        .max_w_full()
         .h(sp(42.))
         .px(sp(16.))
         .rounded_full()
@@ -386,6 +713,7 @@ pub fn dropdown_trigger(
         .child(icons::icon(icons::CARET_DOWN, 16., cha(FG_SECONDARY)))
         .on_click(cx.listener(move |s, _, _, cx| {
             cx.stop_propagation();
+            s.active_input = ActiveInput::None;
             if s.dropdown == target {
                 s.dropdown = Dropdown::None;
             } else {
@@ -457,6 +785,24 @@ pub fn dropdown_panel(width: f32) -> Div {
         .shadow_lg()
 }
 
+pub fn dropdown_scroll_panel(id: impl Into<ElementId>, width: f32) -> Stateful<Div> {
+    div()
+        .id(id)
+        .absolute()
+        .top(sp(48.))
+        .left_0()
+        .w(sp(width))
+        .max_h(sp(300.))
+        .overflow_y_scroll()
+        .p(sp(6.))
+        .rounded(sp(12.))
+        .bg(c(MODAL_BG))
+        .border_1()
+        .border_color(ca(BORDER_MEDIUM))
+        .shadow_lg()
+        .on_click(|_, _, cx| cx.stop_propagation())
+}
+
 pub type SessionAction = Box<dyn Fn(&mut Session, &mut Context<Session>) + 'static>;
 
 pub struct CardOptions {
@@ -467,6 +813,8 @@ pub struct CardOptions {
     pub watched: bool,
     pub show_dismiss: bool,
     pub show_play_overlay: bool,
+    pub dismiss_id: Option<ElementId>,
+    pub subtitle: Option<SharedString>,
 }
 
 impl Default for CardOptions {
@@ -479,20 +827,40 @@ impl Default for CardOptions {
             watched: false,
             show_dismiss: false,
             show_play_overlay: false,
+            dismiss_id: None,
+            subtitle: None,
         }
     }
+}
+
+fn released_episodes(videos: &[Video], today: chrono::NaiveDate) -> Vec<&Video> {
+    let any_dated = videos.iter().any(|v| {
+        v.released
+            .as_deref()
+            .and_then(crate::calendar::parse_ymd)
+            .is_some()
+    });
+    if !any_dated {
+        return videos.iter().collect();
+    }
+    videos
+        .iter()
+        .filter(|v| {
+            v.released
+                .as_deref()
+                .and_then(crate::calendar::parse_ymd)
+                .is_some_and(|d| d <= today)
+        })
+        .collect()
 }
 
 impl Session {
     pub fn art_cover(&mut self, url: Option<&String>) -> Div {
         let mut node = div().size_full().bg(c(CARD_BG)).overflow_hidden();
         if let Some(url) = url {
-            if !self.art.contains_key(url) {
-                self.art.insert(url.clone(), None);
-                let _ = self.art_tx.try_send(url.clone());
-            }
-            if let Some(Some(image)) = self.art.get(url) {
-                node = node.child(img(image.clone()).size_full().object_fit(ObjectFit::Cover));
+            self.request_art(url);
+            if let Some(image) = self.loaded_art(url).cloned() {
+                node = node.child(img(image).size_full().object_fit(ObjectFit::Cover));
             }
         }
         node
@@ -501,16 +869,9 @@ impl Session {
     pub fn art_contain(&mut self, url: Option<&String>) -> Div {
         let mut node = div().size_full().overflow_hidden();
         if let Some(url) = url {
-            if !self.art.contains_key(url) {
-                self.art.insert(url.clone(), None);
-                let _ = self.art_tx.try_send(url.clone());
-            }
-            if let Some(Some(image)) = self.art.get(url) {
-                node = node.child(
-                    img(image.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::Contain),
-                );
+            self.request_art(url);
+            if let Some(image) = self.loaded_art(url).cloned() {
+                node = node.child(img(image).size_full().object_fit(ObjectFit::Contain));
             }
         }
         node
@@ -530,6 +891,44 @@ impl Session {
             .any(|e| e.video_id == video_id && e.watched)
     }
 
+    pub fn is_video_watched(&self, kind: &str, video_id: &str) -> bool {
+        self.data.is_video_watched(kind, video_id)
+    }
+
+    pub fn is_meta_watched(&self, meta: &Meta) -> bool {
+        let today = chrono::Utc::now().date_naive();
+        self.is_meta_watched_on(meta, today)
+    }
+
+    fn is_meta_watched_on(&self, meta: &Meta, today: chrono::NaiveDate) -> bool {
+        if !meta.videos.is_empty() {
+            if meta.videos.iter().any(|v| {
+                self.data
+                    .history_entry(&meta.kind, &v.id)
+                    .is_some_and(|e| !e.watched && e.position > 0.0)
+            }) {
+                return false;
+            }
+            let released = released_episodes(&meta.videos, today);
+            return !released.is_empty()
+                && released
+                    .iter()
+                    .all(|v| self.data.is_video_watched(&meta.kind, &v.id));
+        }
+        if meta.kind == "series" {
+            if let Some(saved) = self
+                .data
+                .library
+                .iter()
+                .find(|m| m.kind == meta.kind && m.id == meta.id && !m.videos.is_empty())
+            {
+                return self.is_meta_watched_on(saved, today);
+            }
+            return false;
+        }
+        self.data.is_video_watched(&meta.kind, meta.video_id())
+    }
+
     pub fn toggle_library(&mut self, meta: Meta) {
         if self.is_in_library(&meta) {
             self.data
@@ -544,8 +943,23 @@ impl Session {
     }
 
     pub fn toggle_watched(&mut self, meta: Meta, video_id: String) {
-        if self.is_watched(&video_id) {
-            self.data.history.retain(|e| e.video_id != video_id);
+        if self.data.is_video_watched(&meta.kind, &video_id) {
+            let mut preserved_stream = false;
+            for e in &mut self.data.history {
+                if e.meta.kind == meta.kind && e.video_id == video_id {
+                    if e.last_stream.is_some() {
+                        e.watched = false;
+                        e.position = 0.;
+                        preserved_stream = true;
+                    }
+                    break;
+                }
+            }
+            if !preserved_stream {
+                self.data
+                    .history
+                    .retain(|e| e.meta.kind != meta.kind || e.video_id != video_id);
+            }
             self.show_toast("Marked as unwatched.");
         } else {
             self.data.record(Entry {
@@ -554,9 +968,75 @@ impl Session {
                 position: 0.,
                 duration: 0.,
                 watched: true,
+                times_watched: 1,
                 last_stream: None,
             });
             self.show_toast("Marked as watched.");
+        }
+        self.save();
+    }
+
+    pub fn toggle_series_watched(&mut self, meta: Meta) {
+        let videos: Vec<Video> = if !meta.videos.is_empty() {
+            meta.videos.clone()
+        } else if let Some(saved) = self
+            .data
+            .library
+            .iter()
+            .find(|m| m.kind == meta.kind && m.id == meta.id && !m.videos.is_empty())
+        {
+            saved.videos.clone()
+        } else {
+            let vid = meta.video_id().to_owned();
+            self.toggle_watched(meta, vid);
+            return;
+        };
+        let today = chrono::Utc::now().date_naive();
+        let released: Vec<String> = released_episodes(&videos, today)
+            .into_iter()
+            .map(|v| v.id.clone())
+            .collect();
+        if released.is_empty() {
+            return;
+        }
+        let all_watched = released
+            .iter()
+            .all(|vid| self.data.is_video_watched(&meta.kind, vid));
+        if all_watched {
+            for vid in &released {
+                let mut preserved_stream = false;
+                for e in &mut self.data.history {
+                    if e.meta.kind == meta.kind && e.video_id == *vid {
+                        if e.last_stream.is_some() {
+                            e.watched = false;
+                            e.position = 0.;
+                            preserved_stream = true;
+                        }
+                        break;
+                    }
+                }
+                if !preserved_stream {
+                    self.data
+                        .history
+                        .retain(|e| e.meta.kind != meta.kind || e.video_id != *vid);
+                }
+            }
+            self.show_toast("Marked series as unwatched.");
+        } else {
+            for vid in released {
+                if !self.data.is_video_watched(&meta.kind, &vid) {
+                    self.data.record(Entry {
+                        meta: meta.clone(),
+                        video_id: vid,
+                        position: 0.,
+                        duration: 0.,
+                        watched: true,
+                        times_watched: 1,
+                        last_stream: None,
+                    });
+                }
+            }
+            self.show_toast("Marked all episodes as watched.");
         }
         self.save();
     }
@@ -570,6 +1050,7 @@ impl Session {
         on_click: impl Fn(&mut Session, &mut Context<Self>) + 'static,
         on_dismiss: Option<SessionAction>,
     ) -> Stateful<Div> {
+        let card_id: ElementId = id.into();
         let height = if opts.landscape {
             opts.width * 0.5625
         } else {
@@ -596,6 +1077,30 @@ impl Session {
             .hover(|s| s.border_color(ca(BORDER_ACTIVE)))
             .child(self.art_cover(art_url));
 
+        if opts.show_play_overlay {
+            poster = poster.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .size(sp(48.))
+                            .rounded_full()
+                            .bg(ca(OVERLAY_PLAY))
+                            .border_2()
+                            .border_color(ca(FG_PRIMARY))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.bg(c(ACTION)).border_color(c(ACTION)))
+                            .child(icons::icon(icons::PLAY, 22., cha(FG_PRIMARY))),
+                    ),
+            );
+        }
+
         if opts.watched {
             poster = poster.child(
                 div()
@@ -615,15 +1120,21 @@ impl Session {
         if opts.show_dismiss
             && let Some(dismiss_fn) = on_dismiss
         {
+            let dismiss_id = opts.dismiss_id.unwrap_or_else(|| {
+                ElementId::Name(SharedString::from(format!(
+                    "dismiss-{card_id:?}-{}-{}",
+                    meta.kind, meta.id
+                )))
+            });
             poster = poster.child(
                 div()
-                    .id(SharedString::from(format!("dismiss-{}", meta.id)))
+                    .id(dismiss_id)
                     .absolute()
                     .top(sp(8.))
                     .right(sp(8.))
                     .size(sp(26.))
                     .rounded_full()
-                    .bg(ca(0x0b0b0bb8))
+                    .bg(ca(OVERLAY_BADGE))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -638,30 +1149,6 @@ impl Session {
             );
         }
 
-        if opts.show_play_overlay {
-            poster = poster.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .size(sp(48.))
-                            .rounded_full()
-                            .bg(ca(0x0b0b0b88))
-                            .border_2()
-                            .border_color(ca(FG_PRIMARY))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .hover(|s| s.bg(c(ACTION)).border_color(c(ACTION)))
-                            .child(icons::icon(icons::PLAY, 22., cha(FG_PRIMARY))),
-                    ),
-            );
-        }
-
         if let Some(progress) = opts.progress {
             let pct = progress.clamp(0.02, 1.0);
             poster = poster.child(
@@ -672,14 +1159,67 @@ impl Session {
                     .bottom(sp(10.))
                     .h(sp(5.))
                     .rounded_full()
-                    .bg(ca(0xffffff4d))
+                    .bg(ca(PROGRESS_TRACK))
                     .overflow_hidden()
                     .child(div().h_full().w(relative(pct)).bg(ca(FG_PRIMARY))),
             );
         }
 
+        let footer = if let Some(sub) = opts.subtitle {
+            div()
+                .w_full()
+                .h(sp(38.))
+                .px(sp(4.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(sp(2.))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .truncate()
+                        .text_center()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ca(FG_PRIMARY))
+                        .child(meta.name),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .truncate()
+                        .text_center()
+                        .text_xs()
+                        .text_color(ca(FG_TERTIARY))
+                        .child(sub),
+                )
+        } else {
+            div()
+                .w_full()
+                .h(sp(38.))
+                .px(sp(4.))
+                .flex()
+                .items_start()
+                .justify_center()
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_center()
+                        .text_ellipsis()
+                        .line_clamp(2)
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ca(FG_PRIMARY))
+                        .child(meta.name),
+                )
+        };
+
         div()
-            .id(id)
+            .id(card_id)
             .w(sp(opts.width))
             .flex_shrink_0()
             .flex()
@@ -687,23 +1227,7 @@ impl Session {
             .gap(sp(8.))
             .cursor_pointer()
             .child(poster)
-            .child(
-                div()
-                    .w_full()
-                    .h(sp(38.))
-                    .px(sp(4.))
-                    .flex()
-                    .items_start()
-                    .justify_center()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ca(FG_PRIMARY))
-                            .line_clamp(2)
-                            .child(meta.name),
-                    ),
-            )
+            .child(footer)
             .on_click(cx.listener(move |s, _, _, cx| {
                 on_click(s, cx);
                 cx.notify();

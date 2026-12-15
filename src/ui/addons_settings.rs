@@ -1,10 +1,11 @@
 use crate::{
-    ActiveInput, AddonDetailInfo, AddonsCatalog, Dropdown, Message, Modal, Page, Session,
-    SettingsSection, account,
+    ActiveInput, AddonDetailInfo, AddonsCatalog, CINEMA, Dropdown, Modal, Page, Session,
+    SettingsSection, SyncOp,
     store::{
-        AudioLeveler, NEXT_VIDEO_COUNTDOWN_OPTIONS, NavStyle, SUB_BG_COLORS, SUB_OFFSET_MAX,
-        SUB_OFFSET_STEP, SUB_OUTLINE_COLORS, SUB_SIZE_MAX, SUB_SIZE_MIN, SUB_SIZE_STEP,
-        SUB_TEXT_COLORS, parse_css_hex_rgba,
+        AudioLeveler, NEXT_VIDEO_COUNTDOWN_OPTIONS, NavStyle, PLAYBACK_SPEED_PRESETS,
+        SUB_BG_COLORS, SUB_OFFSET_MAX, SUB_OFFSET_MIN, SUB_OFFSET_STEP, SUB_OUTLINE_COLORS,
+        SUB_SIZE_MAX, SUB_SIZE_MIN, SUB_SIZE_STEP, SUB_TEXT_COLORS, TorrentProfile, UI_SCALE_MAX,
+        UI_SCALE_MIN, parse_css_hex_rgba,
     },
     ui::{components::*, icons, theme::*},
 };
@@ -102,7 +103,7 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
     SettingsSearchItem {
         title: "Organize Content & Catalogs",
         subtitle: "Catalog ordering and visibility",
-        keywords: "content catalogs organize reorder visibility addons",
+        keywords: "content catalogs organize reorder visibility addons add-ons",
         section: SettingsSection::Content,
     },
     SettingsSearchItem {
@@ -114,7 +115,31 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
     SettingsSearchItem {
         title: "Subtitles & Default Language",
         subtitle: "Default subtitle/audio language and subtitle appearance",
-        keywords: "subtitles language english spanish french german japanese portuguese size color bold ass",
+        keywords: "subtitles language english spanish french german japanese portuguese size text color bold ass captions",
+        section: SettingsSection::Player,
+    },
+    SettingsSearchItem {
+        title: "Secondary Subtitle Language",
+        subtitle: "Fallback subtitle language when primary is unavailable",
+        keywords: "secondary subtitle language fallback captions",
+        section: SettingsSection::Player,
+    },
+    SettingsSearchItem {
+        title: "Vertical Position",
+        subtitle: "Distance of subtitles from the bottom edge of the video",
+        keywords: "vertical position subtitle offset bottom margin height",
+        section: SettingsSection::Player,
+    },
+    SettingsSearchItem {
+        title: "Subtitle Background Color",
+        subtitle: "Backdrop box behind subtitle text",
+        keywords: "subtitle background color backdrop box opacity",
+        section: SettingsSection::Player,
+    },
+    SettingsSearchItem {
+        title: "Subtitle Outline Color",
+        subtitle: "Border stroke around subtitle glyphs",
+        keywords: "subtitle outline color border stroke",
         section: SettingsSection::Player,
     },
     SettingsSearchItem {
@@ -136,6 +161,12 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
         section: SettingsSection::Player,
     },
     SettingsSearchItem {
+        title: "Default Playback Speed",
+        subtitle: "Initial playback rate applied when starting videos",
+        keywords: "default playback speed rate 0.5x 0.75x 1x 1.25x 1.5x 1.75x 2x 2.5x fast slow",
+        section: SettingsSection::Player,
+    },
+    SettingsSearchItem {
         title: "Show Clock in Player",
         subtitle: "Display current wall-clock time in player HUD",
         keywords: "clock time hud player overlay",
@@ -154,9 +185,15 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
         section: SettingsSection::Player,
     },
     SettingsSearchItem {
+        title: "Next Video Popup Duration",
+        subtitle: "How early the Up Next overlay appears before credits end",
+        keywords: "next video popup duration up next countdown overlay autoplay credits",
+        section: SettingsSection::Player,
+    },
+    SettingsSearchItem {
         title: "Use Separate External mpv Window",
-        subtitle: "Launch standalone mpv with native GPU hardware decoding",
-        keywords: "external player mpv window gpu hwdec embedded",
+        subtitle: "Launch standalone mpv with native GPU video output (--no-config)",
+        keywords: "external player mpv window gpu hwdec embedded lumenfin-video no-config",
         section: SettingsSection::Player,
     },
     SettingsSearchItem {
@@ -167,32 +204,32 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
     },
     SettingsSearchItem {
         title: "Subscribe to Calendar (iCal)",
-        subtitle: "External calendar feed for series episodes",
-        keywords: "calendar ical subscribe integration",
+        subtitle: "External calendar feed and one-click .ics export on Calendar tab",
+        keywords: "calendar ical ics export subscribe integration",
         section: SettingsSection::Integrations,
     },
     SettingsSearchItem {
         title: "Hardware-Accelerated Decoding & Audio Passthrough",
         subtitle: "Playback engine, surround sound, GPU processing, and custom mpv config",
-        keywords: "device playback surround passthrough hardware decoding gpu minimize mpv config",
+        keywords: "device playback surround passthrough hardware decoding gpu minimize mpv config lumenfin-video",
         section: SettingsSection::Device,
     },
     SettingsSearchItem {
         title: "Desktop App Behavior",
-        subtitle: "Quit on close, Esc fullscreen behavior, Discord Rich Presence",
-        keywords: "desktop quit close esc fullscreen discord rich presence",
+        subtitle: "Minimize to system tray on close, Esc fullscreen behavior, Discord Rich Presence",
+        keywords: "desktop quit close tray minimize esc fullscreen discord rich presence",
         section: SettingsSection::Device,
     },
     SettingsSearchItem {
         title: "Streaming Server",
         subtitle: "Built-in Rust BitTorrent engine status, cache size, and torrent profile",
-        keywords: "streaming server rust engine torrent cache peers online offline reload",
+        keywords: "streaming server rust engine bittorrent p2p torrent clear cache disk cache caching size profile peers online offline reload",
         section: SettingsSection::Streaming,
     },
     SettingsSearchItem {
         title: "Manage Profiles",
         subtitle: "Create profiles, PIN lock, lock timeout, clone add-ons",
-        keywords: "profiles pin lock timeout clone addons household",
+        keywords: "profiles pin lock timeout clone addons add-ons household",
         section: SettingsSection::ManageProfiles,
     },
     SettingsSearchItem {
@@ -203,8 +240,8 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
     },
     SettingsSearchItem {
         title: "Help & About Lumenfin",
-        subtitle: "Version info, renderer details, support, and legal links",
-        keywords: "help about version support renderer copy details terms privacy source",
+        subtitle: "Version info, renderer details, diagnostics, and third-party legal notices",
+        keywords: "help about version support renderer copy details diagnostics legal terms privacy",
         section: SettingsSection::Help,
     },
 ];
@@ -220,6 +257,35 @@ struct AddonCardData {
     configure_url: Option<String>,
     installed: bool,
     required: bool,
+}
+
+fn format_addon_version(version: &str) -> Option<String> {
+    let trimmed = version.trim().trim_start_matches(['v', 'V']);
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(format!("v{trimmed}"))
+    }
+}
+
+fn format_speed(speed: f64) -> String {
+    let rounded = (speed * 100.0).round() / 100.0;
+    if (rounded - rounded.round()).abs() < 0.005 {
+        format!("{}x", rounded.round() as i64)
+    } else if ((rounded * 10.0) - (rounded * 10.0).round()).abs() < 0.05 {
+        format!("{rounded:.1}x")
+    } else {
+        format!("{rounded:.2}x")
+    }
+}
+
+fn format_account_summary(library: usize, history: usize, addons: usize) -> String {
+    format!(
+        "{library} library {} · {history} history {} · {addons} {}",
+        if library == 1 { "title" } else { "titles" },
+        if history == 1 { "entry" } else { "entries" },
+        if addons == 1 { "add-on" } else { "add-ons" },
+    )
 }
 
 fn format_type_name(ty: &str) -> String {
@@ -255,6 +321,9 @@ fn matches_addon_type(types: &[String], selected: Option<&str>) -> bool {
     let Some(target) = selected else {
         return true;
     };
+    if types.is_empty() {
+        return true;
+    }
     if target.eq_ignore_ascii_case("other") {
         types.iter().any(|t| {
             t.eq_ignore_ascii_case("other")
@@ -273,6 +342,26 @@ fn matches_addon_query(name: &str, description: &str, query: &str) -> bool {
         return true;
     }
     name.to_lowercase().contains(query) || description.to_lowercase().contains(query)
+}
+
+fn settings_search_matches(query: &str) -> Vec<&'static SettingsSearchItem> {
+    let tokens: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    SETTINGS_SEARCH_INDEX
+        .iter()
+        .filter(|item| {
+            let haystack = format!(
+                "{} {} {} {}",
+                item.title.to_lowercase(),
+                item.subtitle.to_lowercase(),
+                item.keywords.to_lowercase(),
+                item.section.label().to_lowercase(),
+            );
+            tokens.iter().all(|token| haystack.contains(token.as_str()))
+        })
+        .collect()
 }
 
 fn language_label(code: &str) -> &'static str {
@@ -315,7 +404,7 @@ fn settings_group(title: &str, rows: Vec<AnyElement>) -> Div {
 }
 
 fn settings_row(title: &str, subtitle: Option<&str>, right: impl IntoElement) -> Div {
-    let mut left = column().flex_1().min_w_0().gap(sp(2.)).child(
+    let mut left = column().flex_1().min_w(sp(180.)).gap(sp(2.)).child(
         div()
             .text_sm()
             .font_weight(FontWeight::MEDIUM)
@@ -336,15 +425,306 @@ fn settings_row(title: &str, subtitle: Option<&str>, right: impl IntoElement) ->
         .px(sp(18.))
         .py(sp(12.))
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(sp(16.))
+        .gap(sp(12.))
         .child(left)
-        .child(div().flex_shrink_0().child(right))
+        .child(div().flex_shrink_0().max_w_full().child(right))
+}
+
+fn settings_stacked_row(
+    title: &str,
+    subtitle: Option<&str>,
+    dimmed: bool,
+    right: Option<AnyElement>,
+    body: impl IntoElement,
+) -> Div {
+    let mut left = column().flex_1().min_w_0().gap(sp(2.)).child(
+        div()
+            .text_sm()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(if dimmed {
+                ca(FG_SECONDARY)
+            } else {
+                ca(FG_PRIMARY)
+            })
+            .child(title.to_owned()),
+    );
+    if let Some(sub) = subtitle {
+        left = left.child(
+            div()
+                .text_xs()
+                .text_color(if dimmed {
+                    ca(FG_MUTED)
+                } else {
+                    ca(FG_TERTIARY)
+                })
+                .child(sub.to_owned()),
+        );
+    }
+    let mut header = row()
+        .w_full()
+        .flex_wrap()
+        .justify_between()
+        .gap(sp(12.))
+        .child(left);
+    if let Some(right_el) = right {
+        header = header.child(div().flex_shrink_0().child(right_el));
+    }
+    column()
+        .w_full()
+        .px(sp(18.))
+        .py(sp(14.))
+        .gap(sp(10.))
+        .child(header)
+        .child(body)
+}
+
+fn settings_option_pill(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+    dimmed: bool,
+    cx: &Context<Session>,
+    on_click: impl Fn(&mut Session, &mut Context<Session>) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h(sp(32.))
+        .px(sp(12.))
+        .rounded_full()
+        .bg(if active {
+            if dimmed { ca(ACCENT_SOFT) } else { c(ACCENT) }
+        } else {
+            c(CARD_BG)
+        })
+        .border_1()
+        .border_color(if active {
+            if dimmed { ca(ACCENT_BORDER) } else { c(ACCENT) }
+        } else {
+            ca(BORDER_SUBTLE)
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_xs()
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .text_color(if dimmed {
+            if active {
+                ca(FG_SECONDARY)
+            } else {
+                ca(FG_TERTIARY)
+            }
+        } else if active {
+            ca(FG_PRIMARY)
+        } else {
+            ca(FG_SECONDARY)
+        })
+        .whitespace_nowrap()
+        .flex_shrink_0()
+        .cursor_pointer()
+        .hover(move |s| {
+            if active {
+                if dimmed {
+                    s.bg(ca(ACCENT_SOFT))
+                } else {
+                    s.bg(c(ACCENT_HOVER)).border_color(c(ACCENT_HOVER))
+                }
+            } else {
+                s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
+            }
+        })
+        .child(label.into())
+        .on_click(cx.listener(move |s, _, _, cx| {
+            on_click(s, cx);
+            cx.notify();
+        }))
+}
+
+struct StepperConfig {
+    dec_id: ElementId,
+    inc_id: ElementId,
+    value: SharedString,
+    at_min: bool,
+    at_max: bool,
+    on_dec: SessionAction,
+    on_inc: SessionAction,
+}
+
+fn settings_stepper(cfg: StepperConfig, cx: &Context<Session>) -> Div {
+    let StepperConfig {
+        dec_id,
+        inc_id,
+        value,
+        at_min,
+        at_max,
+        on_dec,
+        on_inc,
+    } = cfg;
+    let mut dec_btn = div()
+        .id(dec_id)
+        .size(sp(32.))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(if at_min { ca(SURFACE) } else { c(CARD_BG) })
+        .border_1()
+        .border_color(ca(BORDER_SUBTLE))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_sm()
+        .font_weight(FontWeight::BOLD)
+        .text_color(if at_min { ca(FG_MUTED) } else { ca(FG_PRIMARY) })
+        .child("−");
+    if at_min {
+        dec_btn = dec_btn.cursor_default();
+    } else {
+        dec_btn = dec_btn
+            .cursor_pointer()
+            .hover(|s| s.bg(ca(SURFACE_HOVER)))
+            .on_click(cx.listener(move |s, _, _, cx| {
+                on_dec(s, cx);
+                cx.notify();
+            }));
+    }
+
+    let mut inc_btn = div()
+        .id(inc_id)
+        .size(sp(32.))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(if at_max { ca(SURFACE) } else { c(CARD_BG) })
+        .border_1()
+        .border_color(ca(BORDER_SUBTLE))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_sm()
+        .font_weight(FontWeight::BOLD)
+        .text_color(if at_max { ca(FG_MUTED) } else { ca(FG_PRIMARY) })
+        .child("+");
+    if at_max {
+        inc_btn = inc_btn.cursor_default();
+    } else {
+        inc_btn = inc_btn
+            .cursor_pointer()
+            .hover(|s| s.bg(ca(SURFACE_HOVER)))
+            .on_click(cx.listener(move |s, _, _, cx| {
+                on_inc(s, cx);
+                cx.notify();
+            }));
+    }
+
+    row()
+        .flex_shrink_0()
+        .gap(sp(6.))
+        .child(dec_btn)
+        .child(
+            div()
+                .h(sp(32.))
+                .min_w(sp(56.))
+                .px(sp(10.))
+                .rounded_full()
+                .bg(ca(SURFACE))
+                .border_1()
+                .border_color(ca(BORDER_SUBTLE))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ca(FG_PRIMARY))
+                .whitespace_nowrap()
+                .child(value),
+        )
+        .child(inc_btn)
+}
+
+fn settings_readout_pill(label: impl Into<SharedString>, accent: bool) -> Div {
+    div()
+        .px(sp(10.))
+        .py(sp(3.))
+        .rounded_full()
+        .bg(if accent {
+            ca(ACCENT_SOFT)
+        } else {
+            ca(SURFACE_HOVER)
+        })
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(ca(FG_PRIMARY))
+        .whitespace_nowrap()
+        .flex_shrink_0()
+        .child(label.into())
+}
+
+fn disabled_surface_pill(
+    id: impl Into<ElementId>,
+    icon_bytes: Option<&'static [u8]>,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
+    let mut d = div()
+        .id(id)
+        .h(sp(40.))
+        .px(sp(16.))
+        .rounded_full()
+        .bg(ca(SURFACE))
+        .border_1()
+        .border_color(ca(BORDER_SUBTLE))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(sp(8.))
+        .text_sm()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(ca(FG_MUTED))
+        .whitespace_nowrap()
+        .flex_shrink_0()
+        .cursor_default();
+    if let Some(svg_bytes) = icon_bytes {
+        d = d.child(icons::icon(svg_bytes, 16., cha(FG_MUTED)));
+    }
+    d.child(label.into())
+}
+
+fn disabled_tinted_pill(
+    id: impl Into<ElementId>,
+    icon_bytes: Option<&'static [u8]>,
+    label: impl Into<SharedString>,
+    bg: u32,
+    border: u32,
+) -> Stateful<Div> {
+    let mut d = div()
+        .id(id)
+        .h(sp(40.))
+        .px(sp(16.))
+        .rounded_full()
+        .bg(ca(bg))
+        .border_1()
+        .border_color(ca(border))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(sp(8.))
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(ca(FG_TERTIARY))
+        .whitespace_nowrap()
+        .flex_shrink_0()
+        .cursor_default();
+    if let Some(svg_bytes) = icon_bytes {
+        d = d.child(icons::icon(svg_bytes, 16., cha(FG_TERTIARY)));
+    }
+    d.child(label.into())
 }
 
 fn shortcut_row(label: &str, keys: &[&str]) -> AnyElement {
-    let mut caps = row().gap(sp(6.));
+    let mut caps = row().flex_wrap().gap(sp(6.));
     for k in keys {
         caps = caps.child(keycap(*k));
     }
@@ -364,13 +744,91 @@ impl Session {
         let search_focused = self.active_input == ActiveInput::AddonsSearch;
         let catalog_open = self.dropdown == Dropdown::AddonsCatalog;
         let type_open = self.dropdown == Dropdown::AddonsType;
+        let installing = self.installing;
 
-        // Top Filter Bar
+        let catalog_menu = catalog_open.then(|| {
+            let mut panel = dropdown_scroll_panel("addons-catalog-menu", 180.)
+                .flex()
+                .flex_col()
+                .gap(sp(2.));
+            for (idx, item) in AddonsCatalog::ALL.into_iter().enumerate() {
+                panel = panel.child(dropdown_option(
+                    ("addons-cat-opt", idx),
+                    item.label(),
+                    catalog == item,
+                    cx,
+                    move |s, _| {
+                        s.screen.addons_catalog = item;
+                        match item {
+                            AddonsCatalog::Installed => {
+                                s.generation = s.generation.wrapping_add(1);
+                                s.screen.pending = 0;
+                            }
+                            AddonsCatalog::Official => s.list_addons(false),
+                            AddonsCatalog::Community => s.list_addons(true),
+                        }
+                    },
+                ));
+            }
+            panel
+        });
+
+        let type_menu = type_open.then(|| {
+            let mut panel = dropdown_scroll_panel("addons-type-menu", 160.)
+                .flex()
+                .flex_col()
+                .gap(sp(2.));
+            for (idx, (val, label)) in ADDON_TYPES.into_iter().enumerate() {
+                panel = panel.child(dropdown_option(
+                    ("addons-type-opt", idx),
+                    label,
+                    selected_type.as_deref() == val,
+                    cx,
+                    move |s, _| {
+                        s.screen.addons_type = val.map(str::to_owned);
+                    },
+                ));
+            }
+            panel
+        });
+
+        let catalog_dropdown = div()
+            .relative()
+            .flex_shrink_0()
+            .child(dropdown_trigger(
+                "addons-catalog-trigger",
+                catalog.label(),
+                180.,
+                catalog_open,
+                Dropdown::AddonsCatalog,
+                cx,
+            ))
+            .when_some(catalog_menu, |d, menu| {
+                d.child(deferred(menu).with_priority(1))
+            });
+
+        let type_dropdown = div()
+            .relative()
+            .flex_shrink_0()
+            .child(dropdown_trigger(
+                "addons-type-trigger",
+                type_label,
+                160.,
+                type_open,
+                Dropdown::AddonsType,
+                cx,
+            ))
+            .when_some(type_menu, |d, menu| {
+                d.child(deferred(menu).with_priority(1))
+            });
+
         let search_box = div()
             .id("addons-search-box")
-            .w(sp(240.))
+            .flex_1()
+            .min_w(sp(160.))
+            .max_w(sp(260.))
             .h(sp(42.))
-            .px(sp(16.))
+            .px(sp(14.))
             .rounded_full()
             .bg(ca(SURFACE))
             .border_1()
@@ -405,7 +863,7 @@ impl Session {
                         if search_focused {
                             "│".to_owned()
                         } else {
-                            "Search addons…".to_owned()
+                            "Search add-ons…".to_owned()
                         }
                     } else if search_focused {
                         format!("{filter_raw}│")
@@ -418,6 +876,7 @@ impl Session {
                     div()
                         .id("addons-search-clear")
                         .size(sp(22.))
+                        .flex_shrink_0()
                         .rounded_full()
                         .flex()
                         .items_center()
@@ -428,6 +887,7 @@ impl Session {
                         .on_click(cx.listener(|s, _, _, cx| {
                             cx.stop_propagation();
                             s.screen.addons_filter.clear();
+                            s.active_input = ActiveInput::None;
                             cx.notify();
                         })),
                 )
@@ -437,40 +897,45 @@ impl Session {
             .w_full()
             .py(sp(14.))
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap(sp(14.))
-            .child(dropdown_trigger(
-                "addons-catalog-trigger",
-                catalog.label(),
-                180.,
-                catalog_open,
-                Dropdown::AddonsCatalog,
-                cx,
-            ))
-            .child(dropdown_trigger(
-                "addons-type-trigger",
-                type_label,
-                160.,
-                type_open,
-                Dropdown::AddonsType,
-                cx,
-            ))
-            .child(div().flex_1())
-            .child(action_pill_btn(
-                "addons-add-btn",
-                Some(icons::ADD),
-                "Add Addon",
-                cx,
-                |s, _| {
-                    s.modal = Modal::AddAddon;
-                    s.active_input = ActiveInput::AddAddonUrl;
-                    s.addon_url_input.clear();
-                    s.dropdown = Dropdown::None;
-                },
-            ))
-            .child(search_box);
+            .justify_between()
+            .gap(sp(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(sp(12.))
+                    .child(catalog_dropdown)
+                    .child(type_dropdown),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w(sp(316.))
+                    .max_w_full()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_end()
+                    .gap(sp(12.))
+                    .child(
+                        action_pill_btn(
+                            "addons-add-btn",
+                            Some(icons::ADD),
+                            "Add Add-on",
+                            cx,
+                            |s, _| {
+                                s.addon_url_input.clear();
+                                s.open_modal(Modal::AddAddon);
+                            },
+                        )
+                        .h(sp(42.)),
+                    )
+                    .child(search_box),
+            );
 
-        // Build displayed cards snapshot before rendering (frees &mut self for art_contain).
         let is_loading = catalog != AddonsCatalog::Installed && self.screen.pending > 0;
         let cards: Vec<AddonCardData> = if catalog == AddonsCatalog::Installed {
             self.data
@@ -550,20 +1015,14 @@ impl Session {
                 .collect()
         };
 
-        let mut list = div()
-            .id(("addons-list", self.generation))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(sp(14.));
+        let mut list_inner = div().w_full().pb(sp(32.)).flex().flex_col().gap(sp(14.));
 
         if is_loading {
             for idx in 0..5usize {
-                list = list.child(
+                list_inner = list_inner.child(
                     div()
                         .id(("addon-skeleton", idx))
+                        .w_full()
                         .p(sp(20.))
                         .rounded(sp(14.))
                         .bg(ca(SURFACE))
@@ -572,14 +1031,23 @@ impl Session {
                         .flex()
                         .items_center()
                         .gap(sp(20.))
-                        .child(div().size(sp(88.)).rounded(sp(12.)).bg(c(CARD_BG)))
+                        .child(
+                            div()
+                                .size(sp(88.))
+                                .flex_shrink_0()
+                                .rounded(sp(12.))
+                                .overflow_hidden()
+                                .bg(c(CARD_BG)),
+                        )
                         .child(
                             column()
                                 .flex_1()
+                                .min_w_0()
                                 .gap(sp(10.))
                                 .child(
                                     div()
                                         .w(sp(220.))
+                                        .max_w_full()
                                         .h(sp(20.))
                                         .rounded(sp(6.))
                                         .bg(ca(SURFACE_HOVER)),
@@ -594,6 +1062,7 @@ impl Session {
                                 .child(
                                     div()
                                         .w(sp(420.))
+                                        .max_w_full()
                                         .h(sp(14.))
                                         .rounded(sp(4.))
                                         .bg(ca(SURFACE_HOVER)),
@@ -601,21 +1070,24 @@ impl Session {
                         )
                         .child(
                             column()
-                                .w(sp(210.))
+                                .w(sp(216.))
+                                .flex_shrink_0()
+                                .items_end()
                                 .gap(sp(8.))
                                 .child(
                                     div()
-                                        .w_full()
+                                        .w(sp(168.))
                                         .h(sp(40.))
                                         .rounded_full()
                                         .bg(ca(SURFACE_HOVER)),
                                 )
-                                .child(div().w_full().h(sp(30.)).rounded_full().bg(ca(SURFACE))),
+                                .child(div().w(sp(120.)).h(sp(30.)).rounded_full().bg(ca(SURFACE))),
                         ),
                 );
             }
         } else if cards.is_empty() {
-            let empty_title = if !filter_query.is_empty() || selected_type.is_some() {
+            let has_filters = !filter_query.is_empty() || selected_type.is_some();
+            let empty_title = if has_filters {
                 "No add-ons match your current filters."
             } else if catalog == AddonsCatalog::Installed {
                 "No add-ons installed yet."
@@ -626,7 +1098,7 @@ impl Session {
                 .w_full()
                 .py(sp(56.))
                 .px(sp(24.))
-                .rounded(sp(16.))
+                .rounded(sp(14.))
                 .bg(ca(SURFACE))
                 .border_1()
                 .border_color(ca(BORDER_SUBTLE))
@@ -641,9 +1113,28 @@ impl Session {
                         .text_color(ca(FG_PRIMARY))
                         .child(empty_title),
                 );
-            if catalog != AddonsCatalog::Installed {
+            let mut empty_actions = row().flex_wrap().justify_center().gap(sp(10.));
+            let mut has_actions = false;
+            if has_filters {
+                has_actions = true;
+                empty_actions = empty_actions.child(surface_pill_btn(
+                    "addons-clear-filters",
+                    Some(icons::CLOSE),
+                    "Clear Filters",
+                    cx,
+                    |s, _| {
+                        s.screen.addons_filter.clear();
+                        s.screen.addons_type = None;
+                        s.active_input = ActiveInput::None;
+                    },
+                ));
+            }
+            if catalog != AddonsCatalog::Installed
+                && (!has_filters || self.screen.listings.is_empty())
+            {
+                has_actions = true;
                 let is_community = catalog == AddonsCatalog::Community;
-                empty_card = empty_card.child(surface_pill_btn(
+                empty_actions = empty_actions.child(surface_pill_btn(
                     "addons-reload-catalog",
                     Some(icons::REFRESH),
                     "Reload Catalog",
@@ -651,7 +1142,10 @@ impl Session {
                     move |s, _| s.list_addons(is_community),
                 ));
             }
-            list = list.child(empty_card);
+            if has_actions {
+                empty_card = empty_card.child(empty_actions);
+            }
+            list_inner = list_inner.child(empty_card);
         } else {
             for (idx, card) in cards.into_iter().enumerate() {
                 let detail_info = AddonDetailInfo {
@@ -666,20 +1160,43 @@ impl Session {
                     installed: card.installed,
                     required: card.required,
                 };
+                let logo_inner = if let Some(url) = card.logo.as_ref() {
+                    self.request_art(url);
+                    if let Some(image) = self.loaded_art(url).cloned() {
+                        div().size_full().rounded(sp(12.)).overflow_hidden().child(
+                            img(image)
+                                .size_full()
+                                .rounded(sp(12.))
+                                .object_fit(ObjectFit::Contain),
+                        )
+                    } else {
+                        div()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icons::icon(icons::ADDONS, 36., cha(FG_SECONDARY)))
+                    }
+                } else {
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icons::icon(icons::ADDONS, 36., cha(FG_SECONDARY)))
+                };
                 let logo_node = div()
                     .size(sp(88.))
                     .flex_shrink_0()
                     .rounded(sp(12.))
                     .bg(c(CARD_BG))
+                    .border_1()
+                    .border_color(ca(BORDER_SUBTLE))
                     .flex()
                     .items_center()
                     .justify_center()
                     .overflow_hidden()
-                    .child(if card.logo.is_some() {
-                        self.art_contain(card.logo.as_ref())
-                    } else {
-                        div().child(icons::icon(icons::ADDONS, 36., cha(FG_SECONDARY)))
-                    });
+                    .child(logo_inner);
 
                 let types_str = format_types_list(&card.types);
                 let desc_text = if card.description.is_empty() {
@@ -687,6 +1204,7 @@ impl Session {
                 } else {
                     card.description.clone()
                 };
+                let version_label = card.version.as_deref().and_then(format_addon_version);
 
                 let center_info = div()
                     .flex_1()
@@ -696,6 +1214,8 @@ impl Session {
                     .gap(sp(6.))
                     .child(
                         row()
+                            .w_full()
+                            .min_w_0()
                             .gap(sp(10.))
                             .child(
                                 div()
@@ -706,138 +1226,167 @@ impl Session {
                                     .text_color(ca(FG_PRIMARY))
                                     .child(card.name.clone()),
                             )
-                            .when_some(card.version.clone(), |d, v| {
+                            .when_some(version_label, |d, v| {
                                 d.child(
                                     div()
                                         .flex_shrink_0()
+                                        .whitespace_nowrap()
                                         .text_xs()
                                         .text_color(ca(FG_TERTIARY))
-                                        .child(format!("v{v}")),
+                                        .child(v),
                                 )
                             }),
                     )
-                    .child(div().text_xs().text_color(ca(FG_TERTIARY)).child(types_str))
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(ca(FG_TERTIARY))
+                            .child(types_str),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
                             .text_sm()
                             .text_color(ca(FG_SECONDARY))
                             .line_clamp(2)
                             .child(desc_text),
                     );
 
-                let mut top_actions = div().w_full().flex().items_center().gap(sp(8.));
+                let is_core = card.manifest_url == CINEMA;
+                let mut top_actions = div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(sp(8.));
                 if card.installed {
                     if let Some(cfg_url) = card.configure_url.clone() {
-                        top_actions = top_actions.child(circle_icon_btn(
-                            ("addon-cfg", idx),
-                            40.,
-                            icons::SETTINGS_OUTLINE,
-                            17.,
-                            false,
-                            cx,
-                            move |_, cx| cx.open_url(&cfg_url),
-                        ));
+                        top_actions = top_actions.child(
+                            circle_icon_btn(
+                                ("addon-cfg", idx),
+                                40.,
+                                icons::SETTINGS_OUTLINE,
+                                16.,
+                                false,
+                                cx,
+                                move |_, cx| cx.open_url(&cfg_url),
+                            )
+                            .flex_shrink_0(),
+                        );
                     }
                     let refresh_url = card.manifest_url.clone();
-                    top_actions = top_actions.child(circle_icon_btn(
-                        ("addon-refresh", idx),
-                        40.,
-                        icons::REFRESH,
-                        16.,
-                        false,
-                        cx,
-                        move |s, _| s.install(refresh_url.clone(), false),
-                    ));
-                    let remove_url = card.manifest_url.clone();
-                    top_actions = top_actions.child(
+                    let refresh_btn = if installing {
                         div()
-                            .id(("addon-uninstall", idx))
-                            .h(sp(40.))
-                            .flex_1()
+                            .id(("addon-refresh", idx))
+                            .size(sp(40.))
+                            .flex_shrink_0()
                             .rounded_full()
+                            .bg(ca(SURFACE))
                             .border_1()
-                            .border_color(ca(BORDER_MEDIUM))
+                            .border_color(ca(BORDER_SUBTLE))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ca(FG_PRIMARY))
-                            .cursor_pointer()
-                            .hover(|s| s.border_color(c(DANGER)).bg(ca(DANGER_SOFT)))
-                            .child("Uninstall")
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                s.data.addons.retain(|a| a.url.as_str() != remove_url);
-                                s.back.clear();
-                                s.save();
-                                s.show_toast("Add-on uninstalled.");
-                                cx.notify();
-                            })),
-                    );
+                            .cursor_default()
+                            .child(icons::icon(icons::REFRESH, 16., cha(FG_MUTED)))
+                    } else {
+                        circle_icon_btn(
+                            ("addon-refresh", idx),
+                            40.,
+                            icons::REFRESH,
+                            16.,
+                            false,
+                            cx,
+                            move |s, _| s.install(refresh_url.clone(), false),
+                        )
+                        .flex_shrink_0()
+                    };
+                    top_actions = top_actions.child(refresh_btn);
+                    if is_core {
+                        top_actions = top_actions.child(
+                            div()
+                                .w(sp(120.))
+                                .h(sp(40.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(status_badge(
+                                    "Core",
+                                    ACCENT_SOFT,
+                                    ACCENT_BORDER,
+                                    ch(ACCENT),
+                                )),
+                        );
+                    } else {
+                        let remove_url = card.manifest_url.clone();
+                        top_actions = top_actions.child(
+                            danger_pill_btn(
+                                ("addon-uninstall", idx),
+                                None,
+                                "Uninstall",
+                                cx,
+                                move |s, _| s.uninstall_addon(&remove_url),
+                            )
+                            .w(sp(120.)),
+                        );
+                    }
                 } else {
                     if let Some(cfg_url) = card.configure_url.clone() {
                         if card.required {
                             top_actions = top_actions.child(
-                                div()
-                                    .id(("addon-cfg-req", idx))
-                                    .h(sp(40.))
-                                    .flex_1()
-                                    .rounded_full()
-                                    .bg(c(ACCENT))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap(sp(8.))
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(ca(FG_PRIMARY))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(c(ACCENT_HOVER)))
-                                    .child(icons::icon(
-                                        icons::SETTINGS_OUTLINE,
-                                        16.,
-                                        cha(FG_PRIMARY),
-                                    ))
-                                    .child("Configure")
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.open_url(&cfg_url);
-                                    })),
+                                accent_pill_btn(
+                                    ("addon-cfg-req", idx),
+                                    Some(icons::SETTINGS_OUTLINE),
+                                    "Configure",
+                                    cx,
+                                    move |_, cx| cx.open_url(&cfg_url),
+                                )
+                                .h(sp(40.))
+                                .w_full(),
                             );
                         } else {
-                            top_actions = top_actions.child(circle_icon_btn(
-                                ("addon-dir-cfg", idx),
-                                40.,
-                                icons::SETTINGS_OUTLINE,
-                                17.,
-                                false,
-                                cx,
-                                move |_, cx| cx.open_url(&cfg_url),
-                            ));
+                            top_actions = top_actions.child(
+                                circle_icon_btn(
+                                    ("addon-dir-cfg", idx),
+                                    40.,
+                                    icons::SETTINGS_OUTLINE,
+                                    16.,
+                                    false,
+                                    cx,
+                                    move |_, cx| cx.open_url(&cfg_url),
+                                )
+                                .flex_shrink_0(),
+                            );
                         }
                     }
                     if !card.required {
                         let install_url = card.manifest_url.clone();
-                        top_actions = top_actions.child(
-                            div()
-                                .id(("addon-install", idx))
-                                .h(sp(40.))
-                                .flex_1()
-                                .rounded_full()
-                                .bg(c(ACTION))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_sm()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(ca(FG_PRIMARY))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(c(ACTION_HOVER)))
-                                .child("Install")
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    s.install(install_url.clone(), false);
-                                    cx.notify();
-                                })),
-                        );
+                        let install_btn = if installing {
+                            disabled_tinted_pill(
+                                ("addon-install", idx),
+                                None,
+                                "Install",
+                                ACTION_SOFT,
+                                ACTION_BORDER,
+                            )
+                            .w(sp(120.))
+                        } else {
+                            action_pill_btn(
+                                ("addon-install", idx),
+                                None,
+                                "Install",
+                                cx,
+                                move |s, _| s.install(install_url.clone(), false),
+                            )
+                            .h(sp(40.))
+                            .w(sp(120.))
+                        };
+                        top_actions = top_actions.child(install_btn);
                     }
                 }
 
@@ -845,42 +1394,45 @@ impl Session {
                 let share_url = card.manifest_url.clone();
                 let share_btn = div()
                     .id(("addon-share", idx))
-                    .h(sp(34.))
-                    .w_full()
+                    .h(sp(32.))
+                    .px(sp(12.))
                     .rounded_full()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .gap(sp(8.))
+                    .gap(sp(6.))
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(ca(FG_SECONDARY))
+                    .whitespace_nowrap()
                     .cursor_pointer()
                     .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
                     .child(icons::icon(icons::SHARE, 14., cha(FG_SECONDARY)))
-                    .child("Share Addon")
+                    .child("Share Add-on")
                     .on_click(cx.listener(move |s, _, _, cx| {
-                        s.modal = Modal::Share {
+                        s.open_modal(Modal::Share {
                             title: share_title.clone(),
                             url: share_url.clone(),
-                        };
+                        });
                         cx.notify();
                     }));
 
                 let right_actions = div()
                     .id(("addon-actions", idx))
-                    .w(sp(210.))
+                    .w(sp(216.))
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
+                    .items_end()
                     .gap(sp(8.))
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(top_actions)
                     .child(share_btn);
 
-                list = list.child(
+                list_inner = list_inner.child(
                     div()
                         .id(("addon-card", idx))
+                        .w_full()
                         .p(sp(20.))
                         .rounded(sp(14.))
                         .bg(ca(SURFACE))
@@ -892,7 +1444,7 @@ impl Session {
                         .cursor_pointer()
                         .hover(|s| s.bg(ca(SURFACE_HOVER)))
                         .on_click(cx.listener(move |s, _, _, cx| {
-                            s.modal = Modal::AddonDetails(detail_info.clone());
+                            s.open_modal(Modal::AddonDetails(detail_info.clone()));
                             cx.notify();
                         }))
                         .child(logo_node)
@@ -902,43 +1454,12 @@ impl Session {
             }
         }
 
-        // Dropdown overlay panels painted last so they float above the scrollable addon list.
-        let catalog_menu = catalog_open.then(|| {
-            let mut panel = dropdown_panel(180.).top(sp(62.)).left(sp(28.));
-            for (idx, item) in AddonsCatalog::ALL.into_iter().enumerate() {
-                panel = panel.child(dropdown_option(
-                    ("addons-cat-opt", idx),
-                    item.label(),
-                    catalog == item,
-                    cx,
-                    move |s, _| {
-                        s.screen.addons_catalog = item;
-                        match item {
-                            AddonsCatalog::Installed => s.screen.pending = 0,
-                            AddonsCatalog::Official => s.list_addons(false),
-                            AddonsCatalog::Community => s.list_addons(true),
-                        }
-                    },
-                ));
-            }
-            panel
-        });
-
-        let type_menu = type_open.then(|| {
-            let mut panel = dropdown_panel(160.).top(sp(62.)).left(sp(222.));
-            for (idx, (val, label)) in ADDON_TYPES.into_iter().enumerate() {
-                panel = panel.child(dropdown_option(
-                    ("addons-type-opt", idx),
-                    label,
-                    selected_type.as_deref() == val,
-                    cx,
-                    move |s, _| {
-                        s.screen.addons_type = val.map(str::to_owned);
-                    },
-                ));
-            }
-            panel
-        });
+        let list = div()
+            .id(("addons-list", self.generation))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(list_inner);
 
         div()
             .relative()
@@ -946,11 +1467,8 @@ impl Session {
             .flex()
             .flex_col()
             .px(sp(28.))
-            .pb(sp(32.))
             .child(top_bar)
             .child(list)
-            .children(catalog_menu)
-            .children(type_menu)
     }
 
     pub fn render_settings(&mut self, cx: &Context<Self>) -> Div {
@@ -960,10 +1478,10 @@ impl Session {
         let search_focused = self.active_input == ActiveInput::SettingsSearch;
         let is_linked = self.data.account.is_some();
 
-        // Left Sidebar Menu
         let account_selected = section == SettingsSection::Account && search_trimmed.is_empty();
         let account_row = div()
             .id("settings-account-row")
+            .w_full()
             .min_h(sp(60.))
             .px(sp(12.))
             .py(sp(10.))
@@ -977,7 +1495,13 @@ impl Session {
             .items_center()
             .gap(sp(12.))
             .cursor_pointer()
-            .hover(|s| s.bg(ca(SURFACE)))
+            .hover(move |s| {
+                if account_selected {
+                    s.bg(ca(SURFACE_HOVER))
+                } else {
+                    s.bg(ca(SURFACE))
+                }
+            })
             .child(
                 div()
                     .size(sp(38.))
@@ -1031,6 +1555,7 @@ impl Session {
 
         let search_field = div()
             .id("settings-search-box")
+            .w_full()
             .h(sp(42.))
             .px(sp(14.))
             .my(sp(6.))
@@ -1081,6 +1606,7 @@ impl Session {
                     div()
                         .id("settings-search-clear")
                         .size(sp(22.))
+                        .flex_shrink_0()
                         .rounded_full()
                         .flex()
                         .items_center()
@@ -1091,6 +1617,7 @@ impl Session {
                         .on_click(cx.listener(|s, _, _, cx| {
                             cx.stop_propagation();
                             s.screen.settings_search.clear();
+                            s.active_input = ActiveInput::None;
                             cx.notify();
                         })),
                 )
@@ -1127,21 +1654,18 @@ impl Session {
             ),
         ];
 
-        let mut sidebar = div()
-            .id("settings-sidebar")
-            .w(sp(268.))
-            .flex_shrink_0()
-            .h_full()
-            .overflow_y_scroll()
+        let mut sidebar_inner = div()
+            .w_full()
+            .pr(sp(8.))
+            .pb(sp(32.))
             .flex()
             .flex_col()
             .gap(sp(6.))
-            .pr(sp(8.))
             .child(account_row)
             .child(search_field);
 
         for (group_title, items) in nav_groups {
-            sidebar = sidebar.child(
+            sidebar_inner = sidebar_inner.child(
                 div()
                     .text_xs()
                     .font_weight(FontWeight::BOLD)
@@ -1154,9 +1678,10 @@ impl Session {
             for (target, icon_bytes) in items {
                 let target = *target;
                 let selected = section == target && search_trimmed.is_empty();
-                sidebar = sidebar.child(
+                sidebar_inner = sidebar_inner.child(
                     div()
                         .id(("settings-nav", target as usize))
+                        .w_full()
                         .h(sp(42.))
                         .px(sp(14.))
                         .rounded_full()
@@ -1196,7 +1721,7 @@ impl Session {
                                 cha(FG_SECONDARY)
                             },
                         ))
-                        .child(target.label())
+                        .child(div().flex_1().min_w_0().truncate().child(target.label()))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.screen.settings_section = target;
                             s.screen.settings_search.clear();
@@ -1207,7 +1732,14 @@ impl Session {
             }
         }
 
-        // Right Content Pane
+        let sidebar = div()
+            .id("settings-sidebar")
+            .w(sp(268.))
+            .flex_shrink_0()
+            .h_full()
+            .overflow_y_scroll()
+            .child(sidebar_inner);
+
         let content = if !search_trimmed.is_empty() {
             self.render_settings_search(&search_trimmed, cx)
         } else {
@@ -1215,28 +1747,34 @@ impl Session {
                 SettingsSection::Interface => self.render_settings_interface(cx),
                 SettingsSection::Content => self.render_settings_content(cx),
                 SettingsSection::Player => self.render_settings_player(cx),
-                SettingsSection::Integrations => self.render_settings_integrations(cx),
+                SettingsSection::Integrations => self.render_settings_integrations(),
                 SettingsSection::Device => self.render_settings_device(cx),
                 SettingsSection::Streaming => self.render_settings_streaming(cx),
-                SettingsSection::ManageProfiles => self.render_settings_profiles(cx),
+                SettingsSection::ManageProfiles => self.render_settings_profiles(),
                 SettingsSection::Account => self.render_settings_account(cx),
                 SettingsSection::Shortcuts => self.render_settings_shortcuts(),
                 SettingsSection::Help => self.render_settings_help(cx),
             }
         };
 
+        let pane_id = if !search_trimmed.is_empty() {
+            usize::MAX
+        } else {
+            section as usize
+        };
+
         let pane = div()
-            .id(("settings-pane", section as usize))
+            .id(("settings-pane", pane_id))
             .flex_1()
             .min_w_0()
             .h_full()
             .overflow_y_scroll()
             .pr(sp(16.))
-            .pb(sp(48.))
             .child(
                 div()
                     .w_full()
                     .max_w(sp(740.))
+                    .pb(sp(48.))
                     .flex()
                     .flex_col()
                     .gap(sp(22.))
@@ -1247,31 +1785,30 @@ impl Session {
             .flex()
             .size_full()
             .px(sp(24.))
-            .pb(sp(24.))
             .gap(sp(28.))
             .child(sidebar)
             .child(pane)
     }
 
     fn render_settings_search(&self, query: &str, cx: &Context<Self>) -> Div {
-        let lower = query.to_lowercase();
-        let matches: Vec<&SettingsSearchItem> = SETTINGS_SEARCH_INDEX
-            .iter()
-            .filter(|item| {
-                item.title.to_lowercase().contains(&lower)
-                    || item.subtitle.to_lowercase().contains(&lower)
-                    || item.keywords.contains(&lower)
-                    || item.section.label().to_lowercase().contains(&lower)
-            })
-            .collect();
+        let matches = settings_search_matches(query);
 
         let header = row()
             .w_full()
+            .flex_wrap()
             .justify_between()
+            .gap(sp(12.))
             .child(
                 column()
+                    .flex_1()
+                    .min_w_0()
                     .gap(sp(4.))
-                    .child(heading(format!("Search: \"{query}\"")))
+                    .child(
+                        heading(format!("Search: \"{query}\""))
+                            .w_full()
+                            .min_w_0()
+                            .truncate(),
+                    )
                     .child(caption(format!(
                         "{} matching setting{}",
                         matches.len(),
@@ -1290,10 +1827,11 @@ impl Session {
             ));
 
         if matches.is_empty() {
-            return column().gap(sp(18.)).child(header).child(
+            return column().w_full().gap(sp(18.)).child(header).child(
                 column()
                     .w_full()
                     .py(sp(48.))
+                    .px(sp(24.))
                     .rounded(sp(16.))
                     .bg(ca(SURFACE))
                     .border_1()
@@ -1343,6 +1881,7 @@ impl Session {
                     )
                     .child(
                         row()
+                            .flex_shrink_0()
                             .gap(sp(10.))
                             .child(
                                 div()
@@ -1353,6 +1892,8 @@ impl Session {
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(ca(FG_SECONDARY))
+                                    .whitespace_nowrap()
+                                    .flex_shrink_0()
                                     .child(target.label()),
                             )
                             .child(icons::icon(icons::CHEVRON_FORWARD, 16., cha(FG_TERTIARY))),
@@ -1368,33 +1909,28 @@ impl Session {
             .collect();
 
         column()
+            .w_full()
             .gap(sp(18.))
             .child(header)
             .child(settings_group("Results", rows))
     }
 
     fn render_settings_interface(&self, cx: &Context<Self>) -> Div {
-        // Theme preview pills
-        let mut theme_pills = div().flex().flex_wrap().gap(sp(8.));
-        for (idx, (id, label, swatch)) in THEME_PREVIEWS.into_iter().enumerate() {
+        let mut theme_pills = div().w_full().flex().flex_wrap().gap(sp(8.));
+        for (id, label, swatch) in THEME_PREVIEWS {
             let active = id == "monochrome";
             theme_pills = theme_pills.child(
                 div()
-                    .id(("set-theme-pill", idx))
-                    .h(sp(34.))
+                    .h(sp(32.))
                     .px(sp(12.))
                     .rounded_full()
                     .bg(if active {
                         ca(SURFACE_HOVER)
                     } else {
-                        c(CARD_BG)
+                        ca(SURFACE)
                     })
                     .border_1()
-                    .border_color(if active {
-                        c(ACCENT)
-                    } else {
-                        ca(BORDER_SUBTLE)
-                    })
+                    .border_color(if active { c(ACCENT) } else { ca(BORDER_SUBTLE) })
                     .flex()
                     .items_center()
                     .gap(sp(8.))
@@ -1404,186 +1940,72 @@ impl Session {
                     } else {
                         FontWeight::MEDIUM
                     })
-                    .text_color(if active {
-                        ca(FG_PRIMARY)
-                    } else {
-                        ca(FG_SECONDARY)
-                    })
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
+                    .text_color(if active { ca(FG_PRIMARY) } else { ca(FG_MUTED) })
+                    .whitespace_nowrap()
+                    .flex_shrink_0()
+                    .cursor_default()
                     .child(
                         div()
                             .size(sp(12.))
+                            .flex_shrink_0()
                             .rounded_full()
                             .bg(c(swatch))
                             .border_1()
-                            .border_color(ca(BORDER_MEDIUM)),
+                            .border_color(if active {
+                                ca(BORDER_MEDIUM)
+                            } else {
+                                ca(BORDER_SUBTLE)
+                            })
+                            .when(!active, |d| d.opacity(0.45)),
                     )
                     .child(label)
                     .when(active, |d| {
                         d.child(icons::icon(icons::CHECK, 12., ch(ACTION)))
-                    })
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        if active {
-                            s.show_toast("Monochrome theme is active.");
-                        } else {
-                            s.show_toast(
-                                "Monochrome background is locked per your preference; theme switcher not yet implemented",
-                            );
-                        }
-                        cx.notify();
-                    })),
+                    }),
             );
         }
 
-        let theme_block = column()
-            .w_full()
-            .px(sp(18.))
-            .py(sp(14.))
-            .gap(sp(12.))
-            .child(
-                row()
-                    .w_full()
-                    .justify_between()
-                    .child(
-                        column()
-                            .gap(sp(2.))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(ca(FG_PRIMARY))
-                                    .child("Theme"),
-                            )
-                            .child(muted("Monochrome (Active)")),
-                    )
-                    .child(not_implemented_badge()),
-            )
-            .child(theme_pills);
+        let theme_block = settings_stacked_row(
+            "Theme",
+            Some("Monochrome dark theme is active; additional themes are not yet available"),
+            false,
+            Some(not_implemented_badge().into_any_element()),
+            theme_pills,
+        );
 
-        // UI Scale presets + fine +/- stepper (WORKING, persists across restarts)
         let current_scale = self.data.ui_scale;
-        let mut scale_pills = row().flex_wrap().gap(sp(6.));
+        let mut scale_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
         for (idx, scale_pct) in UI_SCALES.into_iter().enumerate() {
-            let active = current_scale == scale_pct;
-            scale_pills = scale_pills.child(
-                div()
-                    .id(("set-ui-scale", idx))
-                    .h(sp(30.))
-                    .px(sp(10.))
-                    .rounded_full()
-                    .bg(if active { c(ACCENT) } else { ca(SURFACE_HOVER) })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if active {
-                        ca(FG_PRIMARY)
-                    } else {
-                        ca(FG_SECONDARY)
-                    })
-                    .cursor_pointer()
-                    .hover(move |s| {
-                        if active {
-                            s.bg(c(ACCENT_HOVER))
-                        } else {
-                            s.bg(ca(SURFACE_STRONG)).text_color(ca(FG_PRIMARY))
-                        }
-                    })
-                    .child(format!("{scale_pct}%"))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.set_ui_scale(scale_pct);
-                        cx.notify();
-                    })),
-            );
+            scale_pills = scale_pills.child(settings_option_pill(
+                ("set-ui-scale", idx),
+                format!("{scale_pct}%"),
+                current_scale == scale_pct,
+                false,
+                cx,
+                move |s, _| s.set_ui_scale(scale_pct),
+            ));
         }
 
-        let scale_stepper = row()
-            .gap(sp(6.))
-            .child(
-                div()
-                    .id("set-ui-scale-dec")
-                    .size(sp(30.))
-                    .rounded_full()
-                    .bg(ca(SURFACE_HOVER))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(ca(FG_PRIMARY))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_STRONG)))
-                    .child("−")
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.zoom_out();
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .h(sp(30.))
-                    .min_w(sp(52.))
-                    .px(sp(10.))
-                    .rounded_full()
-                    .bg(ca(SURFACE))
-                    .border_1()
-                    .border_color(ca(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ca(FG_PRIMARY))
-                    .child(format!("{current_scale}%")),
-            )
-            .child(
-                div()
-                    .id("set-ui-scale-inc")
-                    .size(sp(30.))
-                    .rounded_full()
-                    .bg(ca(SURFACE_HOVER))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(ca(FG_PRIMARY))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_STRONG)))
-                    .child("+")
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.zoom_in();
-                        cx.notify();
-                    })),
-            );
+        let scale_stepper = settings_stepper(
+            StepperConfig {
+                dec_id: "set-ui-scale-dec".into(),
+                inc_id: "set-ui-scale-inc".into(),
+                value: format!("{current_scale}%").into(),
+                at_min: current_scale <= UI_SCALE_MIN,
+                at_max: current_scale >= UI_SCALE_MAX,
+                on_dec: Box::new(|s, _| s.zoom_out()),
+                on_inc: Box::new(|s, _| s.zoom_in()),
+            },
+            cx,
+        );
 
-        let scale_block = column()
-            .px(sp(18.))
-            .py(sp(14.))
-            .gap(sp(10.))
-            .child(
-                row()
-                    .justify_between()
-                    .gap(sp(12.))
-                    .child(
-                        column()
-                            .gap(sp(2.))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(ca(FG_PRIMARY))
-                                    .child("UI Scale"),
-                            )
-                            .child(muted(
-                                "Adjust interface zoom (Ctrl++ / Ctrl+- / Ctrl+0). Saved across restarts.",
-                            )),
-                    )
-                    .child(scale_stepper),
-            )
-            .child(scale_pills);
+        let scale_block = settings_stacked_row(
+            "UI Scale",
+            Some("Adjust interface zoom (Ctrl++ / Ctrl+- / Ctrl+0). Saved across restarts."),
+            false,
+            Some(scale_stepper.into_any_element()),
+            scale_pills,
+        );
 
         let lang_display_group = settings_group(
             "Language & Display",
@@ -1593,7 +2015,7 @@ impl Session {
                     Some("Display language for menus and labels"),
                     row()
                         .gap(sp(10.))
-                        .child(caption("English"))
+                        .child(caption("English").whitespace_nowrap())
                         .child(not_implemented_badge()),
                 )
                 .into_any_element(),
@@ -1602,7 +2024,6 @@ impl Session {
             ],
         );
 
-        // Navigation Style preview cards (WORKING live toggle)
         let is_minimal = self.data.nav_style == NavStyle::Minimalistic;
         let nav_card = |id: &'static str,
                         title: &'static str,
@@ -1613,6 +2034,8 @@ impl Session {
             div()
                 .id(id)
                 .flex_1()
+                .min_w(sp(220.))
+                .max_w_full()
                 .p(sp(14.))
                 .rounded(sp(14.))
                 .bg(if selected {
@@ -1636,8 +2059,11 @@ impl Session {
                     row()
                         .w_full()
                         .justify_between()
+                        .gap(sp(10.))
                         .child(
                             column()
+                                .flex_1()
+                                .min_w_0()
                                 .gap(sp(2.))
                                 .child(
                                     div()
@@ -1651,6 +2077,7 @@ impl Session {
                         .child(
                             div()
                                 .size(sp(20.))
+                                .flex_shrink_0()
                                 .rounded_full()
                                 .border_2()
                                 .border_color(if selected {
@@ -1808,6 +2235,7 @@ impl Session {
                     .w_full()
                     .p(sp(16.))
                     .flex()
+                    .flex_wrap()
                     .gap(sp(14.))
                     .child(nav_card(
                         "nav-style-minimal",
@@ -1882,6 +2310,7 @@ impl Session {
         );
 
         column()
+            .w_full()
             .gap(sp(22.))
             .child(
                 column()
@@ -1905,12 +2334,13 @@ impl Session {
                     "Catalog ordering & visibility",
                     Some("Reorder or hide catalog rows provided by your installed add-ons"),
                     row()
+                        .flex_wrap()
                         .gap(sp(10.))
                         .child(not_implemented_badge())
                         .child(surface_pill_btn(
                             "content-open-addons",
                             Some(icons::ADDONS_OUTLINE),
-                            "Open Addons",
+                            "Open Add-ons",
                             cx,
                             |s, _| s.navigate(Page::Addons),
                         )),
@@ -1919,46 +2349,26 @@ impl Session {
             ],
         );
 
-        let presets = [
-            ("4K", true),
-            ("1080p", true),
-            ("BluRay", true),
-            ("Exclude CAM / HDTS", false),
-        ];
-        let mut preset_row = div().flex().flex_wrap().gap(sp(8.));
-        for (idx, (label, include)) in presets.into_iter().enumerate() {
+        let presets = ["4K", "1080p", "BluRay", "Exclude CAM / HDTS"];
+        let mut preset_row = div().w_full().flex().flex_wrap().gap(sp(8.));
+        for label in presets {
             preset_row = preset_row.child(
                 div()
-                    .id(("stream-preset", idx))
-                    .h(sp(32.))
+                    .h(sp(30.))
                     .px(sp(12.))
                     .rounded_full()
-                    .bg(if include {
-                        ca(ACCENT_SOFT)
-                    } else {
-                        ca(DANGER_SOFT)
-                    })
+                    .bg(ca(SURFACE))
                     .border_1()
-                    .border_color(if include {
-                        ca(0x7b5bf566)
-                    } else {
-                        ca(0xdc262666)
-                    })
+                    .border_color(ca(BORDER_SUBTLE))
                     .flex()
                     .items_center()
                     .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ca(FG_PRIMARY))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                    .child(label)
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.show_not_implemented(
-                            "Stream Filter Presets",
-                            "Global stream filter presets are not yet implemented. Live TorBox filtering is available directly in the Details stream list.",
-                        );
-                        cx.notify();
-                    })),
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ca(FG_MUTED))
+                    .whitespace_nowrap()
+                    .flex_shrink_0()
+                    .cursor_default()
+                    .child(label),
             );
         }
 
@@ -1967,7 +2377,9 @@ impl Session {
             vec![
                 settings_row(
                     "Stream Filter Presets",
-                    Some("Configure global quality preferences (TorBox filtering is live in Details!)"),
+                    Some(
+                        "Global stream quality presets (live TorBox filtering is available in Details)",
+                    ),
                     not_implemented_badge(),
                 )
                 .into_any_element(),
@@ -1987,6 +2399,7 @@ impl Session {
         );
 
         column()
+            .w_full()
             .gap(sp(22.))
             .child(
                 column()
@@ -2022,16 +2435,15 @@ impl Session {
             parse_css_hex_rgba(&prefs.sub_outline_color).unwrap_or(0x000000FF);
         let has_outline = (preview_outline_rgba & 0xFF) > 0;
         let preview_font_px = (15.0 * f32::from(prefs.sub_size_pct) / 100.0).clamp(8.0, 28.0);
-        let preview_bottom_pad = 10.0 + f32::from(prefs.sub_offset_pct) * 2.8;
+        let preview_bottom_pad = 10.0 + f32::from(prefs.sub_offset_pct) * 1.3;
 
-        // Live SubtitlesPreview 16:9 dark box
         let subs_preview = div().w_full().p(sp(16.)).child(
             div()
                 .relative()
                 .w_full()
-                .h(sp(184.))
+                .min_h(sp(184.))
                 .rounded(sp(12.))
-                .bg(c(PURE_BLACK))
+                .bg(c(BG_PRIMARY))
                 .border_1()
                 .border_color(ca(BORDER_SUBTLE))
                 .overflow_hidden()
@@ -2039,6 +2451,7 @@ impl Session {
                 .flex_col()
                 .items_center()
                 .justify_end()
+                .pt(sp(44.))
                 .pb(sp(preview_bottom_pad))
                 .child(
                     div()
@@ -2051,6 +2464,7 @@ impl Session {
                         .bg(ca(SURFACE))
                         .text_xs()
                         .text_color(ca(FG_TERTIARY))
+                        .whitespace_nowrap()
                         .child(format!("Subtitles Preview · {current_lang_label}")),
                 )
                 .child(
@@ -2064,6 +2478,7 @@ impl Session {
                         .bg(ca(SURFACE))
                         .text_xs()
                         .text_color(ca(FG_TERTIARY))
+                        .whitespace_nowrap()
                         .child(format!(
                             "{}% · +{}%{}",
                             prefs.sub_size_pct,
@@ -2081,6 +2496,7 @@ impl Session {
                         .when(has_outline, |d| {
                             d.border_1().border_color(ca(preview_outline_rgba))
                         })
+                        .text_center()
                         .text_size(sp(preview_font_px))
                         .font_weight(if prefs.sub_bold {
                             FontWeight::BOLD
@@ -2092,314 +2508,137 @@ impl Session {
                 ),
         );
 
-        let pill_btn = |id: (&'static str, usize),
-                        label: SharedString,
-                        active: bool,
-                        on_click: Box<dyn Fn(&mut Session) + 'static>| {
-            div()
-                .id(id)
-                .h(sp(32.))
-                .px(sp(12.))
-                .rounded_full()
-                .bg(if active { c(ACCENT) } else { c(CARD_BG) })
-                .border_1()
-                .border_color(if active { c(ACCENT) } else { ca(BORDER_SUBTLE) })
-                .flex()
-                .items_center()
-                .text_xs()
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .text_color(if active {
-                    ca(FG_PRIMARY)
-                } else {
-                    ca(FG_SECONDARY)
-                })
-                .cursor_pointer()
-                .hover(move |s| {
-                    if active {
-                        s.bg(c(ACCENT_HOVER))
-                    } else {
-                        s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
-                    }
-                })
-                .child(label)
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    on_click(s);
-                    cx.notify();
-                }))
-        };
-
-        // Default Language pill row
-        let mut lang_pills = div().flex().flex_wrap().gap(sp(6.));
+        let mut lang_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
         for (idx, (code, label)) in LANGUAGES.into_iter().enumerate() {
-            let active = current_lang == code;
-            lang_pills = lang_pills.child(pill_btn(
+            lang_pills = lang_pills.child(settings_option_pill(
                 ("set-lang", idx),
-                label.into(),
-                active,
-                Box::new(move |s| {
+                label,
+                current_lang == code,
+                false,
+                cx,
+                move |s, _| {
                     s.data.language = code.to_owned();
                     s.save();
-                }),
+                },
             ));
         }
 
-        let default_lang_row = column()
-            .w_full()
-            .px(sp(18.))
-            .py(sp(14.))
-            .gap(sp(10.))
-            .child(
-                row()
-                    .w_full()
-                    .justify_between()
-                    .child(
-                        column()
-                            .gap(sp(2.))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(ca(FG_PRIMARY))
-                                    .child("Default Language"),
-                            )
-                            .child(muted("Preferred subtitle and audio track language")),
-                    )
-                    .child(
-                        div()
-                            .px(sp(10.))
-                            .py(sp(3.))
-                            .rounded_full()
-                            .bg(ca(ACCENT_SOFT))
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ca(FG_PRIMARY))
-                            .child(current_lang_label),
-                    ),
-            )
-            .child(lang_pills);
+        let default_lang_row = settings_stacked_row(
+            "Default Language",
+            Some("Preferred subtitle and audio track language"),
+            false,
+            Some(settings_readout_pill(current_lang_label, true).into_any_element()),
+            lang_pills,
+        );
 
-        // Secondary Subtitle Language pill row
-        let mut sec_sub_pills = div().flex().flex_wrap().gap(sp(6.));
+        let mut sec_sub_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
         for (idx, (code, label)) in LANGUAGES.into_iter().enumerate() {
             let display = if code.is_empty() { "None" } else { label };
-            let active = prefs.secondary_sub_language == code;
-            sec_sub_pills = sec_sub_pills.child(pill_btn(
+            sec_sub_pills = sec_sub_pills.child(settings_option_pill(
                 ("set-sec-sub-lang", idx),
-                display.into(),
-                active,
-                Box::new(move |s| s.set_secondary_sub_language(code)),
+                display,
+                prefs.secondary_sub_language == code,
+                false,
+                cx,
+                move |s, _| s.set_secondary_sub_language(code),
             ));
         }
 
-        let secondary_sub_row = column()
-            .w_full()
-            .px(sp(18.))
-            .py(sp(14.))
-            .gap(sp(10.))
-            .child(
-                row()
-                    .w_full()
-                    .justify_between()
-                    .child(
-                        column()
-                            .gap(sp(2.))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(ca(FG_PRIMARY))
-                                    .child("Secondary Language"),
-                            )
-                            .child(muted(
-                                "Fallback subtitle language when primary is unavailable",
-                            )),
-                    )
-                    .child(
-                        div()
-                            .px(sp(10.))
-                            .py(sp(3.))
-                            .rounded_full()
-                            .bg(ca(SURFACE_HOVER))
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ca(FG_PRIMARY))
-                            .child(secondary_sub_label),
-                    ),
-            )
-            .child(sec_sub_pills);
+        let secondary_sub_row = settings_stacked_row(
+            "Secondary Language",
+            Some("Fallback subtitle language when primary is unavailable"),
+            false,
+            Some(settings_readout_pill(secondary_sub_label, false).into_any_element()),
+            sec_sub_pills,
+        );
 
-        // Subtitle Size stepper + quick presets
         let current_size = prefs.sub_size_pct;
         let size_presets: [u16; 4] = [75, 100, 125, 150];
-        let mut size_preset_pills = row().flex_wrap().gap(sp(6.));
+        let mut size_preset_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
         for (idx, pct) in size_presets.into_iter().enumerate() {
-            size_preset_pills = size_preset_pills.child(pill_btn(
+            size_preset_pills = size_preset_pills.child(settings_option_pill(
                 ("set-sub-size-preset", idx),
-                format!("{pct}%").into(),
+                format!("{pct}%"),
                 current_size == pct,
-                Box::new(move |s| s.set_sub_size_pct(pct)),
+                false,
+                cx,
+                move |s, _| s.set_sub_size_pct(pct),
             ));
         }
-        let size_stepper = row()
-            .gap(sp(6.))
-            .child(
-                div()
-                    .id("set-sub-size-dec")
-                    .size(sp(32.))
-                    .rounded_full()
-                    .bg(c(CARD_BG))
-                    .border_1()
-                    .border_color(ca(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(ca(FG_PRIMARY))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                    .child("-")
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        let next = current_size.saturating_sub(SUB_SIZE_STEP).max(SUB_SIZE_MIN);
-                        s.set_sub_size_pct(next);
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .min_w(sp(52.))
-                    .flex()
-                    .justify_center()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ca(FG_PRIMARY))
-                    .child(format!("{current_size}%")),
-            )
-            .child(
-                div()
-                    .id("set-sub-size-inc")
-                    .size(sp(32.))
-                    .rounded_full()
-                    .bg(c(CARD_BG))
-                    .border_1()
-                    .border_color(ca(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(ca(FG_PRIMARY))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                    .child("+")
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        let next = current_size.saturating_add(SUB_SIZE_STEP).min(SUB_SIZE_MAX);
-                        s.set_sub_size_pct(next);
-                        cx.notify();
-                    })),
-            );
+        let size_stepper = settings_stepper(
+            StepperConfig {
+                dec_id: "set-sub-size-dec".into(),
+                inc_id: "set-sub-size-inc".into(),
+                value: format!("{current_size}%").into(),
+                at_min: current_size <= SUB_SIZE_MIN,
+                at_max: current_size >= SUB_SIZE_MAX,
+                on_dec: Box::new(|s, _| {
+                    let next = s
+                        .data
+                        .player_prefs
+                        .sub_size_pct
+                        .saturating_sub(SUB_SIZE_STEP)
+                        .max(SUB_SIZE_MIN);
+                    s.set_sub_size_pct(next);
+                }),
+                on_inc: Box::new(|s, _| {
+                    let next = s
+                        .data
+                        .player_prefs
+                        .sub_size_pct
+                        .saturating_add(SUB_SIZE_STEP)
+                        .min(SUB_SIZE_MAX);
+                    s.set_sub_size_pct(next);
+                }),
+            },
+            cx,
+        );
 
-        let sub_size_row = column()
-            .w_full()
-            .px(sp(18.))
-            .py(sp(14.))
-            .gap(sp(10.))
-            .child(
-                row()
-                    .w_full()
-                    .justify_between()
-                    .child(
-                        column()
-                            .gap(sp(2.))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(ca(FG_PRIMARY))
-                                    .child("Subtitle Size"),
-                            )
-                            .child(muted("Scale captions from 50% to 200% (live in player)")),
-                    )
-                    .child(size_stepper),
-            )
-            .child(size_preset_pills);
+        let sub_size_row = settings_stacked_row(
+            "Subtitle Size",
+            Some("Scale captions from 50% to 200% (live in player)"),
+            false,
+            Some(size_stepper.into_any_element()),
+            size_preset_pills,
+        );
 
-        // Vertical Position stepper
         let current_offset = prefs.sub_offset_pct;
-        let offset_stepper = row()
-            .gap(sp(6.))
-            .child(
-                div()
-                    .id("set-sub-offset-dec")
-                    .size(sp(32.))
-                    .rounded_full()
-                    .bg(c(CARD_BG))
-                    .border_1()
-                    .border_color(ca(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(ca(FG_PRIMARY))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                    .child("-")
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        let next = current_offset.saturating_sub(SUB_OFFSET_STEP);
-                        s.set_sub_offset_pct(next);
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .min_w(sp(52.))
-                    .flex()
-                    .justify_center()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ca(FG_PRIMARY))
-                    .child(format!("{current_offset}%")),
-            )
-            .child(
-                div()
-                    .id("set-sub-offset-inc")
-                    .size(sp(32.))
-                    .rounded_full()
-                    .bg(c(CARD_BG))
-                    .border_1()
-                    .border_color(ca(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(ca(FG_PRIMARY))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                    .child("+")
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        let next = current_offset
-                            .saturating_add(SUB_OFFSET_STEP)
-                            .min(SUB_OFFSET_MAX);
-                        s.set_sub_offset_pct(next);
-                        cx.notify();
-                    })),
-            );
+        let offset_stepper = settings_stepper(
+            StepperConfig {
+                dec_id: "set-sub-offset-dec".into(),
+                inc_id: "set-sub-offset-inc".into(),
+                value: format!("{current_offset}%").into(),
+                at_min: current_offset == SUB_OFFSET_MIN,
+                at_max: current_offset >= SUB_OFFSET_MAX,
+                on_dec: Box::new(|s, _| {
+                    let next = s
+                        .data
+                        .player_prefs
+                        .sub_offset_pct
+                        .saturating_sub(SUB_OFFSET_STEP);
+                    s.set_sub_offset_pct(next);
+                }),
+                on_inc: Box::new(|s, _| {
+                    let next = s
+                        .data
+                        .player_prefs
+                        .sub_offset_pct
+                        .saturating_add(SUB_OFFSET_STEP)
+                        .min(SUB_OFFSET_MAX);
+                    s.set_sub_offset_pct(next);
+                }),
+            },
+            cx,
+        );
 
-        // Color swatch builders
         let build_swatches = |id_prefix: &'static str,
                               presets: &[(&'static str, &'static str)],
                               selected: &str,
                               apply: fn(&mut Session, &str)| {
-            let mut swatches = row().flex_wrap().gap(sp(8.));
+            let mut swatches = div().w_full().flex().flex_wrap().gap(sp(8.));
             for (idx, &(hex, label)) in presets.iter().enumerate() {
                 let active = selected.eq_ignore_ascii_case(hex);
-                let fill = parse_css_hex_rgba(hex).unwrap_or(0x00000000);
+                let fill = parse_css_hex_rgba(hex).unwrap_or(TRANSPARENT);
                 let transparent = (fill & 0xFF) == 0;
                 swatches = swatches.child(
                     div()
@@ -2417,11 +2656,25 @@ impl Session {
                         .flex()
                         .items_center()
                         .gap(sp(6.))
+                        .text_xs()
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(if active {
+                            ca(FG_PRIMARY)
+                        } else {
+                            ca(FG_SECONDARY)
+                        })
+                        .whitespace_nowrap()
+                        .flex_shrink_0()
                         .cursor_pointer()
-                        .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                        .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
                         .child(
                             div()
                                 .size(sp(14.))
+                                .flex_shrink_0()
                                 .rounded_full()
                                 .bg(if transparent {
                                     ca(TRANSPARENT)
@@ -2435,21 +2688,7 @@ impl Session {
                                     ca(BORDER_MEDIUM)
                                 }),
                         )
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(if active {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .text_color(if active {
-                                    ca(FG_PRIMARY)
-                                } else {
-                                    ca(FG_SECONDARY)
-                                })
-                                .child(label),
-                        )
+                        .child(label)
                         .on_click(cx.listener(move |s, _, _, cx| {
                             apply(s, hex);
                             cx.notify();
@@ -2459,80 +2698,45 @@ impl Session {
             swatches
         };
 
-        let text_color_row = column()
-            .w_full()
-            .px(sp(18.))
-            .py(sp(14.))
-            .gap(sp(10.))
-            .child(
-                column()
-                    .gap(sp(2.))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(ca(FG_PRIMARY))
-                            .child("Text Color"),
-                    )
-                    .child(muted("Foreground color for rendered captions")),
-            )
-            .child(build_swatches(
+        let text_color_row = settings_stacked_row(
+            "Text Color",
+            Some("Foreground color for rendered captions"),
+            false,
+            None,
+            build_swatches(
                 "set-sub-color",
                 &SUB_TEXT_COLORS,
                 &prefs.sub_color,
                 Session::set_sub_color,
-            ));
+            ),
+        );
 
-        let bg_color_row = column()
-            .w_full()
-            .px(sp(18.))
-            .py(sp(14.))
-            .gap(sp(10.))
-            .child(
-                column()
-                    .gap(sp(2.))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(ca(FG_PRIMARY))
-                            .child("Background Color"),
-                    )
-                    .child(muted("Backdrop box behind subtitle text")),
-            )
-            .child(build_swatches(
+        let bg_color_row = settings_stacked_row(
+            "Background Color",
+            Some("Backdrop box behind subtitle text"),
+            false,
+            None,
+            build_swatches(
                 "set-sub-bg",
                 &SUB_BG_COLORS,
                 &prefs.sub_bg_color,
                 Session::set_sub_bg_color,
-            ));
+            ),
+        );
 
-        let outline_color_row = column()
-            .w_full()
-            .px(sp(18.))
-            .py(sp(14.))
-            .gap(sp(10.))
-            .child(
-                column()
-                    .gap(sp(2.))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(ca(FG_PRIMARY))
-                            .child("Outline Color"),
-                    )
-                    .child(muted("Border stroke around subtitle glyphs")),
-            )
-            .child(build_swatches(
+        let outline_color_row = settings_stacked_row(
+            "Outline Color",
+            Some("Border stroke around subtitle glyphs"),
+            false,
+            None,
+            build_swatches(
                 "set-sub-outline",
                 &SUB_OUTLINE_COLORS,
                 &prefs.sub_outline_color,
                 Session::set_sub_outline_color,
-            ));
+            ),
+        );
 
-        let sub_bold = prefs.sub_bold;
-        let ass_styling = prefs.ass_styling;
         let subtitles_group = settings_group(
             "Subtitles",
             vec![
@@ -2552,82 +2756,66 @@ impl Session {
                 settings_row(
                     "Bold",
                     Some("Render subtitle captions in bold weight"),
-                    toggle_switch("set-sub-bold", sub_bold, cx, move |s, _| {
-                        s.set_sub_bold(!sub_bold);
+                    toggle_switch("set-sub-bold", prefs.sub_bold, cx, |s, _| {
+                        let next = !s.data.player_prefs.sub_bold;
+                        s.set_sub_bold(next);
                     }),
                 )
                 .into_any_element(),
                 settings_row(
                     "ASS Subtitles Styling",
                     Some("Preserve embedded Advanced SubStation Alpha styling"),
-                    toggle_switch("set-ass-styling", ass_styling, cx, move |s, _| {
-                        s.set_ass_styling(!ass_styling);
+                    toggle_switch("set-ass-styling", prefs.ass_styling, cx, |s, _| {
+                        let next = !s.data.player_prefs.ass_styling;
+                        s.set_ass_styling(next);
                     }),
                 )
                 .into_any_element(),
             ],
         );
 
-        // Secondary Audio Track language pills
-        let mut sec_audio_pills = div().flex().flex_wrap().gap(sp(6.));
+        let mut sec_audio_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
         for (idx, (code, label)) in LANGUAGES.into_iter().enumerate() {
             let display = if code.is_empty() { "None" } else { label };
-            let active = prefs.secondary_audio_language == code;
-            sec_audio_pills = sec_audio_pills.child(pill_btn(
+            sec_audio_pills = sec_audio_pills.child(settings_option_pill(
                 ("set-sec-audio-lang", idx),
-                display.into(),
-                active,
-                Box::new(move |s| s.set_secondary_audio_language(code)),
+                display,
+                prefs.secondary_audio_language == code,
+                false,
+                cx,
+                move |s, _| s.set_secondary_audio_language(code),
             ));
         }
 
-        let secondary_audio_row = column()
-            .w_full()
-            .px(sp(18.))
-            .py(sp(14.))
-            .gap(sp(10.))
-            .child(
-                row()
-                    .w_full()
-                    .justify_between()
-                    .child(
-                        column()
-                            .gap(sp(2.))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(ca(FG_PRIMARY))
-                                    .child("Secondary Audio Track"),
-                            )
-                            .child(muted("Fallback audio language when default is unavailable")),
-                    )
-                    .child(
-                        div()
-                            .px(sp(10.))
-                            .py(sp(3.))
-                            .rounded_full()
-                            .bg(ca(SURFACE_HOVER))
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ca(FG_PRIMARY))
-                            .child(secondary_audio_label),
-                    ),
-            )
-            .child(sec_audio_pills);
+        let secondary_audio_row = settings_stacked_row(
+            "Secondary Audio Track",
+            Some("Fallback audio language when default is unavailable"),
+            false,
+            Some(settings_readout_pill(secondary_audio_label, false).into_any_element()),
+            sec_audio_pills,
+        );
 
-        let mut leveler_pills = row().gap(sp(6.));
+        let mut leveler_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
         for (idx, leveler) in AudioLeveler::ALL.into_iter().enumerate() {
-            leveler_pills = leveler_pills.child(pill_btn(
+            leveler_pills = leveler_pills.child(settings_option_pill(
                 ("set-audio-leveler", idx),
-                leveler.label().into(),
+                leveler.label(),
                 prefs.audio_leveler == leveler,
-                Box::new(move |s| s.set_audio_leveler(leveler)),
+                false,
+                cx,
+                move |s, _| s.set_audio_leveler(leveler),
             ));
         }
         let leveler_subtitle = format!(
             "Balance loud scenes and quiet dialogue · {}",
             prefs.audio_leveler.description()
+        );
+        let leveler_row = settings_stacked_row(
+            "Volume Leveling",
+            Some(&leveler_subtitle),
+            false,
+            None,
+            leveler_pills,
         );
 
         let audio_group = settings_group(
@@ -2636,75 +2824,63 @@ impl Session {
                 settings_row(
                     "Default Audio Language",
                     Some("Synced with Default Language above"),
-                    div()
-                        .px(sp(12.))
-                        .py(sp(5.))
-                        .rounded_full()
-                        .bg(ca(SURFACE_HOVER))
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(ca(FG_PRIMARY))
-                        .child(current_lang_label),
+                    settings_readout_pill(current_lang_label, false),
                 )
                 .into_any_element(),
                 secondary_audio_row.into_any_element(),
-                settings_row(
-                    "Volume Leveling",
-                    Some(&leveler_subtitle),
-                    leveler_pills,
-                )
-                .into_any_element(),
+                leveler_row.into_any_element(),
             ],
         );
 
-        // Seek Time Duration pill selector
-        let mut seek_pills = row().gap(sp(6.));
+        let mut seek_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
         for (idx, secs) in SEEK_OPTIONS.into_iter().enumerate() {
-            seek_pills = seek_pills.child(pill_btn(
+            seek_pills = seek_pills.child(settings_option_pill(
                 ("set-seek", idx),
-                format!("{secs}s").into(),
+                format!("{secs}s"),
                 self.data.seek_seconds == secs,
-                Box::new(move |s| {
+                false,
+                cx,
+                move |s, _| {
                     s.data.seek_seconds = secs;
                     s.save();
-                }),
+                },
             ));
         }
+        let seek_row = settings_stacked_row(
+            "Seek Time Duration",
+            Some("Seconds jumped when pressing Left/Right arrows or skip buttons"),
+            false,
+            None,
+            seek_pills,
+        );
 
-        // Default Playback Speed pill selector
-        let speed_options: [(f64, &str); 5] = [
-            (0.75, "0.75x"),
-            (1.0, "1x"),
-            (1.25, "1.25x"),
-            (1.5, "1.5x"),
-            (2.0, "2x"),
-        ];
-        let mut speed_pills = row().gap(sp(6.));
-        for (idx, (val, label)) in speed_options.into_iter().enumerate() {
+        let mut speed_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
+        for (idx, &val) in PLAYBACK_SPEED_PRESETS.iter().enumerate() {
             let active = (prefs.playback_speed - val).abs() < 0.01;
-            speed_pills = speed_pills.child(pill_btn(
+            speed_pills = speed_pills.child(settings_option_pill(
                 ("set-speed", idx),
-                label.into(),
+                format_speed(val),
                 active,
-                Box::new(move |s| s.set_playback_speed(val)),
+                false,
+                cx,
+                move |s, _| s.set_playback_speed(val),
             ));
         }
+        let speed_row = settings_stacked_row(
+            "Default Playback Speed",
+            Some("Initial playback rate applied when starting videos"),
+            false,
+            Some(
+                settings_readout_pill(format_speed(prefs.playback_speed), true).into_any_element(),
+            ),
+            speed_pills,
+        );
 
         let controls_group = settings_group(
             "Controls",
             vec![
-                settings_row(
-                    "Seek Time Duration",
-                    Some("Seconds jumped when pressing Left/Right arrows or skip buttons"),
-                    seek_pills,
-                )
-                .into_any_element(),
-                settings_row(
-                    "Default Playback Speed",
-                    Some("Initial playback rate applied when starting videos"),
-                    speed_pills,
-                )
-                .into_any_element(),
+                seek_row.into_any_element(),
+                speed_row.into_any_element(),
                 settings_row(
                     "Show Clock in Player",
                     Some("Display the current time in the player overlay"),
@@ -2737,21 +2913,39 @@ impl Session {
             ],
         );
 
-        // Next Video Popup Duration pill selector
-        let mut countdown_pills = row().flex_wrap().gap(sp(6.));
+        let autoplay_disabled = !self.data.autoplay;
+        let mut countdown_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
         for (idx, secs) in NEXT_VIDEO_COUNTDOWN_OPTIONS.into_iter().enumerate() {
             let label: SharedString = if secs == 0 {
                 "Off".into()
             } else {
                 format!("{secs}s").into()
             };
-            countdown_pills = countdown_pills.child(pill_btn(
+            countdown_pills = countdown_pills.child(settings_option_pill(
                 ("set-next-countdown", idx),
                 label,
                 prefs.next_video_countdown_secs == secs,
-                Box::new(move |s| s.set_next_video_countdown_secs(secs)),
+                autoplay_disabled,
+                cx,
+                move |s, _| s.set_next_video_countdown_secs(secs),
             ));
         }
+        let countdown_subtitle = if autoplay_disabled {
+            "Requires Auto-Play Next Episode — pre-configure how early Up Next appears"
+        } else {
+            "How early the Up Next overlay appears before credits end"
+        };
+        let countdown_badge = autoplay_disabled.then(|| {
+            status_badge("Auto-Play off", SURFACE, BORDER_SUBTLE, cha(FG_TERTIARY))
+                .into_any_element()
+        });
+        let countdown_row = settings_stacked_row(
+            "Next Video Popup Duration",
+            Some(countdown_subtitle),
+            autoplay_disabled,
+            countdown_badge,
+            countdown_pills,
+        );
 
         let autoplay_group = settings_group(
             "Auto-Play",
@@ -2765,12 +2959,7 @@ impl Session {
                     }),
                 )
                 .into_any_element(),
-                settings_row(
-                    "Next Video Popup Duration",
-                    Some("How early the Up Next overlay appears before credits end"),
-                    countdown_pills,
-                )
-                .into_any_element(),
+                countdown_row.into_any_element(),
             ],
         );
 
@@ -2779,7 +2968,9 @@ impl Session {
             vec![
                 settings_row(
                     "Use Separate External mpv Window",
-                    Some("Uses native GPU rendering and hardware decoding; stop playback before switching"),
+                    Some(
+                        "Launch standalone mpv with native GPU video output (--no-config) instead of embedded lumenfin-video (hwdec=auto-copy-safe over shared memory); stop playback before switching",
+                    ),
                     toggle_switch(
                         "set-external-player",
                         self.data.external_player,
@@ -2799,6 +2990,7 @@ impl Session {
         );
 
         column()
+            .w_full()
             .gap(sp(22.))
             .child(column().gap(sp(4.)).child(heading("Player")).child(caption(
                 "Configure subtitles, audio tracks, seek behavior, and playback mode.",
@@ -2810,54 +3002,29 @@ impl Session {
             .child(advanced_group)
     }
 
-    fn render_settings_integrations(&self, cx: &Context<Self>) -> Div {
+    fn render_settings_integrations(&self) -> Div {
         let integrations_group = settings_group(
             "Connected Services",
             vec![
                 settings_row(
                     "Trakt Scrobbling",
                     Some("Automatically sync watched status and progress to Trakt.tv"),
-                    row()
-                        .gap(sp(10.))
-                        .child(not_implemented_badge())
-                        .child(surface_pill_btn(
-                            "int-trakt-auth",
-                            Some(icons::LINK),
-                            "Authenticate",
-                            cx,
-                            |s, _| {
-                                s.show_not_implemented(
-                                    "Trakt Scrobbling",
-                                    "Trakt.tv OAuth authentication and automatic scrobbling are not yet implemented.",
-                                );
-                            },
-                        )),
+                    not_implemented_badge(),
                 )
                 .into_any_element(),
                 settings_row(
                     "Subscribe to Calendar (iCal)",
-                    Some("Subscribe to upcoming episodes from your Library in any calendar app"),
-                    row()
-                        .gap(sp(10.))
-                        .child(not_implemented_badge())
-                        .child(surface_pill_btn(
-                            "int-ical-sub",
-                            Some(icons::CALENDAR_OUTLINE),
-                            "Subscribe",
-                            cx,
-                            |s, _| {
-                                s.show_not_implemented(
-                                    "Subscribe to Calendar (iCal)",
-                                    "iCal calendar subscription URLs are not yet implemented.",
-                                );
-                            },
-                        )),
+                    Some(
+                        "Live iCal feed URLs are not yet available. One-click .ics calendar export is available on the Calendar tab.",
+                    ),
+                    not_implemented_badge(),
                 )
                 .into_any_element(),
             ],
         );
 
         column()
+            .w_full()
             .gap(sp(22.))
             .child(
                 column()
@@ -2873,21 +3040,22 @@ impl Session {
     fn render_settings_device(&self, cx: &Context<Self>) -> Div {
         let hw_note = row()
             .w_full()
+            .flex_wrap()
             .p(sp(14.))
             .gap(sp(12.))
             .rounded(sp(12.))
             .bg(ca(ACCENT_SOFT))
             .border_1()
-            .border_color(ca(0x7b5bf555))
+            .border_color(ca(ACCENT_BORDER))
             .child(icons::icon(icons::TV, 18., ch(ACCENT)))
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(sp(200.))
                     .text_xs()
                     .text_color(ca(FG_PRIMARY))
                     .child(
-                        "Note: External mpv mode (Player → Use Separate External mpv Window) already uses native GPU rendering and hardware-accelerated decoding.",
+                        "Embedded playback runs lumenfin-video with hwdec=auto-copy-safe over shared memory. External mpv mode (Player → Use Separate External mpv Window) launches standalone mpv with native GPU video output (--no-config).",
                     ),
             )
             .child(surface_pill_btn(
@@ -2895,7 +3063,10 @@ impl Session {
                 None,
                 "Player Settings",
                 cx,
-                |s, _| s.screen.settings_section = SettingsSection::Player,
+                |s, _| {
+                    s.screen.settings_section = SettingsSection::Player;
+                    s.active_input = ActiveInput::None;
+                },
             ));
 
         let playback_group = settings_group(
@@ -2915,7 +3086,9 @@ impl Session {
                 .into_any_element(),
                 settings_row(
                     "Hardware-Accelerated Decoding",
-                    Some("Embedded player uses software pipe; External mpv uses native GPU/hwdec"),
+                    Some(
+                        "Embedded playback already tries hwdec=auto-copy-safe via lumenfin-video; manual decoder selection is not yet implemented",
+                    ),
                     not_implemented_badge(),
                 )
                 .into_any_element(),
@@ -2940,24 +3113,15 @@ impl Session {
             ],
         );
 
-        let esc_active_pill = div()
-            .px(sp(10.))
-            .py(sp(4.))
-            .rounded_full()
-            .bg(ca(ACTION_SOFT))
-            .border_1()
-            .border_color(ca(0x22b36566))
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(c(ACTION))
-            .child("Active by default");
+        let esc_active_pill =
+            status_badge("Active by default", ACTION_SOFT, ACTION_BORDER, ch(ACTION));
 
         let desktop_group = settings_group(
             "Desktop App",
             vec![
                 settings_row(
-                    "Quit on Close",
-                    Some("Terminate Lumenfin immediately when closing the window"),
+                    "Minimize to System Tray on Close",
+                    Some("Keep Lumenfin running in the tray (window close exits Lumenfin immediately)"),
                     not_implemented_badge(),
                 )
                 .into_any_element(),
@@ -2977,6 +3141,7 @@ impl Session {
         );
 
         column()
+            .w_full()
             .gap(sp(22.))
             .child(
                 column()
@@ -3007,7 +3172,15 @@ impl Session {
             .border_1()
             .border_color(ca(BORDER_SUBTLE))
             .gap(sp(8.))
-            .child(div().size(sp(8.)).rounded_full().bg(dot_color))
+            .whitespace_nowrap()
+            .flex_shrink_0()
+            .child(
+                div()
+                    .size(sp(8.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(dot_color),
+            )
             .child(
                 div()
                     .text_xs()
@@ -3016,10 +3189,12 @@ impl Session {
                     .child(status_text),
             );
 
-        let endpoint_label = if eng.endpoint.is_empty() {
-            "Starting local HTTP range server…".to_owned()
-        } else {
+        let endpoint_label = if !eng.endpoint.is_empty() {
             eng.endpoint.clone()
+        } else if self.server_online == Some(false) {
+            "Local HTTP range server failed to start".to_owned()
+        } else {
+            "Starting local HTTP range server…".to_owned()
         };
 
         let cache_used_mb = eng.cache_bytes_used as f64 / (1024.0 * 1024.0);
@@ -3027,6 +3202,38 @@ impl Session {
             format!("{:.2} GB", cache_used_mb / 1024.0)
         } else {
             format!("{cache_used_mb:.1} MB")
+        };
+
+        let can_clear_cache = self.engine.is_some() && self.playing.is_none();
+        let clear_cache_btn = if can_clear_cache {
+            surface_pill_btn(
+                "streaming-clear-cache",
+                Some(icons::CLOSE),
+                "Clear Cache",
+                cx,
+                |s, _| s.clear_torrent_cache(),
+            )
+        } else {
+            disabled_surface_pill("streaming-clear-cache", Some(icons::CLOSE), "Clear Cache")
+        };
+
+        let stat_col = |label: &'static str, value: String| {
+            column()
+                .gap(sp(2.))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(ca(FG_TERTIARY))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ca(FG_PRIMARY))
+                        .child(value),
+                )
         };
 
         let stats_strip = div()
@@ -3042,103 +3249,86 @@ impl Session {
                 row()
                     .flex_wrap()
                     .gap(sp(18.))
-                    .child(
-                        column().gap(sp(2.)).child(muted("ACTIVE TORRENTS")).child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(ca(FG_PRIMARY))
-                                .child(eng.active_torrents.to_string()),
+                    .child(stat_col("ACTIVE TORRENTS", eng.active_torrents.to_string()))
+                    .child(stat_col(
+                        "PEERS",
+                        format!("{} live ({} seeds)", eng.peers_live, eng.peers_seeders),
+                    ))
+                    .child(stat_col(
+                        "TRANSFER",
+                        format!(
+                            "↓ {:.2} MB/s · ↑ {:.2} MB/s",
+                            eng.download_mbps, eng.upload_mbps
                         ),
-                    )
-                    .child(
-                        column().gap(sp(2.)).child(muted("PEERS")).child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(ca(FG_PRIMARY))
-                                .child(format!(
-                                    "{} live ({} seeds)",
-                                    eng.peers_live, eng.peers_seeders
-                                )),
-                        ),
-                    )
-                    .child(
-                        column().gap(sp(2.)).child(muted("TRANSFER")).child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(ca(FG_PRIMARY))
-                                .child(format!(
-                                    "↓ {:.2} MB/s · ↑ {:.2} MB/s",
-                                    eng.download_mbps, eng.upload_mbps
-                                )),
-                        ),
-                    )
-                    .child(
-                        column().gap(sp(2.)).child(muted("DISK CACHE")).child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(ca(FG_PRIMARY))
-                                .child(cache_used_text),
-                        ),
-                    ),
+                    ))
+                    .child(stat_col("DISK CACHE", cache_used_text)),
             )
-            .child(surface_pill_btn(
-                "streaming-clear-cache",
-                Some(icons::CLOSE),
-                "Clear Cache",
-                cx,
-                |s, _| s.clear_torrent_cache(),
-            ));
+            .child(clear_cache_btn);
 
-        let server_group = settings_group(
-            "Built-in Streaming Engine",
-            vec![
-                settings_row(
-                    &endpoint_label,
-                    Some(
-                        "Standalone Rust BitTorrent + HTTP range server (no Stremio Desktop required)",
-                    ),
-                    row()
-                        .gap(sp(10.))
-                        .child(status_pill)
-                        .child(surface_pill_btn(
-                            "streaming-reload",
-                            Some(icons::REFRESH),
-                            "Reload",
-                            cx,
-                            |s, _| {
-                                s.check_server();
-                                s.show_toast("Refreshed built-in streaming engine.");
-                            },
-                        )),
-                )
-                .into_any_element(),
-                stats_strip.into_any_element(),
-                settings_row(
-                    "Additional Server URL",
-                    Some("Connect to an external remote streaming server instance"),
-                    row()
-                        .gap(sp(10.))
-                        .child(not_implemented_badge())
-                        .child(surface_pill_btn(
-                            "streaming-add-url",
-                            Some(icons::ADD),
-                            "+ Add URL",
-                            cx,
-                            |s, _| {
-                                s.show_not_implemented(
-                                    "Add Streaming Server URL",
-                                    "Configuring custom remote streaming server URLs is not yet implemented.",
-                                );
-                            },
-                        )),
-                )
-                .into_any_element(),
-            ],
+        let mut server_rows: Vec<AnyElement> = vec![
+            settings_row(
+                &endpoint_label,
+                Some(
+                    "Standalone Rust BitTorrent + HTTP range server (no Stremio Desktop required)",
+                ),
+                row()
+                    .flex_wrap()
+                    .gap(sp(10.))
+                    .child(status_pill)
+                    .child(surface_pill_btn(
+                        "streaming-reload",
+                        Some(icons::REFRESH),
+                        "Reload",
+                        cx,
+                        |s, _| {
+                            let was_starting = s.engine_starting;
+                            let had_engine = s.engine.is_some();
+                            s.check_server();
+                            if was_starting {
+                                s.show_toast("Built-in streaming engine is still starting…");
+                            } else if had_engine {
+                                s.show_toast("Checking streaming engine…");
+                            } else {
+                                s.show_toast("Restarting built-in streaming engine…");
+                            }
+                        },
+                    )),
+            )
+            .into_any_element(),
+        ];
+
+        if let Some(err) = eng.error.as_deref().filter(|e| !e.trim().is_empty()) {
+            server_rows.push(
+                row()
+                    .w_full()
+                    .px(sp(18.))
+                    .py(sp(12.))
+                    .gap(sp(10.))
+                    .bg(ca(DANGER_SOFT))
+                    .child(icons::icon(icons::WARNING, 16., ch(DANGER)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(ca(FG_PRIMARY))
+                            .child(err.to_owned()),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        server_rows.push(stats_strip.into_any_element());
+        server_rows.push(
+            settings_row(
+                "Additional Server URL",
+                Some("Connect to an external remote streaming server instance"),
+                not_implemented_badge(),
+            )
+            .into_any_element(),
         );
+
+        let server_group = settings_group("Built-in Streaming Engine", server_rows);
 
         let cache_presets: [(Option<u32>, &str); 5] = [
             (Some(0), "No Caching"),
@@ -3147,90 +3337,46 @@ impl Session {
             (Some(10), "10 GB"),
             (None, "∞"),
         ];
-        let mut cache_pills = row().flex_wrap().gap(sp(6.));
+        let mut cache_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
         for (idx, (val, label)) in cache_presets.into_iter().enumerate() {
-            let active = self.data.cache_size_gb == val;
-            cache_pills = cache_pills.child(
-                div()
-                    .id(("set-cache-size", idx))
-                    .h(sp(30.))
-                    .px(sp(10.))
-                    .rounded_full()
-                    .bg(if active { c(ACCENT) } else { ca(SURFACE_HOVER) })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if active {
-                        ca(FG_PRIMARY)
-                    } else {
-                        ca(FG_SECONDARY)
-                    })
-                    .cursor_pointer()
-                    .hover(move |s| {
-                        if active {
-                            s.bg(c(ACCENT_HOVER))
-                        } else {
-                            s.bg(ca(SURFACE_STRONG)).text_color(ca(FG_PRIMARY))
-                        }
-                    })
-                    .child(label)
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.set_cache_size_gb(val);
-                        cx.notify();
-                    })),
-            );
+            cache_pills = cache_pills.child(settings_option_pill(
+                ("set-cache-size", idx),
+                label,
+                self.data.cache_size_gb == val,
+                false,
+                cx,
+                move |s, _| s.set_cache_size_gb(val),
+            ));
         }
 
-        let mut profile_pills = row().flex_wrap().gap(sp(6.));
-        for (idx, prof) in crate::store::TorrentProfile::ALL.into_iter().enumerate() {
-            let active = self.data.torrent_profile == prof;
-            profile_pills = profile_pills.child(
-                div()
-                    .id(("set-torrent-profile", idx))
-                    .h(sp(30.))
-                    .px(sp(10.))
-                    .rounded_full()
-                    .bg(if active { c(ACCENT) } else { ca(SURFACE_HOVER) })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if active {
-                        ca(FG_PRIMARY)
-                    } else {
-                        ca(FG_SECONDARY)
-                    })
-                    .cursor_pointer()
-                    .hover(move |s| {
-                        if active {
-                            s.bg(c(ACCENT_HOVER))
-                        } else {
-                            s.bg(ca(SURFACE_STRONG)).text_color(ca(FG_PRIMARY))
-                        }
-                    })
-                    .child(prof.label())
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.set_torrent_profile(prof);
-                        cx.notify();
-                    })),
-            );
+        let mut profile_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
+        for (idx, prof) in TorrentProfile::ALL.into_iter().enumerate() {
+            profile_pills = profile_pills.child(settings_option_pill(
+                ("set-torrent-profile", idx),
+                prof.label(),
+                self.data.torrent_profile == prof,
+                false,
+                cx,
+                move |s, _| s.set_torrent_profile(prof),
+            ));
         }
 
         let options_group = settings_group(
             "Server Options",
             vec![
-                settings_row(
+                settings_stacked_row(
                     "Caching Size",
                     Some("Maximum local disk cache reserved for built-in torrent streams"),
+                    false,
+                    None,
                     cache_pills,
                 )
                 .into_any_element(),
-                settings_row(
+                settings_stacked_row(
                     "Torrent Profile",
                     Some("Max concurrent peer connections for built-in P2P streaming"),
+                    false,
+                    None,
                     profile_pills,
                 )
                 .into_any_element(),
@@ -3250,6 +3396,7 @@ impl Session {
         );
 
         column()
+            .w_full()
             .gap(sp(22.))
             .child(
                 column()
@@ -3263,72 +3410,41 @@ impl Session {
             .child(options_group)
     }
 
-    fn render_settings_profiles(&self, cx: &Context<Self>) -> Div {
+    fn render_settings_profiles(&self) -> Div {
         let profile_strip = div()
             .w_full()
             .p(sp(18.))
             .flex()
             .items_center()
-            .gap(sp(18.))
+            .gap(sp(16.))
+            .child(
+                div()
+                    .size(sp(56.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(ca(ACCENT_SOFT))
+                    .border_2()
+                    .border_color(c(ACCENT))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icons::icon(icons::PERSON, 24., cha(FG_PRIMARY))),
+            )
             .child(
                 column()
-                    .items_center()
-                    .gap(sp(8.))
+                    .flex_1()
+                    .min_w_0()
+                    .gap(sp(2.))
                     .child(
                         div()
-                            .size(sp(64.))
-                            .rounded_full()
-                            .bg(ca(ACCENT_SOFT))
-                            .border_2()
-                            .border_color(c(ACCENT))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icons::icon(icons::PERSON, 28., cha(FG_PRIMARY))),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
+                            .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(ca(FG_PRIMARY))
                             .child("Main Profile"),
-                    ),
+                    )
+                    .child(muted("Active local profile")),
             )
-            .child(
-                div()
-                    .id("profiles-new-btn")
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(sp(8.))
-                    .cursor_pointer()
-                    .child(
-                        div()
-                            .size(sp(64.))
-                            .rounded_full()
-                            .bg(ca(SURFACE))
-                            .border_1()
-                            .border_color(ca(BORDER_MEDIUM))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                            .child(icons::icon(icons::ADD, 24., cha(FG_SECONDARY))),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(ca(FG_SECONDARY))
-                            .child("New Profile"),
-                    )
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.show_not_implemented(
-                            "New Profile",
-                            "Creating additional household profiles is not yet implemented.",
-                        );
-                        cx.notify();
-                    })),
-            );
+            .child(not_implemented_badge());
 
         let profiles_group = settings_group("Profiles", vec![profile_strip.into_any_element()]);
 
@@ -3351,29 +3467,16 @@ impl Session {
                 )
                 .into_any_element(),
                 settings_row(
-                    "Clone Addons",
+                    "Clone Add-ons",
                     Some("Copy your installed add-on collection to another profile"),
-                    row()
-                        .gap(sp(10.))
-                        .child(not_implemented_badge())
-                        .child(surface_pill_btn(
-                            "profiles-clone-addons",
-                            Some(icons::ADDONS_OUTLINE),
-                            "Clone Addons",
-                            cx,
-                            |s, _| {
-                                s.show_not_implemented(
-                                    "Clone Addons",
-                                    "Cloning add-ons between profiles is not yet implemented.",
-                                );
-                            },
-                        )),
+                    not_implemented_badge(),
                 )
                 .into_any_element(),
             ],
         );
 
         column()
+            .w_full()
             .gap(sp(22.))
             .child(
                 column()
@@ -3394,19 +3497,24 @@ impl Session {
     fn render_settings_account(&self, cx: &Context<Self>) -> Div {
         let is_linked = self.data.account.is_some();
         let syncing = self.syncing;
-        let summary_line = format!(
-            "{} library titles · {} history entries · {} add-ons",
+        let sync_op = self.sync_op;
+        let summary_line = format_account_summary(
             self.data.library.len(),
             self.data.history.len(),
-            self.data.addons.len()
+            self.data.addons.len(),
         );
 
-        let (badge_bg, badge_fg, badge_text) = if is_linked {
-            (ca(ACTION_SOFT), c(ACTION), "Linked")
+        let account_badge = if is_linked {
+            status_badge("Linked", ACTION_SOFT, ACTION_BORDER, ch(ACTION))
         } else if self.link.is_some() {
-            (ca(ACCENT_SOFT), c(ACCENT), "Awaiting approval")
+            status_badge("Awaiting approval", ACCENT_SOFT, ACCENT_BORDER, ch(ACCENT))
         } else {
-            (ca(SURFACE_HOVER), ca(FG_SECONDARY), "Not linked")
+            status_badge(
+                "Not linked",
+                SURFACE_HOVER,
+                BORDER_SUBTLE,
+                cha(FG_SECONDARY),
+            )
         };
 
         let identity_header = row()
@@ -3432,6 +3540,7 @@ impl Session {
                     .gap(sp(4.))
                     .child(
                         row()
+                            .flex_wrap()
                             .gap(sp(10.))
                             .child(
                                 div()
@@ -3444,47 +3553,53 @@ impl Session {
                                         "Guest"
                                     }),
                             )
-                            .child(
-                                div()
-                                    .px(sp(10.))
-                                    .py(sp(3.))
-                                    .rounded_full()
-                                    .bg(badge_bg)
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(badge_fg)
-                                    .child(badge_text),
-                            ),
+                            .child(account_badge),
                     )
                     .child(muted(summary_line)),
             );
 
         let account_body = if is_linked {
-            let unlink_btn = div()
-                .id("acc-unlink-btn")
-                .h(sp(40.))
-                .px(sp(18.))
-                .rounded_full()
-                .border_1()
-                .border_color(c(DANGER))
-                .bg(ca(DANGER_SOFT))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(ca(FG_PRIMARY))
-                .cursor_pointer()
-                .hover(|s| s.bg(c(DANGER)))
-                .child("Unlink")
-                .on_click(cx.listener(|s, _, _, cx| {
-                    s.data.account = None;
-                    s.link = None;
-                    s.syncing = false;
-                    s.save();
-                    s.show_toast("Stremio account unlinked.");
-                    cx.notify();
-                }));
+            let import_btn = if syncing {
+                disabled_surface_pill(
+                    "acc-import-lib",
+                    Some(icons::DOWNLOAD),
+                    if sync_op == SyncOp::Download {
+                        "Syncing…"
+                    } else {
+                        "Import library"
+                    },
+                )
+            } else {
+                surface_pill_btn(
+                    "acc-import-lib",
+                    Some(icons::DOWNLOAD),
+                    "Import library",
+                    cx,
+                    |s, _| s.download_account_library(),
+                )
+            };
+            let upload_btn = if syncing {
+                disabled_surface_pill(
+                    "acc-upload-lib",
+                    Some(icons::SHARE),
+                    if sync_op == SyncOp::Upload {
+                        "Syncing…"
+                    } else {
+                        "Send new titles to Stremio"
+                    },
+                )
+            } else {
+                surface_pill_btn(
+                    "acc-upload-lib",
+                    Some(icons::SHARE),
+                    "Send new titles to Stremio",
+                    cx,
+                    |s, _| s.upload_account_library(),
+                )
+            };
+            let unlink_btn = danger_pill_btn("acc-unlink-btn", None, "Unlink", cx, |s, _| {
+                s.unlink_account();
+            });
 
             column()
                 .gap(sp(12.))
@@ -3492,47 +3607,37 @@ impl Session {
                     row()
                         .flex_wrap()
                         .gap(sp(10.))
-                        .child(surface_pill_btn(
-                            "acc-import-lib",
-                            Some(icons::DOWNLOAD),
-                            if syncing {
-                                "Syncing…"
-                            } else {
-                                "Import library"
-                            },
-                            cx,
-                            |s, _| {
-                                if s.syncing {
-                                    return;
-                                }
-                                if let Some(acc) = s.data.account.clone() {
-                                    s.syncing = true;
-                                    s.task(move || Message::Download(acc.download()));
-                                }
-                            },
-                        ))
-                        .child(surface_pill_btn(
-                            "acc-upload-lib",
-                            Some(icons::SHARE),
-                            "Send new titles to Stremio",
-                            cx,
-                            |s, _| {
-                                if s.syncing {
-                                    return;
-                                }
-                                if let Some(acc) = s.data.account.clone() {
-                                    let library = s.data.library.clone();
-                                    s.syncing = true;
-                                    s.task(move || Message::Upload(acc.upload_new(library)));
-                                }
-                            },
-                        ))
+                        .child(import_btn)
+                        .child(upload_btn)
                         .child(unlink_btn),
                 )
                 .when(syncing, |d| d.child(muted("Communicating with Stremio…")))
         } else if let Some(link) = self.link.clone() {
             let link_url = link.link.to_string();
             let finish_code = link.code.clone();
+            let finish_btn = if syncing {
+                disabled_tinted_pill(
+                    "acc-finish-link",
+                    Some(icons::CHECK),
+                    if sync_op == SyncOp::Login {
+                        "Syncing…"
+                    } else {
+                        "Finish"
+                    },
+                    ACTION_SOFT,
+                    ACTION_BORDER,
+                )
+                .px(sp(20.))
+            } else {
+                action_pill_btn(
+                    "acc-finish-link",
+                    Some(icons::CHECK),
+                    "Finish",
+                    cx,
+                    move |s, _| s.finish_account_link(finish_code.clone()),
+                )
+                .h(sp(40.))
+            };
             column()
                 .gap(sp(14.))
                 .child(
@@ -3566,59 +3671,53 @@ impl Session {
                     row()
                         .flex_wrap()
                         .gap(sp(10.))
-                        .child(accent_pill_btn(
-                            "acc-open-stremio",
-                            Some(icons::EXTERNAL_LINK),
-                            "Open Stremio",
-                            cx,
-                            move |_, cx| cx.open_url(&link_url),
-                        ))
-                        .child(action_pill_btn(
-                            "acc-finish-link",
-                            Some(icons::CHECK),
-                            if syncing { "Finishing…" } else { "Finish" },
-                            cx,
-                            move |s, _| {
-                                if s.syncing {
-                                    return;
-                                }
-                                let code = finish_code.clone();
-                                s.syncing = true;
-                                s.task(move || Message::Login(account::finish(&code)));
-                            },
-                        ))
+                        .child(
+                            accent_pill_btn(
+                                "acc-open-stremio",
+                                Some(icons::EXTERNAL_LINK),
+                                "Open Stremio",
+                                cx,
+                                move |_, cx| cx.open_url(&link_url),
+                            )
+                            .h(sp(40.)),
+                        )
+                        .child(finish_btn)
                         .child(surface_pill_btn(
                             "acc-cancel-link",
                             Some(icons::CLOSE),
                             "Cancel",
                             cx,
-                            |s, _| {
-                                s.link = None;
-                                s.syncing = false;
-                            },
+                            |s, _| s.cancel_account_link(),
                         )),
                 )
         } else {
-            row()
-                .flex_wrap()
-                .gap(sp(12.))
-                .child(accent_pill_btn(
+            let link_btn = if syncing {
+                disabled_tinted_pill(
                     "acc-begin-link",
                     Some(icons::LINK),
-                    if syncing {
-                        "Requesting code…"
+                    if sync_op == SyncOp::Link {
+                        "Syncing…"
                     } else {
                         "Link Stremio Account"
                     },
+                    ACCENT_SOFT,
+                    ACCENT_BORDER,
+                )
+                .px(sp(20.))
+            } else {
+                accent_pill_btn(
+                    "acc-begin-link",
+                    Some(icons::LINK),
+                    "Link Stremio Account",
                     cx,
-                    |s, _| {
-                        if s.syncing {
-                            return;
-                        }
-                        s.syncing = true;
-                        s.task(|| Message::Link(account::begin()));
-                    },
-                ))
+                    |s, _| s.begin_account_link(),
+                )
+                .h(sp(40.))
+            };
+            row()
+                .flex_wrap()
+                .gap(sp(12.))
+                .child(link_btn)
                 .child(surface_pill_btn(
                     "acc-open-intro",
                     Some(icons::PERSON),
@@ -3690,6 +3789,7 @@ impl Session {
         );
 
         column()
+            .w_full()
             .gap(sp(22.))
             .child(
                 column()
@@ -3708,38 +3808,22 @@ impl Session {
     fn render_settings_shortcuts(&self) -> Div {
         let general_group = settings_group(
             "General",
-            vec![
-                shortcut_row("Navigate Menus", &["1", "2", "3", "4", "5", "6"]),
-                shortcut_row("UI Zoom", &["Ctrl++", "Ctrl+-", "Ctrl+0"]),
-                shortcut_row("Go to Search", &["0", "Ctrl+K"]),
-                shortcut_row("Navigate Back", &["Esc", "Backspace"]),
-                shortcut_row("Toggle Fullscreen", &["F"]),
-                shortcut_row("Keyboard Shortcuts", &["Ctrl+/"]),
-            ],
+            SHORTCUTS_GENERAL
+                .iter()
+                .map(|(label, keys)| shortcut_row(label, keys))
+                .collect(),
         );
 
         let player_group = settings_group(
             "Player",
-            vec![
-                shortcut_row("Play / Pause", &["Space"]),
-                shortcut_row("Seek Backward / Forward", &["←", "→"]),
-                shortcut_row("Fine Seek Backward / Forward", &["Shift+←", "Shift+→"]),
-                shortcut_row("Volume Up / Down", &["↑", "↓"]),
-                shortcut_row("Mute", &["M"]),
-                shortcut_row("Subtitles Menu", &["S"]),
-                shortcut_row("Cycle Subtitles", &["C", "J"]),
-                shortcut_row("Subtitle Delay - / +", &["G", "H"]),
-                shortcut_row("Subtitle Scale - / +", &["-", "="]),
-                shortcut_row("Audio Tracks Menu", &["A"]),
-                shortcut_row("Playback Speed Menu", &["R"]),
-                shortcut_row("Playback Speed - / +", &["[", "]"]),
-                shortcut_row("Debug & Frame-Drop Overlay", &["D"]),
-                shortcut_row("Info / Episodes Drawer", &["I"]),
-                shortcut_row("Exit Player", &["Q", "Esc"]),
-            ],
+            SHORTCUTS_PLAYER
+                .iter()
+                .map(|(label, keys)| shortcut_row(label, keys))
+                .collect(),
         );
 
         column()
+            .w_full()
             .gap(sp(22.))
             .child(
                 column()
@@ -3754,6 +3838,7 @@ impl Session {
     }
 
     fn render_settings_help(&self, cx: &Context<Self>) -> Div {
+        let version = env!("CARGO_PKG_VERSION");
         let server_state = match self.server_online {
             Some(true) => "Online (Built-in Rust)",
             Some(false) => "Offline",
@@ -3765,7 +3850,7 @@ impl Session {
             self.engine_stats.endpoint.as_str()
         };
         let details_payload = format!(
-            "App: Lumenfin 0.1.0\nUI Parity: Stremio Desktop 6.2.0 (Monochrome)\nRenderer: GPUI 0.3 + libmpv\nNavigation: {:?}\nAdd-ons Installed: {}\nLibrary Titles: {}\nStreaming Engine: {} ({})",
+            "App: Lumenfin {version}\nRenderer: GPUI 0.3 + lumenfin-video / mpv\nNavigation: {:?}\nAdd-ons Installed: {}\nLibrary Titles: {}\nStreaming Engine: {} ({})",
             self.data.nav_style,
             self.data.addons.len(),
             self.data.library.len(),
@@ -3809,32 +3894,29 @@ impl Session {
             };
 
         let help_group = settings_group(
-            "Help",
-            vec![link_row(
-                "help-support-link",
-                "Support",
-                "Browse Stremio help center and troubleshooting guides",
-                "https://stremio.zendesk.com/",
-            )],
-        );
-
-        let about_group = settings_group(
-            "About Lumenfin",
+            "Help & Troubleshooting",
             vec![
-                settings_row("App Version", None, caption("0.1.0")).into_any_element(),
                 settings_row(
-                    "UI Parity",
-                    None,
-                    caption("Stremio Desktop 6.2.0 (Monochrome)"),
+                    "Keyboard Shortcuts",
+                    Some("View all navigation and video player hotkeys"),
+                    surface_pill_btn(
+                        "help-open-shortcuts",
+                        Some(icons::KEYBOARD),
+                        "View Shortcuts",
+                        cx,
+                        |s, _| {
+                            s.screen.settings_section = SettingsSection::Shortcuts;
+                            s.active_input = ActiveInput::None;
+                        },
+                    ),
                 )
                 .into_any_element(),
-                settings_row("Renderer", None, caption("GPUI 0.3 + libmpv")).into_any_element(),
                 settings_row(
                     "Diagnostic Info",
-                    Some("Copy app version, renderer, and server status to clipboard"),
+                    Some("Copy app version, renderer, and streaming engine status to clipboard"),
                     surface_pill_btn(
                         "help-copy-details",
-                        Some(icons::LINK),
+                        Some(icons::COPY),
                         "Copy Details",
                         cx,
                         move |s, cx| {
@@ -3849,42 +3931,120 @@ impl Session {
             ],
         );
 
+        let about_group = settings_group(
+            "About Lumenfin",
+            vec![
+                settings_row("App Version", None, caption(version)).into_any_element(),
+                settings_row(
+                    "Renderer",
+                    None,
+                    caption("GPUI 0.3 + lumenfin-video / mpv"),
+                )
+                .into_any_element(),
+                settings_row(
+                    "Add-on Compatibility",
+                    Some("Lumenfin is an independent desktop client compatible with the Stremio Add-on Protocol v3"),
+                    caption("Protocol v3"),
+                )
+                .into_any_element(),
+            ],
+        );
+
         let legal_group = settings_group(
-            "Legal",
+            "Third-Party Legal (Optional Stremio Account)",
             vec![
                 link_row(
                     "legal-tos",
-                    "Terms of Service",
-                    "Read Stremio Terms of Service",
+                    "Stremio Terms of Service",
+                    "Applies only if you link an optional Stremio account (stremio.com)",
                     "https://www.stremio.com/tos",
                 ),
                 link_row(
                     "legal-privacy",
-                    "Privacy Policy",
-                    "Read Stremio Privacy Policy",
+                    "Stremio Privacy Policy",
+                    "Applies only if you link an optional Stremio account (stremio.com)",
                     "https://www.stremio.com/privacy",
-                ),
-                link_row(
-                    "legal-source",
-                    "Source Code",
-                    "View Stremio open-source repositories",
-                    "https://github.com/Stremio",
                 ),
             ],
         );
 
         column()
+            .w_full()
             .gap(sp(22.))
             .child(
                 column()
                     .gap(sp(4.))
                     .child(heading("Help & About"))
                     .child(caption(
-                        "Support resources, application metadata, and legal notices.",
+                        "Diagnostics, application metadata, and third-party account legal notices.",
                     )),
             )
             .child(help_group)
             .child(about_group)
             .child(legal_group)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        format_account_summary, format_addon_version, format_speed, matches_addon_type,
+        settings_search_matches,
+    };
+
+    #[test]
+    fn matches_addon_type_allows_empty_types() {
+        assert!(matches_addon_type(&[], Some("movie")));
+        assert!(matches_addon_type(&[], Some("other")));
+        assert!(matches_addon_type(&["movie".to_owned()], Some("movie")));
+        assert!(!matches_addon_type(&["series".to_owned()], Some("movie")));
+        assert!(matches_addon_type(&["anime".to_owned()], Some("other")));
+    }
+
+    #[test]
+    fn format_addon_version_strips_leading_v() {
+        assert_eq!(format_addon_version("1.2.0").as_deref(), Some("v1.2.0"));
+        assert_eq!(format_addon_version("v1.2.0").as_deref(), Some("v1.2.0"));
+        assert_eq!(format_addon_version("V2.0.1").as_deref(), Some("v2.0.1"));
+        assert_eq!(format_addon_version("   "), None);
+    }
+
+    #[test]
+    fn format_speed_handles_presets() {
+        assert_eq!(format_speed(0.5), "0.5x");
+        assert_eq!(format_speed(0.75), "0.75x");
+        assert_eq!(format_speed(1.0), "1x");
+        assert_eq!(format_speed(1.25), "1.25x");
+        assert_eq!(format_speed(1.5), "1.5x");
+        assert_eq!(format_speed(1.75), "1.75x");
+        assert_eq!(format_speed(2.0), "2x");
+        assert_eq!(format_speed(2.5), "2.5x");
+    }
+
+    #[test]
+    fn format_account_summary_singular_and_plural() {
+        assert_eq!(
+            format_account_summary(1, 1, 1),
+            "1 library title · 1 history entry · 1 add-on"
+        );
+        assert_eq!(
+            format_account_summary(0, 2, 3),
+            "0 library titles · 2 history entries · 3 add-ons"
+        );
+    }
+
+    #[test]
+    fn settings_search_matches_multi_word_and_new_entries() {
+        assert!(!settings_search_matches("subtitle size").is_empty());
+        assert!(!settings_search_matches("next episode").is_empty());
+        assert!(!settings_search_matches("external mpv").is_empty());
+        assert!(!settings_search_matches("playback speed").is_empty());
+        assert!(!settings_search_matches("up next").is_empty());
+        assert!(!settings_search_matches("subtitle offset").is_empty());
+        assert!(!settings_search_matches("background color").is_empty());
+        assert!(!settings_search_matches("outline color").is_empty());
+        assert!(!settings_search_matches("secondary subtitle").is_empty());
+        assert!(!settings_search_matches("clear cache").is_empty());
+        assert!(!settings_search_matches("bittorrent p2p").is_empty());
     }
 }

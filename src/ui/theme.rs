@@ -23,6 +23,12 @@ pub const BORDER_MEDIUM: u32 = 0xffffff28; // rgba(255,255,255,0.16)
 pub const BORDER_ACTIVE: u32 = 0xffffffe6; // rgba(255,255,255,0.90)
 pub const OVERLAY_PANEL: u32 = 0x0d0d0dd6; // frosted charcoal floating panel
 pub const OVERLAY_NAV: u32 = 0x141414cc; // frosted monochrome floating pill nav
+pub const OVERLAY_BADGE: u32 = 0x0b0b0bb8;
+pub const OVERLAY_PLAY: u32 = 0x0b0b0b88;
+pub const OVERLAY_SCRIM: u32 = 0x0b0b0be6;
+pub const THUMB_SCRIM: u32 = 0x00000066;
+pub const CELL_EMPTY_BG: u32 = 0xffffff05;
+pub const PROGRESS_TRACK: u32 = 0xffffff4d;
 pub const MODAL_BACKDROP: u32 = 0x00000099; // rgba(0,0,0,0.60)
 pub const TRANSPARENT: u32 = 0x00000000;
 
@@ -36,17 +42,20 @@ pub const FG_MUTED: u32 = 0xffffff4d; // 30% white
 pub const ACCENT: u32 = 0x7b5bf5; // Stremio signature purple
 pub const ACCENT_HOVER: u32 = 0x8f74f8;
 pub const ACCENT_SOFT: u32 = 0x7b5bf52e;
+pub const ACCENT_BORDER: u32 = 0x7b5bf566;
 pub const ACTION: u32 = 0x22b365; // Stremio green Play / Install
 pub const ACTION_HOVER: u32 = 0x2bc773;
 pub const ACTION_SOFT: u32 = 0x22b36529;
+pub const ACTION_BORDER: u32 = 0x22b36566;
 pub const NOTICE: u32 = 0xf6c700; // Stremio yellow watched badge / notice
 pub const NOTICE_FG: u32 = 0x0b0b0b;
 pub const IMDB_GOLD: u32 = 0xf5c518;
-pub const LIVE_RED: u32 = 0xe50914;
 pub const WARNING: u32 = 0xdc9718;
 pub const WARNING_SOFT: u32 = 0xdc971824;
+pub const WARNING_BORDER: u32 = 0xdc971866;
 pub const DANGER: u32 = 0xdc2626;
 pub const DANGER_SOFT: u32 = 0xdc262624;
+pub const DANGER_BORDER: u32 = 0xdc262666;
 pub const FACEBOOK_BLUE: u32 = 0x1877f1;
 pub const REDDIT_ORANGE: u32 = 0xff4500;
 
@@ -115,7 +124,7 @@ pub fn player_scrim_bottom() -> Background {
 pub fn player_scrim_top() -> Background {
     linear_gradient(
         180.0,
-        linear_color_stop(cha(0x000000b3), 0.0),
+        linear_color_stop(cha(0x000000d9), 0.0),
         linear_color_stop(cha(0x00000000), 1.0),
     )
 }
