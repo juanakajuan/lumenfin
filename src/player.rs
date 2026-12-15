@@ -1049,7 +1049,7 @@ mod tests {
         assert!(cmds.contains(&json!([
             "set_property",
             "af",
-            "lavfi=[dynaudnorm=f=150:g=15:p=0.9:m=8:s=5]"
+            AudioLeveler::Medium.mpv_af()
         ])));
 
         let default_cmds = PlaybackConfig::default().startup_commands();
@@ -1097,19 +1097,11 @@ mod tests {
         );
         assert_eq!(
             Control::SetAudioLeveler(AudioLeveler::Light).command(),
-            json!([
-                "set_property",
-                "af",
-                "lavfi=[dynaudnorm=f=250:g=21:p=0.9:m=4:s=12]"
-            ])
+            json!(["set_property", "af", AudioLeveler::Light.mpv_af()])
         );
         assert_eq!(
             Control::SetAudioLeveler(AudioLeveler::Strong).command(),
-            json!([
-                "set_property",
-                "af",
-                "lavfi=[dynaudnorm=f=100:g=11:p=0.92:m=14:s=3,equalizer=f=2500:width_type=o:w=1.5:g=3]"
-            ])
+            json!(["set_property", "af", AudioLeveler::Strong.mpv_af()])
         );
     }
 

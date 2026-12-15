@@ -51,10 +51,14 @@ impl AudioLeveler {
     pub fn mpv_af(self) -> &'static str {
         match self {
             Self::Off => "",
-            Self::Light => "lavfi=[dynaudnorm=f=250:g=21:p=0.9:m=4:s=12]",
-            Self::Medium => "lavfi=[dynaudnorm=f=150:g=15:p=0.9:m=8:s=5]",
+            Self::Light => {
+                "lavfi=[acompressor=threshold=-20dB:ratio=2.5:attack=25:release=350:makeup=1.6:knee=6:link=maximum,alimiter=limit=0.85:attack=5:release=50:level=disabled]"
+            }
+            Self::Medium => {
+                "lavfi=[acompressor=threshold=-24dB:ratio=4:attack=25:release=350:makeup=2.5:knee=6:link=maximum,alimiter=limit=0.85:attack=5:release=50:level=disabled]"
+            }
             Self::Strong => {
-                "lavfi=[dynaudnorm=f=100:g=11:p=0.92:m=14:s=3,equalizer=f=2500:width_type=o:w=1.5:g=3]"
+                "lavfi=[acompressor=threshold=-28dB:ratio=6:attack=25:release=350:makeup=3.5:knee=6:link=maximum,equalizer=f=2500:t=o:w=1.5:g=2.5,alimiter=limit=0.85:attack=5:release=50:level=disabled]"
             }
         }
     }
@@ -903,10 +907,7 @@ mod tests {
         assert_eq!(clean.mpv_sub_scale(), 2.0);
         assert_eq!(clean.mpv_sub_ass_override(), "force");
         assert_eq!(clean.mpv_sub_back_color(), "#CC151515");
-        assert_eq!(
-            clean.mpv_af(),
-            "lavfi=[dynaudnorm=f=150:g=15:p=0.9:m=8:s=5]"
-        );
+        assert_eq!(clean.mpv_af(), AudioLeveler::Medium.mpv_af());
 
         let default_prefs = PlayerPrefs::default();
         assert_eq!(default_prefs.mpv_sub_pos(), 90);
@@ -926,17 +927,17 @@ mod tests {
             (
                 AudioLeveler::Light,
                 r#""light""#,
-                "lavfi=[dynaudnorm=f=250:g=21:p=0.9:m=4:s=12]",
+                "lavfi=[acompressor=threshold=-20dB:ratio=2.5:attack=25:release=350:makeup=1.6:knee=6:link=maximum,alimiter=limit=0.85:attack=5:release=50:level=disabled]",
             ),
             (
                 AudioLeveler::Medium,
                 r#""medium""#,
-                "lavfi=[dynaudnorm=f=150:g=15:p=0.9:m=8:s=5]",
+                "lavfi=[acompressor=threshold=-24dB:ratio=4:attack=25:release=350:makeup=2.5:knee=6:link=maximum,alimiter=limit=0.85:attack=5:release=50:level=disabled]",
             ),
             (
                 AudioLeveler::Strong,
                 r#""strong""#,
-                "lavfi=[dynaudnorm=f=100:g=11:p=0.92:m=14:s=3,equalizer=f=2500:width_type=o:w=1.5:g=3]",
+                "lavfi=[acompressor=threshold=-28dB:ratio=6:attack=25:release=350:makeup=3.5:knee=6:link=maximum,equalizer=f=2500:t=o:w=1.5:g=2.5,alimiter=limit=0.85:attack=5:release=50:level=disabled]",
             ),
         ] {
             assert_eq!(serde_json::to_string(&leveler).unwrap(), expected_json);
