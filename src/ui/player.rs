@@ -494,12 +494,6 @@ impl Session {
                     .justify_center()
                     .child(icons::icon(icons::BRAND, 72., ch(ACCENT)))
             };
-            let stream_caption = self
-                .playing_stream_label
-                .clone()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| entry.meta.name.clone());
-
             div()
                 .relative()
                 .size_full()
@@ -521,12 +515,6 @@ impl Session {
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(ca(FG_PRIMARY))
                                 .child("Loading stream…"),
-                        )
-                        .child(
-                            div()
-                                .max_w(sp(520.))
-                                .truncate()
-                                .child(caption(stream_caption)),
                         ),
                 )
         };
