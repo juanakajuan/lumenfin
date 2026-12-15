@@ -3,8 +3,8 @@ use crate::{
     player::{Control, PlaybackState, PlayerStats, Track},
     server,
     store::{
-        Entry, SUB_BG_COLORS, SUB_OFFSET_MAX, SUB_OFFSET_STEP, SUB_SIZE_MAX, SUB_SIZE_MIN,
-        SUB_SIZE_STEP, SUB_TEXT_COLORS, parse_css_hex_rgba,
+        AudioLeveler, Entry, SUB_BG_COLORS, SUB_OFFSET_MAX, SUB_OFFSET_STEP, SUB_SIZE_MAX,
+        SUB_SIZE_MIN, SUB_SIZE_STEP, SUB_TEXT_COLORS, parse_css_hex_rgba,
     },
     ui::{components::*, icons, theme::*},
 };
@@ -1905,7 +1905,52 @@ impl Session {
             div().child(list)
         };
 
-        self.popup_shell(260.)
+        let current_leveler = self.data.player_prefs.audio_leveler;
+        let mut leveler_pills = row().gap(sp(6.));
+        for (idx, leveler) in AudioLeveler::ALL.into_iter().enumerate() {
+            let active = current_leveler == leveler;
+            leveler_pills = leveler_pills.child(
+                div()
+                    .id(("audio-leveler", idx))
+                    .flex_1()
+                    .h(sp(30.))
+                    .px(sp(8.))
+                    .rounded_full()
+                    .bg(if active { c(ACCENT) } else { ca(SURFACE) })
+                    .border_1()
+                    .border_color(if active { c(ACCENT) } else { ca(BORDER_SUBTLE) })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if active {
+                        ca(FG_PRIMARY)
+                    } else {
+                        ca(FG_SECONDARY)
+                    })
+                    .cursor_pointer()
+                    .hover(move |s| {
+                        if active {
+                            s.bg(c(ACCENT_HOVER))
+                        } else {
+                            s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
+                        }
+                    })
+                    .child(leveler.label())
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.set_audio_leveler(leveler);
+                        cx.notify();
+                    })),
+            );
+        }
+
+        self.popup_shell(280.)
             .child(
                 div()
                     .text_xs()
@@ -1914,6 +1959,22 @@ impl Session {
                     .child("AUDIO TRACKS"),
             )
             .child(body)
+            .child(
+                column()
+                    .pt(sp(10.))
+                    .border_t_1()
+                    .border_color(ca(BORDER_SUBTLE))
+                    .gap(sp(6.))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(ca(FG_TERTIARY))
+                            .child("VOLUME LEVELING"),
+                    )
+                    .child(leveler_pills)
+                    .child(muted(current_leveler.description())),
+            )
     }
 
     fn render_subtitles_popup(&self, cx: &Context<Self>) -> Stateful<Div> {

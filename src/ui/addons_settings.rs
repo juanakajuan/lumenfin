@@ -2,9 +2,9 @@ use crate::{
     ActiveInput, AddonDetailInfo, AddonsCatalog, Dropdown, Message, Modal, Page, Session,
     SettingsSection, account,
     store::{
-        NEXT_VIDEO_COUNTDOWN_OPTIONS, NavStyle, SUB_BG_COLORS, SUB_OFFSET_MAX, SUB_OFFSET_STEP,
-        SUB_OUTLINE_COLORS, SUB_SIZE_MAX, SUB_SIZE_MIN, SUB_SIZE_STEP, SUB_TEXT_COLORS,
-        parse_css_hex_rgba,
+        AudioLeveler, NEXT_VIDEO_COUNTDOWN_OPTIONS, NavStyle, SUB_BG_COLORS, SUB_OFFSET_MAX,
+        SUB_OFFSET_STEP, SUB_OUTLINE_COLORS, SUB_SIZE_MAX, SUB_SIZE_MIN, SUB_SIZE_STEP,
+        SUB_TEXT_COLORS, parse_css_hex_rgba,
     },
     ui::{components::*, icons, theme::*},
 };
@@ -121,6 +121,12 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
         title: "Audio Tracks",
         subtitle: "Default and secondary audio language",
         keywords: "audio track language sound",
+        section: SettingsSection::Player,
+    },
+    SettingsSearchItem {
+        title: "Volume Leveling",
+        subtitle: "Balance loud action scenes and quiet dialogue with dynamic compression",
+        keywords: "audio volume leveling compression dynamic range night mode dialogue loud quiet",
         section: SettingsSection::Player,
     },
     SettingsSearchItem {
@@ -2610,6 +2616,20 @@ impl Session {
             )
             .child(sec_audio_pills);
 
+        let mut leveler_pills = row().gap(sp(6.));
+        for (idx, leveler) in AudioLeveler::ALL.into_iter().enumerate() {
+            leveler_pills = leveler_pills.child(pill_btn(
+                ("set-audio-leveler", idx),
+                leveler.label().into(),
+                prefs.audio_leveler == leveler,
+                Box::new(move |s| s.set_audio_leveler(leveler)),
+            ));
+        }
+        let leveler_subtitle = format!(
+            "Balance loud scenes and quiet dialogue · {}",
+            prefs.audio_leveler.description()
+        );
+
         let audio_group = settings_group(
             "Audio",
             vec![
@@ -2628,6 +2648,12 @@ impl Session {
                 )
                 .into_any_element(),
                 secondary_audio_row.into_any_element(),
+                settings_row(
+                    "Volume Leveling",
+                    Some(&leveler_subtitle),
+                    leveler_pills,
+                )
+                .into_any_element(),
             ],
         );
 

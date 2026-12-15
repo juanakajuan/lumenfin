@@ -18,6 +18,49 @@ pub enum NavStyle {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioLeveler {
+    #[default]
+    Off,
+    Light,
+    Medium,
+    Strong,
+}
+
+impl AudioLeveler {
+    pub const ALL: [Self; 4] = [Self::Off, Self::Light, Self::Medium, Self::Strong];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Light => "Light",
+            Self::Medium => "Medium",
+            Self::Strong => "Strong",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Off => "Original dynamics",
+            Self::Light => "Gentle volume leveling",
+            Self::Medium => "Balanced compression for movies & TV",
+            Self::Strong => "Night mode compression + subtle vocal boost",
+        }
+    }
+
+    pub fn mpv_af(self) -> &'static str {
+        match self {
+            Self::Off => "",
+            Self::Light => "lavfi=[dynaudnorm=f=250:g=21:p=0.9:m=4:s=12]",
+            Self::Medium => "lavfi=[dynaudnorm=f=150:g=15:p=0.9:m=8:s=5]",
+            Self::Strong => {
+                "lavfi=[dynaudnorm=f=100:g=11:p=0.92:m=14:s=3,equalizer=f=2500:width_type=o:w=1.5:g=3]"
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TorrentProfile {
     #[default]
     Default,
@@ -262,6 +305,8 @@ pub struct PlayerPrefs {
     pub playback_speed: f64,
     #[serde(default = "default_next_video_countdown_secs")]
     pub next_video_countdown_secs: u8,
+    #[serde(default)]
+    pub audio_leveler: AudioLeveler,
 }
 
 impl Default for PlayerPrefs {
@@ -278,6 +323,7 @@ impl Default for PlayerPrefs {
             ass_styling: true,
             playback_speed: default_playback_speed(),
             next_video_countdown_secs: default_next_video_countdown_secs(),
+            audio_leveler: AudioLeveler::default(),
         }
     }
 }
@@ -302,6 +348,7 @@ impl PlayerPrefs {
             ass_styling: self.ass_styling,
             playback_speed,
             next_video_countdown_secs: self.next_video_countdown_secs.min(NEXT_VIDEO_COUNTDOWN_MAX),
+            audio_leveler: self.audio_leveler,
         }
     }
 
@@ -335,6 +382,10 @@ impl PlayerPrefs {
 
     pub fn mpv_sub_border_color(&self) -> String {
         css_hex_to_mpv_argb(&self.sub_outline_color)
+    }
+
+    pub fn mpv_af(&self) -> &'static str {
+        self.audio_leveler.mpv_af()
     }
 }
 
@@ -815,6 +866,7 @@ mod tests {
         assert_eq!(partial.sub_outline_color, "#000000");
         assert_eq!(partial.playback_speed, 1.0);
         assert_eq!(partial.next_video_countdown_secs, 10);
+        assert_eq!(partial.audio_leveler, AudioLeveler::Off);
 
         // Out-of-range and malformed values are clamped/sanitized.
         let dirty = PlayerPrefs {
@@ -829,6 +881,7 @@ mod tests {
             ass_styling: false,
             playback_speed: f64::NAN,
             next_video_countdown_secs: 120,
+            audio_leveler: AudioLeveler::Medium,
         };
         let clean = dirty.sanitized();
         assert_eq!(clean.secondary_sub_language, "spa");
@@ -840,6 +893,7 @@ mod tests {
         assert_eq!(clean.sub_outline_color, "#000000");
         assert_eq!(clean.playback_speed, PLAYBACK_SPEED_DEFAULT);
         assert_eq!(clean.next_video_countdown_secs, NEXT_VIDEO_COUNTDOWN_MAX);
+        assert_eq!(clean.audio_leveler, AudioLeveler::Medium);
 
         assert_eq!(clean.mpv_slang("eng"), "eng,spa");
         assert_eq!(clean.mpv_slang("spa"), "spa");
@@ -849,6 +903,10 @@ mod tests {
         assert_eq!(clean.mpv_sub_scale(), 2.0);
         assert_eq!(clean.mpv_sub_ass_override(), "force");
         assert_eq!(clean.mpv_sub_back_color(), "#CC151515");
+        assert_eq!(
+            clean.mpv_af(),
+            "lavfi=[dynaudnorm=f=150:g=15:p=0.9:m=8:s=5]"
+        );
 
         let default_prefs = PlayerPrefs::default();
         assert_eq!(default_prefs.mpv_sub_pos(), 90);
@@ -856,5 +914,44 @@ mod tests {
         assert_eq!(default_prefs.mpv_sub_ass_override(), "no");
         assert_eq!(default_prefs.mpv_sub_back_color(), "#B3000000");
         assert_eq!(default_prefs.mpv_slang(""), "");
+        assert_eq!(default_prefs.mpv_af(), "");
+    }
+
+    #[test]
+    fn audio_leveler_defaults_serde_round_trip_and_mpv_filters() {
+        assert_eq!(AudioLeveler::default(), AudioLeveler::Off);
+
+        for (leveler, expected_json, expected_af) in [
+            (AudioLeveler::Off, r#""off""#, ""),
+            (
+                AudioLeveler::Light,
+                r#""light""#,
+                "lavfi=[dynaudnorm=f=250:g=21:p=0.9:m=4:s=12]",
+            ),
+            (
+                AudioLeveler::Medium,
+                r#""medium""#,
+                "lavfi=[dynaudnorm=f=150:g=15:p=0.9:m=8:s=5]",
+            ),
+            (
+                AudioLeveler::Strong,
+                r#""strong""#,
+                "lavfi=[dynaudnorm=f=100:g=11:p=0.92:m=14:s=3,equalizer=f=2500:width_type=o:w=1.5:g=3]",
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&leveler).unwrap(), expected_json);
+            assert_eq!(
+                serde_json::from_str::<AudioLeveler>(expected_json).unwrap(),
+                leveler
+            );
+            assert_eq!(leveler.mpv_af(), expected_af);
+        }
+
+        let prefs: PlayerPrefs = serde_json::from_str(r#"{"audio_leveler":"strong"}"#).unwrap();
+        assert_eq!(prefs.audio_leveler, AudioLeveler::Strong);
+        assert_eq!(prefs.mpv_af(), AudioLeveler::Strong.mpv_af());
+
+        let missing: PlayerPrefs = serde_json::from_str(r#"{}"#).unwrap();
+        assert_eq!(missing.audio_leveler, AudioLeveler::Off);
     }
 }

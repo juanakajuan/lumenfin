@@ -828,6 +828,12 @@ impl Session {
         self.save();
     }
 
+    pub fn set_audio_leveler(&mut self, leveler: store::AudioLeveler) {
+        self.data.player_prefs.audio_leveler = leveler;
+        self.send_control(player::Control::SetAudioLeveler(leveler));
+        self.save();
+    }
+
     pub fn set_playback_speed(&mut self, speed: f64) {
         let live_speed = if speed.is_finite() {
             speed.clamp(0.1, 4.0)

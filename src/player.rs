@@ -1,6 +1,6 @@
 use crate::{
     addon::Stream,
-    store::{PlayerPrefs, css_hex_to_mpv_argb},
+    store::{AudioLeveler, PlayerPrefs, css_hex_to_mpv_argb},
 };
 use serde_json::json;
 use std::sync::{
@@ -18,7 +18,7 @@ pub struct PlaybackConfig {
 impl PlaybackConfig {
     fn startup_commands(&self) -> Vec<serde_json::Value> {
         let prefs = self.prefs.sanitized();
-        let mut cmds = Vec::with_capacity(10);
+        let mut cmds = Vec::with_capacity(11);
         let slang = prefs.mpv_slang(&self.language);
         if !slang.is_empty() {
             let langs: Vec<&str> = slang.split(',').collect();
@@ -49,6 +49,7 @@ impl PlaybackConfig {
             prefs.mpv_sub_ass_override()
         ]));
         cmds.push(json!(["set_property", "speed", prefs.playback_speed]));
+        cmds.push(json!(["set_property", "af", prefs.mpv_af()]));
         cmds
     }
 }
@@ -79,6 +80,7 @@ pub enum Control {
     SetSubBorderColor(String),
     SetSubBold(bool),
     SetSubAssOverride(bool),
+    SetAudioLeveler(AudioLeveler),
     Stop,
 }
 impl Control {
@@ -131,6 +133,7 @@ impl Control {
                     if ass_styling { "no" } else { "force" }
                 ])
             }
+            Self::SetAudioLeveler(leveler) => json!(["set_property", "af", leveler.mpv_af()]),
             Self::Stop => json!(["stop"]),
         }
     }
@@ -987,6 +990,7 @@ mod tests {
                 ass_styling: false,
                 playback_speed: 1.0,
                 next_video_countdown_secs: 10,
+                audio_leveler: AudioLeveler::Off,
             },
         };
         let mut events = vec![];
@@ -1028,6 +1032,7 @@ mod tests {
                 ass_styling: false,
                 playback_speed: 1.25,
                 next_video_countdown_secs: 15,
+                audio_leveler: AudioLeveler::Medium,
             },
         };
         let cmds = cfg.startup_commands();
@@ -1041,6 +1046,14 @@ mod tests {
         assert!(cmds.contains(&json!(["set_property", "sub-bold", true])));
         assert!(cmds.contains(&json!(["set_property", "sub-ass-override", "force"])));
         assert!(cmds.contains(&json!(["set_property", "speed", 1.25])));
+        assert!(cmds.contains(&json!([
+            "set_property",
+            "af",
+            "lavfi=[dynaudnorm=f=150:g=15:p=0.9:m=8:s=5]"
+        ])));
+
+        let default_cmds = PlaybackConfig::default().startup_commands();
+        assert!(default_cmds.contains(&json!(["set_property", "af", ""])));
 
         assert_eq!(
             Control::SeekRelative(-15.0).command(),
@@ -1077,6 +1090,26 @@ mod tests {
         assert_eq!(
             Control::SetSubAssOverride(false).command(),
             json!(["set_property", "sub-ass-override", "force"])
+        );
+        assert_eq!(
+            Control::SetAudioLeveler(AudioLeveler::Off).command(),
+            json!(["set_property", "af", ""])
+        );
+        assert_eq!(
+            Control::SetAudioLeveler(AudioLeveler::Light).command(),
+            json!([
+                "set_property",
+                "af",
+                "lavfi=[dynaudnorm=f=250:g=21:p=0.9:m=4:s=12]"
+            ])
+        );
+        assert_eq!(
+            Control::SetAudioLeveler(AudioLeveler::Strong).command(),
+            json!([
+                "set_property",
+                "af",
+                "lavfi=[dynaudnorm=f=100:g=11:p=0.92:m=14:s=3,equalizer=f=2500:width_type=o:w=1.5:g=3]"
+            ])
         );
     }
 
