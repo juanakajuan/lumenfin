@@ -112,7 +112,6 @@ pub enum SettingsSection {
     #[default]
     Interface,
     Player,
-    Integrations,
     Device,
     Streaming,
     ManageProfiles,
@@ -126,7 +125,6 @@ impl SettingsSection {
             Self::Account => "Account",
             Self::Interface => "Interface",
             Self::Player => "Player",
-            Self::Integrations => "Integrations",
             Self::Device => "Playback & App",
             Self::Streaming => "Streaming",
             Self::ManageProfiles => "Manage Profiles",
@@ -1819,43 +1817,6 @@ impl Session {
     ) {
         self.open_details(meta, Some(video_id));
         self.screen.season = season;
-        cx.notify();
-    }
-
-    pub fn export_calendar_ics(&mut self, cx: &mut Context<Self>) {
-        let today = chrono::Local::now().date_naive();
-        let episodes = calendar::collect_export_episodes(
-            &self.data.library,
-            &self.data.history,
-            self.screen.calendar_year,
-            self.screen.calendar_month.clamp(1, 12),
-            today,
-        );
-        if episodes.is_empty() {
-            self.show_toast("No episodes to export yet. Refresh your series first.");
-            cx.notify();
-            return;
-        }
-        let Some(dir) = dirs::download_dir().or_else(dirs::home_dir) else {
-            self.show_toast("Could not locate your Downloads or Home directory.");
-            cx.notify();
-            return;
-        };
-        let path = dir.join("lumenfin-calendar.ics");
-        let ics = calendar::build_ics(&episodes);
-        match std::fs::write(&path, ics) {
-            Ok(()) => {
-                let count = episodes.len();
-                self.show_toast(format!(
-                    "Exported {count} episode{} to {}",
-                    if count == 1 { "" } else { "s" },
-                    path.display()
-                ));
-            }
-            Err(err) => {
-                self.show_toast(format!("Failed to export calendar: {err}"));
-            }
-        }
         cx.notify();
     }
 

@@ -32,7 +32,7 @@ Launch a fresh isolated instance from an empty data directory:
 
 What `launch` does to reach a usable state from an empty `XDG_DATA_HOME`:
 
-1. Creates `/tmp/lumenfin-verify-<run-id>/{data,config,cache,downloads}` and writes `config/user-dirs.dirs` so Calendar `.ics` exports stay isolated.
+1. Creates `/tmp/lumenfin-verify-<run-id>/{data,config,cache,downloads}` and writes `config/user-dirs.dirs` to isolate `XDG_DOWNLOAD_DIR`.
 2. Generates an 8-second `1280x720` 24 fps H.264 + silent AAC `faststart` clip (`clip.mp4`) with `ffmpeg` (`testsrc2` live frame counter and timecode).
 3. Starts `Xvfb` at `1280x820x24` (`-displayfd 1 -nolisten tcp`).
 4. Starts `scripts/fixture-server.py` on `127.0.0.1:0` (HTTP/1.1 with `Accept-Ranges: bytes` + `206 Partial Content`, header-checked `/resolve` -> `302` -> `/clip.mp4`, header-isolation-checked `/demo.vtt`, local artwork PNGs, a full catalog/meta/stream/subtitle add-on `Lumenfin Fixture`, and a secondary stream add-on `Fixture Nightly`), waiting until `/health` returns `200`.
@@ -82,8 +82,8 @@ GPUI renders directly via wgpu/X11 and exposes no DOM or AT-SPI tree. Prefer han
      - Search results (`0` -> query -> `Return`): `Clear` `(1200, 110)`, first movie poster `(115, 300)`.
      - Movie Details (with `All` / `TorBox` filter pills): `All` `(875, 110)`, `TorBox` `(955, 110)`, first stream row `(1020, 210)`, second stream row `(1020, 290)`, bottom-left `Library` icon `(173, 770)` (when `Trailer` is present and no `Resume` button is shown), `Watched` eye icon `(220, 770)`.
      - Embedded Player HUD: SeekBar ~65% `(800, 746)`.
-     - Calendar (`4`): `Today` `(80, 102)`, `Refresh` `(660, 102)`, `Export .ics` `(788, 102)`.
-     - Settings (`6`, `Interface` section): `Search settings...` `(150, 170)`, `UI Scale 125%` `(490, 460)`, `UI Scale 100%` `(425, 460)`, `Standard` nav card `(860, 650)`, `Minimalistic` nav card `(500, 650)`, sidebar `Player` `(120, 315)`, sidebar `Streaming` `(120, 500)`.
+     - Calendar (`4`): `Today` `(80, 102)`, `Refresh` `(800, 102)`.
+     - Settings (`6`, `Interface` section): `Search settings...` `(150, 170)`, `UI Scale 125%` `(490, 460)`, `UI Scale 100%` `(425, 460)`, `Standard` nav card `(860, 650)`, `Minimalistic` nav card `(500, 650)`, sidebar `Player` `(120, 315)`, sidebar `Streaming` `(120, 452)`.
 4. **Synchronization (no blind sleeps for async state):**
    - `control-lumenfin wait-profile --expr '<python-bool-on-data>'`
    - `control-lumenfin wait-request --path-contains '<substr>' [--status 200]`
@@ -95,7 +95,7 @@ GPUI renders directly via wgpu/X11 and exposes no DOM or AT-SPI tree. Prefer han
 - **Proof standards:**
   - Exercise the real user path (UI shortcuts/clicks or real `--import-addon` CLI). Never hand-edit `profile.json` to fake a user action.
   - Capture both the action and the resulting state: before/after screenshots with the Lumenfin UI visible, pixel diffs (`diff-images`) for pause/seek/frame progression, and a second readback view (`profile`, `relaunch`, or `requests`).
-  - Verify side effects alongside pixels: `profile.json` fields and `0o600` file permissions, fixture HTTP request logs (confirming `X-Fixture: ok` on `/resolve`, `X-Fixture` absent on `/demo.vtt`, HTTP `206` range delivery on `/clip.mp4`), exported `.ics` files in `downloads_dir`, and CLI stdout/stderr/exit code.
+  - Verify side effects alongside pixels: `profile.json` fields and `0o600` file permissions, fixture HTTP request logs (confirming `X-Fixture: ok` on `/resolve`, `X-Fixture` absent on `/demo.vtt`, HTTP `206` range delivery on `/clip.mp4`), and CLI stdout/stderr/exit code.
   - Mock only at production external boundaries (the local loopback `fixture-server.py` stands in for remote Stremio add-ons and video CDNs). If you run `--check` or a local fixture instead of live TorBox or live Stremio account sync, state explicitly that live external services remain unverified.
   - Do not claim a skipped entry point is verified through another path; record any unmet precondition in the feature file's `Gotchas`.
 

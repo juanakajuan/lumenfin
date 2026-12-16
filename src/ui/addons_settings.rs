@@ -179,18 +179,6 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
         section: SettingsSection::Player,
     },
     SettingsSearchItem {
-        title: "Trakt Scrobbling",
-        subtitle: "Connect Trakt.tv for automatic watch history sync",
-        keywords: "trakt scrobble integration sync",
-        section: SettingsSection::Integrations,
-    },
-    SettingsSearchItem {
-        title: "Subscribe to Calendar (iCal)",
-        subtitle: "External calendar feed and one-click .ics export on Calendar tab",
-        keywords: "calendar ical ics export subscribe integration",
-        section: SettingsSection::Integrations,
-    },
-    SettingsSearchItem {
         title: "Hardware-Accelerated Decoding & Audio Passthrough",
         subtitle: "Playback engine, surround sound, GPU processing, and custom mpv config",
         keywords: "device playback surround passthrough hardware decoding gpu minimize mpv config lumenfin-video",
@@ -1663,7 +1651,6 @@ impl Session {
                 &[
                     (SettingsSection::Interface, icons::GRID),
                     (SettingsSection::Player, icons::TRAILER),
-                    (SettingsSection::Integrations, icons::LINK),
                 ],
             ),
             (
@@ -1779,7 +1766,6 @@ impl Session {
             match section {
                 SettingsSection::Interface => self.render_settings_interface(cx),
                 SettingsSection::Player => self.render_settings_player(cx),
-                SettingsSection::Integrations => self.render_settings_integrations(),
                 SettingsSection::Device => self.render_settings_device(cx),
                 SettingsSection::Streaming => self.render_settings_streaming(cx),
                 SettingsSection::ManageProfiles => self.render_settings_profiles(),
@@ -3038,41 +3024,6 @@ impl Session {
             .child(advanced_group)
     }
 
-    fn render_settings_integrations(&self) -> Div {
-        let integrations_group = settings_group(
-            "Connected Services",
-            vec![
-                settings_row(
-                    "Trakt Scrobbling",
-                    Some("Automatically sync watched status and progress to Trakt.tv"),
-                    not_implemented_badge(),
-                )
-                .into_any_element(),
-                settings_row(
-                    "Subscribe to Calendar (iCal)",
-                    Some(
-                        "Live iCal feed URLs are not yet available. One-click .ics calendar export is available on the Calendar tab.",
-                    ),
-                    not_implemented_badge(),
-                )
-                .into_any_element(),
-            ],
-        );
-
-        column()
-            .w_full()
-            .gap(sp(22.))
-            .child(
-                column()
-                    .gap(sp(4.))
-                    .child(heading("Integrations"))
-                    .child(caption(
-                        "Connect external tracking and calendar services to Lumenfin.",
-                    )),
-            )
-            .child(integrations_group)
-    }
-
     fn render_settings_device(&self, cx: &Context<Self>) -> Div {
         let hw_note = row()
             .w_full()
@@ -4134,5 +4085,12 @@ mod tests {
         assert!(!settings_search_matches("secondary subtitle").is_empty());
         assert!(!settings_search_matches("clear cache").is_empty());
         assert!(!settings_search_matches("bittorrent p2p").is_empty());
+        assert!(settings_search_matches("trakt").is_empty());
+        assert!(settings_search_matches("scrobble").is_empty());
+        assert!(settings_search_matches("calendar").is_empty());
+        assert!(settings_search_matches("integration").is_empty());
+        let sync_matches = settings_search_matches("sync");
+        assert_eq!(sync_matches.len(), 1);
+        assert_eq!(sync_matches[0].section, crate::SettingsSection::Account);
     }
 }

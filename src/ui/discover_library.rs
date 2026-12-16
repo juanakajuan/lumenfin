@@ -1403,18 +1403,7 @@ impl Session {
                 .tip("Jump to today's date"),
             )
             .child(month_selector)
-            .child(
-                row().flex_shrink_0().gap(sp(8.)).child(refresh_btn).child(
-                    surface_pill_btn(
-                        "cal-export-ics",
-                        Some(icons::DOWNLOAD),
-                        "Export .ics",
-                        cx,
-                        |s, cx| s.export_calendar_ics(cx),
-                    )
-                    .tip("Export episode schedule as an .ics calendar file"),
-                ),
-            );
+            .child(refresh_btn);
 
         let mut weekday_header = div().w_full().grid().grid_cols(7).gap(sp(2.));
         for label in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] {
@@ -1656,7 +1645,7 @@ impl Session {
                             .text_color(ca(FG_SECONDARY))
                             .text_center()
                             .child(
-                                "Save TV series to your Library to populate your release calendar and export .ics schedules.",
+                                "Save TV series to your Library to populate your release calendar.",
                             ),
                     )
                     .child(
