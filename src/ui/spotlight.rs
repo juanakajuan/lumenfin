@@ -15,6 +15,8 @@ pub const SPOTLIGHT_HERO_HEIGHT: f32 = 520.0;
 pub const SPOTLIGHT_INTERVAL: Duration = Duration::from_secs(8);
 pub const SPOTLIGHT_FADE_DURATION: Duration = Duration::from_millis(520);
 pub const SPOTLIGHT_CONTENT_FADE_DURATION: Duration = Duration::from_millis(360);
+pub const SPOTLIGHT_ZOOM_START: f32 = 1.08;
+pub const SPOTLIGHT_ZOOM_END: f32 = 1.0;
 const BACKDROP_CACHE_LIMIT: usize = 12;
 const ASPECT_BUCKET_SCALE: f32 = 20.0;
 const MIN_TIMER_DELAY: Duration = Duration::from_millis(50);
@@ -37,6 +39,7 @@ pub enum AutoplayPlayback {
 pub struct SlideTransition {
     pub seq: u64,
     pub outgoing_backdrop_url: Option<String>,
+    pub outgoing_scale: f32,
     pub started_at: Instant,
 }
 
@@ -197,11 +200,13 @@ impl SpotlightState {
         if target == current {
             return;
         }
+        let outgoing_scale = self.current_scale(now);
         self.index = target;
         self.seq = self.seq.wrapping_add(1);
         self.transition = Some(SlideTransition {
             seq: self.seq,
             outgoing_backdrop_url,
+            outgoing_scale,
             started_at: now,
         });
         self.timer = None;
@@ -245,11 +250,13 @@ impl SpotlightState {
         {
             return false;
         }
+        let outgoing_scale = self.current_scale(now);
         self.index = (self.active_index(count) + 1) % count;
         self.seq = self.seq.wrapping_add(1);
         self.transition = Some(SlideTransition {
             seq: self.seq,
             outgoing_backdrop_url,
+            outgoing_scale,
             started_at: now,
         });
         self.timer = None;
@@ -282,6 +289,24 @@ impl SpotlightState {
         let progress = (elapsed.as_secs_f32() / SPOTLIGHT_INTERVAL.as_secs_f32()).clamp(0.0, 1.0);
         let remaining = SPOTLIGHT_INTERVAL.saturating_sub(elapsed);
         (progress, remaining)
+    }
+
+    pub fn current_scale(&self, now: Instant) -> f32 {
+        match self.playback {
+            AutoplayPlayback::Running { .. } => {
+                let (progress, _) = self.progress_snapshot(now);
+                zoom_scale_for_progress(progress)
+            }
+            AutoplayPlayback::Paused { elapsed } | AutoplayPlayback::Suspended { elapsed } => {
+                if elapsed.is_zero() {
+                    SPOTLIGHT_ZOOM_END
+                } else {
+                    let progress =
+                        (elapsed.as_secs_f32() / SPOTLIGHT_INTERVAL.as_secs_f32()).clamp(0.0, 1.0);
+                    zoom_scale_for_progress(progress)
+                }
+            }
+        }
     }
 
     fn progress_animation_span(&self) -> (f32, Duration) {
@@ -345,13 +370,26 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+pub fn zoom_scale_for_progress(progress: f32) -> f32 {
+    let p = progress.clamp(0.0, 1.0);
+    SPOTLIGHT_ZOOM_START - (SPOTLIGHT_ZOOM_START - SPOTLIGHT_ZOOM_END) * p
+}
+
+fn apply_backdrop_scale(el: Div, scale: f32) -> Div {
+    let inset = ((scale - 1.0) * 0.5).max(0.0);
+    el.top(relative(-inset))
+        .bottom(relative(-inset))
+        .left(relative(-inset))
+        .right(relative(-inset))
+}
+
 pub fn spotlight_mask(u: f32, v: f32) -> (f32, f32) {
-    let bottom_alpha = if v <= 0.34 {
+    let bottom_alpha = if v <= 0.30 {
         1.0
-    } else if v >= 0.94 {
+    } else if v >= 0.90 {
         0.0
     } else {
-        let fade = 1.0 - smoothstep(0.34, 0.94, v);
+        let fade = 1.0 - smoothstep(0.30, 0.90, v);
         fade * fade.sqrt()
     };
     let top_alpha = 0.78 + 0.22 * smoothstep(0.0, 0.12, v);
@@ -652,44 +690,65 @@ impl Session {
             .and_then(|t| t.outgoing_backdrop_url.as_deref())
             .and_then(|url| self.ensure_spotlight_backdrop(url, aspect_bucket, cx));
 
+        let paused = self.spotlight.is_paused();
+        let running = matches!(self.spotlight.playback, AutoplayPlayback::Running { .. });
+        let (frozen_progress, _) = self.spotlight.progress_snapshot(now);
+        let (anim_initial, anim_duration) = self.spotlight.progress_animation_span();
+        let anim_key = self.spotlight.seq;
+        let static_scale = self.spotlight.current_scale(now);
+
         let mut backdrop_layers: Vec<AnyElement> = Vec::with_capacity(2);
-        if let Some(ref transition) = active_transition {
-            if let Some(out_img) = outgoing_backdrop {
-                backdrop_layers.push(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .child(img(out_img).size_full().object_fit(ObjectFit::Cover))
-                        .with_animation(
-                            ("spotlight-bg-out", transition.seq),
-                            Animation::new(SPOTLIGHT_FADE_DURATION).with_easing(ease_in_out),
-                            |el, delta| el.opacity(1.0 - delta),
-                        )
-                        .into_any_element(),
-                );
-            }
-            if let Some(in_img) = active_backdrop {
-                backdrop_layers.push(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .child(img(in_img).size_full().object_fit(ObjectFit::Cover))
-                        .with_animation(
-                            ("spotlight-bg-in", transition.seq),
-                            Animation::new(SPOTLIGHT_FADE_DURATION).with_easing(ease_in_out),
-                            |el, delta| el.opacity(delta),
-                        )
-                        .into_any_element(),
-                );
-            }
-        } else if let Some(in_img) = active_backdrop {
+        if let Some(ref transition) = active_transition
+            && let Some(out_img) = outgoing_backdrop
+        {
             backdrop_layers.push(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .child(img(in_img).size_full().object_fit(ObjectFit::Cover))
+                apply_backdrop_scale(div().absolute(), transition.outgoing_scale)
+                    .child(img(out_img).size_full().object_fit(ObjectFit::Cover))
+                    .with_animation(
+                        ("spotlight-bg-out", transition.seq),
+                        Animation::new(SPOTLIGHT_FADE_DURATION).with_easing(ease_in_out),
+                        |el, delta| el.opacity(1.0 - delta),
+                    )
                     .into_any_element(),
             );
+        }
+        if let Some(in_img) = active_backdrop {
+            let img_el: AnyElement = if let Some(ref transition) = active_transition {
+                div()
+                    .size_full()
+                    .child(img(in_img).size_full().object_fit(ObjectFit::Cover))
+                    .with_animation(
+                        ("spotlight-bg-in", transition.seq),
+                        Animation::new(SPOTLIGHT_FADE_DURATION).with_easing(ease_in_out),
+                        |el, delta| el.opacity(delta),
+                    )
+                    .into_any_element()
+            } else {
+                img(in_img)
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .into_any_element()
+            };
+            let active_layer: AnyElement = if !paused && running {
+                div()
+                    .absolute()
+                    .child(img_el)
+                    .with_animation(
+                        ("spotlight-zoom", anim_key),
+                        Animation::new(anim_duration),
+                        move |el, delta| {
+                            let progress =
+                                (anim_initial + (1.0 - anim_initial) * delta).clamp(0.0, 1.0);
+                            apply_backdrop_scale(el, zoom_scale_for_progress(progress))
+                        },
+                    )
+                    .into_any_element()
+            } else {
+                apply_backdrop_scale(div().absolute(), static_scale)
+                    .child(img_el)
+                    .into_any_element()
+            };
+            backdrop_layers.push(active_layer);
         }
 
         let logo_el = item
@@ -875,12 +934,6 @@ impl Session {
         };
 
         let pager = (count >= 2).then(|| {
-            let paused = self.spotlight.is_paused();
-            let running = matches!(self.spotlight.playback, AutoplayPlayback::Running { .. });
-            let (frozen_progress, _) = self.spotlight.progress_snapshot(now);
-            let (anim_initial, anim_duration) = self.spotlight.progress_animation_span();
-            let anim_key = self.spotlight.seq;
-
             let mut bars = row().gap(sp(6.)).px(sp(4.));
             for (idx, slide_item) in items.iter().enumerate().take(count) {
                 let active = idx == active_idx;
@@ -900,7 +953,7 @@ impl Session {
                             .bg(ca(FG_PRIMARY))
                             .with_animation(
                                 ("spotlight-progress", anim_key),
-                                Animation::new(anim_duration).with_max_fps(30.0),
+                                Animation::new(anim_duration),
                                 move |bar, delta| {
                                     let fill = (anim_initial + (1.0 - anim_initial) * delta)
                                         .clamp(0.0, 1.0);
@@ -1056,8 +1109,9 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::{
-        SPOTLIGHT_FADE_DURATION, SPOTLIGHT_INTERVAL, SpotlightState, aspect_for_bucket,
-        build_faded_backdrop, cover_crop_rect, quantize_aspect, spotlight_mask,
+        SPOTLIGHT_FADE_DURATION, SPOTLIGHT_INTERVAL, SPOTLIGHT_ZOOM_END, SPOTLIGHT_ZOOM_START,
+        SpotlightState, aspect_for_bucket, build_faded_backdrop, cover_crop_rect, quantize_aspect,
+        spotlight_mask, zoom_scale_for_progress,
     };
     use std::time::{Duration, Instant};
 
@@ -1249,9 +1303,64 @@ mod tests {
         assert!((aspect_for_bucket(bucket) - 2.45).abs() < 0.01);
         assert_eq!(spotlight_mask(0.58, 0.28), (1.0, 1.0));
         for u in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+            assert_eq!(spotlight_mask(u, 0.90).1, 0.0);
             assert_eq!(spotlight_mask(u, 0.94).1, 0.0);
             assert_eq!(spotlight_mask(u, 1.0).1, 0.0);
         }
+    }
+
+    #[test]
+    fn zoom_scale_eases_out_across_duration_freezes_on_pause_and_preserves_outgoing_scale() {
+        assert!((zoom_scale_for_progress(-0.2) - SPOTLIGHT_ZOOM_START).abs() < 0.0001);
+        assert!((zoom_scale_for_progress(0.0) - SPOTLIGHT_ZOOM_START).abs() < 0.0001);
+        let mid = (SPOTLIGHT_ZOOM_START + SPOTLIGHT_ZOOM_END) * 0.5;
+        assert!((zoom_scale_for_progress(0.5) - mid).abs() < 0.0001);
+        assert!((zoom_scale_for_progress(1.0) - SPOTLIGHT_ZOOM_END).abs() < 0.0001);
+        assert!((zoom_scale_for_progress(1.5) - SPOTLIGHT_ZOOM_END).abs() < 0.0001);
+
+        let t0 = Instant::now();
+        let mut state = SpotlightState::new(true);
+        assert_eq!(state.current_scale(t0), SPOTLIGHT_ZOOM_END);
+
+        let (seq1, _) = state.sync(true, true, t0).expect("arms timer");
+        assert!((state.current_scale(t0) - SPOTLIGHT_ZOOM_START).abs() < 0.0001);
+
+        let t_mid = t0 + Duration::from_secs(4);
+        assert!((state.current_scale(t_mid) - mid).abs() < 0.0001);
+
+        state.toggle_pause(false, true, t_mid);
+        assert!((state.current_scale(t_mid + Duration::from_secs(10)) - mid).abs() < 0.0001);
+
+        state.select(
+            1,
+            3,
+            Some("https://img/0".into()),
+            false,
+            true,
+            t_mid + Duration::from_secs(10),
+        );
+        let manual_transition = state
+            .active_transition(t_mid + Duration::from_secs(10) + Duration::from_millis(100))
+            .expect("manual transition active");
+        assert!((manual_transition.outgoing_scale - mid).abs() < 0.0001);
+        assert_eq!(
+            state.current_scale(t_mid + Duration::from_secs(11)),
+            SPOTLIGHT_ZOOM_END
+        );
+
+        let t_resume = t_mid + Duration::from_secs(12);
+        state.toggle_pause(true, true, t_resume);
+        let (seq2, _) = state
+            .sync(true, true, t_resume)
+            .expect("arms resumed timer");
+        assert_ne!(seq2, seq1);
+        let t_done = t_resume + SPOTLIGHT_INTERVAL;
+        assert!(state.advance_on_timer(seq2, 3, Some("https://img/1".into()), true, true, t_done));
+        let auto_transition = state
+            .active_transition(t_done + Duration::from_millis(100))
+            .expect("auto transition active");
+        assert!((auto_transition.outgoing_scale - SPOTLIGHT_ZOOM_END).abs() < 0.0001);
+        assert!((state.current_scale(t_done) - SPOTLIGHT_ZOOM_START).abs() < 0.0001);
     }
 
     #[test]
@@ -1275,7 +1384,7 @@ mod tests {
                 [out[off], out[off + 1], out[off + 2], out[off + 3]]
             };
 
-            let bottom_start = ((out_h as f32) * 0.95).ceil() as u32;
+            let bottom_start = ((out_h as f32) * 0.91).ceil() as u32;
             for y in bottom_start..out_h {
                 for x in 0..out_w {
                     assert_eq!(
@@ -1295,7 +1404,7 @@ mod tests {
             assert!(left_px[0] < 80);
             assert!(left_px[3] < 120);
 
-            let fade_start = ((out_h as f32) * 0.34).floor() as u32;
+            let fade_start = ((out_h as f32) * 0.30).floor() as u32;
             let mut prev_alpha = pixel(cx, fade_start)[3];
             for y in (fade_start + 1)..out_h {
                 let next_alpha = pixel(cx, y)[3];
