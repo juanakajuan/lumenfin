@@ -1,5 +1,5 @@
 use crate::{
-    ActiveInput, AddonDetailInfo, AddonsCatalog, CINEMA, Dropdown, Modal, Page, Session,
+    ActiveInput, AddonDetailInfo, AddonsCatalog, CINEMA, Dropdown, Modal, Session,
     SettingsSection,
     store::{
         AudioLeveler, NEXT_VIDEO_COUNTDOWN_OPTIONS, NavStyle, PLAYBACK_SPEED_PRESETS,
