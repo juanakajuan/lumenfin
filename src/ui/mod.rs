@@ -647,6 +647,22 @@ impl Render for Session {
             )
             .child(self.render_nav_chrome(window, cx))
             .children(ext_bar)
+            .when(self.dev_launch, |root| {
+                root.child(
+                    div()
+                        .absolute()
+                        .bottom(sp(8.))
+                        .right(sp(12.))
+                        .px(sp(8.))
+                        .py(sp(3.))
+                        .rounded(sp(6.))
+                        .bg(c(NOTICE))
+                        .text_color(c(NOTICE_FG))
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .child("DEV"),
+                )
+            })
             .children(toast)
             .children(modal)
     }

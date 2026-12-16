@@ -639,6 +639,7 @@ pub struct Session {
     pub player_time_remaining: bool,
     pub next_episode_dismissed_for: Option<String>,
     pub platform: Rc<dyn Platform>,
+    dev_launch: bool,
     pub input: String,
     pub addon_url_input: String,
     pub active_input: ActiveInput,
@@ -675,7 +676,12 @@ fn fetch_art(client: &reqwest::blocking::Client, src: &str) -> Option<Arc<Image>
 }
 
 impl Session {
-    fn new(platform: Rc<dyn Platform>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        platform: Rc<dyn Platform>,
+        dev_launch: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (tx, rx) = async_channel::unbounded();
         let (art_tx, requests) = async_channel::bounded::<String>(256);
         for _ in 0..8 {
@@ -804,6 +810,7 @@ impl Session {
             player_time_remaining: false,
             next_episode_dismissed_for: None,
             platform,
+            dev_launch,
             input: String::new(),
             addon_url_input: String::new(),
             active_input: ActiveInput::None,
@@ -3061,7 +3068,11 @@ fn main() {
         }
         return;
     }
-    install_desktop_integration();
+    let dev_launch = std::env::var_os("CARGO_MANIFEST_DIR").as_deref()
+        == Some(std::ffi::OsStr::new(env!("CARGO_MANIFEST_DIR")));
+    if !dev_launch {
+        install_desktop_integration();
+    }
     let platform = gpui_platform::current_platform(false);
     gpui::Application::with_platform(platform.clone()).run(move |cx| {
         cx.on_window_closed(|cx, _| {
@@ -3093,8 +3104,12 @@ fn main() {
                 ..Default::default()
             },
             move |w, cx| {
-                w.set_window_title("Lumenfin");
-                let entity = cx.new(|cx| Session::new(window_platform.clone(), w, cx));
+                w.set_window_title(if dev_launch {
+                    "Lumenfin (Dev)"
+                } else {
+                    "Lumenfin"
+                });
+                let entity = cx.new(|cx| Session::new(window_platform.clone(), dev_launch, w, cx));
                 let close_entity = entity.downgrade();
                 w.on_window_should_close(cx, move |w, cx| {
                     let _ = close_entity.update(cx, |s, _| {
