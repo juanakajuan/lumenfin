@@ -2,9 +2,9 @@ use crate::addon::{Addon, Meta, Stream};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
     io::{BufReader, BufWriter, ErrorKind, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
@@ -60,6 +60,100 @@ impl AudioLeveler {
             Self::Strong => {
                 "lavfi=[acompressor=threshold=-28dB:ratio=6:attack=25:release=350:makeup=3.5:knee=6:link=maximum,equalizer=f=2500:t=o:w=1.5:g=2.5,alimiter=limit=0.85:attack=5:release=50:level=disabled]"
             }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AudioChannels {
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "stereo")]
+    Stereo,
+    #[serde(rename = "5.1")]
+    Surround51,
+    #[serde(rename = "7.1")]
+    Surround71,
+}
+
+impl AudioChannels {
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Stereo, Self::Surround51, Self::Surround71];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Stereo => "Stereo",
+            Self::Surround51 => "5.1",
+            Self::Surround71 => "7.1",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Auto => "Match system audio layout",
+            Self::Stereo => "Downmix multichannel tracks to 2.0 stereo",
+            Self::Surround51 => "Output 5.1 surround channels",
+            Self::Surround71 => "Output 7.1 surround channels",
+        }
+    }
+
+    pub fn mpv_value(self) -> &'static str {
+        match self {
+            Self::Auto => "auto-safe",
+            Self::Stereo => "stereo",
+            Self::Surround51 => "5.1",
+            Self::Surround71 => "7.1",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HwdecMode {
+    #[default]
+    Auto,
+    Off,
+    Vaapi,
+    Nvdec,
+}
+
+impl HwdecMode {
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Off, Self::Vaapi, Self::Nvdec];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Off => "Off",
+            Self::Vaapi => "VA-API",
+            Self::Nvdec => "NVDEC",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Auto => "Use hardware decoding when supported",
+            Self::Off => "Use software CPU decoding only",
+            Self::Vaapi => "Use VA-API hardware decoding (Intel and AMD)",
+            Self::Nvdec => "Use NVDEC hardware decoding (NVIDIA)",
+        }
+    }
+
+    pub fn mpv_embedded_value(self) -> &'static str {
+        match self {
+            Self::Auto => "auto-copy-safe",
+            Self::Off => "no",
+            Self::Vaapi => "vaapi-copy",
+            Self::Nvdec => "nvdec-copy",
+        }
+    }
+
+    pub fn mpv_external_value(self) -> &'static str {
+        match self {
+            Self::Auto => "auto-safe",
+            Self::Off => "no",
+            Self::Vaapi => "vaapi",
+            Self::Nvdec => "nvdec",
         }
     }
 }
@@ -329,6 +423,14 @@ pub struct PlayerPrefs {
     pub next_video_countdown_secs: u8,
     #[serde(default)]
     pub audio_leveler: AudioLeveler,
+    #[serde(default)]
+    pub audio_channels: AudioChannels,
+    #[serde(default)]
+    pub hwdec_mode: HwdecMode,
+    #[serde(default)]
+    pub pause_on_minimize: bool,
+    #[serde(default)]
+    pub custom_mpv_config: bool,
 }
 
 impl Default for PlayerPrefs {
@@ -347,6 +449,10 @@ impl Default for PlayerPrefs {
             volume: default_volume(),
             next_video_countdown_secs: default_next_video_countdown_secs(),
             audio_leveler: AudioLeveler::default(),
+            audio_channels: AudioChannels::default(),
+            hwdec_mode: HwdecMode::default(),
+            pause_on_minimize: false,
+            custom_mpv_config: false,
         }
     }
 }
@@ -373,6 +479,10 @@ impl PlayerPrefs {
             volume: sanitize_volume(self.volume),
             next_video_countdown_secs: self.next_video_countdown_secs.min(NEXT_VIDEO_COUNTDOWN_MAX),
             audio_leveler: self.audio_leveler,
+            audio_channels: self.audio_channels,
+            hwdec_mode: self.hwdec_mode,
+            pause_on_minimize: self.pause_on_minimize,
+            custom_mpv_config: self.custom_mpv_config,
         }
     }
 
@@ -419,6 +529,10 @@ impl PlayerPrefs {
 
     pub fn mpv_af(&self) -> &'static str {
         self.audio_leveler.mpv_af()
+    }
+
+    pub fn mpv_audio_channels(&self) -> &'static str {
+        self.audio_channels.mpv_value()
     }
 }
 
@@ -632,6 +746,81 @@ fn directory() -> Result<PathBuf, String> {
     dirs::data_local_dir()
         .map(|base| base.join("lumenfin"))
         .ok_or_else(|| "Cannot find your local data folder.".to_owned())
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "wired by follow-up player and settings UI modules"
+    )
+)]
+pub fn custom_mpv_config_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|base| base.join("lumenfin").join("mpv.conf"))
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired by follow-up settings UI module")
+)]
+pub fn display_path_with_tilde(path: &Path) -> String {
+    if let Some(home) = dirs::home_dir()
+        && let Ok(rest) = path.strip_prefix(&home)
+    {
+        return if rest.as_os_str().is_empty() {
+            "~".to_owned()
+        } else {
+            format!("~/{}", rest.display())
+        };
+    }
+    path.display().to_string()
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired by follow-up settings UI module")
+)]
+pub fn ensure_custom_mpv_config_file(path: &Path) -> Result<PathBuf, String> {
+    const STARTER: &str = "# Lumenfin custom mpv.conf\n# Applied on next playback.\n";
+
+    if !path.is_absolute() {
+        return Err("Custom mpv config path must be absolute.".to_owned());
+    }
+    let Some(parent) = path.parent() else {
+        return Err("Custom mpv config path must point to a file.".to_owned());
+    };
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(parent)
+        .map_err(|_| "Cannot create your Lumenfin config folder.".to_owned())?;
+
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+    {
+        Ok(mut file) => {
+            if file
+                .write_all(STARTER.as_bytes())
+                .and_then(|()| file.sync_all())
+                .is_err()
+            {
+                let _ = fs::remove_file(path);
+                return Err("Cannot write your custom mpv config file.".to_owned());
+            }
+            Ok(path.to_path_buf())
+        }
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            if path.is_file() {
+                Ok(path.to_path_buf())
+            } else {
+                Err("Custom mpv config path must be a regular file.".to_owned())
+            }
+        }
+        Err(_) => Err("Cannot create your custom mpv config file.".to_owned()),
+    }
 }
 
 const FILE: &str = "profile.json";
@@ -936,6 +1125,10 @@ mod tests {
         assert_eq!(partial.volume, VOLUME_DEFAULT);
         assert_eq!(partial.next_video_countdown_secs, 10);
         assert_eq!(partial.audio_leveler, AudioLeveler::Off);
+        assert_eq!(partial.audio_channels, AudioChannels::Auto);
+        assert_eq!(partial.hwdec_mode, HwdecMode::Auto);
+        assert!(!partial.pause_on_minimize);
+        assert!(!partial.custom_mpv_config);
 
         let dirty = PlayerPrefs {
             secondary_sub_language: " SPA ".into(),
@@ -951,6 +1144,10 @@ mod tests {
             volume: 250.0,
             next_video_countdown_secs: 120,
             audio_leveler: AudioLeveler::Medium,
+            audio_channels: AudioChannels::Surround51,
+            hwdec_mode: HwdecMode::Vaapi,
+            pause_on_minimize: true,
+            custom_mpv_config: true,
         };
         let clean = dirty.sanitized();
         assert_eq!(clean.secondary_sub_language, "spa");
@@ -964,6 +1161,10 @@ mod tests {
         assert_eq!(clean.volume, VOLUME_MAX);
         assert_eq!(clean.next_video_countdown_secs, NEXT_VIDEO_COUNTDOWN_MAX);
         assert_eq!(clean.audio_leveler, AudioLeveler::Medium);
+        assert_eq!(clean.audio_channels, AudioChannels::Surround51);
+        assert_eq!(clean.hwdec_mode, HwdecMode::Vaapi);
+        assert!(clean.pause_on_minimize);
+        assert!(clean.custom_mpv_config);
 
         assert_eq!(clean.mpv_slang("eng"), "eng,spa");
         assert_eq!(clean.mpv_slang("spa"), "spa");
@@ -974,6 +1175,7 @@ mod tests {
         assert_eq!(clean.mpv_sub_ass_override(), "force");
         assert_eq!(clean.mpv_sub_back_color(), "#CC151515");
         assert_eq!(clean.mpv_af(), AudioLeveler::Medium.mpv_af());
+        assert_eq!(clean.mpv_audio_channels(), "5.1");
 
         let default_prefs = PlayerPrefs::default();
         assert_eq!(default_prefs.mpv_sub_pos(), 90);
@@ -982,6 +1184,177 @@ mod tests {
         assert_eq!(default_prefs.mpv_sub_back_color(), "#B3000000");
         assert_eq!(default_prefs.mpv_slang(""), "");
         assert_eq!(default_prefs.mpv_af(), "");
+        assert_eq!(default_prefs.mpv_audio_channels(), "auto-safe");
+        assert_eq!(default_prefs.audio_channels, AudioChannels::Auto);
+        assert_eq!(default_prefs.hwdec_mode, HwdecMode::Auto);
+        assert!(!default_prefs.pause_on_minimize);
+        assert!(!default_prefs.custom_mpv_config);
+    }
+
+    #[test]
+    fn audio_channels_defaults_serde_round_trip_and_mpv_values() {
+        assert_eq!(AudioChannels::default(), AudioChannels::Auto);
+        assert_eq!(
+            AudioChannels::ALL,
+            [
+                AudioChannels::Auto,
+                AudioChannels::Stereo,
+                AudioChannels::Surround51,
+                AudioChannels::Surround71,
+            ]
+        );
+
+        for (channels, expected_json, expected_label, expected_mpv) in [
+            (AudioChannels::Auto, r#""auto""#, "Auto", "auto-safe"),
+            (AudioChannels::Stereo, r#""stereo""#, "Stereo", "stereo"),
+            (AudioChannels::Surround51, r#""5.1""#, "5.1", "5.1"),
+            (AudioChannels::Surround71, r#""7.1""#, "7.1", "7.1"),
+        ] {
+            assert_eq!(serde_json::to_string(&channels).unwrap(), expected_json);
+            assert_eq!(
+                serde_json::from_str::<AudioChannels>(expected_json).unwrap(),
+                channels
+            );
+            assert_eq!(channels.label(), expected_label);
+            assert!(!channels.description().is_empty());
+            assert_eq!(channels.mpv_value(), expected_mpv);
+        }
+
+        let prefs: PlayerPrefs = serde_json::from_str(r#"{"audio_channels":"7.1"}"#).unwrap();
+        assert_eq!(prefs.audio_channels, AudioChannels::Surround71);
+        assert_eq!(prefs.mpv_audio_channels(), "7.1");
+    }
+
+    #[test]
+    fn hwdec_mode_defaults_serde_round_trip_and_mpv_values() {
+        assert_eq!(HwdecMode::default(), HwdecMode::Auto);
+        assert_eq!(
+            HwdecMode::ALL,
+            [
+                HwdecMode::Auto,
+                HwdecMode::Off,
+                HwdecMode::Vaapi,
+                HwdecMode::Nvdec,
+            ]
+        );
+
+        for (mode, expected_json, expected_label, expected_embedded, expected_external) in [
+            (
+                HwdecMode::Auto,
+                r#""auto""#,
+                "Auto",
+                "auto-copy-safe",
+                "auto-safe",
+            ),
+            (HwdecMode::Off, r#""off""#, "Off", "no", "no"),
+            (
+                HwdecMode::Vaapi,
+                r#""vaapi""#,
+                "VA-API",
+                "vaapi-copy",
+                "vaapi",
+            ),
+            (
+                HwdecMode::Nvdec,
+                r#""nvdec""#,
+                "NVDEC",
+                "nvdec-copy",
+                "nvdec",
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&mode).unwrap(), expected_json);
+            assert_eq!(
+                serde_json::from_str::<HwdecMode>(expected_json).unwrap(),
+                mode
+            );
+            assert_eq!(mode.label(), expected_label);
+            assert!(!mode.description().is_empty());
+            assert_eq!(mode.mpv_embedded_value(), expected_embedded);
+            assert_eq!(mode.mpv_external_value(), expected_external);
+        }
+
+        let prefs: PlayerPrefs = serde_json::from_str(
+            r#"{"hwdec_mode":"nvdec","pause_on_minimize":true,"custom_mpv_config":true}"#,
+        )
+        .unwrap();
+        assert_eq!(prefs.hwdec_mode, HwdecMode::Nvdec);
+        assert!(prefs.pause_on_minimize);
+        assert!(prefs.custom_mpv_config);
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("profile");
+        let mut data = Data::default();
+        data.player_prefs.audio_channels = AudioChannels::Stereo;
+        data.player_prefs.hwdec_mode = HwdecMode::Nvdec;
+        data.player_prefs.pause_on_minimize = true;
+        data.player_prefs.custom_mpv_config = true;
+        data.write(&dir).unwrap();
+
+        let reloaded = Data::read(&dir).unwrap();
+        assert_eq!(reloaded.player_prefs.audio_channels, AudioChannels::Stereo);
+        assert_eq!(reloaded.player_prefs.hwdec_mode, HwdecMode::Nvdec);
+        assert!(reloaded.player_prefs.pause_on_minimize);
+        assert!(reloaded.player_prefs.custom_mpv_config);
+    }
+
+    #[test]
+    fn ensure_custom_mpv_config_file_creates_privately_is_idempotent_and_rejects_bad_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let nested_dir = root.path().join("config").join("lumenfin");
+        let conf_path = nested_dir.join("mpv.conf");
+
+        let created = ensure_custom_mpv_config_file(&conf_path).unwrap();
+        assert_eq!(created, conf_path);
+        assert_eq!(fs::metadata(&nested_dir).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(fs::metadata(&conf_path).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::read_to_string(&conf_path).unwrap(),
+            "# Lumenfin custom mpv.conf\n# Applied on next playback.\n"
+        );
+
+        let user_edit = "# custom\nvolume=75\nhwdec=vaapi-copy\n";
+        fs::write(&conf_path, user_edit).unwrap();
+        let original_ino = fs::metadata(&conf_path).unwrap().ino();
+
+        let existing = ensure_custom_mpv_config_file(&conf_path).unwrap();
+        assert_eq!(existing, conf_path);
+        assert_eq!(fs::read_to_string(&conf_path).unwrap(), user_edit);
+        assert_eq!(fs::metadata(&conf_path).unwrap().ino(), original_ino);
+
+        assert!(ensure_custom_mpv_config_file(Path::new("lumenfin/mpv.conf")).is_err());
+        assert!(ensure_custom_mpv_config_file(&nested_dir).is_err());
+
+        if let Some(default_path) = custom_mpv_config_path() {
+            assert!(default_path.is_absolute());
+            assert!(default_path.ends_with(Path::new("lumenfin").join("mpv.conf")));
+        }
+    }
+
+    #[test]
+    fn display_path_with_tilde_shortens_only_home_descendants() {
+        assert_eq!(
+            display_path_with_tilde(Path::new("/etc/mpv/mpv.conf")),
+            "/etc/mpv/mpv.conf"
+        );
+
+        if let Some(home) = dirs::home_dir() {
+            let nested = home.join(".config").join("lumenfin").join("mpv.conf");
+            assert_eq!(
+                display_path_with_tilde(&nested),
+                "~/.config/lumenfin/mpv.conf"
+            );
+            assert_eq!(display_path_with_tilde(&home), "~");
+
+            if let Some(name) = home.file_name().and_then(|n| n.to_str()) {
+                let sibling = home
+                    .with_file_name(format!("{name}-sibling"))
+                    .join("mpv.conf");
+                assert_eq!(
+                    display_path_with_tilde(&sibling),
+                    sibling.display().to_string()
+                );
+            }
+        }
     }
 
     #[test]

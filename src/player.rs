@@ -1384,6 +1384,7 @@ mod tests {
                 volume: 80.0,
                 next_video_countdown_secs: 10,
                 audio_leveler: AudioLeveler::Off,
+                ..Default::default()
             },
         };
         let mut events = vec![];
@@ -1432,6 +1433,7 @@ mod tests {
                 volume: 42.0,
                 next_video_countdown_secs: 15,
                 audio_leveler: AudioLeveler::Medium,
+                ..Default::default()
             },
         };
         let cmds = cfg.startup_commands();
