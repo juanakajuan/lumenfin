@@ -1,0 +1,1012 @@
+#!/usr/bin/env python3
+"""Isolated verification harness for the Lumenfin Linux GPUI desktop app and CLI."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import secrets
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import TypedDict
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parents[3]
+FIXTURE_SCRIPT = SCRIPT_DIR / "fixture-server.py"
+CURRENT_RUN_FILE = REPO_ROOT / ".audit" / "verify-current-run"
+DEFAULT_EVIDENCE_ROOT = REPO_ROOT / ".audit" / "verify-evidence"
+VIEWPORT_W = 1280
+VIEWPORT_H = 820
+
+
+class RunState(TypedDict):
+    run_id: str
+    run_dir: str
+    evidence_dir: str
+    bin_path: str
+    bin_mtime_ns: int
+    display: str
+    window_id: str
+    xvfb_pid: int
+    fixture_pid: int
+    app_pid: int
+    clipboard_pid: int | None
+    fixture_url: str
+    fixture_manifest: str
+    extra_manifest: str
+    direct_clip_url: str
+    xdg_data_home: str
+    xdg_config_home: str
+    xdg_cache_home: str
+    downloads_dir: str
+    profile_path: str
+    requests_log: str
+    app_log: str
+    xvfb_log: str
+    seeded: bool
+
+
+def base_env(display: str | None = None, state: RunState | None = None) -> dict[str, str]:
+    env = os.environ.copy()
+    audit_bin = REPO_ROOT / ".audit" / "usr" / "bin"
+    audit_lib = REPO_ROOT / ".audit" / "usr" / "lib"
+    if audit_bin.is_dir():
+        env["PATH"] = f"{audit_bin}:{env.get('PATH', '')}"
+    if audit_lib.is_dir():
+        prev_ld = env.get("LD_LIBRARY_PATH", "")
+        env["LD_LIBRARY_PATH"] = f"{audit_lib}:{prev_ld}" if prev_ld else str(audit_lib)
+    env["XDG_SESSION_TYPE"] = "x11"
+    env["QT_QPA_PLATFORM"] = "xcb"
+    env.pop("WAYLAND_DISPLAY", None)
+    if display is not None:
+        env["DISPLAY"] = display
+    else:
+        env.pop("DISPLAY", None)
+    if state is not None:
+        env["XDG_DATA_HOME"] = state["xdg_data_home"]
+        env["XDG_CONFIG_HOME"] = state["xdg_config_home"]
+        env["XDG_CACHE_HOME"] = state["xdg_cache_home"]
+    return env
+
+
+def run_dir_for(run_id: str) -> Path:
+    return Path(f"/tmp/lumenfin-verify-{run_id}")
+
+
+def resolve_run_id(explicit: str | None) -> str:
+    if explicit:
+        return explicit
+    from_env = os.environ.get("LUMENFIN_VERIFY_RUN", "").strip()
+    if from_env:
+        return from_env
+    if CURRENT_RUN_FILE.is_file():
+        saved = CURRENT_RUN_FILE.read_text(encoding="utf-8").strip()
+        if saved:
+            return saved
+    raise SystemExit("No active verification run found. Pass --run-id or run launch first.")
+
+
+def load_state(run_id: str) -> RunState:
+    path = run_dir_for(run_id) / "state.json"
+    if not path.is_file():
+        raise SystemExit(f"Verification state not found: {path}")
+    raw: RunState = json.loads(path.read_text(encoding="utf-8"))
+    return raw
+
+
+def save_state(state: RunState) -> None:
+    path = Path(state["run_dir"]) / "state.json"
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def pid_cmdline(pid: int) -> str | None:
+    proc_cmd = Path(f"/proc/{pid}/cmdline")
+    try:
+        raw = proc_cmd.read_bytes()
+    except OSError:
+        return None
+    if not raw:
+        return None
+    return raw.replace(b"\x00", b" ").decode("utf-8", errors="replace").strip()
+
+
+def pid_alive_matching(pid: int, token: str) -> bool:
+    cmd = pid_cmdline(pid)
+    return cmd is not None and token in cmd
+
+
+def terminate_tracked_pid(pid: int | None, expected_token: str) -> None:
+    if pid is None or pid <= 1:
+        return
+    if not pid_alive_matching(pid, expected_token):
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        if not pid_alive_matching(pid, expected_token):
+            return
+        time.sleep(0.05)
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        return
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline:
+        if not pid_alive_matching(pid, expected_token):
+            return
+        time.sleep(0.05)
+
+
+def require_tool(name: str, env: dict[str, str]) -> str:
+    found = shutil.which(name, path=env.get("PATH"))
+    if not found:
+        raise SystemExit(f"Required tool not found on PATH or .audit/usr/bin: {name}")
+    return found
+
+
+def xdotool_window_search(env: dict[str, str]) -> str | None:
+    res = subprocess.run(
+        ["xdotool", "search", "--name", "^Lumenfin$"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        return None
+    lines = [line.strip() for line in res.stdout.splitlines() if line.strip()]
+    return lines[0] if lines else None
+
+
+def get_window_geometry(wid: str, env: dict[str, str]) -> dict[str, int] | None:
+    res = subprocess.run(
+        ["xdotool", "getwindowgeometry", "--shell", wid],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        return None
+    geom: dict[str, int] = {}
+    for line in res.stdout.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            try:
+                geom[k.strip()] = int(v.strip())
+            except ValueError:
+                pass
+    return geom if {"X", "Y", "WIDTH", "HEIGHT"}.issubset(geom) else None
+
+
+def wait_for_window_and_paint(env: dict[str, str], scratch_dir: Path, timeout: float = 15.0) -> str:
+    deadline = time.monotonic() + timeout
+    wid: str | None = None
+    while time.monotonic() < deadline:
+        wid = xdotool_window_search(env)
+        if wid is not None:
+            break
+        time.sleep(0.15)
+    if wid is None:
+        raise RuntimeError("Lumenfin window did not appear before timeout.")
+
+    probe_img = scratch_dir / "_paint_probe.png"
+    while time.monotonic() < deadline:
+        res = subprocess.run(
+            ["import", "-window", "root", str(probe_img)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0 and probe_img.is_file():
+            id_res = subprocess.run(
+                ["identify", "-format", "%k", str(probe_img)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if id_res.returncode == 0:
+                try:
+                    colors = int(id_res.stdout.strip())
+                    if colors > 8:
+                        probe_img.unlink(missing_ok=True)
+                        return wid
+                except ValueError:
+                    pass
+        time.sleep(0.2)
+    probe_img.unlink(missing_ok=True)
+    return wid
+
+
+def wait_for_http_ok(url: str, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=1.0) as resp:
+                if resp.status == 200:
+                    return True
+        except (urllib.error.URLError, OSError):
+            time.sleep(0.1)
+    return False
+
+
+def send_keys(wid: str, env: dict[str, str], keys: list[str]) -> None:
+    subprocess.run(
+        ["xdotool", "windowactivate", "--sync", wid],
+        env=env,
+        capture_output=True,
+        check=False,
+    )
+    for k in keys:
+        subprocess.run(
+            ["xdotool", "key", "--clearmodifiers", k],
+            env=env,
+            check=True,
+        )
+
+
+def type_text(wid: str, env: dict[str, str], text: str, press_enter: bool) -> None:
+    subprocess.run(
+        ["xdotool", "windowactivate", "--sync", wid],
+        env=env,
+        capture_output=True,
+        check=False,
+    )
+    subprocess.run(
+        ["xdotool", "type", "--clearmodifiers", "--delay", "12", "--", text],
+        env=env,
+        check=True,
+    )
+    if press_enter:
+        time.sleep(0.15)
+        subprocess.run(
+            ["xdotool", "key", "--clearmodifiers", "Return"],
+            env=env,
+            check=True,
+        )
+
+
+def read_profile_json(profile_path: Path) -> dict[str, object] | None:
+    if not profile_path.is_file():
+        return None
+    try:
+        raw = json.loads(profile_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def wait_for_profile_condition(
+    profile_path: Path, predicate_expr: str, timeout: float
+) -> dict[str, object]:
+    deadline = time.monotonic() + timeout
+    last_data: dict[str, object] | None = None
+    while time.monotonic() < deadline:
+        data = read_profile_json(profile_path)
+        if data is not None:
+            last_data = data
+            if bool(eval(predicate_expr, {"__builtins__": {"any": any, "all": all, "len": len}}, {"data": data})):  # noqa: S307
+                return data
+        time.sleep(0.2)
+    raise RuntimeError(
+        f"Timed out waiting for profile condition ({predicate_expr}). Last profile: "
+        f"{'missing' if last_data is None else json.dumps(last_data)[:400]}"
+    )
+
+
+def wait_for_request_match(
+    requests_log: Path, path_contains: str, status: int | None, timeout: float
+) -> RequestRecordLike:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if requests_log.is_file():
+            for line in requests_log.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    rec = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if path_contains in str(rec.get("path", "")):
+                    if status is None or rec.get("status") == status:
+                        return rec
+        time.sleep(0.15)
+    raise RuntimeError(f"Timed out waiting for fixture request containing '{path_contains}'.")
+
+
+RequestRecordLike = dict[str, object]
+
+
+def cmd_launch(args: argparse.Namespace) -> int:
+    run_id = args.run_id or f"{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
+    run_dir = run_dir_for(run_id)
+    if run_dir.exists():
+        raise SystemExit(f"Run directory already exists: {run_dir}. Choose a new --run-id or clean it up.")
+
+    evidence_dir = (
+        Path(args.evidence_dir).resolve()
+        if args.evidence_dir
+        else (DEFAULT_EVIDENCE_ROOT / run_id).resolve()
+    )
+    if evidence_dir == run_dir or run_dir in evidence_dir.parents:
+        raise SystemExit("Evidence directory must live outside the scratch run directory.")
+
+    bin_path = Path(args.bin).resolve() if args.bin else (REPO_ROOT / "target" / "debug" / "lumenfin")
+    if args.build:
+        subprocess.run(["cargo", "build", "--locked"], cwd=REPO_ROOT, check=True)
+    if not bin_path.is_file() or not os.access(bin_path, os.X_OK):
+        raise SystemExit(
+            f"Lumenfin binary not found or not executable: {bin_path}. Build it with 'cargo build --locked'."
+        )
+
+    probe_env = base_env()
+    for tool in ("Xvfb", "xdotool", "import", "identify", "compare", "ffmpeg"):
+        require_tool(tool, probe_env)
+
+    xdg_data = run_dir / "data"
+    xdg_config = run_dir / "config"
+    xdg_cache = run_dir / "cache"
+    downloads_dir = run_dir / "downloads"
+    for d in (xdg_data, xdg_config, xdg_cache, downloads_dir, evidence_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    (xdg_config / "user-dirs.dirs").write_text(
+        f'XDG_DOWNLOAD_DIR="{downloads_dir}"\n', encoding="utf-8"
+    )
+
+    clip_path = run_dir / "clip.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=1280x720:rate=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=48000:cl=stereo",
+            "-t",
+            "8",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+            "-movflags",
+            "faststart",
+            str(clip_path),
+        ],
+        env=probe_env,
+        check=True,
+    )
+
+    xvfb_pid: int | None = None
+    fixture_pid: int | None = None
+    app_pid: int | None = None
+    try:
+        display_file = run_dir / "display"
+        xvfb_log = run_dir / "xvfb.log"
+        with display_file.open("wb") as disp_out, xvfb_log.open("wb") as xvfb_err:
+            xvfb_proc = subprocess.Popen(
+                [
+                    "Xvfb",
+                    "-displayfd",
+                    "1",
+                    "-screen",
+                    "0",
+                    f"{VIEWPORT_W}x{VIEWPORT_H}x24",
+                    "-nolisten",
+                    "tcp",
+                ],
+                env=probe_env,
+                stdout=disp_out,
+                stderr=xvfb_err,
+                start_new_session=True,
+            )
+            xvfb_pid = xvfb_proc.pid
+
+        deadline = time.monotonic() + 5.0
+        display_num = ""
+        while time.monotonic() < deadline:
+            if xvfb_proc.poll() is not None:
+                err_txt = xvfb_log.read_text(encoding="utf-8", errors="replace")[:600]
+                raise RuntimeError(
+                    f"Xvfb exited early ({xvfb_proc.returncode}). Run outside sandbox if "
+                    f"/tmp/.X11-unix binding failed.\n{err_txt}"
+                )
+            txt = display_file.read_text(encoding="utf-8").strip()
+            if txt.isdigit():
+                display_num = txt
+                break
+            time.sleep(0.1)
+        if not display_num:
+            err_txt = xvfb_log.read_text(encoding="utf-8", errors="replace")[:600]
+            raise RuntimeError(
+                "Xvfb did not emit a display number (outside-sandbox execution is required "
+                f"when /tmp/.X11-unix socket bind is blocked).\n{err_txt}"
+            )
+        display = f":{display_num}"
+
+        requests_log = run_dir / "fixture-requests.jsonl"
+        requests_log.write_text("", encoding="utf-8")
+        fixture_state_file = run_dir / "fixture-state.json"
+        fixture_log = run_dir / "fixture.log"
+        with fixture_log.open("wb") as fix_err:
+            fixture_proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    str(FIXTURE_SCRIPT),
+                    "--clip",
+                    str(clip_path),
+                    "--log",
+                    str(requests_log),
+                    "--state",
+                    str(fixture_state_file),
+                ],
+                env=probe_env,
+                stdout=subprocess.DEVNULL,
+                stderr=fix_err,
+                start_new_session=True,
+            )
+            fixture_pid = fixture_proc.pid
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not fixture_state_file.is_file():
+            time.sleep(0.05)
+        if not fixture_state_file.is_file():
+            raise RuntimeError("Fixture HTTP server did not write state file.")
+        fixture_info = json.loads(fixture_state_file.read_text(encoding="utf-8"))
+        fixture_url = str(fixture_info["base_url"])
+        if not wait_for_http_ok(f"{fixture_url}/health", timeout=5.0):
+            raise RuntimeError("Fixture HTTP server failed health check.")
+
+        app_env = base_env(display=display)
+        app_env["XDG_DATA_HOME"] = str(xdg_data)
+        app_env["XDG_CONFIG_HOME"] = str(xdg_config)
+        app_env["XDG_CACHE_HOME"] = str(xdg_cache)
+
+        app_log = run_dir / "app.log"
+        with app_log.open("wb") as app_out:
+            app_proc = subprocess.Popen(
+                [str(bin_path)],
+                cwd=REPO_ROOT,
+                env=app_env,
+                stdout=app_out,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            app_pid = app_proc.pid
+
+        wid = wait_for_window_and_paint(app_env, run_dir, timeout=15.0)
+        profile_path = xdg_data / "lumenfin" / "profile.json"
+
+        # Wait briefly for initial Cinemeta bootstrap to finish (succeeds online, settles offline).
+        settle_deadline = time.monotonic() + 4.0
+        while time.monotonic() < settle_deadline:
+            if profile_path.is_file():
+                break
+            time.sleep(0.2)
+
+        seeded = False
+        if not args.no_seed:
+            send_keys(wid, app_env, ["0"])
+            time.sleep(0.35)
+            type_text(wid, app_env, str(fixture_info["fixture_manifest"]), press_enter=True)
+            wait_for_profile_condition(
+                profile_path,
+                'any(a.get("name") == "Lumenfin Fixture" for a in data.get("addons", []))',
+                timeout=10.0,
+            )
+            send_keys(wid, app_env, ["Escape"])
+            time.sleep(0.25)
+            send_keys(wid, app_env, ["1"])
+            wait_for_request_match(requests_log, "/stremio/fixture/catalog/", 200, timeout=8.0)
+            time.sleep(0.5)
+            seeded = True
+
+        state: RunState = {
+            "run_id": run_id,
+            "run_dir": str(run_dir),
+            "evidence_dir": str(evidence_dir),
+            "bin_path": str(bin_path),
+            "bin_mtime_ns": bin_path.stat().st_mtime_ns,
+            "display": display,
+            "window_id": wid,
+            "xvfb_pid": xvfb_pid,
+            "fixture_pid": fixture_pid,
+            "app_pid": app_pid,
+            "clipboard_pid": None,
+            "fixture_url": fixture_url,
+            "fixture_manifest": str(fixture_info["fixture_manifest"]),
+            "extra_manifest": str(fixture_info["extra_manifest"]),
+            "direct_clip_url": str(fixture_info["direct_clip_url"]),
+            "xdg_data_home": str(xdg_data),
+            "xdg_config_home": str(xdg_config),
+            "xdg_cache_home": str(xdg_cache),
+            "downloads_dir": str(downloads_dir),
+            "profile_path": str(profile_path),
+            "requests_log": str(requests_log),
+            "app_log": str(app_log),
+            "xvfb_log": str(xvfb_log),
+            "seeded": seeded,
+        }
+        save_state(state)
+        CURRENT_RUN_FILE.parent.mkdir(parents=True, exist_ok=True)
+        CURRENT_RUN_FILE.write_text(run_id + "\n", encoding="utf-8")
+        print(json.dumps(state, indent=2))
+        return 0
+    except Exception as exc:
+        terminate_tracked_pid(app_pid, "lumenfin")
+        terminate_tracked_pid(fixture_pid, "fixture-server.py")
+        terminate_tracked_pid(xvfb_pid, "Xvfb")
+        shutil.rmtree(run_dir, ignore_errors=True)
+        print(f"Launch failed (cleaned up scratch state): {exc}", file=sys.stderr)
+        return 1
+
+
+def cmd_info(args: argparse.Namespace) -> int:
+    state = load_state(resolve_run_id(args.run_id))
+    print(json.dumps(state, indent=2))
+    return 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    state = load_state(run_id)
+    env = base_env(display=state["display"], state=state)
+    checks: dict[str, object] = {}
+    problems: list[str] = []
+
+    home_profile = Path.home() / ".local" / "share" / "lumenfin" / "profile.json"
+    profile_path = Path(state["profile_path"])
+    isolated = profile_path.resolve() != home_profile.resolve() and str(profile_path).startswith(
+        state["run_dir"]
+    )
+    checks["isolated_profile"] = isolated
+    if not isolated:
+        problems.append("Profile path is not isolated inside the verification run directory.")
+
+    xvfb_ok = pid_alive_matching(state["xvfb_pid"], "Xvfb")
+    fixture_ok = pid_alive_matching(state["fixture_pid"], "fixture-server.py")
+    app_ok = pid_alive_matching(state["app_pid"], "lumenfin")
+    checks["xvfb_alive"] = xvfb_ok
+    checks["fixture_alive"] = fixture_ok
+    checks["app_alive"] = app_ok
+    if not xvfb_ok:
+        problems.append(f"Xvfb PID {state['xvfb_pid']} is not running.")
+    if not fixture_ok:
+        problems.append(f"Fixture server PID {state['fixture_pid']} is not running.")
+    if not app_ok:
+        problems.append(f"Lumenfin PID {state['app_pid']} is not running.")
+
+    bin_path = Path(state["bin_path"])
+    current_mtime = bin_path.stat().st_mtime_ns if bin_path.is_file() else -1
+    build_fresh = current_mtime == state["bin_mtime_ns"]
+    checks["build_matches_disk"] = build_fresh
+    if not build_fresh:
+        problems.append("Binary on disk was rebuilt after this instance launched; relaunch or re-launch.")
+
+    fixture_http = wait_for_http_ok(f"{state['fixture_url']}/health", timeout=1.5)
+    checks["fixture_http_ok"] = fixture_http
+    if not fixture_http:
+        problems.append(f"Fixture HTTP health check failed at {state['fixture_url']}/health.")
+
+    geom = get_window_geometry(state["window_id"], env)
+    window_ok = geom is not None and geom["WIDTH"] > 100 and geom["HEIGHT"] > 100
+    checks["window_geometry"] = geom
+    if not window_ok:
+        problems.append(f"Window {state['window_id']} not mapped on {state['display']}.")
+
+    if profile_path.is_file():
+        mode = stat.S_IMODE(profile_path.stat().st_mode)
+        data = read_profile_json(profile_path)
+        checks["profile_mode"] = oct(mode)
+        checks["profile_valid_json"] = data is not None
+        if mode != 0o600:
+            problems.append(f"Expected profile.json mode 0o600, found {oct(mode)}.")
+        if data is None:
+            problems.append("profile.json is not valid JSON.")
+        else:
+            addons = data.get("addons", [])
+            library = data.get("library", [])
+            history = data.get("history", [])
+            checks["profile_summary"] = {
+                "addons": [a.get("name") for a in addons] if isinstance(addons, list) else [],
+                "library_count": len(library) if isinstance(library, list) else 0,
+                "history_count": len(history) if isinstance(history, list) else 0,
+                "ui_scale": data.get("ui_scale"),
+                "nav_style": data.get("nav_style"),
+            }
+    else:
+        checks["profile_present"] = False
+        if state["seeded"]:
+            problems.append("Seeded run is missing profile.json.")
+
+    report = {
+        "healthy": len(problems) == 0,
+        "run_id": state["run_id"],
+        "display": state["display"],
+        "evidence_dir": state["evidence_dir"],
+        "checks": checks,
+        "problems": problems,
+    }
+    print(json.dumps(report, indent=2))
+    return 0 if not problems else 1
+
+
+def cmd_key(args: argparse.Namespace) -> int:
+    state = load_state(resolve_run_id(args.run_id))
+    env = base_env(display=state["display"], state=state)
+    send_keys(state["window_id"], env, args.keys)
+    if args.wait > 0:
+        time.sleep(args.wait)
+    return 0
+
+
+def cmd_type(args: argparse.Namespace) -> int:
+    state = load_state(resolve_run_id(args.run_id))
+    env = base_env(display=state["display"], state=state)
+    type_text(state["window_id"], env, args.text, press_enter=args.enter)
+    if args.wait > 0:
+        time.sleep(args.wait)
+    return 0
+
+
+def cmd_click(args: argparse.Namespace) -> int:
+    state = load_state(resolve_run_id(args.run_id))
+    env = base_env(display=state["display"], state=state)
+    geom = get_window_geometry(state["window_id"], env)
+    if geom is None:
+        raise SystemExit(f"Could not query geometry for window {state['window_id']}.")
+    abs_x = geom["X"] + args.x
+    abs_y = geom["Y"] + args.y
+    subprocess.run(
+        ["xdotool", "windowactivate", "--sync", state["window_id"]],
+        env=env,
+        capture_output=True,
+        check=False,
+    )
+    subprocess.run(
+        ["xdotool", "mousemove", "--sync", str(abs_x), str(abs_y), "click", "1"],
+        env=env,
+        check=True,
+    )
+    if args.wait > 0:
+        time.sleep(args.wait)
+    return 0
+
+
+def cmd_clipboard_set(args: argparse.Namespace) -> int:
+    state = load_state(resolve_run_id(args.run_id))
+    env = base_env(display=state["display"], state=state)
+    terminate_tracked_pid(state.get("clipboard_pid"), "PyQt6")
+    helper_code = (
+        "import sys; from PyQt6.QtWidgets import QApplication; "
+        "app = QApplication([]); app.clipboard().setText(sys.argv[1]); app.exec()"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", helper_code, args.text],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    state["clipboard_pid"] = proc.pid
+    save_state(state)
+    time.sleep(0.45)
+    return 0
+
+
+def cmd_screenshot(args: argparse.Namespace) -> int:
+    state = load_state(resolve_run_id(args.run_id))
+    env = base_env(display=state["display"], state=state)
+    out = Path(args.path)
+    if not out.is_absolute():
+        out = Path(state["evidence_dir"]) / out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    target = state["window_id"] if args.window else "root"
+    subprocess.run(["import", "-window", target, str(out)], env=env, check=True)
+    id_res = subprocess.run(
+        ["identify", "-format", "%wx%h %b", str(out)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    print(json.dumps({"path": str(out), "info": id_res.stdout.strip()}))
+    return 0
+
+
+def cmd_wait_profile(args: argparse.Namespace) -> int:
+    state = load_state(resolve_run_id(args.run_id))
+    wait_for_profile_condition(Path(state["profile_path"]), args.expr, timeout=args.timeout)
+    print(json.dumps({"matched": True, "expr": args.expr}))
+    return 0
+
+
+def cmd_wait_request(args: argparse.Namespace) -> int:
+    state = load_state(resolve_run_id(args.run_id))
+    rec = wait_for_request_match(
+        Path(state["requests_log"]), args.path_contains, args.status, timeout=args.timeout
+    )
+    print(json.dumps(rec))
+    return 0
+
+
+def cmd_profile(args: argparse.Namespace) -> int:
+    state = load_state(resolve_run_id(args.run_id))
+    profile_path = Path(state["profile_path"])
+    if not profile_path.is_file():
+        print(json.dumps({"exists": False, "path": str(profile_path)}))
+        return 1
+    data = json.loads(profile_path.read_text(encoding="utf-8"))
+    if args.raw:
+        print(json.dumps(data, indent=2))
+        return 0
+    mode = oct(stat.S_IMODE(profile_path.stat().st_mode))
+    summary = {
+        "path": str(profile_path),
+        "mode": mode,
+        "addons": [{"name": a.get("name"), "url": a.get("url")} for a in data.get("addons", [])],
+        "library": [
+            {"id": m.get("id"), "kind": m.get("kind"), "name": m.get("name")}
+            for m in data.get("library", [])
+        ],
+        "history": [
+            {
+                "video_id": h.get("video_id"),
+                "name": h.get("meta", {}).get("name"),
+                "position": h.get("position"),
+                "duration": h.get("duration"),
+                "watched": h.get("watched"),
+                "times_watched": h.get("times_watched"),
+            }
+            for h in data.get("history", [])
+        ],
+        "search_history": data.get("search_history", []),
+        "ui_scale": data.get("ui_scale"),
+        "nav_style": data.get("nav_style"),
+        "external_player": data.get("external_player"),
+        "seek_seconds": data.get("seek_seconds"),
+        "player_prefs": data.get("player_prefs"),
+    }
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
+def cmd_requests(args: argparse.Namespace) -> int:
+    state = load_state(resolve_run_id(args.run_id))
+    log_path = Path(state["requests_log"])
+    records: list[dict[str, object]] = []
+    if log_path.is_file():
+        for line in log_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            if not args.path_contains or args.path_contains in str(rec.get("path", "")):
+                records.append(rec)
+    print(json.dumps(records, indent=2))
+    return 0
+
+
+def cmd_diff_images(args: argparse.Namespace) -> int:
+    env = base_env()
+    img_a = Path(args.image_a)
+    img_b = Path(args.image_b)
+    if not img_a.is_absolute() or not img_b.is_absolute():
+        state = load_state(resolve_run_id(args.run_id))
+        ev = Path(state["evidence_dir"])
+        if not img_a.is_absolute():
+            img_a = ev / img_a
+        if not img_b.is_absolute():
+            img_b = ev / img_b
+    res = subprocess.run(
+        ["compare", "-metric", "AE", str(img_a), str(img_b), "null:"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    metric_raw = (res.stderr or res.stdout).strip().split()[0] if (res.stderr or res.stdout).strip() else ""
+    try:
+        ae = int(float(metric_raw))
+    except ValueError:
+        raise SystemExit(f"compare failed ({res.returncode}): {res.stderr.strip()}")
+    different = ae > 0
+    print(json.dumps({"image_a": str(img_a), "image_b": str(img_b), "ae": ae, "different": different}))
+    if args.expect_same:
+        return 0 if not different else 1
+    return 0 if different else 1
+
+
+def cmd_cli(args: argparse.Namespace) -> int:
+    state = load_state(resolve_run_id(args.run_id))
+    env = base_env(display=state["display"], state=state)
+    cli_args = list(args.cli_args)
+    if cli_args and cli_args[0] == "--":
+        cli_args = cli_args[1:]
+    res = subprocess.run([state["bin_path"], *cli_args], env=env, check=False)
+    return res.returncode
+
+
+def cmd_relaunch(args: argparse.Namespace) -> int:
+    state = load_state(resolve_run_id(args.run_id))
+    env = base_env(display=state["display"], state=state)
+    terminate_tracked_pid(state["app_pid"], "lumenfin")
+    bin_path = Path(state["bin_path"])
+    with Path(state["app_log"]).open("ab") as app_out:
+        app_proc = subprocess.Popen(
+            [str(bin_path)],
+            cwd=REPO_ROOT,
+            env=env,
+            stdout=app_out,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    wid = wait_for_window_and_paint(env, Path(state["run_dir"]), timeout=15.0)
+    state["app_pid"] = app_proc.pid
+    state["window_id"] = wid
+    state["bin_mtime_ns"] = bin_path.stat().st_mtime_ns
+    save_state(state)
+    print(json.dumps({"relaunched": True, "app_pid": app_proc.pid, "window_id": wid}))
+    return 0
+
+
+def cmd_cleanup(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    state = load_state(run_id)
+    terminate_tracked_pid(state["app_pid"], "lumenfin")
+    terminate_tracked_pid(state.get("clipboard_pid"), "PyQt6")
+    terminate_tracked_pid(state["fixture_pid"], "fixture-server.py")
+    terminate_tracked_pid(state["xvfb_pid"], "Xvfb")
+
+    run_dir = Path(state["run_dir"])
+    if run_dir.exists():
+        shutil.rmtree(run_dir)
+    if CURRENT_RUN_FILE.is_file() and CURRENT_RUN_FILE.read_text(encoding="utf-8").strip() == run_id:
+        CURRENT_RUN_FILE.unlink(missing_ok=True)
+
+    ev_dir = Path(state["evidence_dir"])
+    ev_files = sorted(str(p.relative_to(ev_dir)) for p in ev_dir.rglob("*") if p.is_file()) if ev_dir.is_dir() else []
+    print(
+        json.dumps(
+            {
+                "cleaned": True,
+                "run_id": run_id,
+                "run_dir_removed": not run_dir.exists(),
+                "evidence_dir": str(ev_dir),
+                "evidence_files_preserved": len(ev_files),
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="control-lumenfin")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_launch = sub.add_parser("launch", help="Launch isolated Xvfb, fixture server, and Lumenfin")
+    p_launch.add_argument("--run-id")
+    p_launch.add_argument("--bin")
+    p_launch.add_argument("--evidence-dir")
+    p_launch.add_argument("--no-seed", action="store_true")
+    p_launch.add_argument("--build", action="store_true")
+    p_launch.set_defaults(func=cmd_launch)
+
+    p_info = sub.add_parser("info", help="Print active run state, URLs, and paths as JSON")
+    p_info.add_argument("--run-id")
+    p_info.set_defaults(func=cmd_info)
+
+    p_doc = sub.add_parser("doctor", help="Read-only health check for the active verification run")
+    p_doc.add_argument("--run-id")
+    p_doc.set_defaults(func=cmd_doctor)
+
+    p_key = sub.add_parser("key", help="Send xdotool keysym(s) to Lumenfin")
+    p_key.add_argument("--run-id")
+    p_key.add_argument("--wait", type=float, default=0.35)
+    p_key.add_argument("keys", nargs="+")
+    p_key.set_defaults(func=cmd_key)
+
+    p_type = sub.add_parser("type", help="Type literal text into the focused Lumenfin input")
+    p_type.add_argument("--run-id")
+    p_type.add_argument("--enter", action="store_true")
+    p_type.add_argument("--wait", type=float, default=0.35)
+    p_type.add_argument("text")
+    p_type.set_defaults(func=cmd_type)
+
+    p_click = sub.add_parser("click", help="Click window-relative (x, y) coordinates")
+    p_click.add_argument("--run-id")
+    p_click.add_argument("--wait", type=float, default=0.5)
+    p_click.add_argument("x", type=int)
+    p_click.add_argument("y", type=int)
+    p_click.set_defaults(func=cmd_click)
+
+    p_clip = sub.add_parser("clipboard-set", help="Set X11 clipboard text on the run display")
+    p_clip.add_argument("--run-id")
+    p_clip.add_argument("text")
+    p_clip.set_defaults(func=cmd_clipboard_set)
+
+    p_shot = sub.add_parser("screenshot", help="Capture a screenshot into the evidence directory")
+    p_shot.add_argument("--run-id")
+    p_shot.add_argument("--window", action="store_true")
+    p_shot.add_argument("path")
+    p_shot.set_defaults(func=cmd_screenshot)
+
+    p_wp = sub.add_parser("wait-profile", help="Wait for a Python expression on profile.json")
+    p_wp.add_argument("--run-id")
+    p_wp.add_argument("--timeout", type=float, default=10.0)
+    p_wp.add_argument("--expr", required=True)
+    p_wp.set_defaults(func=cmd_wait_profile)
+
+    p_wr = sub.add_parser("wait-request", help="Wait for a logged fixture HTTP request")
+    p_wr.add_argument("--run-id")
+    p_wr.add_argument("--timeout", type=float, default=10.0)
+    p_wr.add_argument("--path-contains", required=True)
+    p_wr.add_argument("--status", type=int)
+    p_wr.set_defaults(func=cmd_wait_request)
+
+    p_prof = sub.add_parser("profile", help="Inspect isolated profile.json")
+    p_prof.add_argument("--run-id")
+    p_prof.add_argument("--raw", action="store_true")
+    p_prof.set_defaults(func=cmd_profile)
+
+    p_req = sub.add_parser("requests", help="Inspect fixture HTTP request log")
+    p_req.add_argument("--run-id")
+    p_req.add_argument("--path-contains", default="")
+    p_req.set_defaults(func=cmd_requests)
+
+    p_diff = sub.add_parser("diff-images", help="Compare two screenshots with ImageMagick AE metric")
+    p_diff.add_argument("--run-id")
+    p_diff.add_argument("--expect-same", action="store_true")
+    p_diff.add_argument("image_a")
+    p_diff.add_argument("image_b")
+    p_diff.set_defaults(func=cmd_diff_images)
+
+    p_cli = sub.add_parser("cli", help="Run Lumenfin CLI against the isolated profile")
+    p_cli.add_argument("--run-id")
+    p_cli.add_argument("cli_args", nargs=argparse.REMAINDER)
+    p_cli.set_defaults(func=cmd_cli)
+
+    p_rel = sub.add_parser("relaunch", help="Restart Lumenfin on the same isolated Xvfb and profile")
+    p_rel.add_argument("--run-id")
+    p_rel.set_defaults(func=cmd_relaunch)
+
+    p_clean = sub.add_parser("cleanup", help="Stop tracked PIDs and remove scratch dir (keeps evidence)")
+    p_clean.add_argument("--run-id")
+    p_clean.set_defaults(func=cmd_cleanup)
+
+    return parser
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
