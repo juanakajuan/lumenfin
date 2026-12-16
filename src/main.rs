@@ -686,7 +686,7 @@ impl Session {
             data.seek_seconds = 10;
         }
         let awaiting_initial_maximize = data.window.maximized;
-        window.set_rem_size(px(16.0 * f32::from(data.ui_scale) / 100.0));
+        window.set_rem_size(px(ui::theme::BASE_REM_PX * f32::from(data.ui_scale) / 100.0));
         let show_stats_default = data.show_player_stats;
         let initial_volume = data.player_prefs.volume;
         let initial_sync_url = data
@@ -2508,7 +2508,6 @@ impl Session {
         self.open_details(m, Some(video_id));
     }
 
-    /// Fetch streams in-place inside `Page::Details` (1:1 Stremio right panel behavior).
     pub fn fetch_streams(&mut self, m: Arc<Meta>, video: String) {
         self.streams_generation += 1;
         self.screen.title = Some(m.clone());
@@ -2967,8 +2966,7 @@ fn write_if_changed(path: &std::path::Path, bytes: &[u8]) -> bool {
     std::fs::write(path, bytes).is_ok()
 }
 
-/// Ensures Wayland compositors (KDE Plasma / GNOME / Sway) and X11 docks can resolve
-/// our `app_id` ("lumenfin") to the real Lumenfin icon instead of the generic Wayland icon.
+// EXTERNAL(wayland xdg-shell / gpui-0.3): WindowOptions::icon is X11-only; Wayland compositors resolve app_id via Freedesktop .desktop and hicolor icons.
 fn install_desktop_integration() {
     let Some(data_dir) = dirs::data_local_dir() else {
         return;

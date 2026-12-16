@@ -1271,11 +1271,13 @@ impl Session {
                         top_actions = top_actions.child(
                             circle_icon_btn(
                                 ("addon-cfg", idx),
-                                40.,
-                                icons::SETTINGS_OUTLINE,
-                                16.,
-                                false,
-                                format!("Configure {} in browser", card.name),
+                                CircleIconButton {
+                                    diameter: 40.,
+                                    icon: icons::SETTINGS_OUTLINE,
+                                    icon_size: 16.,
+                                    active: false,
+                                    tooltip: format!("Configure {} in browser", card.name).into(),
+                                },
                                 cx,
                                 move |_, cx| cx.open_url(&cfg_url),
                             )
@@ -1301,11 +1303,13 @@ impl Session {
                     } else {
                         circle_icon_btn(
                             ("addon-refresh", idx),
-                            40.,
-                            icons::REFRESH,
-                            16.,
-                            false,
-                            format!("Refresh {} manifest", card.name),
+                            CircleIconButton {
+                                diameter: 40.,
+                                icon: icons::REFRESH,
+                                icon_size: 16.,
+                                active: false,
+                                tooltip: format!("Refresh {} manifest", card.name).into(),
+                            },
                             cx,
                             move |s, _| s.install(refresh_url.clone(), false),
                         )
@@ -1364,11 +1368,14 @@ impl Session {
                             top_actions = top_actions.child(
                                 circle_icon_btn(
                                     ("addon-dir-cfg", idx),
-                                    40.,
-                                    icons::SETTINGS_OUTLINE,
-                                    16.,
-                                    false,
-                                    format!("Configure {} in browser", card.name),
+                                    CircleIconButton {
+                                        diameter: 40.,
+                                        icon: icons::SETTINGS_OUTLINE,
+                                        icon_size: 16.,
+                                        active: false,
+                                        tooltip: format!("Configure {} in browser", card.name)
+                                            .into(),
+                                    },
                                     cx,
                                     move |_, cx| cx.open_url(&cfg_url),
                                 )

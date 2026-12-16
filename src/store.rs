@@ -265,7 +265,6 @@ fn sanitize_css_hex(hex: &str, fallback: &str) -> String {
     normalize_css_hex(hex).unwrap_or_else(|| fallback.to_owned())
 }
 
-/// Parses a CSS hex color (`#RRGGBB` or `#RRGGBBAA`) into GPUI's `0xRRGGBBAA` u32 format.
 pub fn parse_css_hex_rgba(hex: &str) -> Option<u32> {
     let raw = hex.trim().strip_prefix('#')?;
     match raw.len() {
@@ -275,8 +274,7 @@ pub fn parse_css_hex_rgba(hex: &str) -> Option<u32> {
     }
 }
 
-/// Converts a CSS hex color (`#RRGGBB` or `#RRGGBBAA`) into mpv's color format
-/// (`#RRGGBB` for opaque 6-digit hex, `#AARRGGBB` for 8-digit hex with alpha).
+// EXTERNAL(mpv https://mpv.io/manual/stable/): 8-digit mpv colors use #AARRGGBB (alpha first), opposite CSS #RRGGBBAA.
 pub fn css_hex_to_mpv_argb(hex: &str) -> String {
     let Some(normalized) = normalize_css_hex(hex) else {
         return "#FFFFFF".to_owned();
@@ -560,9 +558,6 @@ impl SavedStream {
         }
     }
 
-    /// Finds the best single matching stream in a loaded list (handling exact URLs,
-    /// canonical localhost torrent hashes across port restarts, and rotated Debrid/AIOStreams
-    /// resolve tokens via provider + label / name+description).
     pub fn find_match_index(
         &self,
         streams: &[(usize, &Stream)],
@@ -575,14 +570,12 @@ impl SavedStream {
                 .is_some_and(|pu| addons.get(provider).is_some_and(|a| &a.url == pu))
         };
 
-        // 1. Exact canonical URL (or local torrent hash+fileIdx) match
         if let Some(i) = streams
             .iter()
             .position(|(_, s)| !s.external && canonical_stream_key(&s.url) == target_key)
         {
             return Some(i);
         }
-        // 2. Same provider + exact label (handles AIOStreams / Debrid rotating token URLs)
         if !self.label.is_empty() {
             if let Some(i) = streams
                 .iter()
@@ -597,7 +590,6 @@ impl SavedStream {
                 return Some(i);
             }
         }
-        // 3. Same name + description (fallback)
         if !self.name.is_empty() {
             if let Some(i) = streams.iter().position(|(p, s)| {
                 !s.external
@@ -928,12 +920,10 @@ mod tests {
 
     #[test]
     fn player_prefs_defaults_round_trip_clamping_and_mpv_helpers() {
-        // Legacy profile JSON without player_prefs deserializes with defaults.
         let legacy = r#"{"addons":[],"library":[],"history":[],"language":"eng","autoplay":true}"#;
         let parsed: Data = serde_json::from_str(legacy).unwrap();
         assert_eq!(parsed.player_prefs, PlayerPrefs::default());
 
-        // Partial player_prefs JSON fills missing fields with defaults.
         let partial: PlayerPrefs = serde_json::from_str(r#"{"sub_bold":true}"#).unwrap();
         assert!(partial.sub_bold);
         assert!(partial.ass_styling);
@@ -947,7 +937,6 @@ mod tests {
         assert_eq!(partial.next_video_countdown_secs, 10);
         assert_eq!(partial.audio_leveler, AudioLeveler::Off);
 
-        // Out-of-range and malformed values are clamped/sanitized.
         let dirty = PlayerPrefs {
             secondary_sub_language: " SPA ".into(),
             secondary_audio_language: " JPN ".into(),

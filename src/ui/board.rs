@@ -380,18 +380,21 @@ impl Session {
             .relative()
             .child(circle_icon_btn(
                 "spotlight-library",
-                44.,
-                if in_library {
-                    icons::LIBRARY
-                } else {
-                    icons::LIBRARY_OUTLINE
-                },
-                18.,
-                in_library,
-                if in_library {
-                    "Remove from Library"
-                } else {
-                    "Add to Library"
+                CircleIconButton {
+                    diameter: 44.,
+                    icon: if in_library {
+                        icons::LIBRARY
+                    } else {
+                        icons::LIBRARY_OUTLINE
+                    },
+                    icon_size: 18.,
+                    active: in_library,
+                    tooltip: if in_library {
+                        "Remove from Library"
+                    } else {
+                        "Add to Library"
+                    }
+                    .into(),
                 },
                 cx,
                 move |s, _| s.toggle_library(lib_item.clone()),
@@ -434,11 +437,13 @@ impl Session {
             let url = trailer.to_string();
             actions = actions.child(circle_icon_btn(
                 "spotlight-trailer",
-                44.,
-                icons::TRAILER,
-                18.,
-                false,
-                "Watch Trailer in Browser",
+                CircleIconButton {
+                    diameter: 44.,
+                    icon: icons::TRAILER,
+                    icon_size: 18.,
+                    active: false,
+                    tooltip: "Watch Trailer in Browser".into(),
+                },
                 cx,
                 move |_, cx| cx.open_url(&url),
             ));
@@ -502,11 +507,13 @@ impl Session {
             .gap(sp(8.))
             .child(circle_icon_btn(
                 "spotlight-prev",
-                38.,
-                icons::CHEVRON_BACK,
-                16.,
-                false,
-                "Previous Spotlight",
+                CircleIconButton {
+                    diameter: 38.,
+                    icon: icons::CHEVRON_BACK,
+                    icon_size: 16.,
+                    active: false,
+                    tooltip: "Previous Spotlight".into(),
+                },
                 cx,
                 move |s, _| {
                     s.screen.spotlight_index =
@@ -516,11 +523,13 @@ impl Session {
             .child(bars)
             .child(circle_icon_btn(
                 "spotlight-next",
-                38.,
-                icons::CHEVRON_FORWARD,
-                16.,
-                false,
-                "Next Spotlight",
+                CircleIconButton {
+                    diameter: 38.,
+                    icon: icons::CHEVRON_FORWARD,
+                    icon_size: 16.,
+                    active: false,
+                    tooltip: "Next Spotlight".into(),
+                },
                 cx,
                 move |s, _| {
                     s.screen.spotlight_index = (s.screen.spotlight_index % count + 1) % count;

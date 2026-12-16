@@ -669,22 +669,25 @@ pub fn metadata_pill_group(
         .child(chips)
 }
 
-#[allow(clippy::too_many_arguments)]
+pub struct CircleIconButton {
+    pub diameter: f32,
+    pub icon: &'static [u8],
+    pub icon_size: f32,
+    pub active: bool,
+    pub tooltip: SharedString,
+}
+
 pub fn circle_icon_btn(
     id: impl Into<ElementId>,
-    diameter: f32,
-    icon_bytes: &'static [u8],
-    icon_size: f32,
-    active: bool,
-    tooltip: impl Into<SharedString>,
+    opts: CircleIconButton,
     cx: &Context<Session>,
     action: impl Fn(&mut Session, &mut Context<Session>) + 'static,
 ) -> Stateful<Div> {
     div()
         .id(id)
-        .size(sp(diameter))
+        .size(sp(opts.diameter))
         .rounded_full()
-        .bg(if active {
+        .bg(if opts.active {
             ca(SURFACE_HOVER)
         } else {
             ca(SURFACE)
@@ -697,15 +700,19 @@ pub fn circle_icon_btn(
         .cursor_pointer()
         .hover(|s| s.bg(ca(SURFACE_STRONG)))
         .child(icons::icon(
-            icon_bytes,
-            icon_size,
-            if active { ch(ACCENT) } else { cha(FG_PRIMARY) },
+            opts.icon,
+            opts.icon_size,
+            if opts.active {
+                ch(ACCENT)
+            } else {
+                cha(FG_PRIMARY)
+            },
         ))
         .on_click(cx.listener(move |s, _, _, cx| {
             action(s, cx);
             cx.notify();
         }))
-        .tip(tooltip)
+        .tip(opts.tooltip)
 }
 
 pub fn chip_btn(

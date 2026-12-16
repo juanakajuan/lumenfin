@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Local HTTP/1.1 Stremio fixture server for deterministic Lumenfin verification."""
 
 from __future__ import annotations
 
@@ -12,7 +11,7 @@ import urllib.parse
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import TypedDict
+from typing import TypedDict, override
 
 
 class RequestRecord(TypedDict):
@@ -237,7 +236,8 @@ def make_handler(ctx: FixtureContext) -> type[BaseHTTPRequestHandler]:
     class FixtureHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
-        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        @override
+        def log_message(self, format: str, *args: object) -> None:
             return
 
         def _send_bytes(

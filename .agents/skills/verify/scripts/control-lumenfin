@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Isolated verification harness for the Lumenfin Linux GPUI desktop app and CLI."""
 
 from __future__ import annotations
 
 import argparse
+import ast
 import datetime as dt
 import json
 import os
@@ -16,6 +16,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Container, Iterable, Iterator, Sized
 from pathlib import Path
 from typing import TypedDict
 
@@ -364,6 +365,242 @@ def read_profile_json(profile_path: Path) -> dict[str, object] | None:
     return raw if isinstance(raw, dict) else None
 
 
+def _apply_compare_op(op: ast.cmpop, left: object, right: object) -> bool:
+    if isinstance(op, ast.Eq):
+        return left == right
+    if isinstance(op, ast.NotEq):
+        return left != right
+    if isinstance(op, ast.Is):
+        return left is right
+    if isinstance(op, ast.IsNot):
+        return left is not right
+    if isinstance(op, ast.In):
+        if isinstance(right, Container):
+            return left in right
+        raise ValueError(f"Unsupported membership target type: {type(right).__name__}")
+    if isinstance(op, ast.NotIn):
+        if isinstance(right, Container):
+            return left not in right
+        raise ValueError(f"Unsupported membership target type: {type(right).__name__}")
+    if isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)):
+        if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+            if isinstance(op, ast.Lt):
+                return left < right
+            if isinstance(op, ast.LtE):
+                return left <= right
+            if isinstance(op, ast.Gt):
+                return left > right
+            return left >= right
+        if isinstance(left, str) and isinstance(right, str):
+            if isinstance(op, ast.Lt):
+                return left < right
+            if isinstance(op, ast.LtE):
+                return left <= right
+            if isinstance(op, ast.Gt):
+                return left > right
+            return left >= right
+        raise ValueError(
+            f"Unsupported ordered comparison between {type(left).__name__} and {type(right).__name__}"
+        )
+    raise ValueError(f"Unsupported comparison operator: {type(op).__name__}")
+
+
+def _bind_comprehension_target(
+    target: ast.expr, value: object, scope: dict[str, object]
+) -> None:
+    if isinstance(target, ast.Name):
+        scope[target.id] = value
+        return
+    if isinstance(target, (ast.Tuple, ast.List)):
+        if not isinstance(value, Iterable) or isinstance(value, (str, bytes)):
+            raise ValueError(
+                f"Cannot unpack {type(value).__name__} in comprehension target"
+            )
+        items = list(value)
+        if len(items) != len(target.elts):
+            raise ValueError("Mismatched comprehension target unpacking length")
+        for sub_target, sub_val in zip(target.elts, items, strict=True):
+            _bind_comprehension_target(sub_target, sub_val, scope)
+        return
+    raise ValueError(f"Unsupported comprehension target: {type(target).__name__}")
+
+
+def _eval_generator_exp(
+    elt: ast.expr,
+    generators: list[ast.comprehension],
+    env: dict[str, object],
+) -> Iterator[object]:
+    if not generators:
+        yield _eval_predicate_node(elt, env)
+        return
+    head, *tail = generators
+    if head.is_async:
+        raise ValueError("Async comprehensions are not supported")
+    iterable = _eval_predicate_node(head.iter, env)
+    if not isinstance(iterable, Iterable):
+        raise ValueError(f"Object of type {type(iterable).__name__} is not iterable")
+    for item in iterable:
+        child_env = dict(env)
+        _bind_comprehension_target(head.target, item, child_env)
+        if all(bool(_eval_predicate_node(cond, child_env)) for cond in head.ifs):
+            yield from _eval_generator_exp(elt, tail, child_env)
+
+
+def _eval_predicate_call(node: ast.Call, env: dict[str, object]) -> object:
+    if node.keywords:
+        raise ValueError("Keyword arguments are not supported in profile predicates")
+    for arg in node.args:
+        if isinstance(arg, ast.Starred):
+            raise ValueError("Starred arguments are not supported in profile predicates")
+
+    if isinstance(node.func, ast.Name):
+        func_name = node.func.id
+        if func_name not in ("any", "all", "len"):
+            raise ValueError(f"Disallowed function call: {func_name}")
+        if len(node.args) != 1:
+            raise ValueError(f"{func_name}() requires exactly one argument")
+        arg_val = _eval_predicate_node(node.args[0], env)
+        if func_name == "any":
+            if not isinstance(arg_val, Iterable):
+                raise ValueError("any() argument must be iterable")
+            return any(arg_val)
+        if func_name == "all":
+            if not isinstance(arg_val, Iterable):
+                raise ValueError("all() argument must be iterable")
+            return all(arg_val)
+        if not isinstance(arg_val, Sized):
+            raise ValueError("len() argument must be sized")
+        return len(arg_val)
+
+    if isinstance(node.func, ast.Attribute):
+        if node.func.attr != "get":
+            raise ValueError(f"Disallowed attribute call: {node.func.attr}")
+        receiver = _eval_predicate_node(node.func.value, env)
+        if not isinstance(receiver, dict):
+            raise ValueError(
+                f"get() is only allowed on dict, got {type(receiver).__name__}"
+            )
+        if len(node.args) not in (1, 2):
+            raise ValueError("dict.get() requires 1 or 2 arguments")
+        key = _eval_predicate_node(node.args[0], env)
+        default = _eval_predicate_node(node.args[1], env) if len(node.args) == 2 else None
+        return receiver.get(key, default)
+
+    raise ValueError(f"Disallowed callable expression: {type(node.func).__name__}")
+
+
+def _eval_predicate_node(node: ast.expr, env: dict[str, object]) -> object:
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, (type(None), bool, int, float, str, bytes)):
+            return node.value
+        raise ValueError(f"Unsupported constant type: {type(node.value).__name__}")
+
+    if isinstance(node, ast.Name):
+        if not isinstance(node.ctx, ast.Load):
+            raise ValueError("Only load context is supported for identifiers")
+        if node.id not in env:
+            raise ValueError(f"Unknown identifier in predicate: {node.id}")
+        return env[node.id]
+
+    if isinstance(node, ast.BoolOp):
+        if isinstance(node.op, ast.And):
+            result: object = True
+            for value_node in node.values:
+                result = _eval_predicate_node(value_node, env)
+                if not bool(result):
+                    return result
+            return result
+        if isinstance(node.op, ast.Or):
+            result = False
+            for value_node in node.values:
+                result = _eval_predicate_node(value_node, env)
+                if bool(result):
+                    return result
+            return result
+        raise ValueError(f"Unsupported boolean operator: {type(node.op).__name__}")
+
+    if isinstance(node, ast.UnaryOp):
+        operand = _eval_predicate_node(node.operand, env)
+        if isinstance(node.op, ast.Not):
+            return not bool(operand)
+        if isinstance(node.op, ast.UAdd):
+            if isinstance(operand, (int, float)):
+                return +operand
+            raise ValueError(f"Unsupported unary '+' operand: {type(operand).__name__}")
+        if isinstance(node.op, ast.USub):
+            if isinstance(operand, (int, float)):
+                return -operand
+            raise ValueError(f"Unsupported unary '-' operand: {type(operand).__name__}")
+        raise ValueError(f"Unsupported unary operator: {type(node.op).__name__}")
+
+    if isinstance(node, ast.Compare):
+        left = _eval_predicate_node(node.left, env)
+        for op, comparator in zip(node.ops, node.comparators, strict=True):
+            right = _eval_predicate_node(comparator, env)
+            if not _apply_compare_op(op, left, right):
+                return False
+            left = right
+        return True
+
+    if isinstance(node, ast.Subscript):
+        if not isinstance(node.ctx, ast.Load):
+            raise ValueError("Only load context is supported for subscripts")
+        container = _eval_predicate_node(node.value, env)
+        index = _eval_predicate_node(node.slice, env)
+        if isinstance(container, dict):
+            return container[index]
+        if (
+            isinstance(container, (list, tuple, str))
+            and isinstance(index, int)
+            and not isinstance(index, bool)
+        ):
+            return container[index]
+        raise ValueError(
+            f"Unsupported subscript access on {type(container).__name__} with {type(index).__name__}"
+        )
+
+    if isinstance(node, ast.List):
+        return [_eval_predicate_node(elt, env) for elt in node.elts]
+
+    if isinstance(node, ast.Tuple):
+        return tuple(_eval_predicate_node(elt, env) for elt in node.elts)
+
+    if isinstance(node, ast.Set):
+        return {_eval_predicate_node(elt, env) for elt in node.elts}
+
+    if isinstance(node, ast.Dict):
+        out: dict[object, object] = {}
+        for key_node, val_node in zip(node.keys, node.values, strict=True):
+            if key_node is None:
+                raise ValueError("Dict unpacking is not supported in profile predicates")
+            out[_eval_predicate_node(key_node, env)] = _eval_predicate_node(val_node, env)
+        return out
+
+    if isinstance(node, ast.GeneratorExp):
+        return _eval_generator_exp(node.elt, node.generators, env)
+
+    if isinstance(node, ast.Call):
+        return _eval_predicate_call(node, env)
+
+    raise ValueError(f"Unsupported AST node in profile predicate: {type(node).__name__}")
+
+
+def evaluate_profile_predicate(predicate_expr: str, data: dict[str, object]) -> bool:
+    try:
+        parsed = ast.parse(predicate_expr, mode="eval")
+    except SyntaxError as exc:
+        raise ValueError(f"Invalid profile predicate syntax: {exc}") from exc
+    return bool(_eval_predicate_node(parsed.body, {"data": data}))
+
+
+def wait_for_initial_profile(profile_path: Path, timeout: float = 4.0) -> None:
+    settle_deadline = time.monotonic() + timeout
+    while time.monotonic() < settle_deadline:
+        if profile_path.is_file():
+            return
+        time.sleep(0.2)
+
+
 def wait_for_profile_condition(
     profile_path: Path, predicate_expr: str, timeout: float
 ) -> dict[str, object]:
@@ -373,7 +610,7 @@ def wait_for_profile_condition(
         data = read_profile_json(profile_path)
         if data is not None:
             last_data = data
-            if bool(eval(predicate_expr, {"__builtins__": {"any": any, "all": all, "len": len}}, {"data": data})):  # noqa: S307
+            if evaluate_profile_predicate(predicate_expr, data):
                 return data
         time.sleep(0.2)
     raise RuntimeError(
@@ -573,13 +810,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
 
         wid = wait_for_window_and_paint(app_env, run_dir, timeout=15.0)
         profile_path = xdg_data / "lumenfin" / "profile.json"
-
-        # Wait briefly for initial Cinemeta bootstrap to finish (succeeds online, settles offline).
-        settle_deadline = time.monotonic() + 4.0
-        while time.monotonic() < settle_deadline:
-            if profile_path.is_file():
-                break
-            time.sleep(0.2)
+        wait_for_initial_profile(profile_path)
 
         seeded = False
         if not args.no_seed:

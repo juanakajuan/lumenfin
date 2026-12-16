@@ -3,52 +3,48 @@ use gpui::{
     rgb, rgba,
 };
 
-/// Design pixels expressed in `rems` (16px = 1rem at 100% zoom) so
-/// `window.set_rem_size(px(16.0 * zoom))` scales every box, icon, radius, and gap with text.
+pub const BASE_REM_PX: f32 = 16.0;
+
 #[inline]
 pub fn sp(pixels: f32) -> Rems {
-    rems(pixels / 16.0)
+    rems(pixels / BASE_REM_PX)
 }
 
-// Pure monochrome dark background and surface tokens (per user requirement)
 pub const BG_PRIMARY: u32 = 0x0b0b0b;
 pub const CARD_BG: u32 = 0x161616;
 pub const PURE_BLACK: u32 = 0x000000;
 
-// Translucent monochrome overlays and borders
-pub const SURFACE: u32 = 0xffffff12; // rgba(255,255,255,0.07)
-pub const SURFACE_HOVER: u32 = 0xffffff21; // rgba(255,255,255,0.13)
-pub const SURFACE_STRONG: u32 = 0xffffff30; // rgba(255,255,255,0.19)
-pub const BORDER_SUBTLE: u32 = 0xffffff1a; // rgba(255,255,255,0.10)
-pub const BORDER_MEDIUM: u32 = 0xffffff2c; // rgba(255,255,255,0.17)
-pub const BORDER_GLASS: u32 = 0xffffff33; // rgba(255,255,255,0.20) specular glass edge
-pub const BORDER_ACTIVE: u32 = 0xffffffe6; // rgba(255,255,255,0.90)
-pub const OVERLAY_PANEL: u32 = 0x101014bf; // translucent frosted charcoal floating panel
+pub const SURFACE: u32 = 0xffffff12;
+pub const SURFACE_HOVER: u32 = 0xffffff21;
+pub const SURFACE_STRONG: u32 = 0xffffff30;
+pub const BORDER_SUBTLE: u32 = 0xffffff1a;
+pub const BORDER_MEDIUM: u32 = 0xffffff2c;
+pub const BORDER_GLASS: u32 = 0xffffff33;
+pub const BORDER_ACTIVE: u32 = 0xffffffe6;
+pub const OVERLAY_PANEL: u32 = 0x101014bf;
 pub const OVERLAY_BADGE: u32 = 0x0b0b0ba8;
 pub const OVERLAY_PLAY: u32 = 0x0b0b0b80;
 pub const OVERLAY_SCRIM: u32 = 0x0b0b0bd6;
 pub const THUMB_SCRIM: u32 = 0x00000066;
 pub const CELL_EMPTY_BG: u32 = 0xffffff06;
 pub const PROGRESS_TRACK: u32 = 0xffffff4d;
-pub const MODAL_BACKDROP: u32 = 0x00000080; // rgba(0,0,0,0.50)
+pub const MODAL_BACKDROP: u32 = 0x00000080;
 pub const TRANSPARENT: u32 = 0x00000000;
 
-// Foreground monochrome text hierarchy
-pub const FG_PRIMARY: u32 = 0xffffffeb; // 92% white
-pub const FG_SECONDARY: u32 = 0xffffffa6; // 65% white
-pub const FG_TERTIARY: u32 = 0xffffff73; // 45% white
-pub const FG_MUTED: u32 = 0xffffff4d; // 30% white
+pub const FG_PRIMARY: u32 = 0xffffffeb;
+pub const FG_SECONDARY: u32 = 0xffffffa6;
+pub const FG_TERTIARY: u32 = 0xffffff73;
+pub const FG_MUTED: u32 = 0xffffff4d;
 
-// Authentic Stremio v6.2.0 accent & semantic colors
-pub const ACCENT: u32 = 0x7b5bf5; // Stremio signature purple
+pub const ACCENT: u32 = 0x7b5bf5;
 pub const ACCENT_HOVER: u32 = 0x8f74f8;
 pub const ACCENT_SOFT: u32 = 0x7b5bf52e;
 pub const ACCENT_BORDER: u32 = 0x7b5bf566;
-pub const ACTION: u32 = 0x22b365; // Stremio green Play / Install
+pub const ACTION: u32 = 0x22b365;
 pub const ACTION_HOVER: u32 = 0x2bc773;
 pub const ACTION_SOFT: u32 = 0x22b36529;
 pub const ACTION_BORDER: u32 = 0x22b36566;
-pub const NOTICE: u32 = 0xf6c700; // Stremio yellow watched badge / notice
+pub const NOTICE: u32 = 0xf6c700;
 pub const NOTICE_FG: u32 = 0x0b0b0b;
 pub const IMDB_GOLD: u32 = 0xf5c518;
 pub const WARNING: u32 = 0xdc9718;
@@ -76,7 +72,7 @@ pub fn cha(hex: u32) -> Hsla {
     rgba(hex).into()
 }
 
-/// Translucent monochrome page backdrop so Wayland/X11 compositor blur shines through.
+// EXTERNAL(gpui-0.3 WindowBackgroundAppearance::Blurred): Wayland/X11 compositor blur renders only through translucent background alpha.
 pub fn page_bg() -> Background {
     linear_gradient(
         41.0,
@@ -85,7 +81,6 @@ pub fn page_bg() -> Background {
     )
 }
 
-/// Frosted glass gradient for floating navigation pills and bars.
 pub fn glass_nav_bg() -> Background {
     linear_gradient(
         180.0,
@@ -94,7 +89,6 @@ pub fn glass_nav_bg() -> Background {
     )
 }
 
-/// Frosted glass gradient for floating panels, menus, and popups.
 pub fn glass_panel_bg() -> Background {
     linear_gradient(
         180.0,
@@ -103,7 +97,6 @@ pub fn glass_panel_bg() -> Background {
     )
 }
 
-/// Frosted glass gradient for dialogs and dropdown surfaces.
 pub fn glass_modal_bg() -> Background {
     linear_gradient(
         180.0,
@@ -112,7 +105,6 @@ pub fn glass_modal_bg() -> Background {
     )
 }
 
-/// Translucent frosted glass gradient for hover tooltips.
 pub fn glass_tooltip_bg() -> Background {
     linear_gradient(
         180.0,
@@ -121,7 +113,6 @@ pub fn glass_tooltip_bg() -> Background {
     )
 }
 
-/// Soft diffused shadow with a subtle inner top sheen for floating glass pills and tooltips.
 pub fn glass_shadow() -> Vec<BoxShadow> {
     vec![
         BoxShadow {
@@ -148,7 +139,6 @@ pub fn glass_shadow() -> Vec<BoxShadow> {
     ]
 }
 
-/// Deeper diffused shadow with a subtle inner top sheen for modals, menus, and drawers.
 pub fn glass_shadow_lg() -> Vec<BoxShadow> {
     vec![
         BoxShadow {
@@ -175,7 +165,6 @@ pub fn glass_shadow_lg() -> Vec<BoxShadow> {
     ]
 }
 
-/// Left-to-right hero scrim over full-bleed backdrop artwork.
 pub fn scrim_left() -> Background {
     linear_gradient(
         90.0,
@@ -184,7 +173,6 @@ pub fn scrim_left() -> Background {
     )
 }
 
-/// Bottom-up hero scrim fading seamlessly into translucent monochrome page background.
 pub fn scrim_bottom() -> Background {
     linear_gradient(
         0.0,
@@ -193,7 +181,6 @@ pub fn scrim_bottom() -> Background {
     )
 }
 
-/// Top-down subtle scrim ensuring floating nav legibility over bright artwork.
 pub fn scrim_top() -> Background {
     linear_gradient(
         180.0,
@@ -202,7 +189,6 @@ pub fn scrim_top() -> Background {
     )
 }
 
-/// Player bottom HUD gradient scrim.
 pub fn player_scrim_bottom() -> Background {
     linear_gradient(
         0.0,
@@ -211,7 +197,6 @@ pub fn player_scrim_bottom() -> Background {
     )
 }
 
-/// Player top HUD gradient scrim.
 pub fn player_scrim_top() -> Background {
     linear_gradient(
         180.0,
@@ -220,7 +205,6 @@ pub fn player_scrim_top() -> Background {
     )
 }
 
-/// Bottom-up scrim over landscape Continue Watching preview thumbnails.
 pub fn cw_card_scrim() -> Background {
     linear_gradient(
         0.0,

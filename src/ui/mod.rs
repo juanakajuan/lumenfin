@@ -18,6 +18,12 @@ use components::TooltipExt;
 use gpui::{prelude::*, *};
 use theme::*;
 
+const TOP_NAV_INSET: f32 = 76.0;
+
+fn bleeds_under_top_nav(page: Page, show_spotlight: bool) -> bool {
+    page == Page::Details || (page == Page::Board && show_spotlight)
+}
+
 fn normalize_pasted_text(raw: &str) -> String {
     raw.chars()
         .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
@@ -31,24 +37,23 @@ impl Session {
     pub fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
 
-        // Global UI zoom shortcuts (Ctrl + +/-/0, including = and numpad add/subtract).
         if k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform {
             match k.key.as_str() {
                 "+" | "=" | "add" => {
                     self.zoom_in();
-                    window.set_rem_size(px(16.0 * self.ui_scale_factor()));
+                    window.set_rem_size(px(BASE_REM_PX * self.ui_scale_factor()));
                     cx.notify();
                     return;
                 }
                 "-" | "_" | "subtract" => {
                     self.zoom_out();
-                    window.set_rem_size(px(16.0 * self.ui_scale_factor()));
+                    window.set_rem_size(px(BASE_REM_PX * self.ui_scale_factor()));
                     cx.notify();
                     return;
                 }
                 "0" => {
                     self.zoom_reset();
-                    window.set_rem_size(px(16.0 * self.ui_scale_factor()));
+                    window.set_rem_size(px(BASE_REM_PX * self.ui_scale_factor()));
                     cx.notify();
                     return;
                 }
@@ -56,7 +61,6 @@ impl Session {
             }
         }
 
-        // Player keyboard controls (matching Stremio Desktop shortcuts + D for Debug/Stats).
         if self.playing.is_some() && !self.data.external_player {
             if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
                 return;
@@ -212,7 +216,6 @@ impl Session {
             return;
         }
 
-        // Global Ctrl shortcuts
         if k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform {
             match k.key.as_str() {
                 "k" => {
@@ -363,7 +366,6 @@ impl Session {
             return;
         }
 
-        // Global single-key Stremio navigation shortcuts (when not typing in an input)
         if !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform {
             match k.key.as_str() {
                 "1" => self.navigate(Page::Board),
@@ -439,9 +441,8 @@ impl Render for Session {
         self.flush_stale_frames(cx);
         self.arm_toast_timer(cx);
         let scale = self.ui_scale_factor();
-        window.set_rem_size(px(16.0 * scale));
+        window.set_rem_size(px(BASE_REM_PX * scale));
 
-        // Fullscreen embedded player owns the entire viewport (exact Stremio Player route).
         if self.playing.is_some() && !self.data.external_player {
             return div()
                 .id("player-root")
@@ -482,12 +483,10 @@ impl Render for Session {
             Page::Intro => self.render_intro(cx),
         };
 
-        // Top inset leaves room for the floating/standard top nav (except Board spotlight & Details which bleed underneath).
-        let top_pad = if page == Page::Details || (page == Page::Board && self.data.show_spotlight)
-        {
+        let top_pad = if bleeds_under_top_nav(page, self.data.show_spotlight) {
             sp(0.)
         } else {
-            sp(76.)
+            sp(TOP_NAV_INSET)
         };
 
         let main_area = div()
@@ -498,7 +497,6 @@ impl Render for Session {
             .pt(top_pad)
             .child(body);
 
-        // External mpv active playback bar (when "Use external mpv" is enabled)
         let ext_bar = if self.data.external_player
             && let Some(e) = &self.playing
         {
@@ -587,7 +585,6 @@ impl Render for Session {
             None
         };
 
-        // Floating toast (status or notice)
         let toast_bottom = if ext_bar.is_some() { 92. } else { 22. };
         let toast_text = self
             .toast

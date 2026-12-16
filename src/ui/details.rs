@@ -147,7 +147,6 @@ impl Session {
                 })
         };
 
-        // Top block: Logo (or display title) + optional Episode Mode still & heading
         let logo_img = meta.logo.as_ref().and_then(|url| {
             self.request_art(url);
             self.loaded_art(url).cloned()
@@ -240,7 +239,6 @@ impl Session {
                 );
         }
 
-        // 1. Facts row
         let year_text = if let Some(ep) = active_episode {
             ep.released
                 .as_deref()
@@ -283,7 +281,6 @@ impl Session {
             );
         }
 
-        // 2. Synopsis description (click to expand/collapse)
         let synopsis_text = active_episode
             .and_then(|ep| ep.description.as_deref())
             .or(meta.description.as_deref())
@@ -309,7 +306,6 @@ impl Session {
                 })
         });
 
-        // 3. Structured metadata rows (Meta mode only)
         let mut metadata_rows = div().flex().flex_col().gap(sp(12.));
         if !episode_mode {
             if !meta.genres.is_empty() {
@@ -377,7 +373,6 @@ impl Session {
             .items_center()
             .gap(sp(10.));
 
-        // Resume / Play file green pill
         if meta.local.is_some() {
             let label = match resumable.as_ref().filter(|(_, pos, _)| *pos > 0.0) {
                 Some((_, _, Some(mins))) => format!("Resume · {mins} min left"),
@@ -422,7 +417,6 @@ impl Session {
             );
         }
 
-        // Trailer frosted pill
         if let Some(trailer) = meta.trailer.clone() {
             actions = actions.child(
                 components::surface_pill_btn(
@@ -437,7 +431,6 @@ impl Session {
             );
         }
 
-        // Group 1 joined frosted pill: Library + Watched
         let meta_lib = meta.clone();
         let meta_watch = meta.clone();
         let active_vid_watch = active_vid.clone();
@@ -547,11 +540,13 @@ impl Session {
             let share_url = format!("https://www.strem.io/s/{}/{}", meta.kind, meta.id);
             actions = actions.child(components::circle_icon_btn(
                 "details-share-btn",
-                44.,
-                icons::SHARE,
-                18.,
-                false,
-                "Share link",
+                components::CircleIconButton {
+                    diameter: 44.,
+                    icon: icons::SHARE,
+                    icon_size: 18.,
+                    active: false,
+                    tooltip: "Share link".into(),
+                },
                 cx,
                 move |s, _| {
                     s.open_modal(Modal::Share {
@@ -627,7 +622,6 @@ impl Session {
             }
         }
 
-        // Panel Header
         let mut header = div().p(sp(18.)).pb(sp(10.)).flex().flex_col().gap(sp(10.));
 
         if is_series {
@@ -640,11 +634,13 @@ impl Session {
                     .gap(sp(10.))
                     .child(components::circle_icon_btn(
                         "details-back-episodes",
-                        34.,
-                        icons::CHEVRON_BACK,
-                        16.,
-                        false,
-                        "Back to episodes",
+                        components::CircleIconButton {
+                            diameter: 34.,
+                            icon: icons::CHEVRON_BACK,
+                            icon_size: 16.,
+                            active: false,
+                            tooltip: "Back to episodes".into(),
+                        },
                         cx,
                         |s, _| {
                             s.clear_episode_streams();
@@ -663,7 +659,6 @@ impl Session {
             );
         }
 
-        // Addon dropdown (when multiple stream addons returned results)
         if providers.len() > 1 {
             let addon_dd_open = self.dropdown == Dropdown::DetailsAddon;
             let current_label = self
@@ -740,7 +735,6 @@ impl Session {
             );
         }
 
-        // TorBox 1-click pill toggle row
         if (torbox_count > 0 && total_sources > 1) || self.screen.torbox_only {
             let tb_only = self.screen.torbox_only;
             header = header.child(
@@ -811,7 +805,6 @@ impl Session {
             );
         }
 
-        // Subtle 2px loading bar
         if self.screen.streams_pending > 0
             || self.screen.pending > 0
             || self.screen.waiting_subs > 0
@@ -827,7 +820,6 @@ impl Session {
             );
         }
 
-        // Compact skip-subtitles button when waiting on subtitle addons
         if self.screen.waiting_subs > 0 && self.screen.selected.is_some() {
             header = header.child(
                 components::surface_pill_btn(
@@ -844,7 +836,6 @@ impl Session {
             );
         }
 
-        // Panel Body
         let mut body = div()
             .id(("details-streams", self.streams_generation))
             .flex_1()
@@ -1256,7 +1247,6 @@ impl Session {
                     }
                 }
 
-                // Show more streams button
                 if total_filtered > self.screen.limit {
                     let left = total_filtered - self.screen.limit;
                     body = body.child(
@@ -1402,7 +1392,6 @@ impl Session {
             }
         }
 
-        // Subtle warning captions for any stream/subtitle errors
         if !self.screen.errors.is_empty() {
             let meta_retry = meta.clone();
             let vid_retry = active_vid;
@@ -1497,11 +1486,13 @@ impl Session {
         let prev_btn: AnyElement = if let Some(prev) = prev_season {
             components::circle_icon_btn(
                 "details-season-prev",
-                40.,
-                icons::CHEVRON_BACK,
-                16.,
-                false,
-                format!("Previous: {}", season_label(prev)),
+                components::CircleIconButton {
+                    diameter: 40.,
+                    icon: icons::CHEVRON_BACK,
+                    icon_size: 16.,
+                    active: false,
+                    tooltip: format!("Previous: {}", season_label(prev)).into(),
+                },
                 cx,
                 move |s, _| {
                     s.screen.season = prev;
@@ -1528,11 +1519,13 @@ impl Session {
         let next_btn: AnyElement = if let Some(next) = next_season {
             components::circle_icon_btn(
                 "details-season-next",
-                40.,
-                icons::CHEVRON_FORWARD,
-                16.,
-                false,
-                format!("Next: {}", season_label(next)),
+                components::CircleIconButton {
+                    diameter: 40.,
+                    icon: icons::CHEVRON_FORWARD,
+                    icon_size: 16.,
+                    active: false,
+                    tooltip: format!("Next: {}", season_label(next)).into(),
+                },
                 cx,
                 move |s, _| {
                     s.screen.season = next;
@@ -1608,7 +1601,6 @@ impl Session {
             )
             .child(next_btn);
 
-        // Episode search input
         let search_active = self.active_input == ActiveInput::EpisodeSearch;
         let search_text = self.screen.episode_search.clone();
         let has_search = !search_text.is_empty();
@@ -1712,7 +1704,6 @@ impl Session {
         }
         header = header.child(notif_row);
 
-        // Panel Body
         let mut body = div()
             .id(SharedString::from(format!(
                 "details-episodes-{}-{}",

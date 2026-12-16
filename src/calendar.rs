@@ -520,7 +520,6 @@ mod tests {
 
         let day_10 = &grouped[&10];
         assert_eq!(day_10.len(), 2);
-        // Sorted alphabetically by show name on the same day.
         assert_eq!(day_10[0].meta.name, "Andor");
         assert!(!day_10[0].watched);
         assert_eq!(day_10[1].meta.name, "Severance");
@@ -576,7 +575,6 @@ mod tests {
         let ics = build_ics(&episodes);
         assert!(ics.starts_with("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"));
         assert!(ics.ends_with("END:VCALENDAR\r\n"));
-        // Every newline must be CRLF.
         assert!(!ics.replace("\r\n", "").contains('\n'));
         assert!(!ics.replace("\r\n", "").contains('\r'));
 

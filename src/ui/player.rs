@@ -1012,7 +1012,6 @@ impl Session {
                 s.wake_player_overlay();
                 cx.notify();
             }))
-            // Header
             .child(
                 row()
                     .justify_between()
@@ -1078,7 +1077,6 @@ impl Session {
                             .tip_with_shortcut("Close Debug Telemetry", "D"),
                     ),
             )
-            // Section A — Frame Smoothness & Drops
             .child(
                 column()
                     .gap(sp(6.))
@@ -1161,7 +1159,6 @@ impl Session {
                             )),
                     ),
             )
-            // Section B — Video Pipeline
             .child(
                 column()
                     .gap(sp(6.))
@@ -1216,7 +1213,6 @@ impl Session {
                         )
                     }),
             )
-            // Section C — Stream & Buffer
             .child(
                 column()
                     .gap(sp(6.))
@@ -2547,7 +2543,6 @@ impl Session {
                     .text_color(ca(FG_TERTIARY))
                     .child("SUBTITLE APPEARANCE"),
             )
-            // Delay stepper
             .child(
                 column().gap(sp(4.)).child(muted("Delay")).child(
                     row()
@@ -2581,7 +2576,6 @@ impl Session {
                         ),
                 ),
             )
-            // Size stepper
             .child(
                 column().gap(sp(4.)).child(muted("Size")).child(
                     row()
@@ -2625,7 +2619,6 @@ impl Session {
                         ),
                 ),
             )
-            // Vertical position stepper
             .child(
                 column()
                     .gap(sp(4.))
@@ -2670,21 +2663,18 @@ impl Session {
                             ),
                     ),
             )
-            // Text Color
             .child(
                 column()
                     .gap(sp(5.))
                     .child(muted("Text Color"))
                     .child(text_swatches),
             )
-            // Background Color
             .child(
                 column()
                     .gap(sp(5.))
                     .child(muted("Background"))
                     .child(bg_swatches),
             )
-            // Bold toggle
             .child(
                 row()
                     .justify_between()

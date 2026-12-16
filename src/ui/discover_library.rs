@@ -131,7 +131,6 @@ impl Session {
         let active_catalog = active_shelf.as_ref().map(|s| s.catalog.clone());
         let current_genre = self.screen.genre.clone();
 
-        // 1. Type dropdown
         let type_open = self.dropdown == Dropdown::DiscoverType;
         let type_label = kind_label(&current_type);
         let mut type_dropdown = div().relative().child(
@@ -176,7 +175,6 @@ impl Session {
                 type_dropdown.child(deferred(dropdown_panel(170.).child(list)).with_priority(1));
         }
 
-        // 2. Catalog dropdown
         let catalog_open = self.dropdown == Dropdown::DiscoverCatalog;
         let catalog_label = active_catalog
             .as_ref()
@@ -248,7 +246,6 @@ impl Session {
                 catalog_dropdown.child(deferred(dropdown_panel(220.).child(list)).with_priority(1));
         }
 
-        // 3. Genre dropdown
         let has_genres = active_catalog
             .as_ref()
             .is_some_and(|c| !c.genres.is_empty());
@@ -321,7 +318,6 @@ impl Session {
             filter_bar = filter_bar.child(genre_dropdown);
         }
 
-        // Left poster grid
         let items = active_shelf
             .as_ref()
             .map(|s| s.items.clone())
@@ -692,16 +688,17 @@ impl Session {
             .pr(sp(4.))
             .child(details_content);
 
-        // Bottom action bar
         let mut left_actions = row().gap(sp(10.));
         if let Some(trailer_url) = m.trailer.clone() {
             left_actions = left_actions.child(circle_icon_btn(
                 "discover-preview-trailer",
-                44.,
-                icons::TRAILER,
-                18.,
-                false,
-                "Watch trailer in browser",
+                CircleIconButton {
+                    diameter: 44.,
+                    icon: icons::TRAILER,
+                    icon_size: 18.,
+                    active: false,
+                    tooltip: "Watch trailer in browser".into(),
+                },
                 cx,
                 move |_, cx| cx.open_url(trailer_url.as_str()),
             ));
@@ -1106,9 +1103,7 @@ impl Session {
                 LibrarySort::Watched => {
                     items.sort_by_key(|it| (!it.watched, it.orig_idx));
                 }
-                LibrarySort::LastAdded => {
-                    // self.data.library inserts newest items at index 0.
-                }
+                LibrarySort::LastAdded => {}
             }
 
             if items.is_empty() {
@@ -1293,11 +1288,13 @@ impl Session {
             .gap(sp(10.))
             .child(circle_icon_btn(
                 "cal-prev-month",
-                40.,
-                icons::CHEVRON_BACK,
-                18.,
-                false,
-                "Previous month",
+                CircleIconButton {
+                    diameter: 40.,
+                    icon: icons::CHEVRON_BACK,
+                    icon_size: 18.,
+                    active: false,
+                    tooltip: "Previous month".into(),
+                },
                 cx,
                 |s, _| {
                     if s.screen.calendar_month <= 1 {
@@ -1329,11 +1326,13 @@ impl Session {
             )
             .child(circle_icon_btn(
                 "cal-next-month",
-                40.,
-                icons::CHEVRON_FORWARD,
-                18.,
-                false,
-                "Next month",
+                CircleIconButton {
+                    diameter: 40.,
+                    icon: icons::CHEVRON_FORWARD,
+                    icon_size: 18.,
+                    active: false,
+                    tooltip: "Next month".into(),
+                },
                 cx,
                 |s, _| {
                     if s.screen.calendar_month >= 12 {
@@ -1417,7 +1416,6 @@ impl Session {
                 ),
             );
 
-        // 7-column weekday header
         let mut weekday_header = div().w_full().grid().grid_cols(7).gap(sp(2.));
         for label in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] {
             weekday_header = weekday_header.child(
@@ -1432,7 +1430,6 @@ impl Session {
             );
         }
 
-        // 7-column month day grid
         let mut day_grid = div().w_full().grid().grid_cols(7).gap(sp(4.)).flex_1();
         for _ in 0..leading_blanks {
             day_grid = day_grid.child(div().min_h(sp(92.)).rounded(sp(10.)).bg(ca(CELL_EMPTY_BG)));
@@ -1613,7 +1610,6 @@ impl Session {
                     .child(day_grid),
             );
 
-        // Right side panel
         let mut side_list = div()
             .id(SharedString::from(format!(
                 "cal-side-{year}-{month}-{selected_day}"
@@ -1731,7 +1727,6 @@ impl Session {
                 );
             }
 
-            // Upcoming (Next 14 Days)
             side_list = side_list.child(
                 div()
                     .pt(sp(8.))
@@ -1778,7 +1773,6 @@ impl Session {
                 }
             }
 
-            // Recently Aired (Last 14 Days)
             side_list = side_list.child(
                 div()
                     .pt(sp(8.))
@@ -2387,7 +2381,6 @@ impl Session {
                     .child("Freedom to Stream"),
             );
 
-        // Mode toggle (Log in / Sign up)
         let mode_toggle = div()
             .w_full()
             .p(sp(4.))
@@ -2531,7 +2524,6 @@ impl Session {
                     }),
             );
 
-        // Working Device Code section
         let device_code_section = if self.data.account.is_some() {
             column()
                 .w_full()

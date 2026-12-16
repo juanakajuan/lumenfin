@@ -40,6 +40,9 @@ const VIDEO_EXTS: &[&str] = &[
     "mkv", "mp4", "m4v", "webm", "avi", "mov", "ts", "m2ts", "wmv", "flv", "mpg", "mpeg", "ogv",
 ];
 
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
+const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(400);
+
 #[derive(Clone, Debug, Default)]
 pub struct EngineStats {
     pub online: bool,
@@ -221,9 +224,6 @@ impl StreamingEngine {
         Url::parse(&format!("{}/", self.endpoint())).expect("valid localhost URL")
     }
 
-    /// Rewrites canonical Stremio P2P URLs (`http://127.0.0.1:11470/<40hex>/<idx>?...`)
-    /// to our live built-in Rust HTTP range streaming endpoint. Direct HTTP/HTTPS/Debrid
-    /// URLs pass through unchanged.
     pub fn resolve_playback_url(&self, raw: &Url) -> Url {
         if let Some(rewritten) = rewrite_local_torrent_url(raw, &self.base_url()) {
             rewritten
@@ -232,8 +232,6 @@ impl StreamingEngine {
         }
     }
 
-    /// Parses a `magnet:?xt=urn:btih:...` URI into a playable localhost HTTP stream URL
-    /// served by our built-in Rust torrent engine.
     pub fn resolve_magnet(&self, magnet: &str) -> Result<Url, String> {
         magnet_to_engine_url(magnet, &self.base_url())
     }
@@ -385,33 +383,43 @@ impl StreamingEngine {
         if let Ok(mut guard) = self.runtime.lock()
             && let Some(rt) = guard.take()
         {
-            let session = self.session.clone();
-            let cache_dir = self.cache_dir.clone();
-            // Run shutdown with a short timeout on a helper thread so exiting the app never hangs.
-            let _ = thread::spawn(move || {
-                rt.block_on(async move {
-                    let _ = tokio::time::timeout(Duration::from_secs(2), async {
-                        if clear_on_exit {
-                            let ids: Vec<usize> =
-                                session.with_torrents(|it| it.map(|(id, _)| id).collect());
-                            for id in ids {
-                                let _ = session.delete(TorrentIdOrHash::Id(id), true).await;
-                            }
-                            session.stop().await;
-                            let dir = cache_dir.clone();
-                            let _ =
-                                tokio::task::spawn_blocking(move || fs::remove_dir_all(dir)).await;
-                        } else {
-                            session.stop().await;
-                        }
-                    })
-                    .await;
-                });
-                rt.shutdown_timeout(Duration::from_millis(400));
-            })
-            .join();
+            shutdown_runtime_with_timeout(
+                rt,
+                self.session.clone(),
+                self.cache_dir.clone(),
+                clear_on_exit,
+            );
         }
     }
+}
+
+fn shutdown_runtime_with_timeout(
+    rt: tokio::runtime::Runtime,
+    session: Arc<librqbit::Session>,
+    cache_dir: PathBuf,
+    clear_on_exit: bool,
+) {
+    let _ = thread::spawn(move || {
+        rt.block_on(async move {
+            let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, async {
+                if clear_on_exit {
+                    let ids: Vec<usize> =
+                        session.with_torrents(|it| it.map(|(id, _)| id).collect());
+                    for id in ids {
+                        let _ = session.delete(TorrentIdOrHash::Id(id), true).await;
+                    }
+                    session.stop().await;
+                    let dir = cache_dir.clone();
+                    let _ = tokio::task::spawn_blocking(move || fs::remove_dir_all(dir)).await;
+                } else {
+                    session.stop().await;
+                }
+            })
+            .await;
+        });
+        rt.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+    })
+    .join();
 }
 
 impl Drop for StreamingEngine {
@@ -435,9 +443,6 @@ fn is_valid_hex_hash(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Extracts `(info_hash_lowercase, file_idx_str)` if a URL is either:
-/// - `http://127.0.0.1:11470/<40hex>/<idx>` (Stremio canonical torrent URL)
-/// - `http://127.0.0.1:<port>/torrent/<40hex>/<idx>` (Lumenfin built-in engine URL)
 fn extract_torrent_route(url: &Url) -> Option<(String, String)> {
     if url.scheme() != "http" {
         return None;
@@ -580,7 +585,6 @@ fn parse_range_header(header: Option<&str>, total_len: u64) -> ByteRange {
     let Some(spec) = raw.trim().strip_prefix("bytes=") else {
         return ByteRange::Full;
     };
-    // Only handle the first range if multiple are comma-separated.
     let first = spec.split(',').next().unwrap_or("").trim();
     let Some((start_s, end_s)) = first.split_once('-') else {
         return ByteRange::Unsatisfiable;
@@ -591,7 +595,6 @@ fn parse_range_header(header: Option<&str>, total_len: u64) -> ByteRange {
     let start_s = start_s.trim();
     let end_s = end_s.trim();
     if start_s.is_empty() {
-        // Suffix range: bytes=-N
         let Ok(suffix) = end_s.parse::<u64>() else {
             return ByteRange::Unsatisfiable;
         };
@@ -710,7 +713,6 @@ fn select_target_file(
         }
     }
 
-    // Prefer non-sample video files when available.
     let non_sample: Vec<&(usize, String, u64)> = pool
         .iter()
         .copied()
@@ -1597,7 +1599,6 @@ mod tests {
         let resolved = magnet_to_engine_url(&magnet_hex, &base).unwrap();
         assert_eq!(resolved.path(), format!("/torrent/{hash}/-1"));
 
-        // Base32 BTIH (32 'A's = 20 zero bytes = 40 '0's)
         let magnet_b32 = "magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         let resolved_b32 = magnet_to_engine_url(magnet_b32, &base).unwrap();
         assert_eq!(
@@ -1644,11 +1645,8 @@ mod tests {
             (2, "Show.S01E01.1080p.mkv".into(), 400_000),
             (3, "Show.S01E02.1080p.mkv".into(), 500_000),
         ];
-        // Largest non-sample video when no filter
         assert_eq!(select_target_file(&files, None, &[]).unwrap().0, 3);
-        // Explicit fileIdx wins
         assert_eq!(select_target_file(&files, Some(1), &[]).unwrap().0, 1);
-        // fileMustInclude regex selects matching episode
         assert_eq!(
             select_target_file(&files, None, &["S01E01.*1080p".into()])
                 .unwrap()
@@ -1659,7 +1657,6 @@ mod tests {
 
     #[test]
     fn streams_local_torrent_over_http_with_range_seeking() {
-        // 1. Create a real multi-file torrent on disk (README + synthetic MKV video).
         let seed_dir = tempfile::tempdir().unwrap();
         let payload: Vec<u8> = (0u32..32_768)
             .map(|i| ((i.wrapping_mul(31) ^ (i >> 3)) & 0xff) as u8)
@@ -1721,7 +1718,6 @@ mod tests {
             (seeder, peer_addr, info_hash)
         });
 
-        // 2. Start our built-in Rust StreamingEngine in a fresh cache dir (no Stremio!).
         let cache_dir = tempfile::tempdir().unwrap();
         let engine = StreamingEngine::start_with_dht(
             cache_dir.path().to_path_buf(),
@@ -1737,21 +1733,18 @@ mod tests {
             .build()
             .unwrap();
 
-        // Health endpoint
         let health = client
             .get(format!("{}/health", engine.endpoint()))
             .send()
             .unwrap();
         assert_eq!(health.status(), 200);
 
-        // Stream via canonical Stremio-style URL rewritten to our engine!
         let stremio_style = Url::parse(&format!(
             "http://127.0.0.1:11470/{info_hash}/-1?peer={peer_addr}"
         ))
         .unwrap();
         let stream_url = engine.resolve_playback_url(&stremio_style);
 
-        // HEAD check (verifies auto-selection of movie.mkv, Accept-Ranges, Content-Length, MIME)
         let head = client.head(stream_url.clone()).send().unwrap();
         assert_eq!(head.status(), 200);
         assert_eq!(head.headers().get("accept-ranges").unwrap(), "bytes");
@@ -1764,7 +1757,6 @@ mod tests {
             &payload.len().to_string()
         );
 
-        // Mid-file HTTP Range seek request (just like libmpv seeking!)
         let partial = client
             .get(stream_url.clone())
             .header("Range", "bytes=5000-12999")
@@ -1778,7 +1770,6 @@ mod tests {
         let partial_bytes = partial.bytes().unwrap();
         assert_eq!(partial_bytes.as_ref(), &payload[5000..=12999]);
 
-        // Suffix HTTP Range request (mpv probing MKV Cues / MP4 moov atom at end of file!)
         let tail = client
             .get(stream_url.clone())
             .header("Range", "bytes=-1024")
@@ -1790,18 +1781,15 @@ mod tests {
             &payload[payload.len() - 1024..]
         );
 
-        // Full GET verification
         let full = client.get(stream_url).send().unwrap();
         assert_eq!(full.status(), 200);
         assert_eq!(full.bytes().unwrap().as_ref(), payload.as_slice());
 
-        // Verify live EngineStats
         let stats = engine.stats();
         assert!(stats.online);
         assert_eq!(stats.active_torrents, 1);
         assert_eq!(stats.active_file.as_deref(), Some("movie.mkv"));
 
-        // Clear cache works cleanly
         engine.clear_cache().unwrap();
         assert_eq!(engine.stats().active_torrents, 0);
 
