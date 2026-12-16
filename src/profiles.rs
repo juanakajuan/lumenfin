@@ -1,8 +1,3 @@
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Domain APIs pending UI integration")
-)]
-
 use crate::{
     addon::{Addon, Meta},
     store::{Data, Entry, PlayerPrefs, ProfilePayload},
@@ -524,6 +519,7 @@ impl PinHash {
         constant_time_eq(&actual, &expected)
     }
 
+    #[cfg(test)]
     pub fn as_str(&self) -> &str {
         &self.0
     }

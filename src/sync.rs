@@ -464,13 +464,6 @@ pub fn pull_since(account: &SyncAccount, since: i64) -> Result<SyncPullResponse,
     )
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Account management sync APIs pending UI integration"
-    )
-)]
 pub fn change_password(
     account: &SyncAccount,
     current_password: &str,
@@ -514,13 +507,6 @@ pub fn change_password(
     )
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Account management sync APIs pending UI integration"
-    )
-)]
 pub fn list_sessions(account: &SyncAccount) -> Result<Vec<SessionInfo>, String> {
     let base = normalize_server_url(&account.server_url)?;
     let token = require_token(account)?;
@@ -532,13 +518,6 @@ pub fn list_sessions(account: &SyncAccount) -> Result<Vec<SessionInfo>, String> 
     Ok(response.sessions)
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Account management sync APIs pending UI integration"
-    )
-)]
 pub fn revoke_other_sessions(account: &SyncAccount) -> Result<RevokeSessionsResponse, String> {
     let base = normalize_server_url(&account.server_url)?;
     let token = require_token(account)?;
@@ -549,13 +528,6 @@ pub fn revoke_other_sessions(account: &SyncAccount) -> Result<RevokeSessionsResp
     )
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Account management sync APIs pending UI integration"
-    )
-)]
 pub fn revoke_session(
     account: &SyncAccount,
     session_id: &str,
@@ -573,13 +545,6 @@ pub fn revoke_session(
     )
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Account management sync APIs pending UI integration"
-    )
-)]
 pub fn clear_cloud_history(account: &SyncAccount) -> Result<ClearHistoryResponse, String> {
     let base = normalize_server_url(&account.server_url)?;
     let token = require_token(account)?;
@@ -590,13 +555,6 @@ pub fn clear_cloud_history(account: &SyncAccount) -> Result<ClearHistoryResponse
     )
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Account management sync APIs pending UI integration"
-    )
-)]
 pub fn export_cloud_account(account: &SyncAccount) -> Result<CloudAccountExport, String> {
     let base = normalize_server_url(&account.server_url)?;
     let token = require_token(account)?;
@@ -607,13 +565,6 @@ pub fn export_cloud_account(account: &SyncAccount) -> Result<CloudAccountExport,
     )
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Account management sync APIs pending UI integration"
-    )
-)]
 pub fn delete_account(account: &SyncAccount, password: &str) -> Result<(), String> {
     let base = normalize_server_url(&account.server_url)?;
     let token = require_token(account)?;
