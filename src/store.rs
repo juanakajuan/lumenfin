@@ -443,6 +443,8 @@ pub struct Data {
     pub nav_style: NavStyle,
     #[serde(default = "default_true")]
     pub show_spotlight: bool,
+    #[serde(default = "default_true")]
+    pub spotlight_autoplay: bool,
     #[serde(default)]
     pub blur_unwatched: bool,
     #[serde(default)]
@@ -484,6 +486,7 @@ impl Default for Data {
             external_player: false,
             nav_style: NavStyle::Minimalistic,
             show_spotlight: true,
+            spotlight_autoplay: true,
             blur_unwatched: false,
             show_player_clock: false,
             show_player_stats: false,
@@ -1171,5 +1174,18 @@ mod tests {
         assert!(parsed.sync_account.is_none());
         assert!(parsed.library_updated_at.is_empty());
         assert!(parsed.library_removed.is_empty());
+        assert!(parsed.spotlight_autoplay);
+    }
+
+    #[test]
+    fn spotlight_autoplay_persists_false_and_defaults_true_when_omitted() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("profile");
+        let mut data = Data::default();
+        assert!(data.spotlight_autoplay);
+        data.spotlight_autoplay = false;
+        data.write(&dir).unwrap();
+        let reloaded = Data::read(&dir).unwrap();
+        assert!(!reloaded.spotlight_autoplay);
     }
 }

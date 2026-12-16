@@ -473,8 +473,6 @@ pub struct Screen {
     pub genre: String,
     pub discover_type: String,
     pub discover_selected: usize,
-    pub spotlight_index: usize,
-    pub spotlight_paused: bool,
     pub title: Option<Arc<Meta>>,
     pub season: u32,
     pub video: String,
@@ -517,8 +515,6 @@ impl Screen {
             genre: String::new(),
             discover_type: "movie".into(),
             discover_selected: 0,
-            spotlight_index: 0,
-            spotlight_paused: false,
             title: None,
             season: 1,
             video: String::new(),
@@ -580,6 +576,7 @@ pub enum Message {
     Subs(u64, Result<Vec<Subtitle>, String>),
     Playback(u64, player::Event),
     Art(String, Option<Arc<Image>>),
+    SpotlightBackdrop(String, u32, Option<Arc<RenderImage>>),
 }
 
 pub struct Session {
@@ -643,6 +640,7 @@ pub struct Session {
     dev_launch: bool,
     pub input: String,
     search_state: ui::search::SearchState,
+    spotlight: ui::spotlight::SpotlightState,
     pub addon_url_input: String,
     pub active_input: ActiveInput,
     pub dropdown: Dropdown,
@@ -744,6 +742,7 @@ impl Session {
         let awaiting_initial_maximize = data.window.maximized;
         window.set_rem_size(px(ui::theme::BASE_REM_PX * f32::from(data.ui_scale) / 100.0));
         let show_stats_default = data.show_player_stats;
+        let spotlight_autoplay = data.spotlight_autoplay;
         let initial_volume = data.player_prefs.volume;
         let initial_sync_url = data
             .sync_account
@@ -815,6 +814,7 @@ impl Session {
             dev_launch,
             input: String::new(),
             search_state: Default::default(),
+            spotlight: ui::spotlight::SpotlightState::new(spotlight_autoplay),
             addon_url_input: String::new(),
             active_input: ActiveInput::None,
             dropdown: Dropdown::None,
@@ -1124,6 +1124,10 @@ impl Session {
         if let Some(old) = self.frame.take() {
             self.stale_frames.push(old);
         }
+    }
+
+    pub(crate) fn queue_stale_image(&mut self, image: Arc<RenderImage>) {
+        self.stale_frames.push(image);
     }
 
     pub fn flush_stale_frames(&mut self, cx: &mut Context<Self>) {
@@ -2186,6 +2190,9 @@ impl Session {
                 }
                 self.art.insert(url, entry);
             }
+            Message::SpotlightBackdrop(url, aspect_bucket, image) => {
+                self.receive_spotlight_backdrop(url, aspect_bucket, image);
+            }
             Message::Suggestions(revision, items) => self.receive_suggestions(revision, items),
             Message::Shelf(g, i, res) if g == self.generation => {
                 if let Some(row) = self.screen.shelves.get_mut(i) {
@@ -2385,6 +2392,7 @@ impl Session {
         self.reset(page);
         match page {
             Page::Board => {
+                self.spotlight.reset_board(self.data.spotlight_autoplay);
                 let choices: Vec<_> = self
                     .catalogs()
                     .filter(|(_, c)| c.required.is_empty())

@@ -8,6 +8,7 @@ pub mod modals;
 pub mod nav;
 pub mod player;
 pub(crate) mod search;
+pub(crate) mod spotlight;
 pub mod theme;
 
 use crate::{
@@ -440,6 +441,7 @@ impl Render for Session {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.flush_stale_frames(cx);
         self.arm_toast_timer(cx);
+        self.sync_spotlight_autoplay(cx);
         let scale = self.ui_scale_factor();
         window.set_rem_size(px(BASE_REM_PX * scale));
 
@@ -459,6 +461,7 @@ impl Render for Session {
         let standard = self.data.nav_style == NavStyle::Standard;
         let full_bleed = matches!(page, Page::Details | Page::UserProfiles | Page::Intro);
         let side_offset = if standard && !full_bleed { 84.0 } else { 0.0 };
+        let hero_width = (f32::from(vw) / scale - side_offset).max(320.0);
         let avail = (f32::from(vw) / scale - side_offset - 64.0).max(0.0);
         let cols = (((avail + 16.0) / 178.0).round() as usize).clamp(2, 24);
         let cw_cols = (((avail + 14.0) / 302.0).round() as usize).clamp(1, 16);
@@ -469,7 +472,7 @@ impl Render for Session {
             ((row_avail - (cw_cols.saturating_sub(1) as f32) * 14.0) / (cw_cols as f32)).max(200.0);
 
         let body = match page {
-            Page::Board => self.render_board(cols, card_width, cw_cols, cw_width, cx),
+            Page::Board => self.render_board(cols, card_width, cw_cols, cw_width, hero_width, cx),
             Page::Discover => self.render_discover(cols, cx),
             Page::Library => self.render_library(false, cx),
             Page::ContinueWatching => self.render_library(true, cx),
