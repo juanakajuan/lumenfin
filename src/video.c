@@ -256,6 +256,7 @@ int main(int argc, char **argv) {
     bool no_audio = false;
     const char *shm_path = NULL;
     const char *hwdec_mode = "auto-copy-safe";
+    const char *config_file = NULL;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--no-audio") == 0) {
@@ -266,6 +267,9 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--hwdec") == 0) {
             if (i + 1 >= argc || argv[i + 1][0] == '\0') return EXIT_FAILURE;
             hwdec_mode = argv[++i];
+        } else if (strcmp(argv[i], "--config-file") == 0) {
+            if (i + 1 >= argc || argv[i + 1][0] != '/') return EXIT_FAILURE;
+            config_file = argv[++i];
         } else {
             return EXIT_FAILURE;
         }
@@ -289,20 +293,24 @@ int main(int argc, char **argv) {
     mpv_render_context *renderer = NULL;
     int status = EXIT_FAILURE;
 
-    if (no_audio && mpv_set_option_string(player, "audio", "no") < 0) goto done;
-
     (void)mpv_set_option_string(player, "hwdec", hwdec_mode);
     (void)mpv_set_option_string(player, "vd-lavc-threads", "0");
     (void)mpv_set_option_string(player, "sws-fast", "yes");
     (void)mpv_set_option_string(player, "sws-scaler", "fast-bilinear");
     (void)mpv_set_option_string(player, "framedrop", "vo");
     (void)mpv_set_option_string(player, "video-sync", "audio");
+    (void)mpv_set_option_string(player, "network-timeout", "45");
+
+    if (config_file != NULL) {
+        (void)mpv_load_config_file(player, config_file);
+    }
+
+    if (no_audio && mpv_set_option_string(player, "audio", "no") < 0) goto done;
 
     if (mpv_set_option_string(player, "vo", "libmpv") < 0 ||
         mpv_set_option_string(player, "idle", "yes") < 0 ||
         mpv_set_option_string(player, "ytdl", "no") < 0 ||
         mpv_set_option_string(player, "autoload-files", "no") < 0 ||
-        mpv_set_option_string(player, "network-timeout", "45") < 0 ||
         mpv_set_option_string(player, "input-ipc-client", "fd://0") < 0 ||
         mpv_initialize(player) < 0) {
         goto done;
