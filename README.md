@@ -1,6 +1,6 @@
 # Lumenfin
 
-Lumenfin is a Linux media browser built with Rust and GPUI. It uses libmpv to play video in the GPUI window. A C process renders frames at the video display size. It reduces frames above 8192 pixels per side or 8192 × 4320 total pixels. To use a separate mpv player, select **Settings → Use a separate mpv window**.
+Lumenfin is a Linux media browser built with Rust and GPUI. It uses libmpv to play video in the GPUI window. The embedded renderer fits each frame to the physical pixels in the window. It keeps the aspect ratio and limits the output to the source display size, 8192 pixels per side and 8192 × 4320 pixels in total. To use a separate mpv player, select **Settings → Use a separate mpv window**.
 
 ## Start Lumenfin
 
@@ -35,6 +35,8 @@ target/release/lumenfin --import-addon --check < private-link.txt
 Use **Library** to save a title or add local video files. Use **History** to resume a title. For online media, select a new source after you select Resume. Signed links can expire.
 
 Select **Settings** to choose an audio and subtitle language. Enable autoplay to use a matching stream group from the same add-on for the next episode. If there is no match, choose a source.
+
+Press **D** during embedded playback to open the debug panel. **UI draw FPS** counts different frames that Lumenfin draws. The display can show fewer frames. The status uses the last second of playback and the selected speed. Each drop counter shows drops in the last second and the total. Only recent drops change the counter color. The copied report separates frames skipped during transfer from frames replaced before the UI drew them.
 
 In Lumenfin, click the progress bar to seek. Space pauses, F switches to full screen, A changes audio, J changes subtitles, and Q stops playback. In mpv, Space pauses, F switches to full screen, J changes subtitles, and Q closes the player.
 

@@ -64,6 +64,7 @@ impl PlaybackConfig {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Control {
+    VideoViewport(u32, u32),
     Pause,
     Seek(f32),
     SeekRelative(f64),
@@ -92,6 +93,12 @@ pub enum Control {
 impl Control {
     fn into_command(self, sub_scale: &AtomicU64) -> serde_json::Value {
         match self {
+            Self::VideoViewport(width, height) => json!([
+                "script-message",
+                "lumenfin-viewport",
+                width.to_string(),
+                height.to_string()
+            ]),
             Self::Seek(percent) => {
                 let pct = if percent.is_finite() {
                     percent.clamp(0., 100.)
@@ -266,7 +273,7 @@ impl PipeCounters {
 
 use std::{
     fs::File,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     os::{
         fd::OwnedFd,
         unix::{fs::FileExt, net::UnixStream},
@@ -422,8 +429,15 @@ fn read_lf3_frame(
     if read_u64_at(shm, desc.offset)? != expected {
         return Ok(None);
     }
-    let mut frame = image::RgbaImage::new(desc.width, desc.height);
-    shm.read_exact_at(frame.as_mut(), pixel_offset)?;
+    let len = usize::try_from(frame_bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+    let mut pixels = Vec::with_capacity(len);
+    let mut reader = shm;
+    reader.seek(SeekFrom::Start(pixel_offset))?;
+    if reader.take(frame_bytes).read_to_end(&mut pixels)? != len {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    let frame = image::RgbaImage::from_raw(desc.width, desc.height, pixels)
+        .ok_or(io::ErrorKind::InvalidData)?;
     let post_after = read_u64_at(shm, trailer_offset)?;
     let pre_after = read_u64_at(shm, desc.offset)?;
     if post_after != expected || pre_after != expected {
@@ -1206,6 +1220,59 @@ mod tests {
             assert!(frame.pixels().all(|p| p[3] == 255));
             assert!(frame.pixels().any(|p| p[2] > 190));
         }
+    }
+
+    #[test]
+    fn embedded_frames_follow_the_viewport_without_upscaling() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("resize.y4m");
+        let mut video = b"YUV4MPEG2 W160 H120 F10:1 Ip A1:1 C420jpeg\n".to_vec();
+        for _ in 0..15 {
+            video.extend_from_slice(b"FRAME\n");
+            video.extend_from_slice(&[128; 160 * 120 * 3 / 2]);
+        }
+        std::fs::write(&path, video).unwrap();
+        let stream = Stream {
+            binge_group: None,
+            name: "clip".into(),
+            description: String::new(),
+            label: "clip".into(),
+            url: Url::from_file_path(path).unwrap(),
+            external: false,
+            headers: Default::default(),
+            subtitles: vec![],
+        };
+        let (tx, rx) = async_channel::bounded::<image::RgbaImage>(1);
+        let (control, commands) = std::sync::mpsc::channel();
+        let reader = thread::spawn(move || {
+            for (width, height, expected) in [
+                (80, 100, (80, 60)),
+                (160, 48, (64, 48)),
+                (320, 240, (160, 120)),
+            ] {
+                control.send(Control::VideoViewport(width, height)).unwrap();
+                let mut seen = Vec::new();
+                while let Ok(frame) = rx.recv_blocking() {
+                    seen.push(frame.dimensions());
+                    if frame.dimensions() == expected {
+                        break;
+                    }
+                }
+                assert_eq!(seen.last(), Some(&expected), "received {seen:?}");
+            }
+            while rx.recv_blocking().is_ok() {}
+        });
+        let mut last = None;
+        play(
+            stream,
+            0.,
+            PlaybackConfig::default(),
+            Some(tx),
+            commands,
+            |e| last = Some(e),
+        );
+        reader.join().unwrap();
+        assert_eq!(last, Some(Event::Ended));
     }
 
     #[test]

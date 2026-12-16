@@ -12,18 +12,22 @@ use crate::{
 use gpui::{prelude::*, *};
 use std::{collections::BTreeSet, sync::Arc};
 
-fn telemetry_status(stats: &PlayerStats, metrics: &FrameMetrics) -> (&'static str, u32, u32) {
-    let total_drops = stats.pipe_drops + stats.mpv_vo_drops + stats.mpv_decoder_drops;
-    if total_drops >= 15
-        || (stats.container_fps > 1.0
-            && metrics.presented_frames > 20
-            && metrics.presented_fps < stats.container_fps * 0.7)
-    {
+fn telemetry_status(
+    stats: &PlayerStats,
+    metrics: &FrameMetrics,
+    state: &PlaybackState,
+) -> (&'static str, u32, u32) {
+    if state.paused {
+        return ("PAUSED", FG_SECONDARY, SURFACE_HOVER);
+    }
+    if metrics.measuring() {
+        return ("MEASURING", FG_SECONDARY, SURFACE_HOVER);
+    }
+    let target = stats.container_fps * state.speed;
+    if metrics.recent_drops.total() >= 15 || (target > 1. && metrics.presented_fps < target * 0.7) {
         ("STUTTERING", DANGER, DANGER_SOFT)
-    } else if total_drops > 0
-        || (stats.container_fps > 1.0
-            && metrics.presented_frames > 10
-            && metrics.presented_fps < stats.container_fps * 0.9)
+    } else if metrics.recent_drops.total() > 0
+        || (target > 1. && metrics.presented_fps < target * 0.9)
     {
         ("DROPPING", WARNING, WARNING_SOFT)
     } else {
@@ -31,8 +35,8 @@ fn telemetry_status(stats: &PlayerStats, metrics: &FrameMetrics) -> (&'static st
     }
 }
 
-fn fps_color(presented_fps: f64, container_fps: f64, presented_frames: u64) -> u32 {
-    if container_fps <= 1.0 || presented_frames < 10 || presented_fps >= container_fps * 0.9 {
+fn fps_color(presented_fps: f64, container_fps: f64, measuring: bool) -> u32 {
+    if container_fps <= 1.0 || measuring || presented_fps >= container_fps * 0.9 {
         ACTION
     } else if presented_fps >= container_fps * 0.7 {
         WARNING
@@ -198,8 +202,8 @@ fn build_debug_report(
     metrics: &FrameMetrics,
     state: &PlaybackState,
 ) -> String {
-    let (status, _, _) = telemetry_status(stats, metrics);
-    let total_drops = stats.pipe_drops + stats.mpv_vo_drops + stats.mpv_decoder_drops;
+    let (status, _, _) = telemetry_status(stats, metrics, state);
+    let total_drops = metrics.total_drops(stats);
     let resolution = if stats.width > 0 && stats.height > 0 {
         format!("{}x{}", stats.width, stats.height)
     } else {
@@ -236,15 +240,17 @@ fn build_debug_report(
          Stream: {}\n\
          Status: {} (total drops: {})\n\
          Position: {} / {}\n\
-         Presented UI FPS: {:.1} fps\n\
+         UI draw FPS: {:.1} fps\n\
          Source / VF FPS: {:.2} / {:.2} fps\n\
-         UI / Pipe Drops: {}\n\
+         Drops in last second (UI / Pipe, mpv VO, Decoder): {}, {}, {}\n\
+         UI / Pipe Drops: {} (UI replaced: {}, pipe skipped: {})\n\
          mpv VO Drops: {}\n\
          Decoder Drops: {}\n\
          Frame Interval: avg {:.1} ms · max {:.1} ms\n\
          Frame Copy: {}\n\
          A/V Sync: {:+.1} ms\n\
-         Frames Presented / Received: {} / {}\n\
+         UI frames drawn: {}\n\
+         Renderer frames at last sample: {}\n\
          Resolution: {}\n\
          Codec: {}\n\
          HW Decode: {}\n\
@@ -263,6 +269,11 @@ fn build_debug_report(
         metrics.presented_fps,
         stats.container_fps,
         stats.vf_fps,
+        metrics.recent_drops.ui_pipe,
+        metrics.recent_drops.vo,
+        metrics.recent_drops.decoder,
+        metrics.drop_counts(stats).ui_pipe,
+        metrics.superseded,
         stats.pipe_drops,
         stats.mpv_vo_drops,
         stats.mpv_decoder_drops,
@@ -283,6 +294,15 @@ fn build_debug_report(
         state.speed,
         state.volume,
         if state.muted { " (muted)" } else { "" },
+    )
+}
+
+fn drop_tile(label: &'static str, recent: u64, total: u64) -> Div {
+    stat_tile(
+        label,
+        format!("{recent}/s · {total} total"),
+        ch(drop_color(recent)),
+        drop_alert_bg(recent),
     )
 }
 
@@ -426,11 +446,55 @@ fn popup_action_pill(
 }
 
 impl Session {
+    fn update_video_surface(&mut self, window: &Window, cx: &Context<Self>) {
+        use num_traits::ToPrimitive;
+        let size = window.viewport_size();
+        let physical = |v: Pixels| {
+            (f32::from(v) * window.scale_factor())
+                .round()
+                .to_u32()
+                .filter(|n| *n > 0)
+        };
+        if let (Some(w), Some(h)) = (physical(size.width), physical(size.height))
+            && self.video_viewport != Some((w, h))
+        {
+            self.send_control(Control::VideoViewport(w, h));
+            self.video_viewport = Some((w, h));
+        }
+        self.frame_metrics
+            .draw_pending(&self.player_stats, self.playback_state.paused);
+        let Some(frames) = self.video_rx.take() else {
+            return;
+        };
+        let generation = self.playback_generation;
+        cx.spawn(async move |this, cx| {
+            while let Ok(buffer) = frames.recv().await {
+                let active = this.update(cx, |s, cx| {
+                    if s.playing.is_none() || s.playback_generation != generation {
+                        return false;
+                    }
+                    let frame = Arc::new(RenderImage::new([image::Frame::new(buffer)]));
+                    if let Some(old) = s.frame.replace(frame) {
+                        cx.drop_image(old, None);
+                    }
+                    s.frame_metrics.queue_frame();
+                    cx.notify();
+                    true
+                });
+                if !matches!(active, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     pub fn render_player(&mut self, window: &mut Window, cx: &Context<Self>) -> Stateful<Div> {
         let Some(entry) = self.playing.clone() else {
             return div().id("player-empty").size_full().bg(c(PURE_BLACK));
         };
 
+        self.update_video_surface(window, cx);
         let mouse = window.mouse_position();
         self.player_overlay
             .seed_mouse_pos((f32::from(mouse.x), f32::from(mouse.y)));
@@ -743,9 +807,9 @@ impl Session {
         let stats_pill = self.player_stats_open.then(|| {
             let stats = &self.player_stats;
             let metrics = &self.frame_metrics;
-            let total_drops = stats.pipe_drops + stats.mpv_vo_drops + stats.mpv_decoder_drops;
-            let (_, status_color, _) = telemetry_status(stats, metrics);
-            let drop_hex = drop_color(total_drops);
+            let recent_drops = metrics.recent_drops.total();
+            let (_, status_color, _) = telemetry_status(stats, metrics, &self.playback_state);
+            let drop_hex = drop_color(recent_drops);
             div()
                 .id("player-fps-pill")
                 .h(sp(34.))
@@ -768,14 +832,14 @@ impl Session {
                         .whitespace_nowrap()
                         .child(format!("{:.0} fps", metrics.presented_fps)),
                 )
-                .when(total_drops > 0, |d| {
+                .when(recent_drops > 0, |d| {
                     d.child(
                         div()
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(c(drop_hex))
                             .whitespace_nowrap()
-                            .child(format!("· {total_drops} drops")),
+                            .child(format!("· {recent_drops} drops/s")),
                     )
                 })
                 .on_click(cx.listener(|s, _, _, cx| {
@@ -907,12 +971,12 @@ impl Session {
         let stats = &self.player_stats;
         let metrics = &self.frame_metrics;
         let state = &self.playback_state;
-        let (status_label, status_color, status_bg) = telemetry_status(stats, metrics);
+        let (status_label, status_color, status_bg) = telemetry_status(stats, metrics, state);
 
         let ui_fps_hex = fps_color(
             metrics.presented_fps,
-            stats.container_fps,
-            metrics.presented_frames,
+            stats.container_fps * state.speed,
+            metrics.measuring(),
         );
         let interval_color = if metrics.frame_ms_max > 80.0 {
             ch(DANGER)
@@ -961,18 +1025,8 @@ impl Session {
         } else {
             "—".to_owned()
         };
-        let pipe_tile_value = if stats.pipe_copy_us > 0 {
-            format!(
-                "{} · copy {:.1}ms",
-                stats.pipe_drops,
-                stats.pipe_copy_us as f64 / 1000.0
-            )
-        } else {
-            format!("{}", stats.pipe_drops)
-        };
-        let show_sw_hint =
-            renderer == "embedded (pipe)" && (stats.width >= 1920 || stats.pipe_drops > 0);
-
+        let ui_drops = metrics.drop_counts(stats).ui_pipe;
+        let recent = metrics.recent_drops;
         let report_text = build_debug_report(
             entry,
             self.playing_stream_label.as_deref(),
@@ -1030,29 +1084,24 @@ impl Session {
                                     .child("Playback Debug & Frame Telemetry"),
                             )
                             .child(
-                                row()
-                                    .gap(sp(6.))
-                                    .child(
-                                        row()
-                                            .gap(sp(5.))
-                                            .px(sp(8.))
-                                            .py(sp(2.))
-                                            .rounded_full()
-                                            .bg(ca(status_bg))
-                                            .child(
-                                                div()
-                                                    .size(sp(7.))
-                                                    .rounded_full()
-                                                    .bg(c(status_color)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(c(status_color))
-                                                    .child(status_label),
-                                            ),
-                                    ),
+                                row().gap(sp(6.)).child(
+                                    row()
+                                        .gap(sp(5.))
+                                        .px(sp(8.))
+                                        .py(sp(2.))
+                                        .rounded_full()
+                                        .bg(ca(status_bg))
+                                        .child(
+                                            div().size(sp(7.)).rounded_full().bg(c(status_color)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::BOLD)
+                                                .text_color(c(status_color))
+                                                .child(status_label),
+                                        ),
+                                ),
                             ),
                     )
                     .child(
@@ -1091,7 +1140,7 @@ impl Session {
                         row()
                             .gap(sp(6.))
                             .child(stat_tile(
-                                "Presented UI FPS",
+                                "UI draw FPS",
                                 format!("{:.1} fps", metrics.presented_fps),
                                 ch(ui_fps_hex),
                                 None,
@@ -1106,23 +1155,12 @@ impl Session {
                     .child(
                         row()
                             .gap(sp(6.))
-                            .child(stat_tile(
-                                "UI / Pipe",
-                                pipe_tile_value,
-                                ch(drop_color(stats.pipe_drops)),
-                                drop_alert_bg(stats.pipe_drops),
-                            ))
-                            .child(stat_tile(
-                                "mpv VO",
-                                format!("{}", stats.mpv_vo_drops),
-                                ch(drop_color(stats.mpv_vo_drops)),
-                                drop_alert_bg(stats.mpv_vo_drops),
-                            ))
-                            .child(stat_tile(
+                            .child(drop_tile("UI / Pipe", recent.ui_pipe, ui_drops))
+                            .child(drop_tile("mpv VO", recent.vo, stats.mpv_vo_drops))
+                            .child(drop_tile(
                                 "Decoder",
-                                format!("{}", stats.mpv_decoder_drops),
-                                ch(drop_color(stats.mpv_decoder_drops)),
-                                drop_alert_bg(stats.mpv_decoder_drops),
+                                recent.decoder,
+                                stats.mpv_decoder_drops,
                             )),
                     )
                     .child(
@@ -1153,8 +1191,8 @@ impl Session {
                             .border_1()
                             .border_color(ca(BORDER_SUBTLE))
                             .child(kv_row(
-                                "Frames Presented / Received",
-                                format!("{} / {}", metrics.presented_frames, stats.pipe_received),
+                                "Total drawn / Drops in last 1 s",
+                                format!("{} / {}", metrics.presented_frames, recent.total()),
                                 cha(FG_PRIMARY),
                             )),
                     ),
@@ -1191,27 +1229,7 @@ impl Session {
                             .child(kv_row("Pixel Format", pixfmt, cha(FG_PRIMARY)))
                             .child(kv_row("Frame Copy", frame_copy_label, cha(FG_PRIMARY)))
                             .child(kv_row("Renderer", renderer, cha(FG_SECONDARY))),
-                    )
-                    .when(show_sw_hint, |d| {
-                        d.child(
-                            row()
-                                .gap(sp(8.))
-                                .p(sp(8.))
-                                .rounded(sp(8.))
-                                .bg(ca(WARNING_SOFT))
-                                .border_1()
-                                .border_color(ca(WARNING_BORDER))
-                                .child(icons::icon(icons::WARNING, 14., ch(WARNING)))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_xs()
-                                        .text_color(c(WARNING))
-                                        .child("SW pipe copies raw frames over CPU. For smoother 4K playback, try Settings → External mpv."),
-                                ),
-                        )
-                    }),
+                    ),
             )
             .child(
                 column()
@@ -3046,6 +3064,50 @@ mod tests {
     use super::{format_speed_label, track_label, volume_scroll_steps};
     use crate::{player::Track, store::PLAYBACK_SPEED_PRESETS};
     use gpui::{ScrollDelta, point, px};
+
+    #[test]
+    fn playback_status_uses_recent_drops_and_playback_speed() {
+        let mut metrics = super::FrameMetrics::default();
+        let stats = super::PlayerStats {
+            container_fps: 60.,
+            mpv_vo_drops: 30,
+            ..Default::default()
+        };
+        let mut state = super::PlaybackState {
+            speed: 0.5,
+            ..Default::default()
+        };
+        let start = std::time::Instant::now();
+        for i in 0..=60 {
+            metrics.record_frame_at(
+                start + std::time::Duration::from_secs_f64(f64::from(i) / 30.),
+                crate::DropCounts {
+                    vo: if i < 10 { 0 } else { 30 },
+                    ..Default::default()
+                },
+            );
+            if i == 20 {
+                assert_eq!(
+                    super::telemetry_status(&stats, &metrics, &state).0,
+                    "STUTTERING"
+                );
+            }
+        }
+        assert_eq!(
+            super::telemetry_status(&stats, &metrics, &state).0,
+            "SMOOTH"
+        );
+        state.speed = 1.;
+        assert_eq!(
+            super::telemetry_status(&stats, &metrics, &state).0,
+            "STUTTERING"
+        );
+        state.paused = true;
+        assert_eq!(
+            super::telemetry_status(&stats, &metrics, &state).0,
+            "PAUSED"
+        );
+    }
 
     #[test]
     fn volume_scroll_steps_handles_lines() {

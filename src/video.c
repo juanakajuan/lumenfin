@@ -23,6 +23,8 @@
 
 typedef struct {
     int size[2];
+    int64_t viewport_width;
+    int64_t viewport_height;
     size_t stride;
     size_t frame_bytes;
     size_t trailer_offset;
@@ -85,6 +87,24 @@ static void surface_release_buffer(Surface *surface) {
     surface->map_bytes = 0;
 }
 
+static int64_t viewport_dimension(const char *text) {
+    if (!text || !*text || text[strspn(text, "0123456789")] != '\0') return 0;
+    errno = 0;
+    unsigned long value = strtoul(text, NULL, 10);
+    return errno == 0 && value <= UINT32_MAX ? (int64_t)value : 0;
+}
+
+static bool update_viewport(Surface *surface, const mpv_event_client_message *msg) {
+    if (msg->num_args != 3 || strcmp(msg->args[0], "lumenfin-viewport") != 0) return false;
+    int64_t width = viewport_dimension(msg->args[1]);
+    int64_t height = viewport_dimension(msg->args[2]);
+    if (!width || !height ||
+        (surface->viewport_width == width && surface->viewport_height == height)) return false;
+    surface->viewport_width = width;
+    surface->viewport_height = height;
+    return true;
+}
+
 static int resize(mpv_handle *player, Surface *surface) {
     int64_t width = 0, height = 0;
     if (mpv_get_property(player, "dwidth", MPV_FORMAT_INT64, &width) < 0 ||
@@ -95,6 +115,18 @@ static int resize(mpv_handle *player, Surface *surface) {
     while (width > 8192 || height > 8192 || width * height > 8192 * 4320) {
         width = width > 1 ? width / 2 : 1;
         height = height > 1 ? height / 2 : 1;
+    }
+    int64_t vw = surface->viewport_width, vh = surface->viewport_height;
+    if (vw && vh && (width > vw || height > vh)) {
+        if (vw * height <= vh * width) {
+            height = (height * vw + width / 2) / width;
+            if (!height) height = 1;
+            width = vw;
+        } else {
+            width = (width * vh + height / 2) / height;
+            if (!width) width = 1;
+            height = vh;
+        }
     }
     if (width == surface->size[0] && height == surface->size[1] && surface->pixels != NULL) {
         return 0;
@@ -286,12 +318,17 @@ int main(int argc, char **argv) {
     const char *magic = surface.shm_fd >= 0 ? "LF3\n" : "LF2\n";
     if (fputs(magic, stdout) < 0 || fflush(stdout) != 0) goto done;
 
+    bool resize_pending = true;
     for (;;) {
         const mpv_event *event = mpv_wait_event(player, -1);
         if (event->event_id == MPV_EVENT_SHUTDOWN) break;
-        if (event->event_id == MPV_EVENT_VIDEO_RECONFIG && resize(player, &surface) != 0) goto done;
+        if (event->event_id == MPV_EVENT_VIDEO_RECONFIG ||
+            (event->event_id == MPV_EVENT_CLIENT_MESSAGE && update_viewport(&surface, event->data))) {
+            resize_pending = true;
+        }
         if (mpv_render_context_update(renderer) & MPV_RENDER_UPDATE_FRAME) {
-            if (!surface.pixels && resize(player, &surface) != 0) goto done;
+            if (resize_pending && resize(player, &surface) != 0) goto done;
+            resize_pending = !surface.pixels;
             if (frame(renderer, &surface) != 0) goto done;
         }
     }

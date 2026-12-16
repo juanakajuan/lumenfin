@@ -332,15 +332,39 @@ impl PlayerOverlayIdle {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct DropCounts {
+    ui_pipe: u64,
+    vo: u64,
+    decoder: u64,
+}
+
+impl DropCounts {
+    fn total(self) -> u64 {
+        self.ui_pipe
+            .saturating_add(self.vo)
+            .saturating_add(self.decoder)
+    }
+
+    fn saturating_sub(self, previous: Self) -> Self {
+        Self {
+            ui_pipe: self.ui_pipe.saturating_sub(previous.ui_pipe),
+            vo: self.vo.saturating_sub(previous.vo),
+            decoder: self.decoder.saturating_sub(previous.decoder),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct FrameMetrics {
     pub presented_frames: u64,
     pub presented_fps: f64,
     pub frame_ms_avg: f64,
     pub frame_ms_max: f64,
-    last_frame_at: Option<Instant>,
-    window_times: VecDeque<Instant>,
-    recent_deltas_ms: VecDeque<f64>,
+    window_times: VecDeque<(Instant, DropCounts)>,
+    pending: bool,
+    superseded: u64,
+    recent_drops: DropCounts,
 }
 
 impl FrameMetrics {
@@ -349,41 +373,83 @@ impl FrameMetrics {
     }
 
     pub fn clear_gap(&mut self) {
-        self.last_frame_at = None;
+        self.window_times.clear();
+        self.presented_fps = 0.;
+        self.recent_drops = DropCounts::default();
+        self.frame_ms_avg = 0.;
+        self.frame_ms_max = 0.;
     }
 
-    pub fn record_frame(&mut self) {
-        self.record_frame_at(Instant::now());
-    }
-
-    pub fn record_frame_at(&mut self, now: Instant) {
-        self.presented_frames += 1;
-        if let Some(prev) = self.last_frame_at {
-            let dt = now.duration_since(prev).as_secs_f64() * 1000.0;
-            if dt <= 500.0 {
-                self.recent_deltas_ms.push_back(dt);
-                while self.recent_deltas_ms.len() > 60 {
-                    self.recent_deltas_ms.pop_front();
-                }
-                let sum: f64 = self.recent_deltas_ms.iter().sum();
-                self.frame_ms_avg = sum / self.recent_deltas_ms.len() as f64;
-                self.frame_ms_max = self
-                    .recent_deltas_ms
-                    .iter()
-                    .copied()
-                    .fold(0.0_f64, f64::max);
-            }
+    fn queue_frame(&mut self) {
+        if self.pending {
+            self.superseded += 1;
         }
-        self.last_frame_at = Some(now);
-        self.window_times.push_back(now);
-        while let Some(front) = self.window_times.front() {
-            if now.duration_since(*front) > Duration::from_secs(1) {
-                self.window_times.pop_front();
+        self.pending = true;
+    }
+
+    fn draw_pending(&mut self, stats: &player::PlayerStats, paused: bool) {
+        if std::mem::take(&mut self.pending) {
+            if paused {
+                self.presented_frames += 1;
+                self.clear_gap();
             } else {
-                break;
+                self.record_frame_at(Instant::now(), self.drop_counts(stats));
             }
         }
-        self.presented_fps = self.window_times.len() as f64;
+    }
+
+    fn drop_counts(&self, stats: &player::PlayerStats) -> DropCounts {
+        DropCounts {
+            ui_pipe: self.superseded.saturating_add(stats.pipe_drops),
+            vo: stats.mpv_vo_drops,
+            decoder: stats.mpv_decoder_drops,
+        }
+    }
+
+    fn total_drops(&self, stats: &player::PlayerStats) -> u64 {
+        self.drop_counts(stats).total()
+    }
+
+    fn measuring(&self) -> bool {
+        match (self.window_times.front(), self.window_times.back()) {
+            (Some((first, _)), Some((last, _))) => {
+                last.duration_since(*first) < Duration::from_millis(500)
+            }
+            _ => true,
+        }
+    }
+
+    fn record_frame_at(&mut self, now: Instant, drops: DropCounts) {
+        if self
+            .window_times
+            .back()
+            .is_some_and(|(prev, _)| now.duration_since(*prev) > Duration::from_millis(500))
+        {
+            self.clear_gap();
+        }
+        self.presented_frames += 1;
+        self.window_times.push_back((now, drops));
+        while self
+            .window_times
+            .front()
+            .is_some_and(|(t, _)| now.duration_since(*t) > Duration::from_secs(1))
+        {
+            self.window_times.pop_front();
+        }
+        if let Some(&(start, previous)) = self.window_times.front() {
+            self.recent_drops = drops.saturating_sub(previous);
+            let seconds = now.duration_since(start).as_secs_f64();
+            if seconds > 0. {
+                self.presented_fps = (self.window_times.len() - 1) as f64 / seconds;
+                self.frame_ms_avg = 1000. / self.presented_fps;
+                self.frame_ms_max = self
+                    .window_times
+                    .iter()
+                    .zip(self.window_times.iter().skip(1))
+                    .map(|((a, _), (b, _))| b.duration_since(*a).as_secs_f64() * 1000.)
+                    .fold(0., f64::max);
+            }
+        }
     }
 }
 
@@ -553,7 +619,8 @@ pub struct Session {
     pub playing_stream_label: Option<String>,
     pub frame: Option<Arc<RenderImage>>,
     stale_frames: Vec<Arc<RenderImage>>,
-    pub frames: async_channel::Sender<(u64, Arc<RenderImage>)>,
+    video_rx: Option<async_channel::Receiver<image::RgbaImage>>,
+    video_viewport: Option<(u32, u32)>,
     pub controls: Option<std::sync::mpsc::Sender<player::Control>>,
     player_thread: Option<thread::JoinHandle<()>>,
     pub playback_state: player::PlaybackState,
@@ -606,29 +673,6 @@ fn fetch_art(client: &reqwest::blocking::Client, src: &str) -> Option<Arc<Image>
 impl Session {
     fn new(platform: Rc<dyn Platform>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (tx, rx) = async_channel::unbounded();
-        let (frames, video) = async_channel::bounded::<(u64, Arc<RenderImage>)>(1);
-        cx.spawn(async move |this, cx| {
-            while let Ok((frame_gen, frame)) = video.recv().await {
-                if this
-                    .update(cx, |s, cx| {
-                        s.flush_stale_frames(cx);
-                        if s.playing.is_none() || s.playback_generation != frame_gen {
-                            cx.drop_image(frame, None);
-                            return;
-                        }
-                        s.frame_metrics.record_frame();
-                        if let Some(old) = s.frame.replace(frame) {
-                            cx.drop_image(old, None)
-                        }
-                        cx.notify()
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
         let (art_tx, requests) = async_channel::bounded::<String>(256);
         for _ in 0..8 {
             let requests = requests.clone();
@@ -737,7 +781,8 @@ impl Session {
             playing_stream_label: None,
             frame: None,
             stale_frames: vec![],
-            frames,
+            video_rx: None,
+            video_viewport: None,
             controls: None,
             player_thread: None,
             playback_state: player::PlaybackState {
@@ -1063,6 +1108,8 @@ impl Session {
     }
 
     fn clear_frame(&mut self) {
+        self.video_rx = None;
+        self.video_viewport = None;
         if let Some(old) = self.frame.take() {
             self.stale_frames.push(old);
         }
@@ -1514,6 +1561,7 @@ impl Session {
             store::PLAYBACK_SPEED_DEFAULT
         };
         self.data.player_prefs.playback_speed = clamped;
+        self.frame_metrics.clear_gap();
         self.playback_state.speed = clamped;
         self.send_control(player::Control::SetSpeed(clamped));
         self.save();
@@ -2737,31 +2785,15 @@ impl Session {
         self.toast_timer = None;
         let (control, rx) = std::sync::mpsc::channel();
         self.controls = Some(control);
-        let frame_sink = (!self.data.external_player).then(|| self.frames.clone());
+        let frame_sink = (!self.data.external_player).then(|| {
+            let (sink, frames) = async_channel::bounded(1);
+            self.video_rx = Some(frames);
+            sink
+        });
         let handle = thread::spawn(move || {
-            if let Some(sink) = frame_sink {
-                let (raw_tx, raw_rx) = async_channel::bounded::<image::RgbaImage>(1);
-                thread::scope(|scope| {
-                    scope.spawn(move || {
-                        while let Ok(buffer) = raw_rx.recv_blocking() {
-                            let render_img =
-                                Arc::new(RenderImage::new([image::Frame::new(buffer)]));
-                            if let Err(async_channel::TrySendError::Closed(_)) =
-                                sink.try_send((playback_gen, render_img))
-                            {
-                                break;
-                            }
-                        }
-                    });
-                    player::play(stream, start, config, Some(raw_tx), rx, |e| {
-                        let _ = tx.send_blocking(Message::Playback(playback_gen, e));
-                    });
-                });
-            } else {
-                player::play(stream, start, config, None, rx, |e| {
-                    let _ = tx.send_blocking(Message::Playback(playback_gen, e));
-                });
-            }
+            player::play(stream, start, config, frame_sink, rx, |e| {
+                let _ = tx.send_blocking(Message::Playback(playback_gen, e));
+            });
         });
         self.player_thread = Some(handle);
     }
@@ -3079,8 +3111,8 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        Data, FrameMetrics, PLAYER_OVERLAY_IDLE_TIMEOUT, PlayerOverlayIdle, SearchAction,
-        apply_playback_state, classify_search_input, player, store,
+        Data, DropCounts, FrameMetrics, PLAYER_OVERLAY_IDLE_TIMEOUT, PlayerOverlayIdle,
+        SearchAction, apply_playback_state, classify_search_input, player, store,
     };
     use std::time::{Duration, Instant};
 
@@ -3298,17 +3330,71 @@ mod tests {
     }
 
     #[test]
+    fn frame_metrics_count_new_draws_and_expire_old_drops() {
+        let mut metrics = FrameMetrics::default();
+        let stats = player::PlayerStats::default();
+        metrics.queue_frame();
+        metrics.queue_frame();
+        metrics.draw_pending(&stats, false);
+        metrics.draw_pending(&stats, false);
+        assert_eq!(metrics.presented_frames, 1);
+        assert_eq!(metrics.total_drops(&stats), 1);
+        let start = metrics.window_times.back().unwrap().0;
+        let drops = DropCounts {
+            ui_pipe: 16,
+            ..DropCounts::default()
+        };
+        for i in 1..=80 {
+            metrics.record_frame_at(start + Duration::from_secs_f64(f64::from(i) / 60.), drops);
+            if i == 10 {
+                assert_eq!(metrics.recent_drops.ui_pipe, 15);
+            }
+        }
+        assert_eq!(metrics.recent_drops.total(), 0);
+        assert!((metrics.presented_fps - 60.).abs() < 0.01);
+        metrics.queue_frame();
+        metrics.draw_pending(&stats, true);
+        assert_eq!(metrics.presented_fps, 0.);
+        assert_eq!(metrics.frame_ms_max, 0.);
+    }
+
+    #[test]
+    fn drop_counts_expire_independently_when_one_counter_resets() {
+        let mut metrics = FrameMetrics::default();
+        let start = Instant::now();
+        let mut counts = DropCounts {
+            ui_pipe: 1265,
+            vo: 30,
+            decoder: 0,
+        };
+        metrics.record_frame_at(start, counts);
+        counts.vo = 0;
+        counts.decoder = 2;
+        metrics.record_frame_at(start + Duration::from_millis(400), counts);
+        assert_eq!(metrics.recent_drops.decoder, 2);
+        assert_eq!(metrics.recent_drops.total(), 2);
+        counts.ui_pipe += 1;
+        metrics.record_frame_at(start + Duration::from_millis(800), counts);
+        metrics.record_frame_at(start + Duration::from_millis(1200), counts);
+        assert_eq!(metrics.recent_drops.ui_pipe, 1);
+        assert_eq!(metrics.recent_drops.total(), 1);
+        metrics.clear_gap();
+        assert_eq!(metrics.recent_drops, DropCounts::default());
+    }
+
+    #[test]
     fn frame_metrics_ignores_pause_and_seek_gaps_over_500ms() {
         let mut metrics = FrameMetrics::default();
         let t0 = Instant::now();
-        metrics.record_frame_at(t0);
-        metrics.record_frame_at(t0 + Duration::from_millis(16));
-        metrics.record_frame_at(t0 + Duration::from_millis(33));
+        let drops = DropCounts::default();
+        metrics.record_frame_at(t0, drops);
+        metrics.record_frame_at(t0 + Duration::from_millis(16), drops);
+        metrics.record_frame_at(t0 + Duration::from_millis(33), drops);
         assert!(metrics.frame_ms_max < 20.0);
 
         let t_resume = t0 + Duration::from_secs(4);
-        metrics.record_frame_at(t_resume);
-        metrics.record_frame_at(t_resume + Duration::from_millis(16));
+        metrics.record_frame_at(t_resume, drops);
+        metrics.record_frame_at(t_resume + Duration::from_millis(16), drops);
         assert!(
             metrics.frame_ms_max < 25.0,
             "pause gap should not poison frame_ms_max: {}",
