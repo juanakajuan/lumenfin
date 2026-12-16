@@ -1,6 +1,5 @@
 use crate::{
-    ActiveInput, AddonDetailInfo, AddonsCatalog, CINEMA, Dropdown, Modal, Session,
-    SettingsSection,
+    ActiveInput, AddonDetailInfo, AddonsCatalog, CINEMA, Dropdown, Modal, Session, SettingsSection,
     store::{
         AudioLeveler, NEXT_VIDEO_COUNTDOWN_OPTIONS, NavStyle, PLAYBACK_SPEED_PRESETS,
         SUB_BG_COLORS, SUB_OFFSET_MAX, SUB_OFFSET_MIN, SUB_OFFSET_STEP, SUB_OUTLINE_COLORS,
@@ -191,15 +190,15 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
         section: SettingsSection::Integrations,
     },
     SettingsSearchItem {
-        title: "Hardware-Accelerated Decoding & Audio Passthrough",
-        subtitle: "Playback engine, surround sound, GPU processing, and custom mpv config",
-        keywords: "device playback surround passthrough hardware decoding gpu minimize mpv config lumenfin-video",
+        title: "Hardware-Accelerated Decoding & Playback",
+        subtitle: "Surround sound, hardware decoding, pause on minimize, and custom mpv config",
+        keywords: "device playback audio channels surround sound hardware decoding hwdec pause minimize custom mpv config lumenfin-video",
         section: SettingsSection::Device,
     },
     SettingsSearchItem {
-        title: "Desktop App Behavior",
-        subtitle: "Minimize to system tray on close, Esc fullscreen behavior, Discord Rich Presence",
-        keywords: "desktop quit close tray minimize esc fullscreen discord rich presence",
+        title: "Discord Rich Presence",
+        subtitle: "Show your current title and playback progress on Discord",
+        keywords: "desktop app discord rich presence",
         section: SettingsSection::Device,
     },
     SettingsSearchItem {
@@ -1501,9 +1500,13 @@ impl Session {
         let search_focused = self.active_input == ActiveInput::SettingsSearch;
         let is_linked = self.data.account.is_some();
         let sync_email = self.data.sync_account.as_ref().map(|a| a.email.clone());
-        let sidebar_account_title = sync_email
-            .clone()
-            .unwrap_or_else(|| if is_linked { "Stremio Account".into() } else { "Guest".into() });
+        let sidebar_account_title = sync_email.clone().unwrap_or_else(|| {
+            if is_linked {
+                "Stremio Account".into()
+            } else {
+                "Guest".into()
+            }
+        });
         let sidebar_account_sub = if sync_email.is_some() {
             "Lumenfin Sync active"
         } else if is_linked {
@@ -3118,22 +3121,10 @@ impl Session {
                 )
                 .into_any_element(),
                 settings_row(
-                    "Audio Passthrough",
-                    Some("Bitstream AC3, EAC3, and DTS tracks to an external receiver"),
-                    not_implemented_badge(),
-                )
-                .into_any_element(),
-                settings_row(
                     "Hardware-Accelerated Decoding",
                     Some(
                         "Embedded playback already tries hwdec=auto-copy-safe via lumenfin-video; manual decoder selection is not yet implemented",
                     ),
-                    not_implemented_badge(),
-                )
-                .into_any_element(),
-                settings_row(
-                    "GPU Video Processing",
-                    Some("High-quality GPU scaling and color management shaders"),
                     not_implemented_badge(),
                 )
                 .into_any_element(),
@@ -3152,24 +3143,9 @@ impl Session {
             ],
         );
 
-        let esc_active_pill =
-            status_badge("Active by default", ACTION_SOFT, ACTION_BORDER, ch(ACTION));
-
         let desktop_group = settings_group(
             "Desktop App",
             vec![
-                settings_row(
-                    "Minimize to System Tray on Close",
-                    Some("Keep Lumenfin running in the tray (window close exits Lumenfin immediately)"),
-                    not_implemented_badge(),
-                )
-                .into_any_element(),
-                settings_row(
-                    "ESC Key Exits Fullscreen",
-                    Some("Pressing Esc leaves fullscreen before exiting playback"),
-                    esc_active_pill,
-                )
-                .into_any_element(),
                 settings_row(
                     "Discord Rich Presence",
                     Some("Show your current title and playback progress on Discord"),
@@ -4076,8 +4052,8 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::{
-        format_account_summary, format_addon_version, format_speed, matches_addon_type,
-        settings_search_matches,
+        SettingsSection, format_account_summary, format_addon_version, format_speed,
+        matches_addon_type, settings_search_matches,
     };
 
     #[test]
@@ -4134,5 +4110,38 @@ mod tests {
         assert!(!settings_search_matches("secondary subtitle").is_empty());
         assert!(!settings_search_matches("clear cache").is_empty());
         assert!(!settings_search_matches("bittorrent p2p").is_empty());
+    }
+
+    #[test]
+    fn settings_search_device_excludes_removed_entries_and_keeps_active_ones() {
+        for removed in [
+            "audio passthrough",
+            "system tray",
+            "gpu video processing",
+            "esc key exits fullscreen",
+        ] {
+            assert!(
+                !settings_search_matches(removed)
+                    .iter()
+                    .any(|item| item.section == SettingsSection::Device),
+                "expected no Device match for removed setting query: {removed}"
+            );
+        }
+
+        for kept in [
+            "discord rich presence",
+            "surround sound",
+            "audio channels",
+            "hardware-accelerated decoding",
+            "pause on minimize",
+            "custom mpv config",
+        ] {
+            assert!(
+                settings_search_matches(kept)
+                    .iter()
+                    .any(|item| item.section == SettingsSection::Device),
+                "expected Device match for kept setting query: {kept}"
+            );
+        }
     }
 }
