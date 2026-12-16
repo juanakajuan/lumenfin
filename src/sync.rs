@@ -10,7 +10,8 @@ use url::Url;
 
 pub const DEFAULT_SYNC_URL: &str = "https://lumenfin-sync.juanix.workers.dev";
 
-const FAILURE: &str = "Sync server did not accept the request. Check your server URL and connection.";
+const FAILURE: &str =
+    "Sync server did not accept the request. Check your server URL and connection.";
 const MAX_SYNC_BYTES: u64 = 16 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -102,6 +103,69 @@ pub struct SyncPullResponse {
     pub library: Vec<LibraryRecord>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub id: String,
+    pub created_at_ms: i64,
+    pub expires_at_ms: i64,
+    #[serde(default)]
+    pub current: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionsListResponse {
+    #[serde(default)]
+    pub sessions: Vec<SessionInfo>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangePasswordResponse {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub revoked_sessions: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevokeSessionsResponse {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub revoked_sessions: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevokeSessionResponse {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub revoked_current: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClearHistoryResponse {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub cleared: usize,
+    #[serde(default)]
+    pub cursor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudAccountExport {
+    pub exported_at_ms: i64,
+    pub account: AccountPublic,
+    #[serde(default)]
+    pub cursor: i64,
+    #[serde(default)]
+    pub active_sessions: usize,
+    #[serde(default)]
+    pub progress: Vec<ProgressRecord>,
+    #[serde(default)]
+    pub library: Vec<LibraryRecord>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MergeSummary {
     pub progress_updated: usize,
@@ -127,14 +191,20 @@ pub fn normalize_server_url(raw: &str) -> Result<String, String> {
         || parsed.query().is_some()
         || parsed.fragment().is_some()
     {
-        return Err("Sync server URL must not contain credentials, query parameters, or fragments.".to_owned());
+        return Err(
+            "Sync server URL must not contain credentials, query parameters, or fragments."
+                .to_owned(),
+        );
     }
     let host = parsed.host_str();
     match parsed.scheme() {
         "https" if host.is_some() => {}
         "http" if is_loopback_host(host) => {}
         "http" => {
-            return Err("Use https:// for remote sync servers (http:// is allowed only for localhost).".to_owned());
+            return Err(
+                "Use https:// for remote sync servers (http:// is allowed only for localhost)."
+                    .to_owned(),
+            );
         }
         _ => {
             return Err("Sync server URL must use https:// (or http:// for localhost).".to_owned());
@@ -394,6 +464,178 @@ pub fn pull_since(account: &SyncAccount, since: i64) -> Result<SyncPullResponse,
     )
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Account management sync APIs pending UI integration"
+    )
+)]
+pub fn change_password(
+    account: &SyncAccount,
+    current_password: &str,
+    new_password: &str,
+    confirm_password: &str,
+    revoke_other_sessions: bool,
+) -> Result<ChangePasswordResponse, String> {
+    let base = normalize_server_url(&account.server_url)?;
+    let token = require_token(account)?;
+    if current_password.is_empty() {
+        return Err("Enter your current password.".to_owned());
+    }
+    if current_password.len() > 128 {
+        return Err("Current password is too long.".to_owned());
+    }
+    if new_password.len() < 8 {
+        return Err("New password must be at least 8 characters.".to_owned());
+    }
+    if new_password.len() > 128 {
+        return Err("New password must be at most 128 characters.".to_owned());
+    }
+    if new_password != confirm_password {
+        return Err("New passwords do not match.".to_owned());
+    }
+    if new_password == current_password {
+        return Err("New password must be different from your current password.".to_owned());
+    }
+    let body = serde_json::to_vec(&json!({
+        "current_password": current_password,
+        "new_password": new_password,
+        "confirm_password": confirm_password,
+        "revoke_other_sessions": revoke_other_sessions,
+    }))
+    .map_err(|_| FAILURE.to_owned())?;
+    send_json(
+        client_for(&base)?
+            .post(format!("{base}/v1/auth/password"))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .body(body),
+    )
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Account management sync APIs pending UI integration"
+    )
+)]
+pub fn list_sessions(account: &SyncAccount) -> Result<Vec<SessionInfo>, String> {
+    let base = normalize_server_url(&account.server_url)?;
+    let token = require_token(account)?;
+    let response: SessionsListResponse = send_json(
+        client_for(&base)?
+            .get(format!("{base}/v1/auth/sessions"))
+            .header("Authorization", format!("Bearer {token}")),
+    )?;
+    Ok(response.sessions)
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Account management sync APIs pending UI integration"
+    )
+)]
+pub fn revoke_other_sessions(account: &SyncAccount) -> Result<RevokeSessionsResponse, String> {
+    let base = normalize_server_url(&account.server_url)?;
+    let token = require_token(account)?;
+    send_json(
+        client_for(&base)?
+            .delete(format!("{base}/v1/auth/sessions"))
+            .header("Authorization", format!("Bearer {token}")),
+    )
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Account management sync APIs pending UI integration"
+    )
+)]
+pub fn revoke_session(
+    account: &SyncAccount,
+    session_id: &str,
+) -> Result<RevokeSessionResponse, String> {
+    let base = normalize_server_url(&account.server_url)?;
+    let token = require_token(account)?;
+    if session_id.len() != 24 || !session_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid session ID.".to_owned());
+    }
+    let normalized_id = session_id.to_ascii_lowercase();
+    send_json(
+        client_for(&base)?
+            .delete(format!("{base}/v1/auth/sessions/{normalized_id}"))
+            .header("Authorization", format!("Bearer {token}")),
+    )
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Account management sync APIs pending UI integration"
+    )
+)]
+pub fn clear_cloud_history(account: &SyncAccount) -> Result<ClearHistoryResponse, String> {
+    let base = normalize_server_url(&account.server_url)?;
+    let token = require_token(account)?;
+    send_json(
+        client_for(&base)?
+            .post(format!("{base}/v1/sync/history/clear"))
+            .header("Authorization", format!("Bearer {token}")),
+    )
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Account management sync APIs pending UI integration"
+    )
+)]
+pub fn export_cloud_account(account: &SyncAccount) -> Result<CloudAccountExport, String> {
+    let base = normalize_server_url(&account.server_url)?;
+    let token = require_token(account)?;
+    send_json(
+        client_for(&base)?
+            .get(format!("{base}/v1/account/export"))
+            .header("Authorization", format!("Bearer {token}")),
+    )
+}
+
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Account management sync APIs pending UI integration"
+    )
+)]
+pub fn delete_account(account: &SyncAccount, password: &str) -> Result<(), String> {
+    let base = normalize_server_url(&account.server_url)?;
+    let token = require_token(account)?;
+    if password.is_empty() {
+        return Err("Enter your password to confirm account deletion.".to_owned());
+    }
+    if password.len() > 128 {
+        return Err("Password is too long.".to_owned());
+    }
+    let body = serde_json::to_vec(&json!({
+        "password": password,
+    }))
+    .map_err(|_| FAILURE.to_owned())?;
+    send_empty(
+        client_for(&base)?
+            .delete(format!("{base}/v1/account"))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .body(body),
+    )
+}
+
 fn secs_to_ms(secs: f64) -> u64 {
     if !secs.is_finite() || secs <= 0.0 {
         0
@@ -476,12 +718,7 @@ pub fn build_push_payload(data: &Data) -> (Vec<ProgressRecord>, Vec<LibraryRecor
             .library
             .iter()
             .any(|m| m.kind == kind && m.id == meta_id)
-            && data
-                .library_updated_at
-                .get(key)
-                .copied()
-                .unwrap_or(0)
-                >= removed_at_ms;
+            && data.library_updated_at.get(key).copied().unwrap_or(0) >= removed_at_ms;
         if has_newer_live {
             continue;
         }
@@ -540,7 +777,8 @@ pub fn merge_remote(
                 if existing.poster.is_none() {
                     existing.poster = sanitize_poster(rec.poster);
                 }
-                data.library_updated_at.insert(key.clone(), rec.updated_at_ms);
+                data.library_updated_at
+                    .insert(key.clone(), rec.updated_at_ms);
                 data.library_removed.remove(&key);
             }
         } else if local_removed == 0 || rec.updated_at_ms > local_removed {
@@ -551,7 +789,8 @@ pub fn merge_remote(
                 poster: sanitize_poster(rec.poster),
                 ..Default::default()
             });
-            data.library_updated_at.insert(key.clone(), rec.updated_at_ms);
+            data.library_updated_at
+                .insert(key.clone(), rec.updated_at_ms);
             data.library_removed.remove(&key);
             summary.library_added += 1;
         }
@@ -633,7 +872,8 @@ pub fn merge_remote(
         }
     }
 
-    data.history.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    data.history
+        .sort_by_key(|a| std::cmp::Reverse(a.updated_at));
     summary
 }
 
@@ -1025,7 +1265,8 @@ mod tests {
         assert_eq!(batch_res.applied_library, 1);
         assert_eq!(batch_res.cursor, 44);
 
-        let (url, handle) = spawn_mock_server("POST", "/v1/auth/logout", "200 OK", r#"{"ok":true}"#);
+        let (url, handle) =
+            spawn_mock_server("POST", "/v1/auth/logout", "200 OK", r#"{"ok":true}"#);
         let logout_acc = SyncAccount {
             server_url: url,
             ..acc
@@ -1053,5 +1294,185 @@ mod tests {
         let err = login(&url, "user@example.com", "wrongpass").unwrap_err();
         handle.join().unwrap();
         assert_eq!(err, FAILURE);
+    }
+
+    #[test]
+    fn http_account_management_endpoints_and_validation() {
+        let base_account = |server_url: String| SyncAccount {
+            server_url,
+            account_id: "acc_1".into(),
+            email: "user@example.com".into(),
+            token: "tok_active".into(),
+            cursor: 10,
+            last_synced_at_ms: 1_000,
+        };
+
+        let offline = base_account("http://127.0.0.1:9".into());
+        assert!(change_password(&offline, "", "newpass123", "newpass123", true).is_err());
+        assert!(change_password(&offline, "oldpass123", "short", "short", true).is_err());
+        let too_long = "x".repeat(129);
+        assert!(change_password(&offline, "oldpass123", &too_long, &too_long, true).is_err());
+        assert!(change_password(&offline, "oldpass123", "newpass123", "otherpass", true).is_err());
+        assert!(
+            change_password(&offline, "samepass12", "samepass12", "samepass12", false).is_err()
+        );
+        assert!(revoke_session(&offline, "short").is_err());
+        assert!(revoke_session(&offline, "zzzzzzzzzzzzzzzzzzzzzzzz").is_err());
+        assert!(revoke_session(&offline, "../123456789012345678901").is_err());
+        assert!(delete_account(&offline, "").is_err());
+        assert!(delete_account(&offline, &too_long).is_err());
+
+        let (url, handle) = spawn_mock_server(
+            "POST",
+            "/v1/auth/password",
+            "200 OK",
+            r#"{"ok":true,"revoked_sessions":2}"#,
+        );
+        let res = change_password(
+            &base_account(url),
+            "oldpass123",
+            "newpass456",
+            "newpass456",
+            true,
+        )
+        .unwrap();
+        let (_, auth, body) = handle.join().unwrap();
+        assert_eq!(auth, "Bearer tok_active");
+        assert!(body.contains(r#""current_password":"oldpass123""#));
+        assert!(body.contains(r#""new_password":"newpass456""#));
+        assert!(body.contains(r#""confirm_password":"newpass456""#));
+        assert!(body.contains(r#""revoke_other_sessions":true"#));
+        assert_eq!(
+            res,
+            ChangePasswordResponse {
+                ok: true,
+                revoked_sessions: 2,
+            }
+        );
+
+        let (url, handle) = spawn_mock_server(
+            "POST",
+            "/v1/auth/password",
+            "401 Unauthorized",
+            r#"{"error":"Current password is incorrect"}"#,
+        );
+        let err = change_password(
+            &base_account(url),
+            "wrongpass1",
+            "newpass456",
+            "newpass456",
+            false,
+        )
+        .unwrap_err();
+        handle.join().unwrap();
+        assert_eq!(err, "Current password is incorrect");
+
+        let (url, handle) = spawn_mock_server(
+            "GET",
+            "/v1/auth/sessions",
+            "200 OK",
+            r#"{"sessions":[{"id":"0123456789abcdef01234567","created_at_ms":1000,"expires_at_ms":9000,"current":true},{"id":"fedcba9876543210fedcba98","created_at_ms":500,"expires_at_ms":8500,"current":false}]}"#,
+        );
+        let sessions = list_sessions(&base_account(url)).unwrap();
+        let (_, auth, _) = handle.join().unwrap();
+        assert_eq!(auth, "Bearer tok_active");
+        assert_eq!(sessions.len(), 2);
+        assert!(sessions[0].current);
+        assert_eq!(sessions[0].id, "0123456789abcdef01234567");
+        assert!(!sessions[1].current);
+
+        let (url, handle) = spawn_mock_server(
+            "DELETE",
+            "/v1/auth/sessions",
+            "200 OK",
+            r#"{"ok":true,"revoked_sessions":3}"#,
+        );
+        let revoked_all = revoke_other_sessions(&base_account(url)).unwrap();
+        let (_, auth, _) = handle.join().unwrap();
+        assert_eq!(auth, "Bearer tok_active");
+        assert_eq!(
+            revoked_all,
+            RevokeSessionsResponse {
+                ok: true,
+                revoked_sessions: 3,
+            }
+        );
+
+        let (url, handle) = spawn_mock_server(
+            "DELETE",
+            "/v1/auth/sessions/0123456789abcdef01234567",
+            "200 OK",
+            r#"{"ok":true,"revoked_current":false}"#,
+        );
+        let revoked_one = revoke_session(&base_account(url), "0123456789ABCDEF01234567").unwrap();
+        let (_, auth, _) = handle.join().unwrap();
+        assert_eq!(auth, "Bearer tok_active");
+        assert_eq!(
+            revoked_one,
+            RevokeSessionResponse {
+                ok: true,
+                revoked_current: false,
+            }
+        );
+
+        let (url, handle) = spawn_mock_server(
+            "DELETE",
+            "/v1/auth/sessions/fedcba9876543210fedcba98",
+            "404 Not Found",
+            r#"{"error":"Session not found"}"#,
+        );
+        let err = revoke_session(&base_account(url), "fedcba9876543210fedcba98").unwrap_err();
+        handle.join().unwrap();
+        assert_eq!(err, "Session not found");
+
+        let (url, handle) = spawn_mock_server(
+            "POST",
+            "/v1/sync/history/clear",
+            "200 OK",
+            r#"{"ok":true,"cleared":14,"cursor":88}"#,
+        );
+        let cleared = clear_cloud_history(&base_account(url)).unwrap();
+        let (_, auth, _) = handle.join().unwrap();
+        assert_eq!(auth, "Bearer tok_active");
+        assert_eq!(
+            cleared,
+            ClearHistoryResponse {
+                ok: true,
+                cleared: 14,
+                cursor: 88,
+            }
+        );
+
+        let (url, handle) = spawn_mock_server(
+            "GET",
+            "/v1/account/export",
+            "200 OK",
+            r#"{"exported_at_ms":1700000005000,"account":{"id":"acc_1","email":"user@example.com","created_at_ms":1600000000000},"cursor":88,"active_sessions":2,"progress":[{"kind":"movie","meta_id":"tt1","video_id":"tt1","title":"Film","poster":null,"position_ms":1000,"duration_ms":2000,"watched":false,"times_watched":0,"updated_at_ms":5000,"removed":false}],"library":[{"kind":"movie","meta_id":"tt1","title":"Film","poster":null,"removed":false,"updated_at_ms":5000}]}"#,
+        );
+        let exported = export_cloud_account(&base_account(url)).unwrap();
+        let (_, auth, _) = handle.join().unwrap();
+        assert_eq!(auth, "Bearer tok_active");
+        assert_eq!(exported.exported_at_ms, 1_700_000_005_000);
+        assert_eq!(exported.account.id, "acc_1");
+        assert_eq!(exported.cursor, 88);
+        assert_eq!(exported.active_sessions, 2);
+        assert_eq!(exported.progress.len(), 1);
+        assert_eq!(exported.library.len(), 1);
+
+        let (url, handle) = spawn_mock_server("DELETE", "/v1/account", "200 OK", r#"{"ok":true}"#);
+        delete_account(&base_account(url), "supersecret").unwrap();
+        let (_, auth, body) = handle.join().unwrap();
+        assert_eq!(auth, "Bearer tok_active");
+        assert_eq!(body, r#"{"password":"supersecret"}"#);
+
+        let (url, handle) = spawn_mock_server(
+            "DELETE",
+            "/v1/account",
+            "401 Unauthorized",
+            r#"{"error":"Invalid password"}"#,
+        );
+        let err = delete_account(&base_account(url), "wrongpass").unwrap_err();
+        handle.join().unwrap();
+        assert_eq!(err, "Invalid password");
     }
 }

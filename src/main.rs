@@ -4,6 +4,7 @@ mod calendar;
 mod discord;
 mod engine;
 mod player;
+mod profiles;
 mod server;
 mod store;
 mod sync;
