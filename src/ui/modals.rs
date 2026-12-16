@@ -64,6 +64,7 @@ fn disabled_install_pill_btn(id: &'static str) -> Stateful<Div> {
         .whitespace_nowrap()
         .cursor_default()
         .child("Installing…")
+        .tip("Add-on installation in progress")
 }
 
 impl Session {
@@ -110,11 +111,11 @@ impl Session {
                     .max_h(relative(0.84))
                     .flex()
                     .flex_col()
-                    .bg(c(MODAL_BG))
+                    .bg(glass_modal_bg())
                     .border_1()
-                    .border_color(ca(BORDER_MEDIUM))
-                    .rounded(sp(14.))
-                    .shadow_lg()
+                    .border_color(ca(BORDER_GLASS))
+                    .rounded(sp(16.))
+                    .shadow(glass_shadow_lg())
                     .px(sp(28.))
                     .pb(sp(24.))
                     .on_click(|_, _, cx| cx.stop_propagation())
@@ -154,7 +155,8 @@ impl Session {
                                         cx.stop_propagation();
                                         s.close_modal();
                                         cx.notify();
-                                    })),
+                                    }))
+                                    .tip_with_shortcut("Close", "Esc"),
                             ),
                     )
                     .child(
@@ -191,6 +193,7 @@ impl Session {
             })
             .flex_1()
             .h(sp(42.))
+            .tip("Install add-on from URL")
         };
 
         let body = column()
@@ -225,6 +228,7 @@ impl Session {
                         s.active_input = ActiveInput::AddAddonUrl;
                         cx.notify();
                     }))
+                    .tip_with_shortcut("Enter or paste an add-on manifest URL", "Ctrl+V")
                     .child(render_input_value(
                         &url_value,
                         "Paste add-on URL (https://... or stremio://.../manifest.json)",
@@ -248,7 +252,8 @@ impl Session {
                                     s.addon_url_input.clear();
                                     s.active_input = ActiveInput::AddAddonUrl;
                                     cx.notify();
-                                })),
+                                }))
+                                .tip("Clear URL"),
                         )
                     }),
             )
@@ -256,43 +261,52 @@ impl Session {
                 row()
                     .flex_wrap()
                     .gap(sp(8.))
-                    .child(surface_pill_btn(
-                        "addon-modal-paste",
-                        Some(icons::LINK),
-                        "Paste from clipboard",
-                        cx,
-                        |s, cx| {
-                            if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text())
-                                && !t.trim().is_empty()
-                            {
-                                s.addon_url_input = t.trim().to_owned();
+                    .child(
+                        surface_pill_btn(
+                            "addon-modal-paste",
+                            Some(icons::LINK),
+                            "Paste from clipboard",
+                            cx,
+                            |s, cx| {
+                                if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text())
+                                    && !t.trim().is_empty()
+                                {
+                                    s.addon_url_input = t.trim().to_owned();
+                                    s.active_input = ActiveInput::AddAddonUrl;
+                                } else {
+                                    s.show_toast("Clipboard has no text.");
+                                }
+                            },
+                        )
+                        .tip_with_shortcut("Paste URL from clipboard", "Ctrl+V"),
+                    )
+                    .child(
+                        surface_pill_btn(
+                            "addon-modal-cinemeta",
+                            None,
+                            "Cinemeta",
+                            cx,
+                            |s, _| {
+                                s.addon_url_input = CINEMA.into();
                                 s.active_input = ActiveInput::AddAddonUrl;
-                            } else {
-                                s.show_toast("Clipboard has no text.");
-                            }
-                        },
-                    ))
-                    .child(surface_pill_btn(
-                        "addon-modal-cinemeta",
-                        None,
-                        "Cinemeta",
-                        cx,
-                        |s, _| {
-                            s.addon_url_input = CINEMA.into();
-                            s.active_input = ActiveInput::AddAddonUrl;
-                        },
-                    ))
-                    .child(surface_pill_btn(
-                        "addon-modal-opensub",
-                        None,
-                        "OpenSubtitles v3",
-                        cx,
-                        |s, _| {
-                            s.addon_url_input =
-                                "https://opensubtitles-v3.strem.io/manifest.json".into();
-                            s.active_input = ActiveInput::AddAddonUrl;
-                        },
-                    )),
+                            },
+                        )
+                        .tip("Fill Cinemeta official catalog URL"),
+                    )
+                    .child(
+                        surface_pill_btn(
+                            "addon-modal-opensub",
+                            None,
+                            "OpenSubtitles v3",
+                            cx,
+                            |s, _| {
+                                s.addon_url_input =
+                                    "https://opensubtitles-v3.strem.io/manifest.json".into();
+                                s.active_input = ActiveInput::AddAddonUrl;
+                            },
+                        )
+                        .tip("Fill OpenSubtitles v3 add-on URL"),
+                    ),
             )
             .child(
                 row()
@@ -303,7 +317,8 @@ impl Session {
                             s.close_modal();
                         })
                         .flex_1()
-                        .h(sp(42.)),
+                        .h(sp(42.))
+                        .tip_with_shortcut("Cancel and close", "Esc"),
                     )
                     .child(install_btn),
             );
@@ -336,7 +351,8 @@ impl Session {
                 s.close_modal();
             })
             .flex_1()
-            .h(sp(42.)),
+            .h(sp(42.))
+            .tip_with_shortcut("Close details", "Esc"),
         );
 
         if let Some(cfg) = configure_url {
@@ -357,7 +373,12 @@ impl Session {
                     move |_, cx| cx.open_url(&cfg),
                 )
             };
-            footer = footer.child(configure_btn.flex_1().h(sp(42.)));
+            footer = footer.child(
+                configure_btn
+                    .flex_1()
+                    .h(sp(42.))
+                    .tip("Open add-on configuration in browser"),
+            );
         }
 
         if installed {
@@ -377,7 +398,8 @@ impl Session {
                         },
                     )
                     .flex_1()
-                    .h(sp(42.)),
+                    .h(sp(42.))
+                    .tip("Remove this add-on"),
                 );
             }
         } else if !required {
@@ -394,7 +416,8 @@ impl Session {
                         s.close_modal();
                     })
                     .flex_1()
-                    .h(sp(42.)),
+                    .h(sp(42.))
+                    .tip("Install this add-on"),
                 );
             }
         }
@@ -623,7 +646,8 @@ impl Session {
                             if let Some(target) = fb_url.as_deref() {
                                 cx.open_url(target);
                             }
-                        })),
+                        }))
+                        .tip("Share on Facebook"),
                 )
                 .child(
                     div()
@@ -649,7 +673,8 @@ impl Session {
                             if let Some(target) = x_url.as_deref() {
                                 cx.open_url(target);
                             }
-                        })),
+                        }))
+                        .tip("Share on X"),
                 )
                 .child(
                     div()
@@ -675,7 +700,8 @@ impl Session {
                             if let Some(target) = reddit_url.as_deref() {
                                 cx.open_url(target);
                             }
-                        })),
+                        }))
+                        .tip("Share on Reddit"),
                 )
         } else {
             muted("Social sharing is available only for HTTP(S) links.")
@@ -731,7 +757,8 @@ impl Session {
                                 s.close_modal();
                             },
                         )
-                        .h(sp(40.)),
+                        .h(sp(40.))
+                        .tip("Copy link to clipboard"),
                     ),
             );
         self.modal_shell("Share", 500., body, cx)
@@ -812,7 +839,8 @@ impl Session {
                 })
                 .mt(sp(8.))
                 .w_full()
-                .h(sp(42.)),
+                .h(sp(42.))
+                .tip_with_shortcut("Dismiss notice", "Esc"),
             );
         self.modal_shell("Not yet implemented", 440., body, cx)
     }

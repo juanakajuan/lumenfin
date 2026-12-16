@@ -599,7 +599,8 @@ impl Session {
                                     cx.stop_propagation();
                                     s.play_next_episode();
                                     cx.notify();
-                                })),
+                                }))
+                                .tip("Play next episode now"),
                         )
                         .child(
                             div()
@@ -626,7 +627,8 @@ impl Session {
                                     s.dismiss_next_episode_overlay();
                                     s.arm_player_overlay_timer(cx);
                                     cx.notify();
-                                })),
+                                }))
+                                .tip("Dismiss Up Next notification"),
                         ),
                 ),
         )
@@ -782,6 +784,7 @@ impl Session {
                     s.player_stats_open = false;
                     cx.notify();
                 }))
+                .tip_with_shortcut("Hide Debug Telemetry", "D")
         });
 
         let clock_pill = self.data.show_player_clock.then(|| {
@@ -845,7 +848,8 @@ impl Session {
                         cx.stop_propagation();
                         s.stop_playback();
                         cx.notify();
-                    })),
+                    }))
+                    .tip_with_shortcut("Exit Player", "Esc"),
             )
             .child(
                 div().flex_1().min_w_0().px(sp(14.)).child(
@@ -886,7 +890,15 @@ impl Session {
                                 s.wake_player_overlay();
                                 w.toggle_fullscreen();
                                 cx.notify();
-                            })),
+                            }))
+                            .tip_with_shortcut(
+                                if fullscreen {
+                                    "Exit Fullscreen"
+                                } else {
+                                    "Enter Fullscreen"
+                                },
+                                "F",
+                            ),
                     ),
             )
     }
@@ -1062,7 +1074,8 @@ impl Session {
                                 s.wake_player_overlay();
                                 s.arm_player_overlay_timer(cx);
                                 cx.notify();
-                            })),
+                            }))
+                            .tip_with_shortcut("Close Debug Telemetry", "D"),
                     ),
             )
             // Section A — Frame Smoothness & Drops
@@ -1264,17 +1277,20 @@ impl Session {
                             }),
                     ),
             )
-            .child(popup_action_pill(
-                "debug-copy-report",
-                icons::COPY,
-                "Copy Debug Report",
-                cx,
-                move |s, cx| {
-                    s.wake_player_overlay();
-                    cx.write_to_clipboard(ClipboardItem::new_string(report_text.clone()));
-                    s.show_toast("Debug report copied to clipboard.");
-                },
-            ))
+            .child(
+                popup_action_pill(
+                    "debug-copy-report",
+                    icons::COPY,
+                    "Copy Debug Report",
+                    cx,
+                    move |s, cx| {
+                        s.wake_player_overlay();
+                        cx.write_to_clipboard(ClipboardItem::new_string(report_text.clone()));
+                        s.show_toast("Debug report copied to clipboard.");
+                    },
+                )
+                .tip("Copy playback telemetry report to clipboard"),
+            )
     }
 
     fn render_player_side_tab(&self, cx: &Context<Self>) -> Stateful<Div> {
@@ -1311,6 +1327,7 @@ impl Session {
                 s.player_menu = PlayerMenu::SideDrawer;
                 cx.notify();
             }))
+            .tip_with_shortcut("Open Episode Drawer", "I")
     }
 
     fn render_player_side_drawer(&mut self, entry: &Entry, cx: &Context<Self>) -> Stateful<Div> {
@@ -1398,12 +1415,13 @@ impl Session {
                             s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
                         }
                     })
-                    .child(label)
+                    .child(label.clone())
                     .on_click(cx.listener(move |s, _, _, cx| {
                         cx.stop_propagation();
                         s.screen.season = season;
                         cx.notify();
-                    })),
+                    }))
+                    .tip(format!("Switch to {label}")),
             );
         }
 
@@ -1452,6 +1470,13 @@ impl Session {
             let meta_for_click = entry.meta.clone();
             let ep_id = video.id.clone();
             let ep_season = video.season;
+            let ep_tip = if is_current {
+                format!("Currently playing E{:02}", video.episode)
+            } else if video.title.trim().is_empty() {
+                format!("Switch to E{:02}", video.episode)
+            } else {
+                format!("Switch to E{:02} — {}", video.episode, video.title.trim())
+            };
 
             ep_list = ep_list.child(
                 div()
@@ -1561,7 +1586,8 @@ impl Session {
                         s.screen.season = ep_season;
                         s.fetch_streams(Arc::new(meta_for_click.clone()), ep_id.clone());
                         cx.notify();
-                    })),
+                    }))
+                    .tip(ep_tip),
             );
         }
 
@@ -1619,7 +1645,8 @@ impl Session {
                                 s.wake_player_overlay();
                                 s.player_menu = PlayerMenu::None;
                                 cx.notify();
-                            })),
+                            }))
+                            .tip_with_shortcut("Close Episode Drawer", "Esc"),
                     ),
             )
             .when(!seasons.is_empty(), |d| d.child(season_pills))
@@ -1706,7 +1733,8 @@ impl Session {
                             s.send_control(Control::Seek(pct));
                         }
                         cx.notify();
-                    })),
+                    }))
+                    .tip("Click to seek"),
             )
             .child(
                 div()
@@ -1726,7 +1754,12 @@ impl Session {
                         s.wake_player_overlay();
                         s.player_time_remaining = !s.player_time_remaining;
                         cx.notify();
-                    })),
+                    }))
+                    .tip(if self.player_time_remaining {
+                        "Show total duration"
+                    } else {
+                        "Show time remaining"
+                    }),
             );
 
         let has_next = entry
@@ -1765,38 +1798,45 @@ impl Session {
 
         let mut left_controls = row()
             .gap(sp(6.))
-            .child(control_icon_btn(
-                "ctrl-play-pause",
-                if state.paused {
-                    icons::PLAY
-                } else {
-                    icons::PAUSE
-                },
-                22.,
-                false,
-                cx,
-                |s| s.send_control(Control::Pause),
-            ))
-            .child(skip_btn(
-                "ctrl-seek-back",
-                format!("-{seek_secs}s"),
-                -(seek_secs as f64),
-            ))
-            .child(skip_btn(
-                "ctrl-seek-forward",
-                format!("+{seek_secs}s"),
-                seek_secs as f64,
-            ));
+            .child(
+                control_icon_btn(
+                    "ctrl-play-pause",
+                    if state.paused {
+                        icons::PLAY
+                    } else {
+                        icons::PAUSE
+                    },
+                    22.,
+                    false,
+                    cx,
+                    |s| s.send_control(Control::Pause),
+                )
+                .tip_with_shortcut(if state.paused { "Play" } else { "Pause" }, "Space"),
+            )
+            .child(
+                skip_btn(
+                    "ctrl-seek-back",
+                    format!("-{seek_secs}s"),
+                    -(seek_secs as f64),
+                )
+                .tip_with_shortcut(format!("Seek Back {seek_secs}s"), "←"),
+            )
+            .child(
+                skip_btn(
+                    "ctrl-seek-forward",
+                    format!("+{seek_secs}s"),
+                    seek_secs as f64,
+                )
+                .tip_with_shortcut(format!("Seek Forward {seek_secs}s"), "→"),
+            );
 
         if has_next {
-            left_controls = left_controls.child(control_icon_btn(
-                "ctrl-next-ep",
-                icons::NEXT,
-                20.,
-                false,
-                cx,
-                |s| s.play_next_episode(),
-            ));
+            left_controls = left_controls.child(
+                control_icon_btn("ctrl-next-ep", icons::NEXT, 20., false, cx, |s| {
+                    s.play_next_episode()
+                })
+                .tip("Play Next Episode"),
+            );
         }
 
         left_controls = left_controls.child(
@@ -1828,18 +1868,28 @@ impl Session {
                     s.wake_player_overlay();
                     cx.notify();
                 }))
-                .child(control_icon_btn(
-                    "ctrl-mute",
-                    if state.muted || state.volume <= 0.0 {
-                        icons::VOLUME_MUTE
-                    } else {
-                        icons::VOLUME_HIGH
-                    },
-                    20.,
-                    false,
-                    cx,
-                    |s| s.send_control(Control::ToggleMute),
-                ))
+                .child(
+                    control_icon_btn(
+                        "ctrl-mute",
+                        if state.muted || state.volume <= 0.0 {
+                            icons::VOLUME_MUTE
+                        } else {
+                            icons::VOLUME_HIGH
+                        },
+                        20.,
+                        false,
+                        cx,
+                        |s| s.send_control(Control::ToggleMute),
+                    )
+                    .tip_with_shortcut(
+                        if state.muted || state.volume <= 0.0 {
+                            "Unmute"
+                        } else {
+                            "Mute"
+                        },
+                        "M",
+                    ),
+                )
                 .child(
                     div()
                         .id("vol-bar")
@@ -1875,7 +1925,8 @@ impl Session {
                             }
                             s.send_control(Control::SetVolume(target));
                             cx.notify();
-                        })),
+                        }))
+                        .tip_with_shortcut(format!("Volume: {vol:.0}% (click or scroll)"), "↑ / ↓"),
                 )
                 .child(
                     div()
@@ -1892,93 +1943,116 @@ impl Session {
         let menu = self.player_menu;
         let right_controls = row()
             .gap(sp(4.))
-            .child(control_icon_btn(
-                "ctrl-pip",
-                icons::PIP,
-                20.,
-                false,
-                cx,
-                |s| s.show_toast("Picture-in-Picture is not yet implemented."),
-            ))
-            .child(control_icon_btn(
-                "ctrl-stats",
-                icons::NETWORK_STATS,
-                20.,
-                self.player_stats_open,
-                cx,
-                |s| s.player_stats_open = !s.player_stats_open,
-            ))
-            .child(control_icon_btn(
-                "ctrl-speed",
-                icons::SPEED,
-                20.,
-                menu == PlayerMenu::Speed,
-                cx,
-                |s| {
-                    s.player_menu = if s.player_menu == PlayerMenu::Speed {
-                        PlayerMenu::None
+            .child(
+                control_icon_btn("ctrl-pip", icons::PIP, 20., false, cx, |s| {
+                    s.show_toast("Picture-in-Picture is not yet implemented.")
+                })
+                .tip("Picture-in-Picture (not yet implemented)"),
+            )
+            .child(
+                control_icon_btn(
+                    "ctrl-stats",
+                    icons::NETWORK_STATS,
+                    20.,
+                    self.player_stats_open,
+                    cx,
+                    |s| s.player_stats_open = !s.player_stats_open,
+                )
+                .tip_with_shortcut(
+                    if self.player_stats_open {
+                        "Hide Debug Telemetry"
                     } else {
-                        PlayerMenu::Speed
-                    };
-                },
-            ))
-            .child(control_icon_btn(
-                "ctrl-cast",
-                icons::CAST,
-                20.,
-                menu == PlayerMenu::Cast,
-                cx,
-                |s| {
-                    if s.player_menu == PlayerMenu::Cast {
-                        s.player_menu = PlayerMenu::None;
-                    } else {
-                        s.player_menu = PlayerMenu::Cast;
-                        s.discover_cast_devices();
-                    }
-                },
-            ))
-            .child(control_icon_btn(
-                "ctrl-subtitles",
-                icons::SUBTITLES,
-                20.,
-                menu == PlayerMenu::Subtitles,
-                cx,
-                |s| {
-                    s.player_menu = if s.player_menu == PlayerMenu::Subtitles {
-                        PlayerMenu::None
-                    } else {
-                        PlayerMenu::Subtitles
-                    };
-                },
-            ))
-            .child(control_icon_btn(
-                "ctrl-audio",
-                icons::AUDIO_TRACKS,
-                20.,
-                menu == PlayerMenu::Audio,
-                cx,
-                |s| {
-                    s.player_menu = if s.player_menu == PlayerMenu::Audio {
-                        PlayerMenu::None
-                    } else {
-                        PlayerMenu::Audio
-                    };
-                },
-            ))
-            .child(control_icon_btn(
-                "ctrl-options",
-                icons::MORE_HORIZONTAL,
-                20.,
-                menu == PlayerMenu::Options,
-                cx,
-                |s| {
-                    s.player_menu = if s.player_menu == PlayerMenu::Options {
-                        PlayerMenu::None
-                    } else {
-                        PlayerMenu::Options
-                    };
-                },
-            ));
+                        "Show Debug Telemetry"
+                    },
+                    "D",
+                ),
+            )
+            .child(
+                control_icon_btn(
+                    "ctrl-speed",
+                    icons::SPEED,
+                    20.,
+                    menu == PlayerMenu::Speed,
+                    cx,
+                    |s| {
+                        s.player_menu = if s.player_menu == PlayerMenu::Speed {
+                            PlayerMenu::None
+                        } else {
+                            PlayerMenu::Speed
+                        };
+                    },
+                )
+                .tip_with_shortcut("Playback Speed", "R"),
+            )
+            .child(
+                control_icon_btn(
+                    "ctrl-cast",
+                    icons::CAST,
+                    20.,
+                    menu == PlayerMenu::Cast,
+                    cx,
+                    |s| {
+                        if s.player_menu == PlayerMenu::Cast {
+                            s.player_menu = PlayerMenu::None;
+                        } else {
+                            s.player_menu = PlayerMenu::Cast;
+                            s.discover_cast_devices();
+                        }
+                    },
+                )
+                .tip("Cast to Device"),
+            )
+            .child(
+                control_icon_btn(
+                    "ctrl-subtitles",
+                    icons::SUBTITLES,
+                    20.,
+                    menu == PlayerMenu::Subtitles,
+                    cx,
+                    |s| {
+                        s.player_menu = if s.player_menu == PlayerMenu::Subtitles {
+                            PlayerMenu::None
+                        } else {
+                            PlayerMenu::Subtitles
+                        };
+                    },
+                )
+                .tip_with_shortcut("Subtitles", "S"),
+            )
+            .child(
+                control_icon_btn(
+                    "ctrl-audio",
+                    icons::AUDIO_TRACKS,
+                    20.,
+                    menu == PlayerMenu::Audio,
+                    cx,
+                    |s| {
+                        s.player_menu = if s.player_menu == PlayerMenu::Audio {
+                            PlayerMenu::None
+                        } else {
+                            PlayerMenu::Audio
+                        };
+                    },
+                )
+                .tip_with_shortcut("Audio Tracks", "A"),
+            )
+            .child(
+                control_icon_btn(
+                    "ctrl-options",
+                    icons::MORE_HORIZONTAL,
+                    20.,
+                    menu == PlayerMenu::Options,
+                    cx,
+                    |s| {
+                        s.player_menu = if s.player_menu == PlayerMenu::Options {
+                            PlayerMenu::None
+                        } else {
+                            PlayerMenu::Options
+                        };
+                    },
+                )
+                .tip("More Options"),
+            );
 
         div()
             .id("player-bottom-bar")
@@ -2040,11 +2114,11 @@ impl Session {
             .max_h(relative(0.72))
             .overflow_y_scroll()
             .p(sp(14.))
-            .rounded(sp(14.))
-            .bg(c(MODAL_BG))
+            .rounded(sp(16.))
+            .bg(glass_modal_bg())
             .border_1()
-            .border_color(ca(BORDER_MEDIUM))
-            .shadow_lg()
+            .border_color(ca(BORDER_GLASS))
+            .shadow(glass_shadow_lg())
             .flex()
             .flex_col()
             .gap(sp(10.))
@@ -2060,13 +2134,16 @@ impl Session {
             .collect();
 
         let body = if tracks.is_empty() {
-            div().child(popup_action_pill(
-                "audio-cycle-fallback",
-                icons::AUDIO_TRACKS,
-                "Cycle Audio Track",
-                cx,
-                |s, _| s.send_control(Control::Audio),
-            ))
+            div().child(
+                popup_action_pill(
+                    "audio-cycle-fallback",
+                    icons::AUDIO_TRACKS,
+                    "Cycle Audio Track",
+                    cx,
+                    |s, _| s.send_control(Control::Audio),
+                )
+                .tip("Cycle to next audio track"),
+            )
         } else {
             let mut list = div()
                 .id("audio-track-list")
@@ -2078,6 +2155,12 @@ impl Session {
             for (idx, track) in tracks.into_iter().enumerate() {
                 let id = track.id;
                 let selected = track.selected;
+                let label = track_label(track);
+                let tip = if selected {
+                    format!("Active audio: {label}")
+                } else {
+                    format!("Select audio: {label}")
+                };
                 list = list.child(
                     div()
                         .id(("audio-track", idx))
@@ -2106,13 +2189,7 @@ impl Session {
                         })
                         .cursor_pointer()
                         .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(track_label(track)),
-                        )
+                        .child(div().flex_1().min_w_0().truncate().child(label))
                         .when(selected, |d| {
                             d.child(div().size(sp(8.)).rounded_full().bg(c(ACTION)))
                         })
@@ -2120,7 +2197,8 @@ impl Session {
                             cx.stop_propagation();
                             s.send_control(Control::SelectAudio(id));
                             cx.notify();
-                        })),
+                        }))
+                        .tip(tip),
                 );
             }
             div().child(list)
@@ -2168,7 +2246,12 @@ impl Session {
                         cx.stop_propagation();
                         s.set_audio_leveler(leveler);
                         cx.notify();
-                    })),
+                    }))
+                    .tip(format!(
+                        "Volume leveling: {} — {}",
+                        leveler.label(),
+                        leveler.description()
+                    )),
             );
         }
 
@@ -2251,12 +2334,19 @@ impl Session {
                         cx.stop_propagation();
                         s.send_control(Control::SelectSub(None));
                         cx.notify();
-                    })),
+                    }))
+                    .tip("Disable subtitles"),
             );
 
         for (idx, track) in sub_tracks.into_iter().enumerate() {
             let id = track.id;
             let selected = track.selected;
+            let label = track_label(track);
+            let tip = if selected {
+                format!("Active subtitle: {label}")
+            } else {
+                format!("Select subtitle: {label}")
+            };
             list = list.child(
                 div()
                     .id(("sub-track", idx))
@@ -2285,13 +2375,7 @@ impl Session {
                     })
                     .cursor_pointer()
                     .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(track_label(track)),
-                    )
+                    .child(div().flex_1().min_w_0().truncate().child(label))
                     .when(selected, |d| {
                         d.child(div().size(sp(8.)).rounded_full().bg(c(ACTION)))
                     })
@@ -2299,7 +2383,8 @@ impl Session {
                         cx.stop_propagation();
                         s.send_control(Control::SelectSub(Some(id)));
                         cx.notify();
-                    })),
+                    }))
+                    .tip(tip),
             );
         }
 
@@ -2350,7 +2435,7 @@ impl Session {
             };
 
         let mut text_swatches = row().flex_wrap().gap(sp(6.));
-        for (idx, &(hex, _)) in SUB_TEXT_COLORS.iter().enumerate() {
+        for (idx, &(hex, label)) in SUB_TEXT_COLORS.iter().enumerate() {
             let active = prefs.sub_color.eq_ignore_ascii_case(hex);
             let fill = parse_css_hex_rgba(hex).unwrap_or(0xFFFFFFFF);
             text_swatches = text_swatches.child(
@@ -2373,7 +2458,8 @@ impl Session {
                         cx.stop_propagation();
                         s.set_sub_color(hex);
                         cx.notify();
-                    })),
+                    }))
+                    .tip(format!("Subtitle text color: {label}")),
             );
         }
 
@@ -2442,7 +2528,8 @@ impl Session {
                         cx.stop_propagation();
                         s.set_sub_bg_color(hex);
                         cx.notify();
-                    })),
+                    }))
+                    .tip(format!("Subtitle background: {label}")),
             );
         }
 
@@ -2466,11 +2553,14 @@ impl Session {
                     row()
                         .justify_between()
                         .gap(sp(4.))
-                        .child(stepper_btn(
-                            "sub-delay-minus",
-                            "−0.25s",
-                            Box::new(|s| s.send_control(Control::AddSubDelay(-0.25))),
-                        ))
+                        .child(
+                            stepper_btn(
+                                "sub-delay-minus",
+                                "−0.25s",
+                                Box::new(|s| s.send_control(Control::AddSubDelay(-0.25))),
+                            )
+                            .tip_with_shortcut("Decrease subtitle delay by 0.25s", "G"),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -2481,11 +2571,14 @@ impl Session {
                                 .text_color(ca(FG_PRIMARY))
                                 .child(format!("{sub_delay:+.2}s")),
                         )
-                        .child(stepper_btn(
-                            "sub-delay-plus",
-                            "+0.25s",
-                            Box::new(|s| s.send_control(Control::AddSubDelay(0.25))),
-                        )),
+                        .child(
+                            stepper_btn(
+                                "sub-delay-plus",
+                                "+0.25s",
+                                Box::new(|s| s.send_control(Control::AddSubDelay(0.25))),
+                            )
+                            .tip_with_shortcut("Increase subtitle delay by 0.25s", "H"),
+                        ),
                 ),
             )
             // Size stepper
@@ -2494,15 +2587,19 @@ impl Session {
                     row()
                         .justify_between()
                         .gap(sp(4.))
-                        .child(stepper_btn(
-                            "sub-size-minus",
-                            "−",
-                            Box::new(move |s| {
-                                let next =
-                                    sub_size_pct.saturating_sub(SUB_SIZE_STEP).max(SUB_SIZE_MIN);
-                                s.set_sub_size_pct(next);
-                            }),
-                        ))
+                        .child(
+                            stepper_btn(
+                                "sub-size-minus",
+                                "−",
+                                Box::new(move |s| {
+                                    let next = sub_size_pct
+                                        .saturating_sub(SUB_SIZE_STEP)
+                                        .max(SUB_SIZE_MIN);
+                                    s.set_sub_size_pct(next);
+                                }),
+                            )
+                            .tip_with_shortcut("Decrease subtitle size", "-"),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -2513,15 +2610,19 @@ impl Session {
                                 .text_color(ca(FG_PRIMARY))
                                 .child(format!("{sub_size_pct}%")),
                         )
-                        .child(stepper_btn(
-                            "sub-size-plus",
-                            "+",
-                            Box::new(move |s| {
-                                let next =
-                                    sub_size_pct.saturating_add(SUB_SIZE_STEP).min(SUB_SIZE_MAX);
-                                s.set_sub_size_pct(next);
-                            }),
-                        )),
+                        .child(
+                            stepper_btn(
+                                "sub-size-plus",
+                                "+",
+                                Box::new(move |s| {
+                                    let next = sub_size_pct
+                                        .saturating_add(SUB_SIZE_STEP)
+                                        .min(SUB_SIZE_MAX);
+                                    s.set_sub_size_pct(next);
+                                }),
+                            )
+                            .tip_with_shortcut("Increase subtitle size", "="),
+                        ),
                 ),
             )
             // Vertical position stepper
@@ -2533,14 +2634,17 @@ impl Session {
                         row()
                             .justify_between()
                             .gap(sp(4.))
-                            .child(stepper_btn(
-                                "sub-pos-minus",
-                                "−",
-                                Box::new(move |s| {
-                                    let next = sub_offset_pct.saturating_sub(SUB_OFFSET_STEP);
-                                    s.set_sub_offset_pct(next);
-                                }),
-                            ))
+                            .child(
+                                stepper_btn(
+                                    "sub-pos-minus",
+                                    "−",
+                                    Box::new(move |s| {
+                                        let next = sub_offset_pct.saturating_sub(SUB_OFFSET_STEP);
+                                        s.set_sub_offset_pct(next);
+                                    }),
+                                )
+                                .tip("Move subtitles lower"),
+                            )
                             .child(
                                 div()
                                     .flex_1()
@@ -2551,16 +2655,19 @@ impl Session {
                                     .text_color(ca(FG_PRIMARY))
                                     .child(format!("{sub_offset_pct}%")),
                             )
-                            .child(stepper_btn(
-                                "sub-pos-plus",
-                                "+",
-                                Box::new(move |s| {
-                                    let next = sub_offset_pct
-                                        .saturating_add(SUB_OFFSET_STEP)
-                                        .min(SUB_OFFSET_MAX);
-                                    s.set_sub_offset_pct(next);
-                                }),
-                            )),
+                            .child(
+                                stepper_btn(
+                                    "sub-pos-plus",
+                                    "+",
+                                    Box::new(move |s| {
+                                        let next = sub_offset_pct
+                                            .saturating_add(SUB_OFFSET_STEP)
+                                            .min(SUB_OFFSET_MAX);
+                                        s.set_sub_offset_pct(next);
+                                    }),
+                                )
+                                .tip("Move subtitles higher"),
+                            ),
                     ),
             )
             // Text Color
@@ -2588,9 +2695,16 @@ impl Session {
                             .text_color(ca(FG_PRIMARY))
                             .child("Bold"),
                     )
-                    .child(toggle_switch("pop-sub-bold", sub_bold, cx, move |s, _| {
-                        s.set_sub_bold(!sub_bold);
-                    })),
+                    .child(
+                        toggle_switch("pop-sub-bold", sub_bold, cx, move |s, _| {
+                            s.set_sub_bold(!sub_bold);
+                        })
+                        .tip(if sub_bold {
+                            "Disable bold subtitles"
+                        } else {
+                            "Enable bold subtitles"
+                        }),
+                    ),
             );
 
         self.popup_shell(480.).child(
@@ -2642,12 +2756,13 @@ impl Session {
                             s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
                         }
                     })
-                    .child(label)
+                    .child(label.clone())
                     .on_click(cx.listener(move |s, _, _, cx| {
                         cx.stop_propagation();
                         s.set_playback_speed(val);
                         cx.notify();
-                    })),
+                    }))
+                    .tip_with_shortcut(format!("Set playback speed to {label}"), "[ / ]"),
             );
         }
 
@@ -2692,6 +2807,7 @@ impl Session {
                 let dev = device.clone();
                 let name = dev.name.clone();
                 let protocol = dev.protocol_label();
+                let cast_tip = format!("Cast stream to {name} ({protocol})");
                 let is_dlna = matches!(dev.kind, server::DeviceKind::Dlna { .. });
                 list = list.child(
                     div()
@@ -2754,7 +2870,8 @@ impl Session {
                             s.wake_player_overlay();
                             s.cast_to_device(target, url);
                             cx.notify();
-                        })),
+                        }))
+                        .tip(cast_tip),
                 );
             }
         }
@@ -2778,13 +2895,16 @@ impl Session {
                     ),
             )
             .child(list)
-            .child(popup_action_pill(
-                "cast-refresh",
-                icons::REFRESH,
-                "Refresh Devices",
-                cx,
-                |s, _| s.discover_cast_devices(),
-            ))
+            .child(
+                popup_action_pill(
+                    "cast-refresh",
+                    icons::REFRESH,
+                    "Refresh Devices",
+                    cx,
+                    |s, _| s.discover_cast_devices(),
+                )
+                .tip("Scan LAN for DLNA cast devices"),
+            )
     }
 
     fn render_options_popup(&self, cx: &Context<Self>) -> Stateful<Div> {
@@ -2828,7 +2948,8 @@ impl Session {
                                 s.player_menu = PlayerMenu::None;
                                 s.wake_player_overlay();
                                 cx.notify();
-                            })),
+                            }))
+                            .tip("Copy direct stream URL to clipboard"),
                     )
                     .child(
                         div()
@@ -2861,7 +2982,8 @@ impl Session {
                                 s.player_menu = PlayerMenu::None;
                                 s.wake_player_overlay();
                                 cx.notify();
-                            })),
+                            }))
+                            .tip("Download Video (not yet implemented)"),
                     )
                     .child(
                         div()
@@ -2894,7 +3016,8 @@ impl Session {
                                 s.player_menu = PlayerMenu::None;
                                 s.wake_player_overlay();
                                 cx.notify();
-                            })),
+                            }))
+                            .tip("Download Subtitles (not yet implemented)"),
                     )
                     .child(
                         div()
@@ -2921,7 +3044,8 @@ impl Session {
                                     "Switched to External mpv. Select a stream to play externally.",
                                 );
                                 cx.notify();
-                            })),
+                            }))
+                            .tip("Stop embedded player and switch to standalone mpv"),
                     ),
             )
     }

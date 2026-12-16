@@ -96,6 +96,7 @@ fn shelf_action_btn(
     id: impl Into<ElementId>,
     label: &'static str,
     show_chevron: bool,
+    tooltip: impl Into<SharedString>,
     cx: &Context<Session>,
     action: impl Fn(&mut Session, &mut Context<Session>) + 'static,
 ) -> Stateful<Div> {
@@ -126,18 +127,33 @@ fn shelf_action_btn(
             action(s, cx);
             cx.notify();
         }))
+        .tip(tooltip)
 }
 
 fn see_all_btn(
     id: impl Into<ElementId>,
+    tooltip: impl Into<SharedString>,
     cx: &Context<Session>,
     action: impl Fn(&mut Session, &mut Context<Session>) + 'static,
 ) -> Stateful<Div> {
-    shelf_action_btn(id, "See All", true, cx, action)
+    shelf_action_btn(id, "See All", true, tooltip, cx, action)
+}
+
+struct CatalogRowLayout {
+    skel_count: usize,
+    item_cap: Option<usize>,
+    card_width: f32,
 }
 
 impl Session {
-    pub fn render_board(&mut self, cols: usize, cx: &Context<Self>) -> Div {
+    pub fn render_board(
+        &mut self,
+        cols: usize,
+        card_width: f32,
+        cw_cols: usize,
+        cw_width: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let mut scroll = div()
             .id(("board-scroll", self.generation))
             .size_full()
@@ -190,7 +206,7 @@ impl Session {
         }
 
         if self.data.history.iter().any(|e| !e.watched) {
-            rows_body = rows_body.child(self.render_continue_watching_row(cx));
+            rows_body = rows_body.child(self.render_continue_watching_row(cw_cols, cw_width, cx));
         }
 
         let shelves = self.screen.shelves.clone();
@@ -214,13 +230,16 @@ impl Session {
                             .flex_wrap()
                             .justify_center()
                             .gap(sp(12.))
-                            .child(action_pill_btn(
-                                "board-install-cinemeta",
-                                Some(icons::ADD),
-                                "Install Cinemeta",
-                                cx,
-                                |s, _| s.install(CINEMA.into(), true),
-                            ))
+                            .child(
+                                action_pill_btn(
+                                    "board-install-cinemeta",
+                                    Some(icons::ADD),
+                                    "Install Cinemeta",
+                                    cx,
+                                    |s, _| s.install(CINEMA.into(), true),
+                                )
+                                .tip("Install the official Cinemeta metadata add-on"),
+                            )
                             .child(
                                 surface_pill_btn(
                                     "board-open-addons",
@@ -229,22 +248,23 @@ impl Session {
                                     cx,
                                     |s, _| s.navigate(Page::Addons),
                                 )
-                                .h(sp(44.)),
+                                .h(sp(44.))
+                                .tip_with_shortcut("Open Add-ons to install catalogs", "5"),
                             ),
                     ),
             );
         } else if shelves.is_empty() && self.installing {
-            let skel_count = cols.max(6);
+            let skel_count = cols.max(2);
             for row_idx in 0..2usize {
                 let mut strip = div()
                     .id(("board-init-skel", row_idx))
                     .w_full()
-                    .overflow_x_scroll()
+                    .overflow_hidden()
                     .flex()
                     .gap(sp(16.))
                     .pb(sp(8.));
                 for _ in 0..skel_count {
-                    strip = strip.child(skeleton_card(162.));
+                    strip = strip.child(skeleton_card(card_width));
                 }
                 rows_body = rows_body.child(
                     column()
@@ -255,14 +275,17 @@ impl Session {
                 );
             }
         } else {
-            let skel_count = cols.max(6);
+            let skel_count = cols.max(2);
             for (i, shelf) in shelves.into_iter().enumerate() {
                 rows_body = rows_body.child(self.render_catalog_row(
                     "board",
                     i,
                     shelf,
-                    skel_count,
-                    Some(16),
+                    CatalogRowLayout {
+                        skel_count,
+                        item_cap: Some(cols),
+                        card_width,
+                    },
                     cx,
                 ));
             }
@@ -319,6 +342,7 @@ impl Session {
             .is_some();
 
         let title_item = item.clone();
+        let title_tip = format!("View details for {}", item.name);
         let title_block = if logo_loaded && let Some(logo) = logo_el {
             div()
                 .id("spotlight-title")
@@ -330,6 +354,7 @@ impl Session {
                     s.details(title_item.clone());
                     cx.notify();
                 }))
+                .tip(title_tip)
         } else {
             div()
                 .id("spotlight-title")
@@ -342,6 +367,7 @@ impl Session {
                     s.details(title_item.clone());
                     cx.notify();
                 }))
+                .tip(title_tip)
         };
 
         let mut facts = row().gap(sp(18.)).flex_wrap();
@@ -393,6 +419,11 @@ impl Session {
                 },
                 18.,
                 in_library,
+                if in_library {
+                    "Remove from Library"
+                } else {
+                    "Add to Library"
+                },
                 cx,
                 move |s, _| s.toggle_library(lib_item.clone()),
             ))
@@ -414,16 +445,20 @@ impl Session {
                 )
             });
 
+        let watch_tip = format!("Open {} details and streams", item.name);
         let mut actions = row()
             .mt(sp(6.))
             .gap(sp(12.))
-            .child(accent_pill_btn(
-                "spotlight-watch",
-                Some(icons::PLAY),
-                "Watch",
-                cx,
-                move |s, _| s.details(watch_item.clone()),
-            ))
+            .child(
+                accent_pill_btn(
+                    "spotlight-watch",
+                    Some(icons::PLAY),
+                    "Watch",
+                    cx,
+                    move |s, _| s.details(watch_item.clone()),
+                )
+                .tip(watch_tip),
+            )
             .child(lib_btn);
 
         if let Some(trailer) = &item.trailer {
@@ -434,6 +469,7 @@ impl Session {
                 icons::TRAILER,
                 18.,
                 false,
+                "Watch Trailer in Browser",
                 cx,
                 move |_, cx| cx.open_url(&url),
             ));
@@ -461,7 +497,7 @@ impl Session {
         content = content.child(actions);
 
         let mut bars = row().gap(sp(6.)).px(sp(4.));
-        for idx in 0..count {
+        for (idx, item) in items.iter().enumerate().take(count) {
             let active = idx == active_idx;
             bars = bars.child(
                 div()
@@ -485,7 +521,8 @@ impl Session {
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.screen.spotlight_index = idx;
                         cx.notify();
-                    })),
+                    }))
+                    .tip(format!("Show spotlight: {}", item.name)),
             );
         }
 
@@ -500,6 +537,7 @@ impl Session {
                 icons::CHEVRON_BACK,
                 16.,
                 false,
+                "Previous Spotlight",
                 cx,
                 move |s, _| {
                     s.screen.spotlight_index =
@@ -513,6 +551,7 @@ impl Session {
                 icons::CHEVRON_FORWARD,
                 16.,
                 false,
+                "Next Spotlight",
                 cx,
                 move |s, _| {
                     s.screen.spotlight_index = (s.screen.spotlight_index % count + 1) % count;
@@ -618,37 +657,48 @@ impl Session {
                 row()
                     .gap(sp(8.))
                     .flex_shrink_0()
-                    .child(surface_pill_btn(
-                        "server-warn-settings",
-                        Some(icons::SETTINGS_OUTLINE),
-                        "Open Settings",
-                        cx,
-                        |s, _| {
-                            s.navigate(Page::Settings);
-                            s.screen.settings_section = SettingsSection::Streaming;
-                        },
-                    ))
-                    .child(surface_pill_btn(
-                        "server-warn-dismiss",
-                        Some(icons::CLOSE),
-                        "Dismiss",
-                        cx,
-                        |s, _| {
-                            s.data.dismissed_server_warning = true;
-                            s.save();
-                        },
-                    )),
+                    .child(
+                        surface_pill_btn(
+                            "server-warn-settings",
+                            Some(icons::SETTINGS_OUTLINE),
+                            "Open Settings",
+                            cx,
+                            |s, _| {
+                                s.navigate(Page::Settings);
+                                s.screen.settings_section = SettingsSection::Streaming;
+                            },
+                        )
+                        .tip("Open Streaming settings to inspect or retry engine"),
+                    )
+                    .child(
+                        surface_pill_btn(
+                            "server-warn-dismiss",
+                            Some(icons::CLOSE),
+                            "Dismiss",
+                            cx,
+                            |s, _| {
+                                s.data.dismissed_server_warning = true;
+                                s.save();
+                            },
+                        )
+                        .tip("Dismiss streaming engine warning"),
+                    ),
             )
     }
 
-    fn render_continue_watching_row(&mut self, cx: &Context<Self>) -> Div {
+    fn render_continue_watching_row(
+        &mut self,
+        cw_cols: usize,
+        cw_width: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let mut seen = HashSet::new();
         let entries: Vec<Entry> = self
             .data
             .history
             .iter()
             .filter(|e| !e.watched && seen.insert((e.meta.kind.clone(), e.meta.id.clone())))
-            .take(16)
+            .take(cw_cols)
             .cloned()
             .collect();
 
@@ -657,14 +707,19 @@ impl Session {
             .justify_between()
             .gap(sp(12.))
             .child(heading("Continue Watching").flex_1().min_w_0().truncate())
-            .child(see_all_btn("cw-see-all", cx, |s, _| {
-                s.navigate(Page::ContinueWatching);
-            }));
+            .child(see_all_btn(
+                "cw-see-all",
+                "View all Continue Watching titles",
+                cx,
+                |s, _| {
+                    s.navigate(Page::ContinueWatching);
+                },
+            ));
 
         let mut strip = div()
             .id("cw-row")
             .w_full()
-            .overflow_x_scroll()
+            .overflow_hidden()
             .flex()
             .gap(sp(14.))
             .pb(sp(6.));
@@ -675,9 +730,9 @@ impl Session {
             let dismiss_kind = entry.meta.kind.clone();
             let dismiss_id = entry.meta.id.clone();
             strip = strip.child(self.continue_watching_card(
-                ("cw-card", idx),
-                ("board-cw-dismiss", idx),
+                ("board-cw-card", idx),
                 &entry,
+                cw_width,
                 cx,
                 move |s, _| s.details_with_episode(click_meta.clone(), click_video.clone()),
                 move |s, _| {
@@ -698,10 +753,14 @@ impl Session {
         prefix: &'static str,
         shelf_idx: usize,
         shelf: Shelf,
-        skel_count: usize,
-        item_cap: Option<usize>,
+        layout: CatalogRowLayout,
         cx: &Context<Self>,
     ) -> Div {
+        let CatalogRowLayout {
+            skel_count,
+            item_cap,
+            card_width,
+        } = layout;
         let addon_idx = shelf.addon;
         let catalog_for_click = shelf.catalog.clone();
         let title = format!(
@@ -717,6 +776,7 @@ impl Session {
                         SharedString::from(format!("{prefix}-load-more-{shelf_idx}")),
                         "Load more",
                         false,
+                        format!("Load more from {title}"),
                         cx,
                         move |s, _| s.load(shelf_idx),
                     )
@@ -748,6 +808,7 @@ impl Session {
             Some(
                 see_all_btn(
                     SharedString::from(format!("{prefix}-see-all-{shelf_idx}")),
+                    format!("Browse all in {title}"),
                     cx,
                     move |s, _| s.discover(addon_idx, catalog_for_click.clone(), String::new()),
                 )
@@ -766,12 +827,12 @@ impl Session {
             let mut strip = div()
                 .id(SharedString::from(format!("{prefix}-skel-{shelf_idx}")))
                 .w_full()
-                .overflow_x_scroll()
+                .overflow_hidden()
                 .flex()
                 .gap(sp(16.))
                 .pb(sp(8.));
             for _ in 0..skel_count {
-                strip = strip.child(skeleton_card(162.));
+                strip = strip.child(skeleton_card(card_width));
             }
             strip.into_any_element()
         } else if let Some(ref err) = shelf.error
@@ -802,7 +863,8 @@ impl Session {
                         cx,
                         move |s, _| s.load(shelf_idx),
                     )
-                    .flex_shrink_0(),
+                    .flex_shrink_0()
+                    .tip("Retry loading this catalog"),
                 )
                 .into_any_element()
         } else if shelf.items.is_empty() {
@@ -819,8 +881,9 @@ impl Session {
             let mut strip = div()
                 .id(SharedString::from(format!("{prefix}-shelf-{shelf_idx}")))
                 .w_full()
-                .overflow_x_scroll()
+                .overflow_hidden()
                 .flex()
+                .when(prefix == "search", |d| d.flex_wrap())
                 .gap(sp(16.))
                 .pb(sp(8.));
             let limit = item_cap.unwrap_or(shelf.items.len());
@@ -831,7 +894,7 @@ impl Session {
                     SharedString::from(format!("{prefix}-card-{shelf_idx}-{j}")),
                     item,
                     CardOptions {
-                        width: 162.,
+                        width: card_width,
                         watched,
                         ..Default::default()
                     },
@@ -842,7 +905,7 @@ impl Session {
             }
             if shelf.loading {
                 for _ in 0..2 {
-                    strip = strip.child(skeleton_card(162.));
+                    strip = strip.child(skeleton_card(card_width));
                 }
             }
             if let Some(err) = shelf.error {
@@ -876,7 +939,8 @@ impl Session {
                                     cx,
                                     move |s, _| s.load(shelf_idx),
                                 )
-                                .flex_shrink_0(),
+                                .flex_shrink_0()
+                                .tip("Retry loading more items"),
                             ),
                     )
                     .into_any_element()
@@ -979,17 +1043,20 @@ impl Session {
             let mut pills = row().flex_wrap().justify_center().gap(sp(10.));
             for (idx, q) in self.data.search_history.iter().enumerate() {
                 let q_click = q.clone();
-                pills = pills.child(surface_pill_btn(
-                    ("search-recent", idx),
-                    Some(icons::SEARCH),
-                    q.clone(),
-                    cx,
-                    move |s, _| {
-                        s.input = q_click.clone();
-                        s.dropdown = Dropdown::None;
-                        s.search();
-                    },
-                ));
+                pills = pills.child(
+                    surface_pill_btn(
+                        ("search-recent", idx),
+                        Some(icons::SEARCH),
+                        q.clone(),
+                        cx,
+                        move |s, _| {
+                            s.input = q_click.clone();
+                            s.dropdown = Dropdown::None;
+                            s.search();
+                        },
+                    )
+                    .tip(format!("Search \"{q}\"")),
+                );
             }
 
             empty = empty.child(
@@ -1021,7 +1088,8 @@ impl Session {
                                         s.data.search_history.clear();
                                         s.save();
                                         cx.notify();
-                                    })),
+                                    }))
+                                    .tip("Clear all recent searches"),
                             ),
                     )
                     .child(pills),
@@ -1062,7 +1130,8 @@ impl Session {
                                 s.active_input = ActiveInput::Search;
                             },
                         )
-                        .flex_shrink_0(),
+                        .flex_shrink_0()
+                        .tip("Clear search results"),
                     ),
             );
 
@@ -1081,19 +1150,31 @@ impl Session {
                     .child(caption(
                         "Install Cinemeta or another catalog add-on with search support.",
                     ))
-                    .child(action_pill_btn(
-                        "search-open-addons",
-                        Some(icons::ADDONS_OUTLINE),
-                        "Open Addons",
-                        cx,
-                        |s, _| s.navigate(Page::Addons),
-                    )),
+                    .child(
+                        action_pill_btn(
+                            "search-open-addons",
+                            Some(icons::ADDONS_OUTLINE),
+                            "Open Addons",
+                            cx,
+                            |s, _| s.navigate(Page::Addons),
+                        )
+                        .tip_with_shortcut("Open Add-ons to install searchable catalogs", "5"),
+                    ),
             );
         } else {
             let skel_count = cols.max(6);
             for (i, shelf) in shelves.into_iter().enumerate() {
-                results = results
-                    .child(self.render_catalog_row("search", i, shelf, skel_count, None, cx));
+                results = results.child(self.render_catalog_row(
+                    "search",
+                    i,
+                    shelf,
+                    CatalogRowLayout {
+                        skel_count,
+                        item_cap: None,
+                        card_width: 162.,
+                    },
+                    cx,
+                ));
             }
         }
 

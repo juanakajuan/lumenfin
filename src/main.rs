@@ -2785,6 +2785,7 @@ fn main() {
                 window_bounds: Some(window_bounds),
                 app_id: Some(APP_ID.into()),
                 icon: load_window_icon(),
+                window_background: WindowBackgroundAppearance::Blurred,
                 ..Default::default()
             },
             move |w, cx| {

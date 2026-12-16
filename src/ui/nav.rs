@@ -85,9 +85,10 @@ impl Session {
                 .size(sp(46.))
                 .flex_shrink_0()
                 .rounded_full()
-                .bg(ca(OVERLAY_NAV))
+                .bg(glass_nav_bg())
                 .border_1()
-                .border_color(ca(BORDER_SUBTLE))
+                .border_color(ca(BORDER_GLASS))
+                .shadow(glass_shadow())
                 .flex()
                 .items_center()
                 .justify_center()
@@ -98,15 +99,17 @@ impl Session {
                     s.previous();
                     cx.notify();
                 }))
+                .tip_with_shortcut("Go Back", "Esc")
         } else {
             div()
                 .id("float-logo-btn")
                 .size(sp(46.))
                 .flex_shrink_0()
                 .rounded_full()
-                .bg(ca(OVERLAY_NAV))
+                .bg(glass_nav_bg())
                 .border_1()
-                .border_color(ca(BORDER_SUBTLE))
+                .border_color(ca(BORDER_GLASS))
+                .shadow(glass_shadow())
                 .flex()
                 .items_center()
                 .justify_center()
@@ -117,6 +120,7 @@ impl Session {
                     s.navigate(Page::Board);
                     cx.notify();
                 }))
+                .tip_with_shortcut("Go to Board", "1")
         };
 
         let center_slot = if simplified {
@@ -128,32 +132,35 @@ impl Session {
                 .h(sp(46.))
                 .p(sp(4.))
                 .rounded_full()
-                .bg(ca(OVERLAY_NAV))
+                .bg(glass_nav_bg())
                 .border_1()
-                .border_color(ca(BORDER_SUBTLE))
+                .border_color(ca(BORDER_GLASS))
                 .flex()
                 .items_center()
                 .gap(sp(2.))
                 .flex_shrink_0()
-                .shadow_md();
+                .shadow(glass_shadow());
 
-            for (idx, (p, _label, filled_ic, outline_ic)) in [
-                (Page::Board, "Board", icons::HOME, icons::HOME_OUTLINE),
+            for (idx, (p, label, shortcut, filled_ic, outline_ic)) in [
+                (Page::Board, "Board", "1", icons::HOME, icons::HOME_OUTLINE),
                 (
                     Page::Discover,
                     "Discover",
+                    "2",
                     icons::DISCOVER,
                     icons::DISCOVER_OUTLINE,
                 ),
                 (
                     Page::Library,
                     "Library",
+                    "3",
                     icons::LIBRARY,
                     icons::LIBRARY_OUTLINE,
                 ),
                 (
                     Page::Calendar,
                     "Calendar",
+                    "4",
                     icons::CALENDAR,
                     icons::CALENDAR_OUTLINE,
                 ),
@@ -197,7 +204,8 @@ impl Session {
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.navigate(p);
                             cx.notify();
-                        })),
+                        }))
+                        .tip_with_shortcut(label, shortcut),
                 );
             }
 
@@ -219,7 +227,8 @@ impl Session {
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.open_search();
                             cx.notify();
-                        })),
+                        }))
+                        .tip_with_shortcut("Search", "Ctrl+K"),
                 );
             pill
         };
@@ -240,9 +249,10 @@ impl Session {
                     .size(sp(46.))
                     .flex_shrink_0()
                     .rounded_full()
-                    .bg(ca(OVERLAY_NAV))
+                    .bg(glass_nav_bg())
                     .border_1()
-                    .border_color(ca(BORDER_SUBTLE))
+                    .border_color(ca(BORDER_GLASS))
+                    .shadow(glass_shadow())
                     .flex()
                     .items_center()
                     .justify_center()
@@ -257,7 +267,15 @@ impl Session {
                         19.,
                         cha(FG_PRIMARY),
                     ))
-                    .on_click(|_, w, _| w.toggle_fullscreen()),
+                    .on_click(|_, w, _| w.toggle_fullscreen())
+                    .tip_with_shortcut(
+                        if fullscreen {
+                            "Exit Fullscreen"
+                        } else {
+                            "Enter Fullscreen"
+                        },
+                        "F",
+                    ),
             )
             .child(
                 div()
@@ -265,13 +283,14 @@ impl Session {
                     .size(sp(46.))
                     .flex_shrink_0()
                     .rounded_full()
-                    .bg(ca(OVERLAY_NAV))
+                    .bg(glass_nav_bg())
                     .border_2()
                     .border_color(if profile_active {
                         c(ACCENT)
                     } else {
-                        ca(BORDER_MEDIUM)
+                        ca(BORDER_GLASS)
                     })
+                    .shadow(glass_shadow())
                     .flex()
                     .items_center()
                     .justify_center()
@@ -286,7 +305,12 @@ impl Session {
                             Dropdown::ProfileMenu
                         };
                         cx.notify();
-                    })),
+                    }))
+                    .tip(if menu_open {
+                        "Close Account Menu"
+                    } else {
+                        "Account & Menu"
+                    }),
             )
             .when(menu_open, |d| {
                 d.child(self.render_profile_menu(profile_max_h, cx))
@@ -344,17 +368,17 @@ impl Session {
                     .h(sp(46.))
                     .p(sp(4.))
                     .rounded_full()
-                    .bg(ca(OVERLAY_NAV))
+                    .bg(glass_nav_bg())
                     .border_1()
                     .border_color(if focused {
                         ca(BORDER_ACTIVE)
                     } else {
-                        ca(BORDER_MEDIUM)
+                        ca(BORDER_GLASS)
                     })
                     .flex()
                     .items_center()
                     .gap(sp(6.))
-                    .shadow_md()
+                    .shadow(glass_shadow())
                     .cursor_text()
                     .hover(|s| s.bg(ca(SURFACE_HOVER)))
                     .on_click(cx.listener(|s, _, _, cx| {
@@ -369,6 +393,7 @@ impl Session {
                         };
                         cx.notify();
                     }))
+                    .tip_with_shortcut("Search or paste a stream or add-on link", "Ctrl+K")
                     .child(
                         div()
                             .id("float-search-back")
@@ -385,7 +410,8 @@ impl Session {
                                 cx.stop_propagation();
                                 s.previous();
                                 cx.notify();
-                            })),
+                            }))
+                            .tip_with_shortcut("Go Back", "Esc"),
                     )
                     .child(render_search_query_text(&query, focused))
                     .when(has_query, |d| {
@@ -409,7 +435,8 @@ impl Session {
                                     s.active_input = ActiveInput::Search;
                                     s.dropdown = Dropdown::None;
                                     cx.notify();
-                                })),
+                                }))
+                                .tip("Clear Search"),
                         )
                     })
                     .child(
@@ -451,7 +478,12 @@ impl Session {
                                     s.submit_search();
                                 }
                                 cx.notify();
-                            })),
+                            }))
+                            .tip(if has_query {
+                                "Submit Search"
+                            } else {
+                                "Focus Search"
+                            }),
                     ),
             )
             .when(show_dropdown, |d| d.child(self.render_search_dropdown(cx)))
@@ -486,7 +518,8 @@ impl Session {
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.previous();
                             cx.notify();
-                        })),
+                        }))
+                        .tip_with_shortcut("Go Back", "Esc"),
                 )
         } else {
             div()
@@ -510,7 +543,8 @@ impl Session {
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.navigate(Page::Board);
                             cx.notify();
-                        })),
+                        }))
+                        .tip_with_shortcut("Go to Board", "1"),
                 )
         };
 
@@ -560,6 +594,7 @@ impl Session {
                             s.open_search();
                             cx.notify();
                         }))
+                        .tip_with_shortcut("Search or paste a stream or add-on link", "Ctrl+K")
                         .child(render_search_query_text(&query, focused))
                         .when(has_query, |d| {
                             d.child(
@@ -584,7 +619,8 @@ impl Session {
                                         s.active_input = ActiveInput::Search;
                                         s.dropdown = Dropdown::None;
                                         cx.notify();
-                                    })),
+                                    }))
+                                    .tip("Clear Search"),
                             )
                         })
                         .child(
@@ -626,7 +662,12 @@ impl Session {
                                         s.submit_search();
                                     }
                                     cx.notify();
-                                })),
+                                }))
+                                .tip(if has_query {
+                                    "Submit Search"
+                                } else {
+                                    "Open Search"
+                                }),
                         ),
                 )
                 .when(show_dropdown, |d| d.child(self.render_search_dropdown(cx)))
@@ -659,7 +700,15 @@ impl Session {
                         20.,
                         cha(FG_PRIMARY),
                     ))
-                    .on_click(|_, w, _| w.toggle_fullscreen()),
+                    .on_click(|_, w, _| w.toggle_fullscreen())
+                    .tip_with_shortcut(
+                        if fullscreen {
+                            "Exit Fullscreen"
+                        } else {
+                            "Enter Fullscreen"
+                        },
+                        "F",
+                    ),
             )
             .child(
                 div()
@@ -703,7 +752,12 @@ impl Session {
                             Dropdown::ProfileMenu
                         };
                         cx.notify();
-                    })),
+                    }))
+                    .tip(if menu_open {
+                        "Close Account Menu"
+                    } else {
+                        "Account & Menu"
+                    }),
             )
             .when(menu_open, |d| {
                 d.child(self.render_profile_menu(profile_max_h, cx))
@@ -736,35 +790,40 @@ impl Session {
             .items_center()
             .gap(sp(10.));
 
-        for (idx, (p, label, filled_ic, outline_ic)) in [
-            (Page::Board, "Board", icons::HOME, icons::HOME_OUTLINE),
+        for (idx, (p, label, shortcut, filled_ic, outline_ic)) in [
+            (Page::Board, "Board", "1", icons::HOME, icons::HOME_OUTLINE),
             (
                 Page::Discover,
                 "Discover",
+                "2",
                 icons::DISCOVER,
                 icons::DISCOVER_OUTLINE,
             ),
             (
                 Page::Library,
                 "Library",
+                "3",
                 icons::LIBRARY,
                 icons::LIBRARY_OUTLINE,
             ),
             (
                 Page::Calendar,
                 "Calendar",
+                "4",
                 icons::CALENDAR,
                 icons::CALENDAR_OUTLINE,
             ),
             (
                 Page::Addons,
                 "Add-ons",
+                "5",
                 icons::ADDONS,
                 icons::ADDONS_OUTLINE,
             ),
             (
                 Page::Settings,
                 "Settings",
+                "6",
                 icons::SETTINGS,
                 icons::SETTINGS_OUTLINE,
             ),
@@ -803,7 +862,8 @@ impl Session {
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.navigate(p);
                         cx.notify();
-                    })),
+                    }))
+                    .tip_with_shortcut(label, shortcut),
             );
         }
         rail
@@ -842,7 +902,8 @@ impl Session {
                         s.dropdown = Dropdown::None;
                         s.search();
                         cx.notify();
-                    })),
+                    }))
+                    .tip(format!("Search \"{q}\"")),
             );
         }
         div()
@@ -853,10 +914,10 @@ impl Session {
             .right_0()
             .p(sp(14.))
             .rounded(sp(16.))
-            .bg(c(MODAL_BG))
+            .bg(glass_modal_bg())
             .border_1()
-            .border_color(ca(BORDER_MEDIUM))
-            .shadow_lg()
+            .border_color(ca(BORDER_GLASS))
+            .shadow(glass_shadow_lg())
             .flex()
             .flex_col()
             .gap(sp(10.))
@@ -886,7 +947,8 @@ impl Session {
                                 s.dropdown = Dropdown::None;
                                 s.save();
                                 cx.notify();
-                            })),
+                            }))
+                            .tip("Clear all search history"),
                     ),
             )
             .child(hist)
@@ -898,8 +960,10 @@ impl Session {
                         ic: &'static [u8],
                         label: &'static str,
                         badge: Option<&'static str>,
+                        tooltip: &'static str,
+                        shortcut: Option<&'static str>,
                         action: SessionAction| {
-            div()
+            let el = div()
                 .id(id)
                 .h(sp(42.))
                 .flex_shrink_0()
@@ -936,7 +1000,12 @@ impl Session {
                     s.dropdown = Dropdown::None;
                     action(s, cx);
                     cx.notify();
-                }))
+                }));
+            if let Some(sc) = shortcut {
+                el.tip_with_shortcut(tooltip, sc)
+            } else {
+                el.tip(tooltip)
+            }
         };
 
         let content = column()
@@ -1028,7 +1097,8 @@ impl Session {
                                         s.dropdown = Dropdown::None;
                                         s.navigate(Page::UserProfiles);
                                         cx.notify();
-                                    })),
+                                    }))
+                                    .tip("Switch or manage user profiles"),
                             )
                             .child(
                                 div()
@@ -1067,7 +1137,12 @@ impl Session {
                                             s.navigate(Page::Intro);
                                         }
                                         cx.notify();
-                                    })),
+                                    }))
+                                    .tip(if linked {
+                                        "Unlink Stremio account"
+                                    } else {
+                                        "Sign in or link a Stremio account"
+                                    }),
                             ),
                     ),
             )
@@ -1076,6 +1151,8 @@ impl Session {
                 icons::ADDONS_OUTLINE,
                 "Add-ons",
                 None,
+                "Manage installed and community add-ons",
+                Some("5"),
                 Box::new(|s, _| s.navigate(Page::Addons)),
             ))
             .child(menu_row(
@@ -1083,12 +1160,16 @@ impl Session {
                 icons::SETTINGS_OUTLINE,
                 "Settings",
                 None,
+                "Open application settings",
+                Some("6"),
                 Box::new(|s, _| s.navigate(Page::Settings)),
             ))
             .child(menu_row(
                 "menu-continue",
                 icons::PLAY,
                 "Continue Watching",
+                None,
+                "View in-progress titles",
                 None,
                 Box::new(|s, _| s.navigate(Page::ContinueWatching)),
             ))
@@ -1097,12 +1178,16 @@ impl Session {
                 icons::DOWNLOAD,
                 "Downloads",
                 Some("Soon"),
+                "View offline downloads",
+                None,
                 Box::new(|s, _| s.navigate(Page::Downloads)),
             ))
             .child(menu_row(
                 "menu-play-url",
                 icons::LINK,
                 "Play URL / Magnet link",
+                None,
+                "Play a stream or magnet URL from clipboard",
                 None,
                 Box::new(|s, cx| {
                     if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
@@ -1117,12 +1202,16 @@ impl Session {
                 icons::KEYBOARD,
                 "Keyboard Shortcuts",
                 None,
+                "View keyboard shortcuts",
+                Some("Ctrl+/"),
                 Box::new(|s, _| s.open_modal(Modal::Shortcuts)),
             ))
             .child(menu_row(
                 "menu-help",
                 icons::HELP,
                 "Help & Feedback",
+                None,
+                "Open help, support, and feedback",
                 None,
                 Box::new(|s, _| {
                     s.navigate(Page::Settings);
@@ -1140,10 +1229,10 @@ impl Session {
             .overflow_y_scroll()
             .p(sp(10.))
             .rounded(sp(18.))
-            .bg(c(MODAL_BG))
+            .bg(glass_modal_bg())
             .border_1()
-            .border_color(ca(BORDER_MEDIUM))
-            .shadow_lg()
+            .border_color(ca(BORDER_GLASS))
+            .shadow(glass_shadow_lg())
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(content)
     }

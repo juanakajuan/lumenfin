@@ -3,7 +3,8 @@ use crate::{
     addon::{Meta, Stream, Video},
     ui::{
         board::{art_cover_rounded, episode_code, open_genre_in_discover},
-        components, icons,
+        components::{self, TooltipExt},
+        icons,
         theme::*,
     },
 };
@@ -301,6 +302,11 @@ impl Session {
                     s.screen.description_expanded = !s.screen.description_expanded;
                     cx.notify();
                 }))
+                .tip(if expanded {
+                    "Collapse description"
+                } else {
+                    "Expand description"
+                })
         });
 
         // 3. Structured metadata rows (Meta mode only)
@@ -380,13 +386,21 @@ impl Session {
             };
             let meta_local = meta.clone();
             let vid_local = active_vid.clone();
-            actions = actions.child(components::action_pill_btn(
-                "details-play-local",
-                Some(icons::PLAY),
-                label,
-                cx,
-                move |s, _| s.fetch_streams(meta_local.clone(), vid_local.clone()),
-            ));
+            let is_resuming_local = resumable.as_ref().is_some_and(|(_, pos, _)| *pos > 0.0);
+            actions = actions.child(
+                components::action_pill_btn(
+                    "details-play-local",
+                    Some(icons::PLAY),
+                    label,
+                    cx,
+                    move |s, _| s.fetch_streams(meta_local.clone(), vid_local.clone()),
+                )
+                .tip(if is_resuming_local {
+                    "Resume local file playback"
+                } else {
+                    "Play local media file"
+                }),
+            );
         } else if let Some((resume_vid, _, resume_mins)) = resumable {
             let ep_prefix = episode_code(&meta, &resume_vid);
             let label = match (ep_prefix, resume_mins) {
@@ -396,13 +410,16 @@ impl Session {
                 (None, None) => "Resume".into(),
             };
             let meta_resume = meta.clone();
-            actions = actions.child(components::action_pill_btn(
-                "details-resume",
-                Some(icons::PLAY),
-                label,
-                cx,
-                move |s, _| s.resume(meta_resume.clone(), resume_vid.clone()),
-            ));
+            actions = actions.child(
+                components::action_pill_btn(
+                    "details-resume",
+                    Some(icons::PLAY),
+                    label,
+                    cx,
+                    move |s, _| s.resume(meta_resume.clone(), resume_vid.clone()),
+                )
+                .tip("Resume from last saved position"),
+            );
         }
 
         // Trailer frosted pill
@@ -415,7 +432,8 @@ impl Session {
                     cx,
                     move |_, cx| cx.open_url(trailer.as_str()),
                 )
-                .h(sp(44.)),
+                .h(sp(44.))
+                .tip("Watch trailer in browser"),
             );
         }
 
@@ -423,6 +441,17 @@ impl Session {
         let meta_lib = meta.clone();
         let meta_watch = meta.clone();
         let active_vid_watch = active_vid.clone();
+        let watched_tip = if series_overview || series_loading_episodes {
+            if is_watched {
+                "Mark Series as Unwatched"
+            } else {
+                "Mark Series as Watched"
+            }
+        } else if is_watched {
+            "Mark as Unwatched"
+        } else {
+            "Mark as Watched"
+        };
         actions = actions.child(components::joined_icon_pill(
             components::IconHalf::new(
                 "details-library-btn",
@@ -432,12 +461,18 @@ impl Session {
                     icons::LIBRARY_OUTLINE
                 },
                 in_library,
+                if in_library {
+                    "Remove from Library"
+                } else {
+                    "Add to Library"
+                },
                 move |s, _| s.toggle_library((*meta_lib).clone()),
             ),
             components::IconHalf::new(
                 "details-watched-btn",
                 icons::EYE,
                 is_watched,
+                watched_tip,
                 move |s, _| {
                     if series_overview {
                         s.toggle_series_watched((*meta_watch).clone());
@@ -480,7 +515,8 @@ impl Session {
                                 detail: "Community Like/Love ratings sync with Stremio accounts and are not yet implemented.".into(),
                             });
                             cx.notify();
-                        })),
+                        }))
+                        .tip("Like this title (not yet implemented)"),
                 )
                 .child(div().w(sp(1.)).h(sp(20.)).bg(ca(BORDER_SUBTLE)))
                 .child(
@@ -501,7 +537,8 @@ impl Session {
                                 detail: "Community Like/Love ratings sync with Stremio accounts and are not yet implemented.".into(),
                             });
                             cx.notify();
-                        })),
+                        }))
+                        .tip("Love this title (not yet implemented)"),
                 ),
         );
 
@@ -514,6 +551,7 @@ impl Session {
                 icons::SHARE,
                 18.,
                 false,
+                "Share link",
                 cx,
                 move |s, _| {
                     s.open_modal(Modal::Share {
@@ -606,6 +644,7 @@ impl Session {
                         icons::CHEVRON_BACK,
                         16.,
                         false,
+                        "Back to episodes",
                         cx,
                         |s, _| {
                             s.clear_episode_streams();
@@ -694,7 +733,8 @@ impl Session {
                             cx,
                         )
                         .w_full()
-                        .h(sp(40.)),
+                        .h(sp(40.))
+                        .tip("Filter streams by add-on"),
                     )
                     .children(dd_menu),
             );
@@ -734,7 +774,8 @@ impl Session {
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.screen.torbox_only = false;
                                 cx.notify();
-                            })),
+                            }))
+                            .tip("Show streams from all providers"),
                     )
                     .child(
                         div()
@@ -764,7 +805,8 @@ impl Session {
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.screen.torbox_only = true;
                                 cx.notify();
-                            })),
+                            }))
+                            .tip("Show only TorBox cached streams"),
                     ),
             );
         }
@@ -787,16 +829,19 @@ impl Session {
 
         // Compact skip-subtitles button when waiting on subtitle addons
         if self.screen.waiting_subs > 0 && self.screen.selected.is_some() {
-            header = header.child(components::surface_pill_btn(
-                "details-skip-subs",
-                Some(icons::PLAY),
-                "Play without waiting for subtitles",
-                cx,
-                |s, _| {
-                    s.screen.waiting_subs = 0;
-                    s.start_selected();
-                },
-            ));
+            header = header.child(
+                components::surface_pill_btn(
+                    "details-skip-subs",
+                    Some(icons::PLAY),
+                    "Play without waiting for subtitles",
+                    cx,
+                    |s, _| {
+                        s.screen.waiting_subs = 0;
+                        s.start_selected();
+                    },
+                )
+                .tip("Start playback immediately without waiting for subtitles"),
+            );
         }
 
         // Panel Body
@@ -937,24 +982,34 @@ impl Session {
                         .flex_wrap()
                         .justify_center()
                         .gap(sp(10.))
-                        .child(components::surface_pill_btn(
-                            "details-retry-streams",
-                            Some(icons::REFRESH),
-                            "Retry",
-                            cx,
-                            move |s, _| s.fetch_streams(meta_retry.clone(), vid_retry.clone()),
-                        ))
-                        .child(components::surface_pill_btn(
-                            "details-install-addons",
-                            Some(icons::ADDONS),
-                            if has_stream_addon {
-                                "Manage Addons"
+                        .child(
+                            components::surface_pill_btn(
+                                "details-retry-streams",
+                                Some(icons::REFRESH),
+                                "Retry",
+                                cx,
+                                move |s, _| s.fetch_streams(meta_retry.clone(), vid_retry.clone()),
+                            )
+                            .tip("Retry loading streams"),
+                        )
+                        .child(
+                            components::surface_pill_btn(
+                                "details-install-addons",
+                                Some(icons::ADDONS),
+                                if has_stream_addon {
+                                    "Manage Addons"
+                                } else {
+                                    "Install Addons"
+                                },
+                                cx,
+                                |s, _| s.navigate(Page::Addons),
+                            )
+                            .tip(if has_stream_addon {
+                                "Open Add-ons manager"
                             } else {
-                                "Install Addons"
-                            },
-                            cx,
-                            |s, _| s.navigate(Page::Addons),
-                        )),
+                                "Browse and install stream add-ons"
+                            }),
+                        ),
                 );
             }
 
@@ -982,16 +1037,19 @@ impl Session {
                         .items_center()
                         .gap(sp(12.))
                         .child(components::caption("No streams match the active filter."))
-                        .child(components::surface_pill_btn(
-                            "details-clear-stream-filters",
-                            None,
-                            "Show all streams",
-                            cx,
-                            |s, _| {
-                                s.screen.details_addon_filter = None;
-                                s.screen.torbox_only = false;
-                            },
-                        )),
+                        .child(
+                            components::surface_pill_btn(
+                                "details-clear-stream-filters",
+                                None,
+                                "Show all streams",
+                                cx,
+                                |s, _| {
+                                    s.screen.details_addon_filter = None;
+                                    s.screen.torbox_only = false;
+                                },
+                            )
+                            .tip("Clear active stream filters"),
+                        ),
                 );
             } else {
                 let total_filtered = filtered.len();
@@ -1188,7 +1246,12 @@ impl Session {
                                         s.select_stream(provider, stream_owned.clone());
                                         cx.notify();
                                     }
-                                })),
+                                }))
+                                .tip(if is_external {
+                                    "Open external stream in browser"
+                                } else {
+                                    "Play this stream"
+                                }),
                         );
                     }
                 }
@@ -1196,17 +1259,20 @@ impl Session {
                 // Show more streams button
                 if total_filtered > self.screen.limit {
                     let left = total_filtered - self.screen.limit;
-                    body = body.child(div().pt(sp(8.)).flex().justify_center().child(
-                        components::surface_pill_btn(
-                            "details-show-more-streams",
-                            None,
-                            format!("Show more streams ({left} left)"),
-                            cx,
-                            |s, _| {
-                                s.screen.limit += 40;
-                            },
+                    body = body.child(
+                        div().pt(sp(8.)).flex().justify_center().child(
+                            components::surface_pill_btn(
+                                "details-show-more-streams",
+                                None,
+                                format!("Show more streams ({left} left)"),
+                                cx,
+                                |s, _| {
+                                    s.screen.limit += 40;
+                                },
+                            )
+                            .tip("Show more available streams"),
                         ),
-                    ));
+                    );
                 }
 
                 if let Some((cast_url, cast_stream_name)) = top_direct {
@@ -1263,7 +1329,8 @@ impl Session {
                                         .on_click(cx.listener(|s, _, _, cx| {
                                             s.discover_cast_devices();
                                             cx.notify();
-                                        })),
+                                        }))
+                                        .tip("Scan local network for DLNA cast devices"),
                                 ),
                         )
                         .child(
@@ -1323,7 +1390,8 @@ impl Session {
                                             };
                                         s.cast_to_device(dev_owned.clone(), resolved);
                                         cx.notify();
-                                    })),
+                                    }))
+                                    .tip(format!("Cast top stream to {}", device.name)),
                             );
                         }
                         cast_footer = cast_footer.child(device_pills);
@@ -1380,7 +1448,8 @@ impl Session {
                                         s.fetch_streams(meta_retry.clone(), vid_retry.clone());
                                     },
                                 )
-                                .h(sp(32.)),
+                                .h(sp(32.))
+                                .tip("Retry loading streams"),
                             ),
                         )
                     }),
@@ -1392,9 +1461,10 @@ impl Session {
             .flex_shrink_0()
             .h_full()
             .rounded(sp(24.))
-            .bg(ca(OVERLAY_PANEL))
+            .bg(glass_panel_bg())
             .border_1()
-            .border_color(ca(BORDER_SUBTLE))
+            .border_color(ca(BORDER_GLASS))
+            .shadow(glass_shadow_lg())
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -1431,6 +1501,7 @@ impl Session {
                 icons::CHEVRON_BACK,
                 16.,
                 false,
+                format!("Previous: {}", season_label(prev)),
                 cx,
                 move |s, _| {
                     s.screen.season = prev;
@@ -1461,6 +1532,7 @@ impl Session {
                 icons::CHEVRON_FORWARD,
                 16.,
                 false,
+                format!("Next: {}", season_label(next)),
                 cx,
                 move |s, _| {
                     s.screen.season = next;
@@ -1529,7 +1601,8 @@ impl Session {
                             cx,
                         )
                         .w_full()
-                        .h(sp(40.)),
+                        .h(sp(40.))
+                        .tip("Select season"),
                     )
                     .children(season_dd_menu),
             )
@@ -1597,7 +1670,8 @@ impl Session {
                             cx.stop_propagation();
                             s.screen.episode_search.clear();
                             cx.notify();
-                        })),
+                        }))
+                        .tip("Clear episode search"),
                 )
             })
             .on_click(cx.listener(|s, _, _, cx| {
@@ -1605,7 +1679,8 @@ impl Session {
                 s.dropdown = Dropdown::None;
                 s.active_input = ActiveInput::EpisodeSearch;
                 cx.notify();
-            }));
+            }))
+            .tip("Filter episodes by title, code, or date");
 
         let notif_row = div()
             .flex()
@@ -1728,15 +1803,18 @@ impl Session {
                             .items_center()
                             .gap(sp(12.))
                             .child(components::caption("No matching episodes found."))
-                            .child(components::surface_pill_btn(
-                                "ep-search-empty-clear",
-                                Some(icons::CLOSE),
-                                "Clear search",
-                                cx,
-                                |s, _| {
-                                    s.screen.episode_search.clear();
-                                },
-                            )),
+                            .child(
+                                components::surface_pill_btn(
+                                    "ep-search-empty-clear",
+                                    Some(icons::CLOSE),
+                                    "Clear search",
+                                    cx,
+                                    |s, _| {
+                                        s.screen.episode_search.clear();
+                                    },
+                                )
+                                .tip("Clear episode search"),
+                            ),
                     );
                 } else if self.screen.errors.is_empty() {
                     body = body.child(
@@ -1933,7 +2011,12 @@ impl Session {
                                                 ep_id_watch.clone(),
                                             );
                                             cx.notify();
-                                        })),
+                                        }))
+                                        .tip(if watched {
+                                            "Mark episode as unwatched"
+                                        } else {
+                                            "Mark episode as watched"
+                                        }),
                                 ),
                         );
 
@@ -1954,7 +2037,11 @@ impl Session {
                                 s.screen.season = ep_season;
                                 s.fetch_streams(meta_ep.clone(), ep_id.clone());
                                 cx.notify();
-                            })),
+                            }))
+                            .tip(format!(
+                                "View streams for S{:02}E{:02}",
+                                ep.season, ep.episode
+                            )),
                     );
                 }
             }
@@ -2000,7 +2087,8 @@ impl Session {
                                         s.fetch_details_meta((*meta_retry).clone());
                                     },
                                 )
-                                .h(sp(32.)),
+                                .h(sp(32.))
+                                .tip("Retry loading episode list"),
                             ),
                         ),
                 );
@@ -2012,9 +2100,10 @@ impl Session {
             .flex_shrink_0()
             .h_full()
             .rounded(sp(24.))
-            .bg(ca(OVERLAY_PANEL))
+            .bg(glass_panel_bg())
             .border_1()
-            .border_color(ca(BORDER_SUBTLE))
+            .border_color(ca(BORDER_GLASS))
+            .shadow(glass_shadow_lg())
             .flex()
             .flex_col()
             .overflow_hidden()

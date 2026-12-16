@@ -14,6 +14,7 @@ use crate::{
     player::Control,
     store::{NavStyle, PLAYBACK_SPEED_MAX, PLAYBACK_SPEED_MIN, SUB_SIZE_STEP},
 };
+use components::TooltipExt;
 use gpui::{prelude::*, *};
 use theme::*;
 
@@ -403,16 +404,17 @@ impl Render for Session {
         let standard = self.data.nav_style == NavStyle::Standard;
         let full_bleed = matches!(page, Page::Details | Page::UserProfiles | Page::Intro);
         let side_offset = if standard && !full_bleed { 84.0 } else { 0.0 };
-        let cols = (1usize..=12)
-            .take_while(|n| {
-                px((side_offset + 64. + f32::from(u16::try_from(*n).unwrap_or(10)) * 180.) * scale)
-                    <= vw
-            })
-            .count()
-            .max(2);
+        let avail = (f32::from(vw) / scale - side_offset - 64.0).max(0.0);
+        let cols = (((avail + 16.0) / 178.0).round() as usize).clamp(2, 24);
+        let cw_cols = (((avail + 14.0) / 302.0).round() as usize).clamp(1, 16);
+        let row_avail = (avail - 1.0).max(0.0);
+        let card_width =
+            ((row_avail - (cols.saturating_sub(1) as f32) * 16.0) / (cols as f32)).max(110.0);
+        let cw_width =
+            ((row_avail - (cw_cols.saturating_sub(1) as f32) * 14.0) / (cw_cols as f32)).max(200.0);
 
         let body = match page {
-            Page::Board => self.render_board(cols, cx),
+            Page::Board => self.render_board(cols, card_width, cw_cols, cw_width, cx),
             Page::Discover => self.render_discover(cols, cx),
             Page::Library => self.render_library(false, cx),
             Page::ContinueWatching => self.render_library(true, cx),
@@ -458,10 +460,10 @@ impl Render for Session {
                     .px(sp(18.))
                     .py(sp(12.))
                     .rounded(sp(14.))
-                    .bg(c(MODAL_BG))
+                    .bg(glass_modal_bg())
                     .border_1()
                     .border_color(c(ACCENT))
-                    .shadow_lg()
+                    .shadow(glass_shadow_lg())
                     .flex()
                     .items_center()
                     .justify_between()
@@ -501,20 +503,30 @@ impl Render for Session {
                         components::row()
                             .flex_shrink_0()
                             .gap(sp(8.))
-                            .child(components::surface_pill_btn(
-                                "ext-pause",
-                                None,
-                                if paused { "Resume" } else { "Pause" },
-                                cx,
-                                |s, _| s.send_control(Control::Pause),
-                            ))
-                            .child(components::surface_pill_btn(
-                                "ext-stop",
-                                None,
-                                "Stop",
-                                cx,
-                                |s, _| s.stop_playback(),
-                            )),
+                            .child(
+                                components::surface_pill_btn(
+                                    "ext-pause",
+                                    None,
+                                    if paused { "Resume" } else { "Pause" },
+                                    cx,
+                                    |s, _| s.send_control(Control::Pause),
+                                )
+                                .tip(if paused {
+                                    "Resume playback in external mpv"
+                                } else {
+                                    "Pause playback in external mpv"
+                                }),
+                            )
+                            .child(
+                                components::surface_pill_btn(
+                                    "ext-stop",
+                                    None,
+                                    "Stop",
+                                    cx,
+                                    |s, _| s.stop_playback(),
+                                )
+                                .tip("Stop external mpv playback"),
+                            ),
                     ),
             )
         } else {

@@ -549,6 +549,8 @@ fn settings_option_pill(
 struct StepperConfig {
     dec_id: ElementId,
     inc_id: ElementId,
+    dec_tip: SharedString,
+    inc_tip: SharedString,
     value: SharedString,
     at_min: bool,
     at_max: bool,
@@ -560,6 +562,8 @@ fn settings_stepper(cfg: StepperConfig, cx: &Context<Session>) -> Div {
     let StepperConfig {
         dec_id,
         inc_id,
+        dec_tip,
+        inc_tip,
         value,
         at_min,
         at_max,
@@ -580,7 +584,8 @@ fn settings_stepper(cfg: StepperConfig, cx: &Context<Session>) -> Div {
         .text_sm()
         .font_weight(FontWeight::BOLD)
         .text_color(if at_min { ca(FG_MUTED) } else { ca(FG_PRIMARY) })
-        .child("−");
+        .child("−")
+        .tip(dec_tip);
     if at_min {
         dec_btn = dec_btn.cursor_default();
     } else {
@@ -607,7 +612,8 @@ fn settings_stepper(cfg: StepperConfig, cx: &Context<Session>) -> Div {
         .text_sm()
         .font_weight(FontWeight::BOLD)
         .text_color(if at_max { ca(FG_MUTED) } else { ca(FG_PRIMARY) })
-        .child("+");
+        .child("+")
+        .tip(inc_tip);
     if at_max {
         inc_btn = inc_btn.cursor_default();
     } else {
@@ -795,14 +801,17 @@ impl Session {
         let catalog_dropdown = div()
             .relative()
             .flex_shrink_0()
-            .child(dropdown_trigger(
-                "addons-catalog-trigger",
-                catalog.label(),
-                180.,
-                catalog_open,
-                Dropdown::AddonsCatalog,
-                cx,
-            ))
+            .child(
+                dropdown_trigger(
+                    "addons-catalog-trigger",
+                    catalog.label(),
+                    180.,
+                    catalog_open,
+                    Dropdown::AddonsCatalog,
+                    cx,
+                )
+                .tip("Filter add-ons by catalog source"),
+            )
             .when_some(catalog_menu, |d, menu| {
                 d.child(deferred(menu).with_priority(1))
             });
@@ -810,14 +819,17 @@ impl Session {
         let type_dropdown = div()
             .relative()
             .flex_shrink_0()
-            .child(dropdown_trigger(
-                "addons-type-trigger",
-                type_label,
-                160.,
-                type_open,
-                Dropdown::AddonsType,
-                cx,
-            ))
+            .child(
+                dropdown_trigger(
+                    "addons-type-trigger",
+                    type_label,
+                    160.,
+                    type_open,
+                    Dropdown::AddonsType,
+                    cx,
+                )
+                .tip("Filter add-ons by content type"),
+            )
             .when_some(type_menu, |d, menu| {
                 d.child(deferred(menu).with_priority(1))
             });
@@ -847,6 +859,7 @@ impl Session {
                 s.dropdown = Dropdown::None;
                 cx.notify();
             }))
+            .tip("Search add-ons by name or description")
             .child(icons::icon(icons::SEARCH, 16., cha(FG_SECONDARY)))
             .child(
                 div()
@@ -889,7 +902,8 @@ impl Session {
                             s.screen.addons_filter.clear();
                             s.active_input = ActiveInput::None;
                             cx.notify();
-                        })),
+                        }))
+                        .tip("Clear add-on search"),
                 )
             });
 
@@ -931,7 +945,8 @@ impl Session {
                                 s.open_modal(Modal::AddAddon);
                             },
                         )
-                        .h(sp(42.)),
+                        .h(sp(42.))
+                        .tip("Install an add-on from a manifest URL"),
                     )
                     .child(search_box),
             );
@@ -1117,30 +1132,36 @@ impl Session {
             let mut has_actions = false;
             if has_filters {
                 has_actions = true;
-                empty_actions = empty_actions.child(surface_pill_btn(
-                    "addons-clear-filters",
-                    Some(icons::CLOSE),
-                    "Clear Filters",
-                    cx,
-                    |s, _| {
-                        s.screen.addons_filter.clear();
-                        s.screen.addons_type = None;
-                        s.active_input = ActiveInput::None;
-                    },
-                ));
+                empty_actions = empty_actions.child(
+                    surface_pill_btn(
+                        "addons-clear-filters",
+                        Some(icons::CLOSE),
+                        "Clear Filters",
+                        cx,
+                        |s, _| {
+                            s.screen.addons_filter.clear();
+                            s.screen.addons_type = None;
+                            s.active_input = ActiveInput::None;
+                        },
+                    )
+                    .tip("Reset add-on search and type filter"),
+                );
             }
             if catalog != AddonsCatalog::Installed
                 && (!has_filters || self.screen.listings.is_empty())
             {
                 has_actions = true;
                 let is_community = catalog == AddonsCatalog::Community;
-                empty_actions = empty_actions.child(surface_pill_btn(
-                    "addons-reload-catalog",
-                    Some(icons::REFRESH),
-                    "Reload Catalog",
-                    cx,
-                    move |s, _| s.list_addons(is_community),
-                ));
+                empty_actions = empty_actions.child(
+                    surface_pill_btn(
+                        "addons-reload-catalog",
+                        Some(icons::REFRESH),
+                        "Reload Catalog",
+                        cx,
+                        move |s, _| s.list_addons(is_community),
+                    )
+                    .tip("Reload add-on directory from server"),
+                );
             }
             if has_actions {
                 empty_card = empty_card.child(empty_actions);
@@ -1272,6 +1293,7 @@ impl Session {
                                 icons::SETTINGS_OUTLINE,
                                 16.,
                                 false,
+                                format!("Configure {} in browser", card.name),
                                 cx,
                                 move |_, cx| cx.open_url(&cfg_url),
                             )
@@ -1293,6 +1315,7 @@ impl Session {
                             .justify_center()
                             .cursor_default()
                             .child(icons::icon(icons::REFRESH, 16., cha(FG_MUTED)))
+                            .tip("Installing another add-on…")
                     } else {
                         circle_icon_btn(
                             ("addon-refresh", idx),
@@ -1300,6 +1323,7 @@ impl Session {
                             icons::REFRESH,
                             16.,
                             false,
+                            format!("Refresh {} manifest", card.name),
                             cx,
                             move |s, _| s.install(refresh_url.clone(), false),
                         )
@@ -1332,7 +1356,8 @@ impl Session {
                                 cx,
                                 move |s, _| s.uninstall_addon(&remove_url),
                             )
-                            .w(sp(120.)),
+                            .w(sp(120.))
+                            .tip(format!("Uninstall {}", card.name)),
                         );
                     }
                 } else {
@@ -1347,7 +1372,11 @@ impl Session {
                                     move |_, cx| cx.open_url(&cfg_url),
                                 )
                                 .h(sp(40.))
-                                .w_full(),
+                                .w_full()
+                                .tip(format!(
+                                    "Configure {} in browser before installing",
+                                    card.name
+                                )),
                             );
                         } else {
                             top_actions = top_actions.child(
@@ -1357,6 +1386,7 @@ impl Session {
                                     icons::SETTINGS_OUTLINE,
                                     16.,
                                     false,
+                                    format!("Configure {} in browser", card.name),
                                     cx,
                                     move |_, cx| cx.open_url(&cfg_url),
                                 )
@@ -1375,6 +1405,7 @@ impl Session {
                                 ACTION_BORDER,
                             )
                             .w(sp(120.))
+                            .tip("Installing another add-on…")
                         } else {
                             action_pill_btn(
                                 ("addon-install", idx),
@@ -1385,6 +1416,7 @@ impl Session {
                             )
                             .h(sp(40.))
                             .w(sp(120.))
+                            .tip(format!("Install {}", card.name))
                         };
                         top_actions = top_actions.child(install_btn);
                     }
@@ -1415,7 +1447,8 @@ impl Session {
                             url: share_url.clone(),
                         });
                         cx.notify();
-                    }));
+                    }))
+                    .tip(format!("Share {} manifest link", card.name));
 
                 let right_actions = div()
                     .id(("addon-actions", idx))
@@ -1447,6 +1480,7 @@ impl Session {
                             s.open_modal(Modal::AddonDetails(detail_info.clone()));
                             cx.notify();
                         }))
+                        .tip(format!("View details for {}", card.name))
                         .child(logo_node)
                         .child(center_info)
                         .child(right_actions),
@@ -1551,7 +1585,12 @@ impl Session {
                 s.screen.settings_search.clear();
                 s.active_input = ActiveInput::None;
                 cx.notify();
-            }));
+            }))
+            .tip(if is_linked {
+                "Manage linked Stremio account"
+            } else {
+                "Link or sign in to a Stremio account"
+            });
 
         let search_field = div()
             .id("settings-search-box")
@@ -1577,6 +1616,7 @@ impl Session {
                 s.dropdown = Dropdown::None;
                 cx.notify();
             }))
+            .tip("Search all settings")
             .child(icons::icon(icons::SEARCH, 16., cha(FG_SECONDARY)))
             .child(
                 div()
@@ -1619,7 +1659,8 @@ impl Session {
                             s.screen.settings_search.clear();
                             s.active_input = ActiveInput::None;
                             cx.notify();
-                        })),
+                        }))
+                        .tip("Clear settings search"),
                 )
             });
 
@@ -1727,7 +1768,8 @@ impl Session {
                             s.screen.settings_search.clear();
                             s.active_input = ActiveInput::None;
                             cx.notify();
-                        })),
+                        }))
+                        .tip(format!("Open {} settings", target.label())),
                 );
             }
         }
@@ -1815,16 +1857,19 @@ impl Session {
                         if matches.len() == 1 { "" } else { "s" }
                     ))),
             )
-            .child(surface_pill_btn(
-                "settings-search-reset",
-                Some(icons::CLOSE),
-                "Clear Search",
-                cx,
-                |s, _| {
-                    s.screen.settings_search.clear();
-                    s.active_input = ActiveInput::None;
-                },
-            ));
+            .child(
+                surface_pill_btn(
+                    "settings-search-reset",
+                    Some(icons::CLOSE),
+                    "Clear Search",
+                    cx,
+                    |s, _| {
+                        s.screen.settings_search.clear();
+                        s.active_input = ActiveInput::None;
+                    },
+                )
+                .tip("Clear search and return to settings"),
+            );
 
         if matches.is_empty() {
             return column().w_full().gap(sp(18.)).child(header).child(
@@ -1904,6 +1949,7 @@ impl Session {
                         s.active_input = ActiveInput::None;
                         cx.notify();
                     }))
+                    .tip(format!("Jump to {} → {}", target.label(), item.title))
                     .into_any_element()
             })
             .collect();
@@ -1976,20 +2022,25 @@ impl Session {
         let current_scale = self.data.ui_scale;
         let mut scale_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
         for (idx, scale_pct) in UI_SCALES.into_iter().enumerate() {
-            scale_pills = scale_pills.child(settings_option_pill(
-                ("set-ui-scale", idx),
-                format!("{scale_pct}%"),
-                current_scale == scale_pct,
-                false,
-                cx,
-                move |s, _| s.set_ui_scale(scale_pct),
-            ));
+            scale_pills = scale_pills.child(
+                settings_option_pill(
+                    ("set-ui-scale", idx),
+                    format!("{scale_pct}%"),
+                    current_scale == scale_pct,
+                    false,
+                    cx,
+                    move |s, _| s.set_ui_scale(scale_pct),
+                )
+                .tip(format!("Set UI scale to {scale_pct}%")),
+            );
         }
 
         let scale_stepper = settings_stepper(
             StepperConfig {
                 dec_id: "set-ui-scale-dec".into(),
                 inc_id: "set-ui-scale-inc".into(),
+                dec_tip: "Decrease UI scale (Ctrl+-)".into(),
+                inc_tip: "Increase UI scale (Ctrl++)".into(),
                 value: format!("{current_scale}%").into(),
                 at_min: current_scale <= UI_SCALE_MIN,
                 at_max: current_scale >= UI_SCALE_MAX,
@@ -2098,6 +2149,7 @@ impl Session {
                     s.save();
                     cx.notify();
                 }))
+                .tip(format!("Use {title} navigation ({subtitle})"))
         };
 
         let minimal_preview = div()
@@ -2271,7 +2323,12 @@ impl Session {
                             s.data.show_spotlight = !s.data.show_spotlight;
                             s.save();
                         },
-                    ),
+                    )
+                    .tip(if self.data.show_spotlight {
+                        "Hide featured hero banner on Board"
+                    } else {
+                        "Show featured hero banner on Board"
+                    }),
                 )
                 .into_any_element(),
                 settings_row(
@@ -2297,7 +2354,12 @@ impl Session {
                             s.data.blur_unwatched = !s.data.blur_unwatched;
                             s.save();
                         },
-                    ),
+                    )
+                    .tip(if self.data.blur_unwatched {
+                        "Disable unwatched episode thumbnail blur"
+                    } else {
+                        "Enable unwatched episode thumbnail blur"
+                    }),
                 )
                 .into_any_element(),
                 settings_row(
@@ -2337,13 +2399,16 @@ impl Session {
                         .flex_wrap()
                         .gap(sp(10.))
                         .child(not_implemented_badge())
-                        .child(surface_pill_btn(
-                            "content-open-addons",
-                            Some(icons::ADDONS_OUTLINE),
-                            "Open Add-ons",
-                            cx,
-                            |s, _| s.navigate(Page::Addons),
-                        )),
+                        .child(
+                            surface_pill_btn(
+                                "content-open-addons",
+                                Some(icons::ADDONS_OUTLINE),
+                                "Open Add-ons",
+                                cx,
+                                |s, _| s.navigate(Page::Addons),
+                            )
+                            .tip("Go to Add-ons page"),
+                        ),
                 )
                 .into_any_element(),
             ],
@@ -2510,17 +2575,20 @@ impl Session {
 
         let mut lang_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
         for (idx, (code, label)) in LANGUAGES.into_iter().enumerate() {
-            lang_pills = lang_pills.child(settings_option_pill(
-                ("set-lang", idx),
-                label,
-                current_lang == code,
-                false,
-                cx,
-                move |s, _| {
-                    s.data.language = code.to_owned();
-                    s.save();
-                },
-            ));
+            lang_pills = lang_pills.child(
+                settings_option_pill(
+                    ("set-lang", idx),
+                    label,
+                    current_lang == code,
+                    false,
+                    cx,
+                    move |s, _| {
+                        s.data.language = code.to_owned();
+                        s.save();
+                    },
+                )
+                .tip(format!("Set default subtitle & audio language to {label}")),
+            );
         }
 
         let default_lang_row = settings_stacked_row(
@@ -2534,14 +2602,22 @@ impl Session {
         let mut sec_sub_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
         for (idx, (code, label)) in LANGUAGES.into_iter().enumerate() {
             let display = if code.is_empty() { "None" } else { label };
-            sec_sub_pills = sec_sub_pills.child(settings_option_pill(
-                ("set-sec-sub-lang", idx),
-                display,
-                prefs.secondary_sub_language == code,
-                false,
-                cx,
-                move |s, _| s.set_secondary_sub_language(code),
-            ));
+            let tip = if code.is_empty() {
+                "Disable secondary subtitle language".to_owned()
+            } else {
+                format!("Set secondary subtitle language to {display}")
+            };
+            sec_sub_pills = sec_sub_pills.child(
+                settings_option_pill(
+                    ("set-sec-sub-lang", idx),
+                    display,
+                    prefs.secondary_sub_language == code,
+                    false,
+                    cx,
+                    move |s, _| s.set_secondary_sub_language(code),
+                )
+                .tip(tip),
+            );
         }
 
         let secondary_sub_row = settings_stacked_row(
@@ -2556,19 +2632,24 @@ impl Session {
         let size_presets: [u16; 4] = [75, 100, 125, 150];
         let mut size_preset_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
         for (idx, pct) in size_presets.into_iter().enumerate() {
-            size_preset_pills = size_preset_pills.child(settings_option_pill(
-                ("set-sub-size-preset", idx),
-                format!("{pct}%"),
-                current_size == pct,
-                false,
-                cx,
-                move |s, _| s.set_sub_size_pct(pct),
-            ));
+            size_preset_pills = size_preset_pills.child(
+                settings_option_pill(
+                    ("set-sub-size-preset", idx),
+                    format!("{pct}%"),
+                    current_size == pct,
+                    false,
+                    cx,
+                    move |s, _| s.set_sub_size_pct(pct),
+                )
+                .tip(format!("Set subtitle size to {pct}%")),
+            );
         }
         let size_stepper = settings_stepper(
             StepperConfig {
                 dec_id: "set-sub-size-dec".into(),
                 inc_id: "set-sub-size-inc".into(),
+                dec_tip: "Decrease subtitle size".into(),
+                inc_tip: "Increase subtitle size".into(),
                 value: format!("{current_size}%").into(),
                 at_min: current_size <= SUB_SIZE_MIN,
                 at_max: current_size >= SUB_SIZE_MAX,
@@ -2607,6 +2688,8 @@ impl Session {
             StepperConfig {
                 dec_id: "set-sub-offset-dec".into(),
                 inc_id: "set-sub-offset-inc".into(),
+                dec_tip: "Move subtitles lower".into(),
+                inc_tip: "Move subtitles higher".into(),
                 value: format!("{current_offset}%").into(),
                 at_min: current_offset == SUB_OFFSET_MIN,
                 at_max: current_offset >= SUB_OFFSET_MAX,
@@ -2632,6 +2715,7 @@ impl Session {
         );
 
         let build_swatches = |id_prefix: &'static str,
+                              kind: &'static str,
                               presets: &[(&'static str, &'static str)],
                               selected: &str,
                               apply: fn(&mut Session, &str)| {
@@ -2692,7 +2776,8 @@ impl Session {
                         .on_click(cx.listener(move |s, _, _, cx| {
                             apply(s, hex);
                             cx.notify();
-                        })),
+                        }))
+                        .tip(format!("{kind}: {label}")),
                 );
             }
             swatches
@@ -2705,6 +2790,7 @@ impl Session {
             None,
             build_swatches(
                 "set-sub-color",
+                "Subtitle text color",
                 &SUB_TEXT_COLORS,
                 &prefs.sub_color,
                 Session::set_sub_color,
@@ -2718,6 +2804,7 @@ impl Session {
             None,
             build_swatches(
                 "set-sub-bg",
+                "Subtitle background",
                 &SUB_BG_COLORS,
                 &prefs.sub_bg_color,
                 Session::set_sub_bg_color,
@@ -2731,6 +2818,7 @@ impl Session {
             None,
             build_swatches(
                 "set-sub-outline",
+                "Subtitle outline",
                 &SUB_OUTLINE_COLORS,
                 &prefs.sub_outline_color,
                 Session::set_sub_outline_color,
@@ -2759,6 +2847,11 @@ impl Session {
                     toggle_switch("set-sub-bold", prefs.sub_bold, cx, |s, _| {
                         let next = !s.data.player_prefs.sub_bold;
                         s.set_sub_bold(next);
+                    })
+                    .tip(if prefs.sub_bold {
+                        "Disable bold subtitles"
+                    } else {
+                        "Enable bold subtitles"
                     }),
                 )
                 .into_any_element(),
@@ -2768,6 +2861,11 @@ impl Session {
                     toggle_switch("set-ass-styling", prefs.ass_styling, cx, |s, _| {
                         let next = !s.data.player_prefs.ass_styling;
                         s.set_ass_styling(next);
+                    })
+                    .tip(if prefs.ass_styling {
+                        "Disable embedded ASS subtitle styling"
+                    } else {
+                        "Enable embedded ASS subtitle styling"
                     }),
                 )
                 .into_any_element(),
@@ -2777,14 +2875,22 @@ impl Session {
         let mut sec_audio_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
         for (idx, (code, label)) in LANGUAGES.into_iter().enumerate() {
             let display = if code.is_empty() { "None" } else { label };
-            sec_audio_pills = sec_audio_pills.child(settings_option_pill(
-                ("set-sec-audio-lang", idx),
-                display,
-                prefs.secondary_audio_language == code,
-                false,
-                cx,
-                move |s, _| s.set_secondary_audio_language(code),
-            ));
+            let tip = if code.is_empty() {
+                "Disable secondary audio language".to_owned()
+            } else {
+                format!("Set secondary audio language to {display}")
+            };
+            sec_audio_pills = sec_audio_pills.child(
+                settings_option_pill(
+                    ("set-sec-audio-lang", idx),
+                    display,
+                    prefs.secondary_audio_language == code,
+                    false,
+                    cx,
+                    move |s, _| s.set_secondary_audio_language(code),
+                )
+                .tip(tip),
+            );
         }
 
         let secondary_audio_row = settings_stacked_row(
@@ -2797,14 +2903,21 @@ impl Session {
 
         let mut leveler_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
         for (idx, leveler) in AudioLeveler::ALL.into_iter().enumerate() {
-            leveler_pills = leveler_pills.child(settings_option_pill(
-                ("set-audio-leveler", idx),
-                leveler.label(),
-                prefs.audio_leveler == leveler,
-                false,
-                cx,
-                move |s, _| s.set_audio_leveler(leveler),
-            ));
+            leveler_pills = leveler_pills.child(
+                settings_option_pill(
+                    ("set-audio-leveler", idx),
+                    leveler.label(),
+                    prefs.audio_leveler == leveler,
+                    false,
+                    cx,
+                    move |s, _| s.set_audio_leveler(leveler),
+                )
+                .tip(format!(
+                    "Volume leveling: {} — {}",
+                    leveler.label(),
+                    leveler.description()
+                )),
+            );
         }
         let leveler_subtitle = format!(
             "Balance loud scenes and quiet dialogue · {}",
@@ -2834,17 +2947,20 @@ impl Session {
 
         let mut seek_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
         for (idx, secs) in SEEK_OPTIONS.into_iter().enumerate() {
-            seek_pills = seek_pills.child(settings_option_pill(
-                ("set-seek", idx),
-                format!("{secs}s"),
-                self.data.seek_seconds == secs,
-                false,
-                cx,
-                move |s, _| {
-                    s.data.seek_seconds = secs;
-                    s.save();
-                },
-            ));
+            seek_pills = seek_pills.child(
+                settings_option_pill(
+                    ("set-seek", idx),
+                    format!("{secs}s"),
+                    self.data.seek_seconds == secs,
+                    false,
+                    cx,
+                    move |s, _| {
+                        s.data.seek_seconds = secs;
+                        s.save();
+                    },
+                )
+                .tip(format!("Set seek step to {secs} seconds")),
+            );
         }
         let seek_row = settings_stacked_row(
             "Seek Time Duration",
@@ -2857,14 +2973,18 @@ impl Session {
         let mut speed_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
         for (idx, &val) in PLAYBACK_SPEED_PRESETS.iter().enumerate() {
             let active = (prefs.playback_speed - val).abs() < 0.01;
-            speed_pills = speed_pills.child(settings_option_pill(
-                ("set-speed", idx),
-                format_speed(val),
-                active,
-                false,
-                cx,
-                move |s, _| s.set_playback_speed(val),
-            ));
+            let label = format_speed(val);
+            speed_pills = speed_pills.child(
+                settings_option_pill(
+                    ("set-speed", idx),
+                    label.clone(),
+                    active,
+                    false,
+                    cx,
+                    move |s, _| s.set_playback_speed(val),
+                )
+                .tip(format!("Set default playback speed to {label}")),
+            );
         }
         let speed_row = settings_stacked_row(
             "Default Playback Speed",
@@ -2892,7 +3012,12 @@ impl Session {
                             s.data.show_player_clock = !s.data.show_player_clock;
                             s.save();
                         },
-                    ),
+                    )
+                    .tip(if self.data.show_player_clock {
+                        "Hide clock in player overlay"
+                    } else {
+                        "Show clock in player overlay"
+                    }),
                 )
                 .into_any_element(),
                 settings_row(
@@ -2907,7 +3032,12 @@ impl Session {
                             s.player_stats_open = s.data.show_player_stats;
                             s.save();
                         },
-                    ),
+                    )
+                    .tip(if self.data.show_player_stats {
+                        "Disable debug overlay by default"
+                    } else {
+                        "Enable debug overlay by default"
+                    }),
                 )
                 .into_any_element(),
             ],
@@ -2921,14 +3051,22 @@ impl Session {
             } else {
                 format!("{secs}s").into()
             };
-            countdown_pills = countdown_pills.child(settings_option_pill(
-                ("set-next-countdown", idx),
-                label,
-                prefs.next_video_countdown_secs == secs,
-                autoplay_disabled,
-                cx,
-                move |s, _| s.set_next_video_countdown_secs(secs),
-            ));
+            let tip = if secs == 0 {
+                "Disable Up Next countdown popup".to_owned()
+            } else {
+                format!("Show Up Next popup {secs}s before episode ends")
+            };
+            countdown_pills = countdown_pills.child(
+                settings_option_pill(
+                    ("set-next-countdown", idx),
+                    label,
+                    prefs.next_video_countdown_secs == secs,
+                    autoplay_disabled,
+                    cx,
+                    move |s, _| s.set_next_video_countdown_secs(secs),
+                )
+                .tip(tip),
+            );
         }
         let countdown_subtitle = if autoplay_disabled {
             "Requires Auto-Play Next Episode — pre-configure how early Up Next appears"
@@ -2956,6 +3094,11 @@ impl Session {
                     toggle_switch("set-autoplay", self.data.autoplay, cx, |s, _| {
                         s.data.autoplay = !s.data.autoplay;
                         s.save();
+                    })
+                    .tip(if self.data.autoplay {
+                        "Disable auto-play next episode"
+                    } else {
+                        "Enable auto-play next episode"
                     }),
                 )
                 .into_any_element(),
@@ -2983,7 +3126,12 @@ impl Session {
                                 s.show_toast("Stop current playback before switching player mode.");
                             }
                         },
-                    ),
+                    )
+                    .tip(if self.data.external_player {
+                        "Switch to embedded video player"
+                    } else {
+                        "Switch to separate external mpv window"
+                    }),
                 )
                 .into_any_element(),
             ],
@@ -3058,16 +3206,19 @@ impl Session {
                         "Embedded playback runs lumenfin-video with hwdec=auto-copy-safe over shared memory. External mpv mode (Player → Use Separate External mpv Window) launches standalone mpv with native GPU video output (--no-config).",
                     ),
             )
-            .child(surface_pill_btn(
-                "device-open-player",
-                None,
-                "Player Settings",
-                cx,
-                |s, _| {
-                    s.screen.settings_section = SettingsSection::Player;
-                    s.active_input = ActiveInput::None;
-                },
-            ));
+            .child(
+                surface_pill_btn(
+                    "device-open-player",
+                    None,
+                    "Player Settings",
+                    cx,
+                    |s, _| {
+                        s.screen.settings_section = SettingsSection::Player;
+                        s.active_input = ActiveInput::None;
+                    },
+                )
+                .tip("Open Player settings"),
+            );
 
         let playback_group = settings_group(
             "Playback",
@@ -3213,8 +3364,10 @@ impl Session {
                 cx,
                 |s, _| s.clear_torrent_cache(),
             )
+            .tip("Delete cached torrent files from disk")
         } else {
             disabled_surface_pill("streaming-clear-cache", Some(icons::CLOSE), "Clear Cache")
+                .tip("Stop playback and wait for engine to clear cache")
         };
 
         let stat_col = |label: &'static str, value: String| {
@@ -3271,11 +3424,8 @@ impl Session {
                 Some(
                     "Standalone Rust BitTorrent + HTTP range server (no Stremio Desktop required)",
                 ),
-                row()
-                    .flex_wrap()
-                    .gap(sp(10.))
-                    .child(status_pill)
-                    .child(surface_pill_btn(
+                row().flex_wrap().gap(sp(10.)).child(status_pill).child(
+                    surface_pill_btn(
                         "streaming-reload",
                         Some(icons::REFRESH),
                         "Reload",
@@ -3292,7 +3442,9 @@ impl Session {
                                 s.show_toast("Restarting built-in streaming engine…");
                             }
                         },
-                    )),
+                    )
+                    .tip("Check or restart the built-in streaming engine"),
+                ),
             )
             .into_any_element(),
         ];
@@ -3339,26 +3491,37 @@ impl Session {
         ];
         let mut cache_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
         for (idx, (val, label)) in cache_presets.into_iter().enumerate() {
-            cache_pills = cache_pills.child(settings_option_pill(
-                ("set-cache-size", idx),
-                label,
-                self.data.cache_size_gb == val,
-                false,
-                cx,
-                move |s, _| s.set_cache_size_gb(val),
-            ));
+            let tip = match val {
+                Some(0) => "Disable local disk caching".to_owned(),
+                Some(gb) => format!("Limit torrent disk cache to {gb} GB"),
+                None => "Allow unlimited torrent disk cache".to_owned(),
+            };
+            cache_pills = cache_pills.child(
+                settings_option_pill(
+                    ("set-cache-size", idx),
+                    label,
+                    self.data.cache_size_gb == val,
+                    false,
+                    cx,
+                    move |s, _| s.set_cache_size_gb(val),
+                )
+                .tip(tip),
+            );
         }
 
         let mut profile_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
         for (idx, prof) in TorrentProfile::ALL.into_iter().enumerate() {
-            profile_pills = profile_pills.child(settings_option_pill(
-                ("set-torrent-profile", idx),
-                prof.label(),
-                self.data.torrent_profile == prof,
-                false,
-                cx,
-                move |s, _| s.set_torrent_profile(prof),
-            ));
+            profile_pills = profile_pills.child(
+                settings_option_pill(
+                    ("set-torrent-profile", idx),
+                    prof.label(),
+                    self.data.torrent_profile == prof,
+                    false,
+                    cx,
+                    move |s, _| s.set_torrent_profile(prof),
+                )
+                .tip(format!("Use {} torrent peer profile", prof.label())),
+            );
         }
 
         let options_group = settings_group(
@@ -3569,6 +3732,7 @@ impl Session {
                         "Import library"
                     },
                 )
+                .tip("Sync in progress…")
             } else {
                 surface_pill_btn(
                     "acc-import-lib",
@@ -3577,6 +3741,7 @@ impl Session {
                     cx,
                     |s, _| s.download_account_library(),
                 )
+                .tip("Download library from your Stremio account")
             };
             let upload_btn = if syncing {
                 disabled_surface_pill(
@@ -3588,6 +3753,7 @@ impl Session {
                         "Send new titles to Stremio"
                     },
                 )
+                .tip("Sync in progress…")
             } else {
                 surface_pill_btn(
                     "acc-upload-lib",
@@ -3596,10 +3762,12 @@ impl Session {
                     cx,
                     |s, _| s.upload_account_library(),
                 )
+                .tip("Upload local library titles to Stremio")
             };
             let unlink_btn = danger_pill_btn("acc-unlink-btn", None, "Unlink", cx, |s, _| {
                 s.unlink_account();
-            });
+            })
+            .tip("Unlink this Stremio account from Lumenfin");
 
             column()
                 .gap(sp(12.))
@@ -3628,6 +3796,7 @@ impl Session {
                     ACTION_BORDER,
                 )
                 .px(sp(20.))
+                .tip("Sync in progress…")
             } else {
                 action_pill_btn(
                     "acc-finish-link",
@@ -3637,6 +3806,7 @@ impl Session {
                     move |s, _| s.finish_account_link(finish_code.clone()),
                 )
                 .h(sp(40.))
+                .tip("Complete Stremio account linking after approving code")
             };
             column()
                 .gap(sp(14.))
@@ -3679,16 +3849,20 @@ impl Session {
                                 cx,
                                 move |_, cx| cx.open_url(&link_url),
                             )
-                            .h(sp(40.)),
+                            .h(sp(40.))
+                            .tip("Open Stremio approval page in browser"),
                         )
                         .child(finish_btn)
-                        .child(surface_pill_btn(
-                            "acc-cancel-link",
-                            Some(icons::CLOSE),
-                            "Cancel",
-                            cx,
-                            |s, _| s.cancel_account_link(),
-                        )),
+                        .child(
+                            surface_pill_btn(
+                                "acc-cancel-link",
+                                Some(icons::CLOSE),
+                                "Cancel",
+                                cx,
+                                |s, _| s.cancel_account_link(),
+                            )
+                            .tip("Cancel pending account link"),
+                        ),
                 )
         } else {
             let link_btn = if syncing {
@@ -3704,6 +3878,7 @@ impl Session {
                     ACCENT_BORDER,
                 )
                 .px(sp(20.))
+                .tip("Sync in progress…")
             } else {
                 accent_pill_btn(
                     "acc-begin-link",
@@ -3713,18 +3888,18 @@ impl Session {
                     |s, _| s.begin_account_link(),
                 )
                 .h(sp(40.))
+                .tip("Generate a device code to link your Stremio account")
             };
-            row()
-                .flex_wrap()
-                .gap(sp(12.))
-                .child(link_btn)
-                .child(surface_pill_btn(
+            row().flex_wrap().gap(sp(12.)).child(link_btn).child(
+                surface_pill_btn(
                     "acc-open-intro",
                     Some(icons::PERSON),
                     "Open Sign-In Screen",
                     cx,
                     |s, _| s.navigate(Page::Intro),
-                ))
+                )
+                .tip("Open the full-screen sign-in page"),
+            )
         };
 
         let link_card = div()
@@ -3890,6 +4065,7 @@ impl Session {
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.open_url(url);
                     }))
+                    .tip(format!("Open {title} in browser"))
                     .into_any_element()
             };
 
@@ -3908,7 +4084,8 @@ impl Session {
                             s.screen.settings_section = SettingsSection::Shortcuts;
                             s.active_input = ActiveInput::None;
                         },
-                    ),
+                    )
+                    .tip("Open keyboard shortcuts reference"),
                 )
                 .into_any_element(),
                 settings_row(
@@ -3925,7 +4102,8 @@ impl Session {
                             ));
                             s.show_toast("App details copied to clipboard.");
                         },
-                    ),
+                    )
+                    .tip("Copy version and engine diagnostics to clipboard"),
                 )
                 .into_any_element(),
             ],

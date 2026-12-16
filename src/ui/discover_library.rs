@@ -139,14 +139,17 @@ impl Session {
         } else {
             kind_label(&current_type)
         };
-        let mut type_dropdown = div().relative().child(dropdown_trigger(
-            "discover-type-trigger",
-            type_label,
-            170.,
-            type_open,
-            Dropdown::DiscoverType,
-            cx,
-        ));
+        let mut type_dropdown = div().relative().child(
+            dropdown_trigger(
+                "discover-type-trigger",
+                type_label,
+                170.,
+                type_open,
+                Dropdown::DiscoverType,
+                cx,
+            )
+            .tip("Select content type"),
+        );
         if type_open {
             let mut list = div()
                 .id("discover-type-list")
@@ -195,14 +198,17 @@ impl Session {
             .as_ref()
             .map(|c| c.name.clone())
             .unwrap_or_else(|| "Select catalog".into());
-        let mut catalog_dropdown = div().relative().child(dropdown_trigger(
-            "discover-catalog-trigger",
-            catalog_label,
-            220.,
-            catalog_open,
-            Dropdown::DiscoverCatalog,
-            cx,
-        ));
+        let mut catalog_dropdown = div().relative().child(
+            dropdown_trigger(
+                "discover-catalog-trigger",
+                catalog_label,
+                220.,
+                catalog_open,
+                Dropdown::DiscoverCatalog,
+                cx,
+            )
+            .tip("Select catalog"),
+        );
         if catalog_open {
             let mut list = div()
                 .id("discover-catalog-list")
@@ -269,14 +275,17 @@ impl Session {
         } else {
             current_genre.clone()
         };
-        let mut genre_dropdown = div().relative().child(dropdown_trigger(
-            "discover-genre-trigger",
-            genre_label,
-            190.,
-            genre_open,
-            Dropdown::DiscoverGenre,
-            cx,
-        ));
+        let mut genre_dropdown = div().relative().child(
+            dropdown_trigger(
+                "discover-genre-trigger",
+                genre_label,
+                190.,
+                genre_open,
+                Dropdown::DiscoverGenre,
+                cx,
+            )
+            .tip("Filter by genre"),
+        );
         if genre_open && let (Some(addon_idx), Some(cat)) = (active_addon, active_catalog) {
             let genre_required = cat.required.iter().any(|r| r == "genre");
             let mut list = div()
@@ -415,17 +424,20 @@ impl Session {
                     .gap(sp(12.))
                     .child(heading("Could not load catalog"))
                     .child(caption(err.clone()))
-                    .child(surface_pill_btn(
-                        "discover-retry",
-                        Some(icons::REFRESH),
-                        "Try again",
-                        cx,
-                        |s, _| {
-                            if !s.screen.shelves.is_empty() {
-                                s.load(0);
-                            }
-                        },
-                    )),
+                    .child(
+                        surface_pill_btn(
+                            "discover-retry",
+                            Some(icons::REFRESH),
+                            "Try again",
+                            cx,
+                            |s, _| {
+                                if !s.screen.shelves.is_empty() {
+                                    s.load(0);
+                                }
+                            },
+                        )
+                        .tip("Retry loading catalog"),
+                    ),
             );
         } else if !loading && items.is_empty() {
             scroll_body = scroll_body.child(
@@ -476,7 +488,8 @@ impl Session {
                                     }
                                 },
                             )
-                            .flex_shrink_0(),
+                            .flex_shrink_0()
+                            .tip("Retry loading more titles"),
                         ),
                 );
             }
@@ -507,6 +520,7 @@ impl Session {
                         s.load(0);
                     }
                 })
+                .tip("Load more titles in this catalog")
                 .into_any_element()
             };
             scroll_body = scroll_body.child(
@@ -569,18 +583,21 @@ impl Session {
                         "Live TV EPG Guide",
                         "Electronic Program Guide and live TV channels are not yet implemented in Lumenfin.",
                     )))
-                    .child(accent_pill_btn(
-                        "epg-back-catalogs",
-                        Some(icons::DISCOVER_OUTLINE),
-                        "Return to Movies & Series",
-                        cx,
-                        |s, _| {
-                            s.screen.discover_epg_mode = false;
-                            if s.screen.shelves.is_empty() {
-                                s.navigate(Page::Discover);
-                            }
-                        },
-                    )),
+                    .child(
+                        accent_pill_btn(
+                            "epg-back-catalogs",
+                            Some(icons::DISCOVER_OUTLINE),
+                            "Return to Movies & Series",
+                            cx,
+                            |s, _| {
+                                s.screen.discover_epg_mode = false;
+                                if s.screen.shelves.is_empty() {
+                                    s.navigate(Page::Discover);
+                                }
+                            },
+                        )
+                        .tip("Switch back to Movies & Series catalogs"),
+                    ),
             )
     }
 
@@ -603,9 +620,10 @@ impl Session {
                 div()
                     .size_full()
                     .rounded(sp(24.))
-                    .bg(ca(OVERLAY_PANEL))
+                    .bg(glass_panel_bg())
                     .border_1()
-                    .border_color(ca(BORDER_SUBTLE))
+                    .border_color(ca(BORDER_GLASS))
+                    .shadow(glass_shadow_lg())
                     .p(sp(24.))
                     .flex()
                     .flex_col()
@@ -764,6 +782,7 @@ impl Session {
                 icons::TRAILER,
                 18.,
                 false,
+                "Watch trailer in browser",
                 cx,
                 move |_, cx| cx.open_url(trailer_url.as_str()),
             ));
@@ -777,16 +796,37 @@ impl Session {
         } else {
             icons::LIBRARY_OUTLINE
         };
+        let lib_tip = if in_lib {
+            "Remove from Library"
+        } else {
+            "Add to Library"
+        };
 
         if can_toggle_watched {
+            let watched_tip = if !m_watch.videos.is_empty() {
+                if watched {
+                    "Mark Series as Unwatched"
+                } else {
+                    "Mark Series as Watched"
+                }
+            } else if watched {
+                "Mark as Unwatched"
+            } else {
+                "Mark as Watched"
+            };
             left_actions = left_actions.child(joined_icon_pill(
-                IconHalf::new("discover-preview-lib", lib_icon, in_lib, move |s, _| {
-                    s.toggle_library(m_lib.clone())
-                }),
+                IconHalf::new(
+                    "discover-preview-lib",
+                    lib_icon,
+                    in_lib,
+                    lib_tip,
+                    move |s, _| s.toggle_library(m_lib.clone()),
+                ),
                 IconHalf::new(
                     "discover-preview-watched",
                     icons::EYE,
                     watched,
+                    watched_tip,
                     move |s, _| {
                         if !m_watch.videos.is_empty() {
                             s.toggle_series_watched(m_watch.clone());
@@ -836,7 +876,8 @@ impl Session {
                         cx.stop_propagation();
                         s.toggle_library(m_lib.clone());
                         cx.notify();
-                    })),
+                    }))
+                    .tip(lib_tip),
             );
         }
 
@@ -848,21 +889,25 @@ impl Session {
             .justify_between()
             .gap(sp(10.))
             .child(left_actions)
-            .child(accent_pill_btn(
-                "discover-preview-details",
-                Some(icons::PLAY),
-                "Details",
-                cx,
-                move |s, _| s.details(m_show.clone()),
-            ));
+            .child(
+                accent_pill_btn(
+                    "discover-preview-details",
+                    Some(icons::PLAY),
+                    "Details",
+                    cx,
+                    move |s, _| s.details(m_show.clone()),
+                )
+                .tip("Open full title details and streams"),
+            );
 
         panel_outer.child(
             div()
                 .size_full()
                 .rounded(sp(24.))
-                .bg(ca(OVERLAY_PANEL))
+                .bg(glass_panel_bg())
                 .border_1()
-                .border_color(ca(BORDER_SUBTLE))
+                .border_color(ca(BORDER_GLASS))
+                .shadow(glass_shadow_lg())
                 .p(sp(20.))
                 .flex()
                 .flex_col()
@@ -882,13 +927,16 @@ impl Session {
             header_left = header_left
                 .gap(sp(16.))
                 .child(heading("Continue Watching"))
-                .child(surface_pill_btn(
-                    "cw-go-library",
-                    Some(icons::LIBRARY_OUTLINE),
-                    "Go to Library",
-                    cx,
-                    |s, _| s.navigate(Page::Library),
-                ));
+                .child(
+                    surface_pill_btn(
+                        "cw-go-library",
+                        Some(icons::LIBRARY_OUTLINE),
+                        "Go to Library",
+                        cx,
+                        |s, _| s.navigate(Page::Library),
+                    )
+                    .tip("View all saved titles in Library"),
+                );
         } else {
             let mut kinds: Vec<String> = Vec::new();
             for m in &self.data.library {
@@ -914,7 +962,8 @@ impl Session {
                     Dropdown::LibraryType,
                     cx,
                 )
-                .h(sp(40.)),
+                .h(sp(40.))
+                .tip("Filter library by content type"),
             );
             if type_open {
                 let mut list = div()
@@ -963,7 +1012,8 @@ impl Session {
                             s.screen.library_sort = sort;
                         },
                     )
-                    .h(sp(40.)),
+                    .h(sp(40.))
+                    .tip(format!("Sort library by {}", sort.label())),
                 );
             }
 
@@ -986,7 +1036,8 @@ impl Session {
                         cx,
                         |s, cx| s.open_files(cx),
                     )
-                    .flex_shrink_0(),
+                    .flex_shrink_0()
+                    .tip("Import local video files into Library"),
                 )
             });
 
@@ -1023,8 +1074,8 @@ impl Session {
                     let dismiss_kind = entry.meta.kind.clone();
                     let card = self.continue_watching_card(
                         ("cw-card", idx),
-                        ("cw-dismiss", idx),
                         &entry,
+                        288.,
                         cx,
                         move |s, _| s.details_with_episode(click_meta.clone(), click_vid.clone()),
                         move |s, _| {
@@ -1224,21 +1275,23 @@ impl Session {
     ) -> Div {
         let mut actions = row().pt(sp(6.)).flex_wrap().justify_center().gap(sp(10.));
         if filtered_empty {
-            actions = actions.child(accent_pill_btn(
-                "empty-show-all",
-                None,
-                "Show all",
-                cx,
-                |s, _| s.screen.library_type = None,
-            ));
+            actions = actions.child(
+                accent_pill_btn("empty-show-all", None, "Show all", cx, |s, _| {
+                    s.screen.library_type = None
+                })
+                .tip("Clear type filter and show all library titles"),
+            );
         } else {
-            actions = actions.child(accent_pill_btn(
-                "empty-open-discover",
-                Some(icons::DISCOVER_OUTLINE),
-                "Open Discover",
-                cx,
-                |s, _| s.navigate(Page::Discover),
-            ));
+            actions = actions.child(
+                accent_pill_btn(
+                    "empty-open-discover",
+                    Some(icons::DISCOVER_OUTLINE),
+                    "Open Discover",
+                    cx,
+                    |s, _| s.navigate(Page::Discover),
+                )
+                .tip("Browse catalogs in Discover"),
+            );
             if self.data.account.is_none() {
                 actions = actions.child(
                     surface_pill_btn(
@@ -1248,7 +1301,8 @@ impl Session {
                         cx,
                         |s, _| s.navigate(Page::Intro),
                     )
-                    .h(sp(44.)),
+                    .h(sp(44.))
+                    .tip("Link a Stremio account to sync your library"),
                 );
             }
         }
@@ -1324,6 +1378,7 @@ impl Session {
                 icons::CHEVRON_BACK,
                 18.,
                 false,
+                "Previous month",
                 cx,
                 |s, _| {
                     if s.screen.calendar_month <= 1 {
@@ -1359,6 +1414,7 @@ impl Session {
                 icons::CHEVRON_FORWARD,
                 18.,
                 false,
+                "Next month",
                 cx,
                 |s, _| {
                     if s.screen.calendar_month >= 12 {
@@ -1402,18 +1458,19 @@ impl Session {
                 cx,
                 |s, _| s.refresh_calendar(),
             )
+            .tip("Refresh release schedules for library series")
             .into_any_element()
         };
 
-        let top_bar =
-            div()
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(sp(8.))
-                .child(surface_pill_btn(
+        let top_bar = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(sp(8.))
+            .child(
+                surface_pill_btn(
                     "cal-jump-today",
                     Some(icons::CALENDAR_OUTLINE),
                     "Today",
@@ -1424,17 +1481,22 @@ impl Session {
                         s.screen.calendar_month = now.month();
                         s.screen.calendar_selected_day = now.day();
                     },
-                ))
-                .child(month_selector)
-                .child(row().flex_shrink_0().gap(sp(8.)).child(refresh_btn).child(
+                )
+                .tip("Jump to today's date"),
+            )
+            .child(month_selector)
+            .child(
+                row().flex_shrink_0().gap(sp(8.)).child(refresh_btn).child(
                     surface_pill_btn(
                         "cal-export-ics",
                         Some(icons::DOWNLOAD),
                         "Export .ics",
                         cx,
                         |s, cx| s.export_calendar_ics(cx),
-                    ),
-                ));
+                    )
+                    .tip("Export episode schedule as an .ics calendar file"),
+                ),
+            );
 
         // 7-column weekday header
         let mut weekday_header = div().w_full().grid().grid_cols(7).gap(sp(2.));
@@ -1559,6 +1621,20 @@ impl Session {
                 }
             }
 
+            let ep_count = episodes_by_day.get(&day).map_or(0, Vec::len);
+            let day_tip = if ep_count == 0 {
+                format!("{} {}, {} — No episodes", month_name(month), day, year)
+            } else if ep_count == 1 {
+                format!("{} {}, {} — 1 episode", month_name(month), day, year)
+            } else {
+                format!(
+                    "{} {}, {} — {ep_count} episodes",
+                    month_name(month),
+                    day,
+                    year
+                )
+            };
+
             day_grid = day_grid.child(
                 div()
                     .id(("cal-day", day))
@@ -1589,7 +1665,8 @@ impl Session {
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.screen.calendar_selected_day = day;
                         cx.notify();
-                    })),
+                    }))
+                    .tip(day_tip),
             );
         }
 
@@ -1667,28 +1744,31 @@ impl Session {
                                 "Save TV series to your Library to populate your release calendar and export .ics schedules.",
                             ),
                     )
-                    .child(accent_pill_btn(
-                        "cal-discover-series",
-                        Some(icons::DISCOVER_OUTLINE),
-                        "Discover Series",
-                        cx,
-                        |s, _| {
-                            let series_cat = s
-                                .catalogs()
-                                .find(|(_, c)| {
-                                    c.kind == "series"
-                                        && c.required.iter().all(|r| r == "genre")
-                                })
-                                .or_else(|| s.catalogs().find(|(_, c)| c.kind == "series"))
-                                .map(|(i, c)| (i, c.clone()));
-                            if let Some((addon_idx, cat)) = series_cat {
-                                s.discover(addon_idx, cat, String::new());
-                            } else {
-                                s.navigate(Page::Discover);
-                                s.screen.discover_type = "series".into();
-                            }
-                        },
-                    )),
+                    .child(
+                        accent_pill_btn(
+                            "cal-discover-series",
+                            Some(icons::DISCOVER_OUTLINE),
+                            "Discover Series",
+                            cx,
+                            |s, _| {
+                                let series_cat = s
+                                    .catalogs()
+                                    .find(|(_, c)| {
+                                        c.kind == "series"
+                                            && c.required.iter().all(|r| r == "genre")
+                                    })
+                                    .or_else(|| s.catalogs().find(|(_, c)| c.kind == "series"))
+                                    .map(|(i, c)| (i, c.clone()));
+                                if let Some((addon_idx, cat)) = series_cat {
+                                    s.discover(addon_idx, cat, String::new());
+                                } else {
+                                    s.navigate(Page::Discover);
+                                    s.screen.discover_type = "series".into();
+                                }
+                            },
+                        )
+                        .tip("Browse TV series in Discover"),
+                    ),
             );
         } else {
             let selected_eps = episodes_by_day
@@ -1863,9 +1943,10 @@ impl Session {
             .flex_shrink_0()
             .h_full()
             .rounded(sp(24.))
-            .bg(ca(OVERLAY_PANEL))
+            .bg(glass_panel_bg())
             .border_1()
-            .border_color(ca(BORDER_SUBTLE))
+            .border_color(ca(BORDER_GLASS))
+            .shadow(glass_shadow_lg())
             .p(sp(16.))
             .flex()
             .flex_col()
@@ -2015,6 +2096,8 @@ impl Session {
                 )
             });
 
+        let ep_tip = format!("Open {} S{:02}E{:02}", ep.meta.name, ep.season, ep.episode);
+
         div()
             .id(id)
             .w_full()
@@ -2056,6 +2139,7 @@ impl Session {
             .on_click(cx.listener(move |s, _, _, cx| {
                 s.open_calendar_episode(click_meta.clone(), click_vid.clone(), click_season, cx);
             }))
+            .tip(ep_tip)
     }
 
     pub fn render_downloads(&self, cx: &Context<Self>) -> Div {
@@ -2111,7 +2195,8 @@ impl Session {
                     "Offline video and torrent downloading via Stremio Service is not yet implemented in Lumenfin.",
                 );
                 cx.notify();
-            }));
+            }))
+            .tip("Search downloads (not yet implemented)");
 
         let header = div()
             .w_full()
@@ -2159,13 +2244,16 @@ impl Session {
                             .flex_wrap()
                             .justify_center()
                             .gap(sp(12.))
-                            .child(accent_pill_btn(
-                                "downloads-add-local",
-                                Some(icons::ADD),
-                                "Add local files",
-                                cx,
-                                |s, cx| s.open_files(cx),
-                            ))
+                            .child(
+                                accent_pill_btn(
+                                    "downloads-add-local",
+                                    Some(icons::ADD),
+                                    "Add local files",
+                                    cx,
+                                    |s, cx| s.open_files(cx),
+                                )
+                                .tip("Import local video files into Library"),
+                            )
                             .child(
                                 surface_pill_btn(
                                     "downloads-go-library",
@@ -2174,7 +2262,8 @@ impl Session {
                                     cx,
                                     |s, _| s.navigate(Page::Library),
                                 )
-                                .h(sp(44.)),
+                                .h(sp(44.))
+                                .tip("Open Library"),
                             ),
                     ),
             );
@@ -2245,7 +2334,8 @@ impl Session {
             .on_click(cx.listener(|s, _, _, cx| {
                 s.navigate(Page::Board);
                 cx.notify();
-            }));
+            }))
+            .tip(format!("Continue as {active_name}"));
 
         let add_profile_card = div()
             .id("profile-card-add")
@@ -2284,27 +2374,34 @@ impl Session {
                     "Multiple profiles with separate watchlists, addon permissions, and 4-digit PIN locks are not yet implemented.",
                 );
                 cx.notify();
-            }));
+            }))
+            .tip("Add a new user profile (not yet implemented)");
 
         let bottom_actions = row()
             .gap(sp(12.))
-            .child(surface_pill_btn(
-                "profiles-downloads",
-                Some(icons::DOWNLOAD),
-                "Downloads",
-                cx,
-                |s, _| s.navigate(Page::Downloads),
-            ))
-            .child(surface_pill_btn(
-                "profiles-account-settings",
-                Some(icons::SETTINGS_OUTLINE),
-                "Account Settings",
-                cx,
-                |s, _| {
-                    s.navigate(Page::Settings);
-                    s.screen.settings_section = SettingsSection::Account;
-                },
-            ));
+            .child(
+                surface_pill_btn(
+                    "profiles-downloads",
+                    Some(icons::DOWNLOAD),
+                    "Downloads",
+                    cx,
+                    |s, _| s.navigate(Page::Downloads),
+                )
+                .tip("Open Downloads"),
+            )
+            .child(
+                surface_pill_btn(
+                    "profiles-account-settings",
+                    Some(icons::SETTINGS_OUTLINE),
+                    "Account Settings",
+                    cx,
+                    |s, _| {
+                        s.navigate(Page::Settings);
+                        s.screen.settings_section = SettingsSection::Account;
+                    },
+                )
+                .tip("Open Account Settings"),
+            );
 
         div().size_full().child(
             div()
@@ -2399,7 +2496,8 @@ impl Session {
                     .on_click(cx.listener(|s, _, _, cx| {
                         s.screen.intro_login_mode = true;
                         cx.notify();
-                    })),
+                    }))
+                    .tip("Switch to Log in form"),
             )
             .child(
                 div()
@@ -2427,7 +2525,8 @@ impl Session {
                     .on_click(cx.listener(|s, _, _, cx| {
                         s.screen.intro_login_mode = false;
                         cx.notify();
-                    })),
+                    }))
+                    .tip("Switch to Sign up form"),
             );
 
         let email_form = column()
@@ -2497,7 +2596,12 @@ impl Session {
                             "Direct email and password sign-in is not yet implemented. Use Device Code linking below to connect your Stremio account.",
                         );
                         cx.notify();
-                    })),
+                    }))
+                    .tip(if login_mode {
+                        "Log in with email and password (not yet implemented)"
+                    } else {
+                        "Sign up with email and password (not yet implemented)"
+                    }),
             );
 
         // Working Device Code section
@@ -2517,13 +2621,16 @@ impl Session {
                                 .child("Stremio account linked"),
                         ),
                 )
-                .child(action_pill_btn(
-                    "intro-linked-continue",
-                    Some(icons::PLAY),
-                    "Continue to Board",
-                    cx,
-                    |s, _| s.navigate(Page::Board),
-                ))
+                .child(
+                    action_pill_btn(
+                        "intro-linked-continue",
+                        Some(icons::PLAY),
+                        "Continue to Board",
+                        cx,
+                        |s, _| s.navigate(Page::Board),
+                    )
+                    .tip("Go to Board"),
+                )
         } else if let Some(link) = self.link.clone() {
             let open_url = link.link.to_string();
             let finish_code = link.code.clone();
@@ -2565,7 +2672,8 @@ impl Session {
                                 move |_, cx| cx.open_url(&open_url),
                             )
                             .h(sp(44.))
-                            .flex_1(),
+                            .flex_1()
+                            .tip("Open Stremio device linking page in browser"),
                         )
                         .child(
                             action_pill_btn(
@@ -2577,7 +2685,8 @@ impl Session {
                                     s.finish_account_link(finish_code.clone());
                                 },
                             )
-                            .flex_1(),
+                            .flex_1()
+                            .tip("Complete Stremio account linking"),
                         ),
                 )
         } else {
@@ -2601,7 +2710,8 @@ impl Session {
                             s.begin_account_link();
                         },
                     )
-                    .w_full(),
+                    .w_full()
+                    .tip("Generate a Stremio device linking code"),
                 )
         };
 
@@ -2684,7 +2794,8 @@ impl Session {
                                     "Facebook OAuth sign-in is not yet implemented in Lumenfin. Use Device Code linking or Guest Login.",
                                 );
                                 cx.notify();
-                            })),
+                            }))
+                            .tip("Continue with Facebook (not yet implemented)"),
                     )
                     .child(
                         div()
@@ -2712,7 +2823,8 @@ impl Session {
                                     "Apple OAuth sign-in is not yet implemented in Lumenfin. Use Device Code linking or Guest Login.",
                                 );
                                 cx.notify();
-                            })),
+                            }))
+                            .tip("Continue with Apple (not yet implemented)"),
                     ),
             )
             .child(
@@ -2749,7 +2861,8 @@ impl Session {
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.navigate(Page::Board);
                                 cx.notify();
-                            })),
+                            }))
+                            .tip("Continue without signing in"),
                     )
                     .child(
                         div()

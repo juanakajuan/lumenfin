@@ -5,7 +5,111 @@ use crate::{
     ui::{icons, theme::*},
 };
 use gpui::{prelude::*, *};
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
+
+const TOOLTIP_DELAY: Duration = Duration::from_millis(750);
+const TOOLTIP_ANIM_DURATION: Duration = Duration::from_millis(180);
+
+pub struct Tooltip {
+    text: SharedString,
+    shortcut: Option<SharedString>,
+}
+
+impl Tooltip {
+    pub fn new(text: impl Into<SharedString>) -> Self {
+        Self {
+            text: text.into(),
+            shortcut: None,
+        }
+    }
+
+    pub fn with_shortcut(text: impl Into<SharedString>, shortcut: impl Into<SharedString>) -> Self {
+        Self {
+            text: text.into(),
+            shortcut: Some(shortcut.into()),
+        }
+    }
+}
+
+impl Render for Tooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let mut inner = div()
+            .px(sp(11.))
+            .py(sp(7.))
+            .max_w(sp(300.))
+            .rounded(sp(10.))
+            .bg(glass_tooltip_bg())
+            .border_1()
+            .border_color(ca(BORDER_GLASS))
+            .shadow(glass_shadow())
+            .flex()
+            .items_center()
+            .gap(sp(8.))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ca(FG_PRIMARY))
+                    .when(self.text.len() <= 48, |d| d.whitespace_nowrap())
+                    .child(self.text.clone()),
+            );
+
+        if let Some(shortcut) = &self.shortcut {
+            inner = inner.child(
+                div()
+                    .px(sp(5.))
+                    .py(sp(1.))
+                    .rounded(sp(4.))
+                    .bg(ca(SURFACE_HOVER))
+                    .border_1()
+                    .border_color(ca(BORDER_SUBTLE))
+                    .text_size(sp(10.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ca(FG_SECONDARY))
+                    .whitespace_nowrap()
+                    .flex_shrink_0()
+                    .child(shortcut.clone()),
+            );
+        }
+
+        div().pl(sp(10.)).pt(sp(14.)).child(inner).with_animation(
+            "tooltip-enter",
+            Animation::new(TOOLTIP_ANIM_DURATION).with_easing(ease_out_quint()),
+            |el, delta| {
+                let top_offset = 14.0 + (1.0 - delta) * 5.0;
+                el.opacity(delta).pt(sp(top_offset))
+            },
+        )
+    }
+}
+
+pub trait TooltipExt: StatefulInteractiveElement + Sized {
+    fn tip(self, text: impl Into<SharedString>) -> Self {
+        let text: SharedString = text.into();
+        self.tooltip_show_delay(TOOLTIP_DELAY)
+            .tooltip(move |_, cx| {
+                let text = text.clone();
+                cx.new(|_| Tooltip::new(text)).into()
+            })
+    }
+
+    fn tip_with_shortcut(
+        self,
+        text: impl Into<SharedString>,
+        shortcut: impl Into<SharedString>,
+    ) -> Self {
+        let text: SharedString = text.into();
+        let shortcut: SharedString = shortcut.into();
+        self.tooltip_show_delay(TOOLTIP_DELAY)
+            .tooltip(move |_, cx| {
+                let text = text.clone();
+                let shortcut = shortcut.clone();
+                cx.new(|_| Tooltip::with_shortcut(text, shortcut)).into()
+            })
+    }
+}
+
+impl<E: StatefulInteractiveElement + Sized> TooltipExt for E {}
 
 pub const SHORTCUTS_GENERAL: &[(&str, &[&str])] = &[
     ("Search", &["Ctrl", "K"]),
@@ -388,10 +492,10 @@ pub fn toast_banner_pill(
         .py(sp(10.))
         .max_w(relative(0.85))
         .rounded_full()
-        .bg(c(MODAL_BG))
+        .bg(glass_modal_bg())
         .border_1()
-        .border_color(ca(BORDER_MEDIUM))
-        .shadow_lg()
+        .border_color(ca(BORDER_GLASS))
+        .shadow(glass_shadow())
         .flex()
         .items_center()
         .gap(sp(10.))
@@ -419,12 +523,14 @@ pub fn toast_banner_pill(
             on_dismiss(s, cx);
             cx.notify();
         }))
+        .tip("Click to dismiss")
 }
 
 pub struct IconHalf {
     pub id: ElementId,
     pub icon: &'static [u8],
     pub active: bool,
+    pub tooltip: SharedString,
     pub action: SessionAction,
 }
 
@@ -433,12 +539,14 @@ impl IconHalf {
         id: impl Into<ElementId>,
         icon: &'static [u8],
         active: bool,
+        tooltip: impl Into<SharedString>,
         action: impl Fn(&mut Session, &mut Context<Session>) + 'static,
     ) -> Self {
         Self {
             id: id.into(),
             icon,
             active,
+            tooltip: tooltip.into(),
             action: Box::new(action),
         }
     }
@@ -488,6 +596,7 @@ pub fn joined_icon_pill(left: IconHalf, right: IconHalf, cx: &Context<Session>) 
                 cb(s, cx);
                 cx.notify();
             }))
+            .tip(item.tooltip)
     };
 
     div()
@@ -544,7 +653,8 @@ pub fn metadata_pill_group(
                     cx.stop_propagation();
                     cb_item(s, value.clone(), cx);
                     cx.notify();
-                })),
+                }))
+                .tip(format!("Search {item}")),
         );
     }
     column()
@@ -559,12 +669,14 @@ pub fn metadata_pill_group(
         .child(chips)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn circle_icon_btn(
     id: impl Into<ElementId>,
     diameter: f32,
     icon_bytes: &'static [u8],
     icon_size: f32,
     active: bool,
+    tooltip: impl Into<SharedString>,
     cx: &Context<Session>,
     action: impl Fn(&mut Session, &mut Context<Session>) + 'static,
 ) -> Stateful<Div> {
@@ -593,6 +705,7 @@ pub fn circle_icon_btn(
             action(s, cx);
             cx.notify();
         }))
+        .tip(tooltip)
 }
 
 pub fn chip_btn(
@@ -730,6 +843,7 @@ pub fn dropdown_option(
     cx: &Context<Session>,
     action: impl Fn(&mut Session, &mut Context<Session>) + 'static,
 ) -> Stateful<Div> {
+    let label: SharedString = label.into();
     div()
         .id(id)
         .h(sp(40.))
@@ -757,7 +871,7 @@ pub fn dropdown_option(
         })
         .cursor_pointer()
         .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
-        .child(div().flex_1().min_w_0().truncate().child(label.into()))
+        .child(div().flex_1().min_w_0().truncate().child(label.clone()))
         .when(selected, |d| {
             d.child(div().size(sp(8.)).rounded_full().bg(c(ACTION)))
         })
@@ -767,6 +881,7 @@ pub fn dropdown_option(
             action(s, cx);
             cx.notify();
         }))
+        .tip(label)
 }
 
 pub fn dropdown_panel(width: f32) -> Div {
@@ -779,10 +894,10 @@ pub fn dropdown_panel(width: f32) -> Div {
         .overflow_hidden()
         .p(sp(6.))
         .rounded(sp(12.))
-        .bg(c(MODAL_BG))
+        .bg(glass_modal_bg())
         .border_1()
-        .border_color(ca(BORDER_MEDIUM))
-        .shadow_lg()
+        .border_color(ca(BORDER_GLASS))
+        .shadow(glass_shadow_lg())
 }
 
 pub fn dropdown_scroll_panel(id: impl Into<ElementId>, width: f32) -> Stateful<Div> {
@@ -796,10 +911,10 @@ pub fn dropdown_scroll_panel(id: impl Into<ElementId>, width: f32) -> Stateful<D
         .overflow_y_scroll()
         .p(sp(6.))
         .rounded(sp(12.))
-        .bg(c(MODAL_BG))
+        .bg(glass_modal_bg())
         .border_1()
-        .border_color(ca(BORDER_MEDIUM))
-        .shadow_lg()
+        .border_color(ca(BORDER_GLASS))
+        .shadow(glass_shadow_lg())
         .on_click(|_, _, cx| cx.stop_propagation())
 }
 
@@ -1075,7 +1190,7 @@ impl Session {
                 ca(TRANSPARENT)
             })
             .hover(|s| s.border_color(ca(BORDER_ACTIVE)))
-            .child(self.art_cover(art_url));
+            .child(crate::ui::board::art_cover_rounded(self, art_url, 12.));
 
         if opts.show_play_overlay {
             poster = poster.child(
@@ -1145,7 +1260,8 @@ impl Session {
                         cx.stop_propagation();
                         dismiss_fn(s, cx);
                         cx.notify();
-                    })),
+                    }))
+                    .tip("Remove"),
             );
         }
 
@@ -1161,9 +1277,21 @@ impl Session {
                     .rounded_full()
                     .bg(ca(PROGRESS_TRACK))
                     .overflow_hidden()
-                    .child(div().h_full().w(relative(pct)).bg(ca(FG_PRIMARY))),
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(pct))
+                            .rounded_full()
+                            .bg(ca(FG_PRIMARY)),
+                    ),
             );
         }
+
+        let card_tip = if opts.show_play_overlay {
+            format!("Resume {}", meta.name)
+        } else {
+            meta.name.clone()
+        };
 
         let footer = if let Some(sub) = opts.subtitle {
             div()
@@ -1232,21 +1360,22 @@ impl Session {
                 on_click(s, cx);
                 cx.notify();
             }))
+            .tip(card_tip)
     }
 
     pub fn continue_watching_card(
         &mut self,
         id: impl Into<ElementId>,
-        dismiss_id: impl Into<ElementId>,
         entry: &Entry,
+        width: f32,
         cx: &Context<Self>,
         on_click: impl Fn(&mut Session, &mut Context<Self>) + 'static,
         on_dismiss: impl Fn(&mut Session, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         let card_id: ElementId = id.into();
+        let dismiss_id = ElementId::Name(SharedString::from(format!("cw-dismiss-{card_id:?}")));
         let group_name = SharedString::from(format!("cw-group-{card_id:?}"));
-        let width = 288.;
-        let height = 162.;
+        let height = width * 0.5625;
 
         let (ep_label, ep_title, ep_thumb) =
             continue_watching_episode_info(&entry.meta, &entry.video_id);
@@ -1255,6 +1384,12 @@ impl Session {
             .or(entry.meta.poster.as_ref());
         let time_left = remaining_time_label(entry.position, entry.duration);
         let progress = (entry.duration > 0.).then(|| (entry.position / entry.duration) as f32);
+
+        let cw_tip = match (&ep_label, &ep_title) {
+            (Some(code), Some(title)) => format!("Resume {} · {code} — {title}", entry.meta.name),
+            (Some(code), None) => format!("Resume {} · {code}", entry.meta.name),
+            _ => format!("Resume {}", entry.meta.name),
+        };
 
         let mut text_stack = div().w_full().min_w_0().flex().flex_col().gap(sp(1.));
         if let Some(code) = ep_label {
@@ -1382,13 +1517,15 @@ impl Session {
                     cx.stop_propagation();
                     on_dismiss(s, cx);
                     cx.notify();
-                })),
+                }))
+                .tip("Dismiss from Continue Watching"),
         );
 
         card.on_click(cx.listener(move |s, _, _, cx| {
             on_click(s, cx);
             cx.notify();
         }))
+        .tip(cw_tip)
     }
 }
 

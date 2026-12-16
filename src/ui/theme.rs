@@ -1,4 +1,7 @@
-use gpui::{Background, Hsla, Rems, Rgba, linear_color_stop, linear_gradient, rems, rgb, rgba};
+use gpui::{
+    Background, BoxShadow, Hsla, Rems, Rgba, linear_color_stop, linear_gradient, point, px, rems,
+    rgb, rgba,
+};
 
 /// Design pixels expressed in `rems` (16px = 1rem at 100% zoom) so
 /// `window.set_rem_size(px(16.0 * zoom))` scales every box, icon, radius, and gap with text.
@@ -9,27 +12,25 @@ pub fn sp(pixels: f32) -> Rems {
 
 // Pure monochrome dark background and surface tokens (per user requirement)
 pub const BG_PRIMARY: u32 = 0x0b0b0b;
-pub const BG_SECONDARY: u32 = 0x121212;
-pub const MODAL_BG: u32 = 0x151515;
 pub const CARD_BG: u32 = 0x161616;
 pub const PURE_BLACK: u32 = 0x000000;
 
 // Translucent monochrome overlays and borders
-pub const SURFACE: u32 = 0xffffff0f; // rgba(255,255,255,0.06)
-pub const SURFACE_HOVER: u32 = 0xffffff1c; // rgba(255,255,255,0.11)
-pub const SURFACE_STRONG: u32 = 0xffffff29; // rgba(255,255,255,0.16)
-pub const BORDER_SUBTLE: u32 = 0xffffff14; // rgba(255,255,255,0.08)
-pub const BORDER_MEDIUM: u32 = 0xffffff28; // rgba(255,255,255,0.16)
+pub const SURFACE: u32 = 0xffffff12; // rgba(255,255,255,0.07)
+pub const SURFACE_HOVER: u32 = 0xffffff21; // rgba(255,255,255,0.13)
+pub const SURFACE_STRONG: u32 = 0xffffff30; // rgba(255,255,255,0.19)
+pub const BORDER_SUBTLE: u32 = 0xffffff1a; // rgba(255,255,255,0.10)
+pub const BORDER_MEDIUM: u32 = 0xffffff2c; // rgba(255,255,255,0.17)
+pub const BORDER_GLASS: u32 = 0xffffff33; // rgba(255,255,255,0.20) specular glass edge
 pub const BORDER_ACTIVE: u32 = 0xffffffe6; // rgba(255,255,255,0.90)
-pub const OVERLAY_PANEL: u32 = 0x0d0d0dd6; // frosted charcoal floating panel
-pub const OVERLAY_NAV: u32 = 0x141414cc; // frosted monochrome floating pill nav
-pub const OVERLAY_BADGE: u32 = 0x0b0b0bb8;
-pub const OVERLAY_PLAY: u32 = 0x0b0b0b88;
-pub const OVERLAY_SCRIM: u32 = 0x0b0b0be6;
+pub const OVERLAY_PANEL: u32 = 0x101014bf; // translucent frosted charcoal floating panel
+pub const OVERLAY_BADGE: u32 = 0x0b0b0ba8;
+pub const OVERLAY_PLAY: u32 = 0x0b0b0b80;
+pub const OVERLAY_SCRIM: u32 = 0x0b0b0bd6;
 pub const THUMB_SCRIM: u32 = 0x00000066;
-pub const CELL_EMPTY_BG: u32 = 0xffffff05;
+pub const CELL_EMPTY_BG: u32 = 0xffffff06;
 pub const PROGRESS_TRACK: u32 = 0xffffff4d;
-pub const MODAL_BACKDROP: u32 = 0x00000099; // rgba(0,0,0,0.60)
+pub const MODAL_BACKDROP: u32 = 0x00000080; // rgba(0,0,0,0.50)
 pub const TRANSPARENT: u32 = 0x00000000;
 
 // Foreground monochrome text hierarchy
@@ -75,30 +76,120 @@ pub fn cha(hex: u32) -> Hsla {
     rgba(hex).into()
 }
 
-/// Subtle monochrome page backdrop gradient matching Stremio's 41deg depth without purple tint.
+/// Translucent monochrome page backdrop so Wayland/X11 compositor blur shines through.
 pub fn page_bg() -> Background {
     linear_gradient(
         41.0,
-        linear_color_stop(ch(BG_PRIMARY), 0.0),
-        linear_color_stop(ch(BG_SECONDARY), 1.0),
+        linear_color_stop(cha(0x0b0b0bd6), 0.0),
+        linear_color_stop(cha(0x131317de), 1.0),
     )
+}
+
+/// Frosted glass gradient for floating navigation pills and bars.
+pub fn glass_nav_bg() -> Background {
+    linear_gradient(
+        180.0,
+        linear_color_stop(cha(0x24242ac2), 0.0),
+        linear_color_stop(cha(0x131317b8), 1.0),
+    )
+}
+
+/// Frosted glass gradient for floating panels, menus, and popups.
+pub fn glass_panel_bg() -> Background {
+    linear_gradient(
+        180.0,
+        linear_color_stop(cha(0x1e1e24cc), 0.0),
+        linear_color_stop(cha(0x101014c2), 1.0),
+    )
+}
+
+/// Frosted glass gradient for dialogs and dropdown surfaces.
+pub fn glass_modal_bg() -> Background {
+    linear_gradient(
+        180.0,
+        linear_color_stop(cha(0x202026db), 0.0),
+        linear_color_stop(cha(0x131317d4), 1.0),
+    )
+}
+
+/// Translucent frosted glass gradient for hover tooltips.
+pub fn glass_tooltip_bg() -> Background {
+    linear_gradient(
+        180.0,
+        linear_color_stop(cha(0x24242ac9), 0.0),
+        linear_color_stop(cha(0x121216bf), 1.0),
+    )
+}
+
+/// Soft diffused shadow with a subtle inner top sheen for floating glass pills and tooltips.
+pub fn glass_shadow() -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: cha(0x00000066),
+            offset: point(px(0.), px(8.)),
+            blur_radius: px(22.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+        BoxShadow {
+            color: cha(0x00000040),
+            offset: point(px(0.), px(2.)),
+            blur_radius: px(6.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+        BoxShadow {
+            color: cha(0xffffff24),
+            offset: point(px(0.), px(1.)),
+            blur_radius: px(1.),
+            spread_radius: px(0.),
+            inset: true,
+        },
+    ]
+}
+
+/// Deeper diffused shadow with a subtle inner top sheen for modals, menus, and drawers.
+pub fn glass_shadow_lg() -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: cha(0x00000080),
+            offset: point(px(0.), px(14.)),
+            blur_radius: px(34.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+        BoxShadow {
+            color: cha(0x0000004d),
+            offset: point(px(0.), px(4.)),
+            blur_radius: px(10.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+        BoxShadow {
+            color: cha(0xffffff24),
+            offset: point(px(0.), px(1.)),
+            blur_radius: px(1.),
+            spread_radius: px(0.),
+            inset: true,
+        },
+    ]
 }
 
 /// Left-to-right hero scrim over full-bleed backdrop artwork.
 pub fn scrim_left() -> Background {
     linear_gradient(
         90.0,
-        linear_color_stop(cha(0x0b0b0bf2), 0.0),
+        linear_color_stop(cha(0x0b0b0be6), 0.0),
         linear_color_stop(cha(0x0b0b0b00), 0.72),
     )
 }
 
-/// Bottom-up hero scrim fading seamlessly into monochrome page background.
+/// Bottom-up hero scrim fading seamlessly into translucent monochrome page background.
 pub fn scrim_bottom() -> Background {
     linear_gradient(
         0.0,
-        linear_color_stop(cha(0x0b0b0bff), 0.0),
-        linear_color_stop(cha(0x0b0b0b00), 0.55),
+        linear_color_stop(cha(0x0b0b0bd9), 0.0),
+        linear_color_stop(cha(0x0b0b0b00), 0.58),
     )
 }
 
