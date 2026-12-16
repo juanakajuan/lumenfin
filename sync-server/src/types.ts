@@ -29,6 +29,64 @@ export interface LoginRequest {
   readonly password: string;
 }
 
+export interface ChangePasswordRequest {
+  readonly current_password: string;
+  readonly new_password: string;
+  readonly confirm_password: string;
+  readonly revoke_other_sessions: boolean;
+}
+
+export interface DeleteAccountRequest {
+  readonly password: string;
+}
+
+export interface StoredSession {
+  readonly token_hash: string;
+  readonly created_at_ms: number;
+  readonly expires_at_ms: number;
+}
+
+export interface SessionInfo {
+  readonly id: string;
+  readonly created_at_ms: number;
+  readonly expires_at_ms: number;
+  readonly current: boolean;
+}
+
+export interface SessionsListResponse {
+  readonly sessions: readonly SessionInfo[];
+}
+
+export interface ChangePasswordResponse {
+  readonly ok: true;
+  readonly revoked_sessions: number;
+}
+
+export interface RevokeSessionsResponse {
+  readonly ok: true;
+  readonly revoked_sessions: number;
+}
+
+export interface RevokeSessionResponse {
+  readonly ok: true;
+  readonly revoked_current: boolean;
+}
+
+export interface ClearHistoryResponse {
+  readonly ok: true;
+  readonly cleared: number;
+  readonly cursor: number;
+}
+
+export interface AccountExportResponse {
+  readonly exported_at_ms: number;
+  readonly account: AccountPublic;
+  readonly cursor: number;
+  readonly active_sessions: number;
+  readonly progress: readonly ProgressRecord[];
+  readonly library: readonly LibraryRecord[];
+}
+
 export interface ProgressRecord {
   readonly kind: string;
   readonly meta_id: string;
@@ -249,6 +307,88 @@ export function parseLoginRequest(input: unknown): ParseResult<LoginRequest> {
     email: email.value,
     password,
   });
+}
+
+export function parseChangePasswordRequest(
+  input: unknown,
+): ParseResult<ChangePasswordRequest> {
+  if (!isRecord(input)) {
+    return fail("request body must be a JSON object");
+  }
+  const currentPassword = input["current_password"];
+  if (
+    typeof currentPassword !== "string" ||
+    currentPassword.length === 0 ||
+    currentPassword.length > MAX_PASSWORD_LENGTH
+  ) {
+    return fail(
+      `current_password must be a non-empty string of at most ${MAX_PASSWORD_LENGTH} characters`,
+    );
+  }
+  const newPassword = input["new_password"];
+  if (typeof newPassword !== "string") {
+    return fail("new_password must be a string");
+  }
+  if (newPassword.length < MIN_PASSWORD_LENGTH) {
+    return fail(
+      `new_password must be at least ${MIN_PASSWORD_LENGTH} characters`,
+    );
+  }
+  if (newPassword.length > MAX_PASSWORD_LENGTH) {
+    return fail(
+      `new_password must be at most ${MAX_PASSWORD_LENGTH} characters`,
+    );
+  }
+  const confirmPassword = input["confirm_password"];
+  if (typeof confirmPassword !== "string") {
+    return fail("confirm_password must be a string");
+  }
+  if (confirmPassword !== newPassword) {
+    return fail("new_password and confirm_password do not match");
+  }
+  if (newPassword === currentPassword) {
+    return fail("new_password must differ from current_password");
+  }
+  const rawRevokeOther = input["revoke_other_sessions"];
+  let revokeOtherSessions = true;
+  if (rawRevokeOther !== undefined) {
+    if (typeof rawRevokeOther !== "boolean") {
+      return fail("revoke_other_sessions must be a boolean");
+    }
+    revokeOtherSessions = rawRevokeOther;
+  }
+  return ok({
+    current_password: currentPassword,
+    new_password: newPassword,
+    confirm_password: confirmPassword,
+    revoke_other_sessions: revokeOtherSessions,
+  });
+}
+
+export function parseDeleteAccountRequest(
+  input: unknown,
+): ParseResult<DeleteAccountRequest> {
+  if (!isRecord(input)) {
+    return fail("request body must be a JSON object");
+  }
+  const password = input["password"];
+  if (
+    typeof password !== "string" ||
+    password.length === 0 ||
+    password.length > MAX_PASSWORD_LENGTH
+  ) {
+    return fail(
+      `password must be a non-empty string of at most ${MAX_PASSWORD_LENGTH} characters`,
+    );
+  }
+  return ok({ password });
+}
+
+export function parseSessionId(raw: string): ParseResult<string> {
+  if (!/^[0-9a-f]{24}$/.test(raw)) {
+    return fail("session id must be a 24-character lowercase hex string");
+  }
+  return ok(raw);
 }
 
 export function parseProgressRecord(

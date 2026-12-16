@@ -61,6 +61,17 @@ A `LibraryRecord` tracks library membership for one `(kind, meta_id)` tuple.
 | `removed` | `boolean` | Soft-delete tombstone flag. Set `true` when the user removes an item from the library. |
 | `updated_at_ms` | `integer` | Client write timestamp in Unix epoch milliseconds. |
 
+### SessionInfo
+
+A `SessionInfo` object describes one active login session without exposing the session token or its database hash.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `id` | `string` | Public 24-character lowercase hex identifier derived from `SHA-256("lumenfin-session-id:" + token_hash)`. |
+| `created_at_ms` | `integer` | Session creation time in Unix epoch milliseconds. |
+| `expires_at_ms` | `integer` | Session expiry time in Unix epoch milliseconds. |
+| `current` | `boolean` | `true` when this session matches the caller's bearer token. |
+
 ## Endpoints
 
 ### `GET /v1/health`
@@ -182,6 +193,104 @@ Status codes:
 
 - `200 OK`: Session is valid.
 - `401 Unauthorized`: Token is missing, expired, or revoked.
+
+### `POST /v1/auth/password`
+
+Change the authenticated account password. Authentication is required.
+
+Request body:
+
+```json
+{
+	"current_password": "correct-horse-battery-staple",
+	"new_password": "new-horse-battery-staple",
+	"confirm_password": "new-horse-battery-staple",
+	"revoke_other_sessions": true
+}
+```
+
+The `new_password` value must be 8 to 128 characters, match `confirm_password`, and differ from `current_password`. The `revoke_other_sessions` boolean is optional and defaults to `true`.
+
+Response `200 OK`:
+
+```json
+{
+	"ok": true,
+	"revoked_sessions": 2
+}
+```
+
+Status codes:
+
+- `200 OK`: Password updated.
+- `400 Bad Request`: Validation failed for `current_password`, `new_password`, `confirm_password`, or `revoke_other_sessions`.
+- `401 Unauthorized`: Token is invalid, or `current_password` is incorrect.
+- `405 Method Not Allowed`: HTTP method is not `POST`.
+
+### `GET /v1/auth/sessions`
+
+List active sessions for the authenticated account, ordered by `created_at_ms` descending. Expired sessions are excluded. Authentication is required.
+
+Response `200 OK`:
+
+```json
+{
+	"sessions": [
+		{
+			"id": "a1b2c3d4e5f60718293a4b5c",
+			"created_at_ms": 1765872000000,
+			"expires_at_ms": 1773648000000,
+			"current": true
+		}
+	]
+}
+```
+
+Status codes:
+
+- `200 OK`: Active sessions returned.
+- `401 Unauthorized`: Token is missing, expired, or revoked.
+- `405 Method Not Allowed`: HTTP method is not `GET` or `DELETE`.
+
+### `DELETE /v1/auth/sessions`
+
+Revoke every session for the authenticated account except the caller's current session. Authentication is required.
+
+Response `200 OK`:
+
+```json
+{
+	"ok": true,
+	"revoked_sessions": 2
+}
+```
+
+Status codes:
+
+- `200 OK`: Other sessions revoked.
+- `401 Unauthorized`: Token is missing, expired, or revoked.
+- `405 Method Not Allowed`: HTTP method is not `GET` or `DELETE`.
+
+### `DELETE /v1/auth/sessions/:id`
+
+Revoke one active session owned by the authenticated account. The `:id` path parameter must be a 24-character lowercase hex string from `GET /v1/auth/sessions`. Authentication is required.
+
+Response `200 OK`:
+
+```json
+{
+	"ok": true,
+	"revoked_current": false
+}
+```
+
+Status codes:
+
+- `200 OK`: Session revoked. `revoked_current` is `true` when the caller revoked their own session.
+- `400 Bad Request`: `:id` is not a 24-character lowercase hex string.
+- `401 Unauthorized`: Token is missing, expired, or revoked.
+- `404 Not Found`: No active session for this account matches `:id`.
+- `405 Method Not Allowed`: HTTP method is not `DELETE`.
 
 ### `PUT /v1/sync/progress`
 
@@ -329,6 +438,82 @@ Status codes:
 - `200 OK`: Delta records returned with the latest server `cursor`.
 - `400 Bad Request`: `since` is not a non-negative integer.
 - `401 Unauthorized`: Token is missing, expired, or revoked.
+
+### `POST /v1/sync/history/clear`
+
+Clear cloud watch history for the authenticated account. The server writes tombstones for every non-removed `ProgressRecord` and leaves library records unchanged. Authentication is required.
+
+For each row with `removed = 0`, the server increments the account `cursor` and sets `removed` to `true`. It resets `position_ms`, `duration_ms`, and `times_watched` to `0`, sets `watched` to `false`, and sets `updated_at_ms` to `max(previous_updated_at_ms + 1, now_ms)`. Other devices receive these tombstones on their next `GET /v1/sync/pull`. If no non-removed rows exist, the server returns `cleared: 0` and leaves `cursor` unchanged.
+
+Response `200 OK`:
+
+```json
+{
+	"ok": true,
+	"cleared": 3,
+	"cursor": 47
+}
+```
+
+Status codes:
+
+- `200 OK`: History cleared and latest `cursor` returned.
+- `401 Unauthorized`: Token is missing, expired, or revoked.
+- `405 Method Not Allowed`: HTTP method is not `POST`.
+
+### `GET /v1/account/export`
+
+Export all account metadata, progress records, and library records for the authenticated account. Progress and library arrays are ordered by `server_seq` ascending. Password hashes and session token hashes are never included. Authentication is required.
+
+Response `200 OK`:
+
+```json
+{
+	"exported_at_ms": 1765873000000,
+	"account": {
+		"id": "acc_01J...",
+		"email": "user@example.com",
+		"created_at_ms": 1765872000000
+	},
+	"cursor": 47,
+	"active_sessions": 2,
+	"progress": [],
+	"library": []
+}
+```
+
+Status codes:
+
+- `200 OK`: Export payload returned.
+- `401 Unauthorized`: Token is missing, expired, or revoked.
+- `405 Method Not Allowed`: HTTP method is not `GET`.
+
+### `DELETE /v1/account`
+
+Permanently delete the authenticated account and all associated sessions, progress records, and library records. Authentication is required.
+
+Request body:
+
+```json
+{
+	"password": "correct-horse-battery-staple"
+}
+```
+
+Response `200 OK`:
+
+```json
+{
+	"ok": true
+}
+```
+
+Status codes:
+
+- `200 OK`: Account and all associated data deleted.
+- `400 Bad Request`: `password` is missing, empty, or longer than 128 characters.
+- `401 Unauthorized`: Token is invalid, or `password` is incorrect.
+- `405 Method Not Allowed`: HTTP method is not `DELETE`.
 
 ## Exact-position resume invariant
 
