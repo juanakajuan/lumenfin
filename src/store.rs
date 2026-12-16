@@ -748,13 +748,6 @@ fn directory() -> Result<PathBuf, String> {
         .ok_or_else(|| "Cannot find your local data folder.".to_owned())
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired by follow-up player and settings UI modules"
-    )
-)]
 pub fn custom_mpv_config_path() -> Option<PathBuf> {
     dirs::config_dir().map(|base| base.join("lumenfin").join("mpv.conf"))
 }
