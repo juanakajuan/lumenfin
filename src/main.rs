@@ -558,7 +558,11 @@ pub enum Message {
     Download(u64, Result<Vec<account::Record>, String>),
     Upload(u64, Result<usize, String>),
     SyncAuth(u64, Result<sync::SyncAccount, String>),
-    SyncFull(u64, bool, Result<(sync::SyncPullResponse, usize, usize), String>),
+    SyncFull(
+        u64,
+        bool,
+        Result<(sync::SyncPullResponse, usize, usize), String>,
+    ),
     SyncPull(u64, Result<sync::SyncPullResponse, String>),
     SyncProgressPushed(u64, Result<sync::ProgressPutResponse, String>),
     SyncLoggedOut(u64),
@@ -828,10 +832,7 @@ impl Session {
                     .await;
                 if this
                     .update(cx, |s, _| {
-                        if s.data.sync_account.is_some()
-                            && !s.sync_busy
-                            && s.playing.is_none()
-                        {
+                        if s.data.sync_account.is_some() && !s.sync_busy && s.playing.is_none() {
                             s.sync_pull_background();
                         }
                     })
@@ -2070,12 +2071,7 @@ impl Session {
                 self.sync_busy = false;
                 match result {
                     Ok((pulled, pushed_progress, pushed_library)) => {
-                        let summary =
-                            sync::merge_remote(&mut self.data, pulled.progress, pulled.library);
-                        if let Some(acc) = &mut self.data.sync_account {
-                            acc.cursor = pulled.cursor;
-                            acc.last_synced_at_ms = chrono::Utc::now().timestamp_millis();
-                        }
+                        let summary = apply_sync_pull(&mut self.data, pulled);
                         if summary.library_added > 0 || summary.library_removed > 0 {
                             self.calendar_fetched = false;
                         }
@@ -2105,12 +2101,7 @@ impl Session {
                 self.sync_busy = false;
                 if let Ok(pulled) = result {
                     let changed = !pulled.progress.is_empty() || !pulled.library.is_empty();
-                    let summary =
-                        sync::merge_remote(&mut self.data, pulled.progress, pulled.library);
-                    if let Some(acc) = &mut self.data.sync_account {
-                        acc.cursor = pulled.cursor;
-                        acc.last_synced_at_ms = chrono::Utc::now().timestamp_millis();
-                    }
+                    let summary = apply_sync_pull(&mut self.data, pulled);
                     if changed {
                         if summary.library_added > 0 || summary.library_removed > 0 {
                             self.calendar_fetched = false;
@@ -2120,20 +2111,9 @@ impl Session {
                     }
                 }
             }
-            Message::SyncProgressPushed(g, result) if g == self.sync_generation => match result {
-                Ok(resp) => {
-                    if let Some(acc) = &mut self.data.sync_account {
-                        acc.last_synced_at_ms = chrono::Utc::now().timestamp_millis();
-                        if resp.cursor > acc.cursor {
-                            acc.cursor = resp.cursor;
-                        }
-                    }
-                    self.sync_status_text = Some("Synced".into());
-                }
-                Err(err) => {
-                    self.sync_status_text = Some(err);
-                }
-            },
+            Message::SyncProgressPushed(g, result) if g == self.sync_generation => {
+                self.sync_status_text = Some(handle_progress_push(&mut self.data, result));
+            }
             Message::SyncLoggedOut(_) => {}
             Message::Devices(g, result) if g == self.devices_generation => match result {
                 Ok(devices) => {
@@ -2929,6 +2909,30 @@ impl Session {
     }
 }
 
+fn apply_sync_pull(data: &mut Data, pulled: sync::SyncPullResponse) -> sync::MergeSummary {
+    let summary = sync::merge_remote(data, pulled.progress, pulled.library);
+    if let Some(account) = &mut data.sync_account {
+        account.cursor = pulled.cursor;
+        account.last_synced_at_ms = chrono::Utc::now().timestamp_millis();
+    }
+    summary
+}
+
+fn handle_progress_push(
+    data: &mut Data,
+    result: Result<sync::ProgressPutResponse, String>,
+) -> String {
+    match result {
+        Ok(_) => {
+            if let Some(account) = &mut data.sync_account {
+                account.last_synced_at_ms = chrono::Utc::now().timestamp_millis();
+            }
+            "Synced".into()
+        }
+        Err(err) => err,
+    }
+}
+
 fn apply_playback_state(
     data: &mut Data,
     playback_state: &mut player::PlaybackState,
@@ -3115,6 +3119,72 @@ mod tests {
         SearchAction, apply_playback_state, classify_search_input, player, store,
     };
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn local_push_does_not_skip_another_devices_progress() {
+        use super::{apply_sync_pull, handle_progress_push, sync};
+
+        for push_first in [false, true] {
+            let mut data = Data {
+                sync_account: Some(sync::SyncAccount {
+                    server_url: "https://sync.example".into(),
+                    account_id: "test".into(),
+                    email: "test@example.org".into(),
+                    token: "test".into(),
+                    cursor: 10,
+                    last_synced_at_ms: 0,
+                }),
+                ..Data::default()
+            };
+            let remote_cursor = 12;
+            let pull = sync::SyncPullResponse {
+                cursor: 11,
+                ..Default::default()
+            };
+            let push = sync::ProgressPutResponse {
+                cursor: 13,
+                applied: true,
+                record: None,
+            };
+            if push_first {
+                handle_progress_push(&mut data, Ok(push));
+                assert_eq!(data.sync_account.as_ref().unwrap().cursor, 10);
+                apply_sync_pull(&mut data, pull);
+            } else {
+                apply_sync_pull(&mut data, pull);
+                handle_progress_push(&mut data, Ok(push));
+            }
+
+            let since = data.sync_account.as_ref().unwrap().cursor;
+            let remote = sync::ProgressRecord {
+                kind: "movie".into(),
+                meta_id: "tt123".into(),
+                video_id: "tt123".into(),
+                title: "Remote movie".into(),
+                poster: None,
+                position_ms: 42000,
+                duration_ms: 120000,
+                watched: false,
+                times_watched: 0,
+                updated_at_ms: 1000,
+                removed: false,
+            };
+            let next = sync::SyncPullResponse {
+                cursor: 13,
+                progress: (since < remote_cursor)
+                    .then_some(remote)
+                    .into_iter()
+                    .collect(),
+                library: vec![],
+            };
+            apply_sync_pull(&mut data, next);
+            assert_eq!(data.history.len(), 1);
+            assert_eq!(data.history[0].video_id, "tt123");
+            assert_eq!(data.history[0].position, 42.0);
+            assert_eq!(since, 11);
+            assert_eq!(data.sync_account.as_ref().unwrap().cursor, 13);
+        }
+    }
 
     #[test]
     fn timeout_is_three_seconds() {
