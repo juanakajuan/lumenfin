@@ -1,5 +1,5 @@
 use crate::{
-    ActiveInput, CINEMA, Dropdown, Page, Session, SettingsSection, Shelf,
+    CINEMA, Page, Session, SettingsSection, Shelf,
     addon::Meta,
     store::Entry,
     ui::{components::*, icons, theme::*},
@@ -939,7 +939,7 @@ impl Session {
             .pb(sp(56.));
 
         if self.screen.query.is_empty() {
-            scroll = scroll.child(self.render_search_empty(cx));
+            scroll = scroll.child(self.render_search_empty());
         } else {
             scroll = scroll.child(self.render_search_results(cols, cx));
         }
@@ -947,7 +947,7 @@ impl Session {
         div().size_full().child(scroll)
     }
 
-    fn render_search_empty(&self, cx: &Context<Self>) -> Div {
+    fn render_search_empty(&self) -> Div {
         let hints = [
             (icons::TRAILER, "Categories", "Movies, Series, Anime"),
             (icons::PERSON, "Persons", "Actors, Directors"),
@@ -1000,7 +1000,7 @@ impl Session {
             );
         }
 
-        let mut empty = div()
+        div()
             .w_full()
             .py(sp(64.))
             .flex()
@@ -1015,66 +1015,7 @@ impl Session {
                     .text_center()
                     .child("Search for movies, series, YouTube and TV channels"),
             )
-            .child(grid);
-
-        if !self.data.search_history.is_empty() {
-            let mut pills = row().flex_wrap().justify_center().gap(sp(10.));
-            for (idx, q) in self.data.search_history.iter().enumerate() {
-                let q_click = q.clone();
-                pills = pills.child(
-                    surface_pill_btn(
-                        ("search-recent", idx),
-                        Some(icons::SEARCH),
-                        q.clone(),
-                        cx,
-                        move |s, _| {
-                            s.input = q_click.clone();
-                            s.dropdown = Dropdown::None;
-                            s.search();
-                        },
-                    )
-                    .tip(format!("Search \"{q}\"")),
-                );
-            }
-
-            empty = empty.child(
-                column()
-                    .mt(sp(8.))
-                    .max_w(sp(760.))
-                    .items_center()
-                    .gap(sp(14.))
-                    .child(
-                        row()
-                            .gap(sp(16.))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(ca(FG_TERTIARY))
-                                    .child("RECENT SEARCHES"),
-                            )
-                            .child(
-                                div()
-                                    .id("search-clear-history")
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(ca(FG_SECONDARY))
-                                    .cursor_pointer()
-                                    .hover(|s| s.text_color(ca(FG_PRIMARY)))
-                                    .child("Clear")
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.data.search_history.clear();
-                                        s.save();
-                                        cx.notify();
-                                    }))
-                                    .tip("Clear all recent searches"),
-                            ),
-                    )
-                    .child(pills),
-            );
-        }
-
-        empty
+            .child(grid)
     }
 
     fn render_search_results(&mut self, cols: usize, cx: &Context<Self>) -> Div {
@@ -1102,10 +1043,7 @@ impl Session {
                             "Clear",
                             cx,
                             |s, _| {
-                                s.input.clear();
-                                s.screen.query.clear();
-                                s.screen.shelves.clear();
-                                s.active_input = ActiveInput::Search;
+                                s.clear_search();
                             },
                         )
                         .flex_shrink_0()

@@ -7,6 +7,7 @@ pub mod icons;
 pub mod modals;
 pub mod nav;
 pub mod player;
+pub(crate) mod search;
 pub mod theme;
 
 use crate::{
@@ -236,7 +237,7 @@ impl Session {
                                 SearchAction::Empty => {}
                                 SearchAction::InstallAddon(url) => self.install(url, false),
                                 SearchAction::PlayDirectUrl(url) => self.play_direct_url(&url),
-                                SearchAction::SearchQuery => self.input.push_str(&pasted),
+                                SearchAction::SearchQuery => self.edit_search(&pasted, cx),
                             },
                             ActiveInput::EpisodeSearch => {
                                 self.screen.episode_search.push_str(&pasted)
@@ -247,9 +248,7 @@ impl Session {
                             ActiveInput::SettingsSearch => {
                                 self.screen.settings_search.push_str(&pasted)
                             }
-                            ActiveInput::SyncServerUrl => {
-                                self.sync_server_input.push_str(&pasted)
-                            }
+                            ActiveInput::SyncServerUrl => self.sync_server_input.push_str(&pasted),
                             ActiveInput::SyncEmail => self.sync_email_input.push_str(&pasted),
                             ActiveInput::SyncPassword => self.sync_password_input.push_str(&pasted),
                             ActiveInput::SyncConfirmPassword => {
@@ -265,11 +264,16 @@ impl Session {
             }
         }
 
+        if self.active_input == ActiveInput::Search {
+            self.search_key(k, cx);
+            cx.notify();
+            return;
+        }
+
         if self.active_input != ActiveInput::None {
             match k.key.as_str() {
                 "enter" => {
                     match self.active_input {
-                        ActiveInput::Search => self.submit_search(),
                         ActiveInput::SyncServerUrl
                         | ActiveInput::SyncEmail
                         | ActiveInput::SyncPassword
@@ -296,9 +300,6 @@ impl Session {
                 }
                 "backspace" => {
                     match self.active_input {
-                        ActiveInput::Search => {
-                            self.input.pop();
-                        }
                         ActiveInput::EpisodeSearch => {
                             self.screen.episode_search.pop();
                         }
@@ -320,13 +321,12 @@ impl Session {
                         ActiveInput::SyncConfirmPassword => {
                             self.sync_confirm_password_input.pop();
                         }
-                        ActiveInput::AddAddonUrl | ActiveInput::None => {}
+                        ActiveInput::Search | ActiveInput::AddAddonUrl | ActiveInput::None => {}
                     }
                     cx.notify();
                 }
                 "space" => {
                     match self.active_input {
-                        ActiveInput::Search => self.input.push(' '),
                         ActiveInput::EpisodeSearch => self.screen.episode_search.push(' '),
                         ActiveInput::AddonsSearch => self.screen.addons_filter.push(' '),
                         ActiveInput::SettingsSearch => self.screen.settings_search.push(' '),
@@ -336,6 +336,7 @@ impl Session {
                         }
                         ActiveInput::SyncServerUrl
                         | ActiveInput::SyncEmail
+                        | ActiveInput::Search
                         | ActiveInput::AddAddonUrl
                         | ActiveInput::None => {}
                     }
@@ -346,7 +347,6 @@ impl Session {
                         && !t.chars().any(char::is_control)
                     {
                         match self.active_input {
-                            ActiveInput::Search => self.input.push_str(t),
                             ActiveInput::EpisodeSearch => self.screen.episode_search.push_str(t),
                             ActiveInput::AddonsSearch => self.screen.addons_filter.push_str(t),
                             ActiveInput::SettingsSearch => self.screen.settings_search.push_str(t),
@@ -356,7 +356,7 @@ impl Session {
                             ActiveInput::SyncConfirmPassword => {
                                 self.sync_confirm_password_input.push_str(t)
                             }
-                            ActiveInput::AddAddonUrl | ActiveInput::None => {}
+                            ActiveInput::Search | ActiveInput::AddAddonUrl | ActiveInput::None => {}
                         }
                         cx.notify();
                     }

@@ -5,54 +5,6 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 
-fn render_search_query_text(query: &str, focused: bool) -> Div {
-    let mut wrap = div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .items_center()
-        .text_sm()
-        .font_weight(FontWeight::MEDIUM);
-
-    if query.is_empty() {
-        if focused {
-            wrap = wrap
-                .child(div().flex_shrink_0().text_color(ca(FG_PRIMARY)).child("│"))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(ca(FG_TERTIARY))
-                        .child("Search or paste link"),
-                );
-        } else {
-            wrap = wrap.child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(ca(FG_TERTIARY))
-                    .child("Search or paste link"),
-            );
-        }
-    } else {
-        wrap = wrap.child(
-            div()
-                .w_full()
-                .min_w_0()
-                .truncate()
-                .text_color(ca(FG_PRIMARY))
-                .child(if focused {
-                    format!("{query}│")
-                } else {
-                    query.to_owned()
-                }),
-        );
-    }
-    wrap
-}
-
 impl Session {
     pub fn render_nav_chrome(&self, window: &Window, cx: &Context<Self>) -> Div {
         match self.data.nav_style {
@@ -65,10 +17,6 @@ impl Session {
         let vh = window.viewport_size().height;
         let top_clearance = px(88.0 * self.ui_scale_factor());
         (vh - top_clearance).min(vh * 0.82).max(px(160.0))
-    }
-
-    fn suppress_empty_search_dropdown(&self) -> bool {
-        self.screen.page == Page::Search && self.screen.shelves.is_empty()
     }
 
     fn render_floating_nav(&self, window: &Window, cx: &Context<Self>) -> Div {
@@ -235,9 +183,8 @@ impl Session {
 
         let menu_open = self.dropdown == Dropdown::ProfileMenu;
         let has_account = self.data.sync_account.is_some() || self.data.account.is_some();
-        let profile_active = menu_open
-            || has_account
-            || matches!(page, Page::Addons | Page::Settings);
+        let profile_active =
+            menu_open || has_account || matches!(page, Page::Addons | Page::Settings);
         let right_slot = div()
             .relative()
             .flex()
@@ -349,11 +296,8 @@ impl Session {
 
     fn render_floating_search_pill(&self, cx: &Context<Self>) -> Div {
         let focused = self.active_input == ActiveInput::Search;
-        let query = self.input.clone();
-        let has_query = !query.is_empty();
-        let show_dropdown = self.dropdown == Dropdown::SearchDropdown
-            && !self.data.search_history.is_empty()
-            && !self.suppress_empty_search_dropdown();
+        let has_query = !self.input.is_empty();
+        let show_dropdown = self.dropdown == Dropdown::SearchDropdown;
 
         div()
             .relative()
@@ -384,14 +328,7 @@ impl Session {
                     .hover(|s| s.bg(ca(SURFACE_HOVER)))
                     .on_click(cx.listener(|s, _, _, cx| {
                         cx.stop_propagation();
-                        s.active_input = ActiveInput::Search;
-                        s.dropdown = if !s.data.search_history.is_empty()
-                            && !s.suppress_empty_search_dropdown()
-                        {
-                            Dropdown::SearchDropdown
-                        } else {
-                            Dropdown::None
-                        };
+                        s.open_search();
                         cx.notify();
                     }))
                     .tip_with_shortcut("Search or paste a stream or add-on link", "Ctrl+K")
@@ -414,7 +351,7 @@ impl Session {
                             }))
                             .tip_with_shortcut("Go Back", "Esc"),
                     )
-                    .child(render_search_query_text(&query, focused))
+                    .child(self.render_search_text(cx))
                     .when(has_query, |d| {
                         d.child(
                             div()
@@ -430,11 +367,7 @@ impl Session {
                                 .child(icons::icon(icons::CLOSE, 15., cha(FG_SECONDARY)))
                                 .on_click(cx.listener(|s, _, _, cx| {
                                     cx.stop_propagation();
-                                    s.input.clear();
-                                    s.screen.query.clear();
-                                    s.screen.shelves.clear();
-                                    s.active_input = ActiveInput::Search;
-                                    s.dropdown = Dropdown::None;
+                                    s.clear_search();
                                     cx.notify();
                                 }))
                                 .tip("Clear Search"),
@@ -474,7 +407,7 @@ impl Session {
                             .on_click(cx.listener(|s, _, _, cx| {
                                 cx.stop_propagation();
                                 if s.input.trim().is_empty() {
-                                    s.active_input = ActiveInput::Search;
+                                    s.open_search();
                                 } else {
                                     s.submit_search();
                                 }
@@ -556,12 +489,8 @@ impl Session {
             div()
         } else {
             let focused = self.active_input == ActiveInput::Search;
-            let query = self.input.clone();
-            let has_query = !query.is_empty();
-            let show_dropdown = self.dropdown == Dropdown::SearchDropdown
-                && page == Page::Search
-                && !self.data.search_history.is_empty()
-                && !self.suppress_empty_search_dropdown();
+            let has_query = !self.input.is_empty();
+            let show_dropdown = self.dropdown == Dropdown::SearchDropdown;
 
             div()
                 .relative()
@@ -596,7 +525,7 @@ impl Session {
                             cx.notify();
                         }))
                         .tip_with_shortcut("Search or paste a stream or add-on link", "Ctrl+K")
-                        .child(render_search_query_text(&query, focused))
+                        .child(self.render_search_text(cx))
                         .when(has_query, |d| {
                             d.child(
                                 div()
@@ -612,13 +541,7 @@ impl Session {
                                     .child(icons::icon(icons::CLOSE, 15., cha(FG_SECONDARY)))
                                     .on_click(cx.listener(|s, _, _, cx| {
                                         cx.stop_propagation();
-                                        s.input.clear();
-                                        if s.screen.page == Page::Search {
-                                            s.screen.query.clear();
-                                            s.screen.shelves.clear();
-                                        }
-                                        s.active_input = ActiveInput::Search;
-                                        s.dropdown = Dropdown::None;
+                                        s.clear_search();
                                         cx.notify();
                                     }))
                                     .tip("Clear Search"),
@@ -734,11 +657,16 @@ impl Session {
                             .rounded_full()
                             .bg(ca(SURFACE))
                             .border_2()
-                            .border_color(if menu_open || self.data.sync_account.is_some() || self.data.account.is_some() {
-                                c(ACCENT)
-                            } else {
-                                ca(BORDER_MEDIUM)
-                            })
+                            .border_color(
+                                if menu_open
+                                    || self.data.sync_account.is_some()
+                                    || self.data.account.is_some()
+                                {
+                                    c(ACCENT)
+                                } else {
+                                    ca(BORDER_MEDIUM)
+                                },
+                            )
                             .flex()
                             .items_center()
                             .justify_center()
@@ -868,91 +796,6 @@ impl Session {
             );
         }
         rail
-    }
-
-    fn render_search_dropdown(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let mut hist = row().w_full().min_w_0().flex_wrap().gap(sp(8.));
-        for (i, q) in self.data.search_history.iter().take(8).enumerate() {
-            let q_clone = q.clone();
-            hist = hist.child(
-                div()
-                    .id(("search-hist", i))
-                    .h(sp(32.))
-                    .max_w_full()
-                    .px(sp(14.))
-                    .rounded_full()
-                    .bg(ca(SURFACE))
-                    .overflow_hidden()
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .max_w_full()
-                            .truncate()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(ca(FG_PRIMARY))
-                            .child(q.clone()),
-                    )
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        cx.stop_propagation();
-                        s.input = q_clone.clone();
-                        s.dropdown = Dropdown::None;
-                        s.search();
-                        cx.notify();
-                    }))
-                    .tip(format!("Search \"{q}\"")),
-            );
-        }
-        div()
-            .id("search-dropdown-box")
-            .absolute()
-            .top(sp(54.))
-            .left_0()
-            .right_0()
-            .p(sp(14.))
-            .rounded(sp(16.))
-            .bg(glass_modal_bg())
-            .border_1()
-            .border_color(ca(BORDER_GLASS))
-            .shadow(glass_shadow_lg())
-            .flex()
-            .flex_col()
-            .gap(sp(10.))
-            .on_click(|_, _, cx| cx.stop_propagation())
-            .child(
-                row()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(ca(FG_TERTIARY))
-                            .child("SEARCH HISTORY"),
-                    )
-                    .child(
-                        div()
-                            .id("clear-search-history")
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ca(FG_SECONDARY))
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(ca(FG_PRIMARY)))
-                            .child("Clear History")
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                cx.stop_propagation();
-                                s.data.search_history.clear();
-                                s.dropdown = Dropdown::None;
-                                s.save();
-                                cx.notify();
-                            }))
-                            .tip("Clear all search history"),
-                    ),
-            )
-            .child(hist)
     }
 
     fn render_profile_menu(&self, max_h: Pixels, cx: &Context<Self>) -> Stateful<Div> {
@@ -1118,7 +961,11 @@ impl Session {
                                     .flex_1()
                                     .h(sp(34.))
                                     .rounded_full()
-                                    .bg(if signed_in { ca(SURFACE_HOVER) } else { c(ACCENT) })
+                                    .bg(if signed_in {
+                                        ca(SURFACE_HOVER)
+                                    } else {
+                                        c(ACCENT)
+                                    })
                                     .flex()
                                     .items_center()
                                     .justify_center()

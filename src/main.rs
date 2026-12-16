@@ -573,6 +573,7 @@ pub enum Message {
     Cast(u64, Result<(), String>),
     Directory(u64, Result<Vec<addon::Listing>, String>),
     Installed(Result<Addon, String>, bool),
+    Suggestions(u64, Vec<Meta>),
     Shelf(u64, usize, Result<Vec<Meta>, String>),
     Details(u64, Result<Box<Meta>, String>),
     Sources(u64, usize, Result<Vec<Stream>, String>),
@@ -641,6 +642,7 @@ pub struct Session {
     pub platform: Rc<dyn Platform>,
     dev_launch: bool,
     pub input: String,
+    search_state: ui::search::SearchState,
     pub addon_url_input: String,
     pub active_input: ActiveInput,
     pub dropdown: Dropdown,
@@ -812,6 +814,7 @@ impl Session {
             platform,
             dev_launch,
             input: String::new(),
+            search_state: Default::default(),
             addon_url_input: String::new(),
             active_input: ActiveInput::None,
             dropdown: Dropdown::None,
@@ -2183,6 +2186,7 @@ impl Session {
                 }
                 self.art.insert(url, entry);
             }
+            Message::Suggestions(revision, items) => self.receive_suggestions(revision, items),
             Message::Shelf(g, i, res) if g == self.generation => {
                 if let Some(row) = self.screen.shelves.get_mut(i) {
                     row.loading = false;
@@ -2311,6 +2315,7 @@ impl Session {
         self.toast = None;
         self.toast_timer = None;
         self.input.clear();
+        self.search_state.reset(0);
         self.dropdown = Dropdown::None;
         self.modal = Modal::None;
         self.active_input = ActiveInput::None;
@@ -2330,6 +2335,7 @@ impl Session {
             self.screen.waiting_subs = 0;
             self.screen.selected = None;
             self.input = self.screen.query.clone();
+            self.search_state.reset(self.input.len());
             for i in 0..self.screen.shelves.len() {
                 if self.screen.shelves[i].loading {
                     self.load(i)
@@ -2361,9 +2367,7 @@ impl Session {
             self.push(Page::Search);
         }
         self.active_input = ActiveInput::Search;
-        if !self.data.search_history.is_empty() {
-            self.dropdown = Dropdown::SearchDropdown;
-        }
+        self.show_search_history();
     }
 
     pub fn submit_search(&mut self) {
@@ -2404,9 +2408,7 @@ impl Session {
             Page::Calendar => {
                 self.fetch_calendar(false);
             }
-            Page::Search => {
-                self.active_input = ActiveInput::Search;
-            }
+            Page::Search => self.open_search(),
             _ => {}
         }
     }
@@ -2416,10 +2418,7 @@ impl Session {
         if query.is_empty() {
             return;
         }
-        self.data.search_history.retain(|q| q != &query);
-        self.data.search_history.insert(0, query.clone());
-        self.data.search_history.truncate(12);
-        self.save();
+        self.remember_search(&query);
 
         if self.screen.page == Page::Search {
             self.reset(Page::Search);
@@ -2428,10 +2427,10 @@ impl Session {
         }
         self.active_input = ActiveInput::Search;
         self.input = query.clone();
+        self.search_state.reset(query.len());
         self.screen.query = query;
         let choices: Vec<_> = self
-            .catalogs()
-            .filter(|(_, c)| c.search && c.required.iter().all(|r| r == "search"))
+            .search_catalogs()
             .map(|(i, c)| (i, c.clone()))
             .collect();
         for (i, c) in choices {
