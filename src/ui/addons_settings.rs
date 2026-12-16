@@ -3374,12 +3374,6 @@ impl Session {
                     profile_pills,
                 )
                 .into_any_element(),
-                settings_row(
-                    "Hardware-Accelerated Transcoding Profile",
-                    Some("GPU transcoding preset used when casting streams"),
-                    not_implemented_badge(),
-                )
-                .into_any_element(),
             ],
         );
 
