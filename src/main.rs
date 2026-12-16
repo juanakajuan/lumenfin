@@ -1,6 +1,7 @@
 mod account;
 mod addon;
 mod calendar;
+mod discord;
 mod engine;
 mod player;
 mod server;
@@ -241,6 +242,7 @@ pub enum ActiveInput {
     SyncEmail,
     SyncPassword,
     SyncConfirmPassword,
+    DiscordClientId,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -577,6 +579,7 @@ pub enum Message {
     Sources(u64, usize, Result<Vec<Stream>, String>),
     Subs(u64, Result<Vec<Subtitle>, String>),
     Playback(u64, player::Event),
+    DiscordStatus(discord::Status),
     Art(String, Option<Arc<Image>>),
 }
 
@@ -592,6 +595,9 @@ pub struct Session {
     pub sync_register_mode: bool,
     pub sync_busy: bool,
     pub sync_status_text: Option<String>,
+    pub discord_client_id_input: String,
+    pub discord_status: discord::Status,
+    discord: discord::DiscordPresence,
     sync_generation: u64,
     last_sync_push_at: Option<Instant>,
     pub calendar_loading: bool,
@@ -736,6 +742,7 @@ impl Session {
         data.ui_scale = store::clamp_ui_scale(data.ui_scale);
         data.window = data.window.sanitized();
         data.player_prefs = data.player_prefs.sanitized();
+        data.discord_client_id = data.discord_client_id.trim().to_owned();
         if data.seek_seconds <= 0 {
             data.seek_seconds = 10;
         }
@@ -743,6 +750,11 @@ impl Session {
         window.set_rem_size(px(ui::theme::BASE_REM_PX * f32::from(data.ui_scale) / 100.0));
         let show_stats_default = data.show_player_stats;
         let initial_volume = data.player_prefs.volume;
+        let initial_discord_client_id = data.discord_client_id.clone();
+        let discord_tx = tx.clone();
+        let discord = discord::DiscordPresence::new(move |status| {
+            let _ = discord_tx.send_blocking(Message::DiscordStatus(status));
+        });
         let initial_sync_url = data
             .sync_account
             .as_ref()
@@ -761,6 +773,9 @@ impl Session {
             sync_register_mode: false,
             sync_busy: false,
             sync_status_text: None,
+            discord_client_id_input: initial_discord_client_id,
+            discord_status: discord::Status::Disabled,
+            discord,
             sync_generation: 0,
             last_sync_push_at: None,
             calendar_loading: false,
@@ -906,6 +921,7 @@ impl Session {
             }
         })
         .detach();
+        s.reconfigure_discord();
         s.start_engine();
         if !s.read_only && s.data.addons.is_empty() {
             s.install(CINEMA.into(), true)
@@ -978,6 +994,126 @@ impl Session {
         if let Some(eng) = self.engine.take() {
             eng.shutdown();
         }
+    }
+
+    pub fn reconfigure_discord(&mut self) {
+        if !self.data.discord_rich_presence {
+            self.discord_status = discord::Status::Disabled;
+        } else {
+            match discord::current_client_id_source(&self.data.discord_client_id) {
+                discord::ClientIdSource::Missing => {
+                    self.discord_status = discord::Status::NeedsClientId;
+                }
+                discord::ClientIdSource::InvalidConfigured
+                | discord::ClientIdSource::InvalidEnvOverride => {
+                    self.discord_status = discord::Status::InvalidClientId;
+                }
+                discord::ClientIdSource::Configured(_)
+                | discord::ClientIdSource::EnvOverride(_) => {
+                    if matches!(
+                        self.discord_status,
+                        discord::Status::Disabled
+                            | discord::Status::NeedsClientId
+                            | discord::Status::InvalidClientId
+                    ) {
+                        self.discord_status = discord::Status::WaitingForDiscord;
+                    }
+                }
+            }
+        }
+        self.discord.configure(
+            self.data.discord_rich_presence,
+            self.data.discord_client_id.clone(),
+        );
+        self.sync_discord_presence();
+    }
+
+    pub fn sync_discord_presence(&self) {
+        let snapshot = discord::PresenceSnapshot::from_session(
+            self.playing.as_ref(),
+            self.playback_state.paused,
+        );
+        self.discord.update(snapshot);
+    }
+
+    pub fn toggle_discord_rich_presence(&mut self) {
+        let enabling = !self.data.discord_rich_presence;
+        if enabling {
+            let trimmed = self.discord_client_id_input.trim();
+            if let Ok(parsed) = discord::ClientId::parse(trimmed)
+                && parsed.as_str() != self.data.discord_client_id
+            {
+                self.data.discord_client_id = parsed.as_str().to_owned();
+                self.discord_client_id_input = self.data.discord_client_id.clone();
+            }
+        }
+        self.data.discord_rich_presence = enabling;
+        self.save();
+        self.reconfigure_discord();
+        let toast = if !enabling {
+            "Discord Rich Presence disabled."
+        } else {
+            match discord::current_client_id_source(&self.data.discord_client_id) {
+                discord::ClientIdSource::Missing => {
+                    "Discord Rich Presence enabled. Enter your Discord Application ID below."
+                }
+                discord::ClientIdSource::InvalidConfigured => {
+                    "Discord Rich Presence enabled, but the saved Application ID is invalid."
+                }
+                discord::ClientIdSource::InvalidEnvOverride => {
+                    "Discord Rich Presence enabled, but LUMENFIN_DISCORD_CLIENT_ID is invalid."
+                }
+                discord::ClientIdSource::Configured(_)
+                | discord::ClientIdSource::EnvOverride(_) => "Discord Rich Presence enabled.",
+            }
+        };
+        self.show_toast(toast);
+    }
+
+    pub fn save_discord_client_id(&mut self) {
+        let trimmed = self.discord_client_id_input.trim().to_owned();
+        match discord::ClientId::parse(&trimmed) {
+            Err(discord::ClientIdError::Empty) => {
+                self.data.discord_client_id.clear();
+                self.discord_client_id_input.clear();
+                if self.active_input == ActiveInput::DiscordClientId {
+                    self.active_input = ActiveInput::None;
+                }
+                self.save();
+                self.reconfigure_discord();
+                self.show_toast("Discord Application ID cleared.");
+            }
+            Ok(id) => {
+                self.data.discord_client_id = id.as_str().to_owned();
+                self.discord_client_id_input = self.data.discord_client_id.clone();
+                if self.active_input == ActiveInput::DiscordClientId {
+                    self.active_input = ActiveInput::None;
+                }
+                self.save();
+                self.reconfigure_discord();
+                self.show_toast("Discord Application ID saved.");
+            }
+            Err(discord::ClientIdError::InvalidFormat) => {
+                self.show_toast("Enter a valid numeric Discord Application ID (17-22 digits).");
+            }
+        }
+    }
+
+    pub fn clear_discord_client_id(&mut self) {
+        self.discord_client_id_input.clear();
+        if !self.data.discord_client_id.is_empty() {
+            self.data.discord_client_id.clear();
+            self.save();
+            self.reconfigure_discord();
+        }
+        if self.active_input == ActiveInput::DiscordClientId {
+            self.active_input = ActiveInput::None;
+        }
+        self.show_toast("Discord Application ID cleared.");
+    }
+
+    pub fn shutdown_discord(&mut self) {
+        self.discord.shutdown();
     }
 
     pub fn sync_window_state(&mut self, window: &Window) -> bool {
@@ -1428,6 +1564,7 @@ impl Session {
         self.toast_seq = self.toast_seq.wrapping_add(1);
         self.toast = None;
         self.toast_timer = None;
+        self.sync_discord_presence();
     }
 
     pub fn shutdown_player(&mut self) {
@@ -2263,6 +2400,7 @@ impl Session {
                 self.start_selected();
             }
             Message::Playback(g, event) if g == self.playback_generation => self.playback(event),
+            Message::DiscordStatus(status) => self.discord_status = status,
             _ => {}
         }
     }
@@ -2743,6 +2881,7 @@ impl Session {
             });
         });
         self.player_thread = Some(handle);
+        self.sync_discord_presence();
     }
 
     pub fn play_next_episode(&mut self) {
@@ -2782,6 +2921,7 @@ impl Session {
                     if now_paused && self.player_overlay.is_hidden() {
                         self.player_overlay.wake();
                     }
+                    self.sync_discord_presence();
                 }
                 return;
             }
@@ -2814,6 +2954,7 @@ impl Session {
                 if dur <= 0.0 {
                     e.position = pos;
                     self.playing = Some(e);
+                    self.sync_discord_presence();
                     return;
                 }
                 let save = self
@@ -2828,6 +2969,7 @@ impl Session {
                 e.position = pos;
                 e.duration = dur;
                 self.playing = Some(e.clone());
+                self.sync_discord_presence();
                 if !save {
                     return;
                 }
@@ -2835,13 +2977,16 @@ impl Session {
             Ended => {
                 e.watched = true;
                 e.position = e.duration;
+                self.sync_discord_presence();
             }
             Stopped => {
+                self.sync_discord_presence();
                 if e.duration == 0. {
                     return;
                 }
             }
             Error(err) => {
+                self.sync_discord_presence();
                 self.show_toast(err);
                 return;
             }
@@ -3074,6 +3219,7 @@ fn main() {
                 w.on_window_should_close(cx, move |w, cx| {
                     let _ = close_entity.update(cx, |s, _| {
                         s.shutdown_player();
+                        s.shutdown_discord();
                         s.flush_window_state(w);
                         s.shutdown_engine();
                     });

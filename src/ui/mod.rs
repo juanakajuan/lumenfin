@@ -254,6 +254,9 @@ impl Session {
                             ActiveInput::SyncConfirmPassword => {
                                 self.sync_confirm_password_input.push_str(&pasted)
                             }
+                            ActiveInput::DiscordClientId => {
+                                self.discord_client_id_input.push_str(&pasted)
+                            }
                             ActiveInput::AddAddonUrl | ActiveInput::None => {}
                         }
                         cx.notify();
@@ -278,6 +281,7 @@ impl Session {
                         | ActiveInput::SyncEmail
                         | ActiveInput::SyncPassword
                         | ActiveInput::SyncConfirmPassword => self.submit_sync_auth(),
+                        ActiveInput::DiscordClientId => self.save_discord_client_id(),
                         _ => {}
                     }
                     cx.notify();
@@ -321,6 +325,9 @@ impl Session {
                         ActiveInput::SyncConfirmPassword => {
                             self.sync_confirm_password_input.pop();
                         }
+                        ActiveInput::DiscordClientId => {
+                            self.discord_client_id_input.pop();
+                        }
                         ActiveInput::Search | ActiveInput::AddAddonUrl | ActiveInput::None => {}
                     }
                     cx.notify();
@@ -336,6 +343,7 @@ impl Session {
                         }
                         ActiveInput::SyncServerUrl
                         | ActiveInput::SyncEmail
+                        | ActiveInput::DiscordClientId
                         | ActiveInput::Search
                         | ActiveInput::AddAddonUrl
                         | ActiveInput::None => {}
@@ -355,6 +363,9 @@ impl Session {
                             ActiveInput::SyncPassword => self.sync_password_input.push_str(t),
                             ActiveInput::SyncConfirmPassword => {
                                 self.sync_confirm_password_input.push_str(t)
+                            }
+                            ActiveInput::DiscordClientId => {
+                                self.discord_client_id_input.push_str(t)
                             }
                             ActiveInput::Search | ActiveInput::AddAddonUrl | ActiveInput::None => {}
                         }

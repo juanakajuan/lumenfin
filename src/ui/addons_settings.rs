@@ -1,6 +1,6 @@
 use crate::{
-    ActiveInput, AddonDetailInfo, AddonsCatalog, CINEMA, Dropdown, Modal, Session,
-    SettingsSection,
+    ActiveInput, AddonDetailInfo, AddonsCatalog, CINEMA, Dropdown, Modal, Session, SettingsSection,
+    discord::{self, ClientIdSource, Status as DiscordStatus},
     store::{
         AudioLeveler, NEXT_VIDEO_COUNTDOWN_OPTIONS, NavStyle, PLAYBACK_SPEED_PRESETS,
         SUB_BG_COLORS, SUB_OFFSET_MAX, SUB_OFFSET_MIN, SUB_OFFSET_STEP, SUB_OUTLINE_COLORS,
@@ -186,8 +186,14 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
     },
     SettingsSearchItem {
         title: "Desktop App Behavior",
-        subtitle: "Minimize to system tray on close, Esc fullscreen behavior, Discord Rich Presence",
-        keywords: "desktop quit close tray minimize esc fullscreen discord rich presence",
+        subtitle: "Minimize to system tray on close and Esc fullscreen behavior",
+        keywords: "desktop quit close tray minimize esc fullscreen",
+        section: SettingsSection::Device,
+    },
+    SettingsSearchItem {
+        title: "Discord Rich Presence",
+        subtitle: "Show your current title, episode, and playback progress on Discord",
+        keywords: "discord rich presence rpc status activity watching client application id",
         section: SettingsSection::Device,
     },
     SettingsSearchItem {
@@ -3106,6 +3112,137 @@ impl Session {
         let esc_active_pill =
             status_badge("Active by default", ACTION_SOFT, ACTION_BORDER, ch(ACTION));
 
+        let discord_id_source = discord::current_client_id_source(&self.data.discord_client_id);
+        let discord_env_override = matches!(
+            discord_id_source,
+            ClientIdSource::EnvOverride(_) | ClientIdSource::InvalidEnvOverride
+        );
+        let discord_status_pill =
+            (self.data.discord_rich_presence || discord_env_override).then(|| {
+                match &self.discord_status {
+                    DiscordStatus::Connected => {
+                        status_badge("Connected", ACTION_SOFT, ACTION_BORDER, ch(ACTION))
+                    }
+                    DiscordStatus::WaitingForDiscord => status_badge(
+                        "Waiting for Discord",
+                        ACCENT_SOFT,
+                        ACCENT_BORDER,
+                        ch(ACCENT),
+                    ),
+                    DiscordStatus::NeedsClientId => {
+                        status_badge("App ID required", WARNING_SOFT, WARNING_BORDER, ch(WARNING))
+                    }
+                    DiscordStatus::InvalidClientId => {
+                        status_badge("Invalid App ID", DANGER_SOFT, DANGER_BORDER, ch(DANGER))
+                    }
+                    DiscordStatus::Error(_) => {
+                        status_badge("Connection error", DANGER_SOFT, DANGER_BORDER, ch(DANGER))
+                    }
+                    DiscordStatus::Disabled => match discord_id_source {
+                        ClientIdSource::InvalidEnvOverride => {
+                            status_badge("Invalid env ID", DANGER_SOFT, DANGER_BORDER, ch(DANGER))
+                        }
+                        _ => status_badge("Off", SURFACE_HOVER, BORDER_SUBTLE, cha(FG_SECONDARY)),
+                    },
+                }
+            });
+        let discord_row_subtitle = match &self.discord_status {
+            DiscordStatus::Error(err) => format!("Discord IPC error: {err}"),
+            _ => "Show your current title, episode, and playback progress on Discord".to_owned(),
+        };
+
+        let discord_id_focused = self.active_input == ActiveInput::DiscordClientId;
+        let discord_id_display = if self.discord_client_id_input.is_empty() {
+            if discord_id_focused {
+                "│".to_owned()
+            } else {
+                "e.g. 1234567890123456789".to_owned()
+            }
+        } else if discord_id_focused {
+            format!("{}│", self.discord_client_id_input)
+        } else {
+            self.discord_client_id_input.clone()
+        };
+        let discord_id_subtitle = match discord_id_source {
+            ClientIdSource::EnvOverride(_) => {
+                "Using LUMENFIN_DISCORD_CLIENT_ID from the environment; saved value applies when unset"
+            }
+            ClientIdSource::InvalidEnvOverride => {
+                "LUMENFIN_DISCORD_CLIENT_ID is invalid; fix or unset it to use a saved Application ID"
+            }
+            _ => {
+                "Paste your Discord Application ID from discord.com/developers/applications (or set LUMENFIN_DISCORD_CLIENT_ID)"
+            }
+        };
+        let discord_env_badge = discord_env_override.then(|| {
+            status_badge("Env override", ACCENT_SOFT, ACCENT_BORDER, ch(ACCENT)).into_any_element()
+        });
+        let show_discord_clear =
+            !self.discord_client_id_input.is_empty() || !self.data.discord_client_id.is_empty();
+        let discord_id_controls = row()
+            .w_full()
+            .flex_wrap()
+            .gap(sp(10.))
+            .child(
+                div()
+                    .id("set-discord-client-id")
+                    .flex_1()
+                    .min_w(sp(220.))
+                    .h(sp(40.))
+                    .px(sp(14.))
+                    .rounded(sp(10.))
+                    .bg(ca(SURFACE_HOVER))
+                    .border_1()
+                    .border_color(if discord_id_focused {
+                        c(ACCENT)
+                    } else {
+                        ca(BORDER_SUBTLE)
+                    })
+                    .flex()
+                    .items_center()
+                    .cursor_text()
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.active_input = ActiveInput::DiscordClientId;
+                        s.dropdown = Dropdown::None;
+                        cx.notify();
+                    }))
+                    .tip("Click to enter your Discord Application ID")
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .text_color(if self.discord_client_id_input.is_empty() {
+                                ca(FG_TERTIARY)
+                            } else {
+                                ca(FG_PRIMARY)
+                            })
+                            .child(discord_id_display),
+                    ),
+            )
+            .child(
+                accent_pill_btn("save-discord-client-id", None, "Save", cx, |s, _| {
+                    s.save_discord_client_id();
+                })
+                .h(sp(40.))
+                .tip("Save Discord Application ID"),
+            )
+            .when(show_discord_clear, |d| {
+                d.child(
+                    surface_pill_btn(
+                        "clear-discord-client-id",
+                        Some(icons::CLOSE),
+                        "Clear",
+                        cx,
+                        |s, _| s.clear_discord_client_id(),
+                    )
+                    .h(sp(40.))
+                    .tip("Clear saved Discord Application ID"),
+                )
+            });
+
         let desktop_group = settings_group(
             "Desktop App",
             vec![
@@ -3123,8 +3260,31 @@ impl Session {
                 .into_any_element(),
                 settings_row(
                     "Discord Rich Presence",
-                    Some("Show your current title and playback progress on Discord"),
-                    not_implemented_badge(),
+                    Some(&discord_row_subtitle),
+                    row()
+                        .gap(sp(10.))
+                        .children(discord_status_pill)
+                        .child(
+                            toggle_switch(
+                                "set-discord-rich-presence",
+                                self.data.discord_rich_presence,
+                                cx,
+                                |s, _| s.toggle_discord_rich_presence(),
+                            )
+                            .tip(if self.data.discord_rich_presence {
+                                "Disable Discord Rich Presence"
+                            } else {
+                                "Enable Discord Rich Presence"
+                            }),
+                        ),
+                )
+                .into_any_element(),
+                settings_stacked_row(
+                    "Discord Application ID",
+                    Some(discord_id_subtitle),
+                    false,
+                    discord_env_badge,
+                    discord_id_controls,
                 )
                 .into_any_element(),
             ],
@@ -4086,5 +4246,15 @@ mod tests {
         let sync_matches = settings_search_matches("sync");
         assert_eq!(sync_matches.len(), 1);
         assert_eq!(sync_matches[0].section, crate::SettingsSection::Account);
+        assert!(
+            settings_search_matches("discord rich presence")
+                .iter()
+                .any(|item| item.title == "Discord Rich Presence")
+        );
+        assert!(
+            settings_search_matches("application id")
+                .iter()
+                .any(|item| item.title == "Discord Rich Presence")
+        );
     }
 }
