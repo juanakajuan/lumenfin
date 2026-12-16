@@ -3,7 +3,7 @@ use crate::{
     addon::{Catalog, Meta},
     calendar::{self, CalendarEpisode},
     ui::{
-        board::{art_cover_rounded, episode_code, open_genre_in_discover},
+        board::{art_cover_rounded, open_genre_in_discover},
         components::*,
         icons,
         theme::*,
@@ -1015,37 +1015,25 @@ impl Session {
                     cx,
                 ));
             } else {
-                let mut grid = div().w_full().flex().flex_wrap().gap(sp(16.));
+                let mut grid = div().w_full().flex().flex_wrap().gap(sp(14.));
                 for (idx, entry) in entries.into_iter().enumerate() {
-                    let progress =
-                        (entry.duration > 0.).then(|| (entry.position / entry.duration) as f32);
-                    let subtitle =
-                        episode_code(&entry.meta, &entry.video_id).map(SharedString::from);
                     let click_meta = entry.meta.clone();
                     let click_vid = entry.video_id.clone();
-                    let dismiss_vid = entry.video_id;
+                    let dismiss_vid = entry.video_id.clone();
                     let dismiss_kind = entry.meta.kind.clone();
-                    let card = self.poster_card(
+                    let card = self.continue_watching_card(
                         ("cw-card", idx),
-                        entry.meta,
-                        CardOptions {
-                            width: 162.,
-                            progress,
-                            show_dismiss: true,
-                            show_play_overlay: true,
-                            dismiss_id: Some(("cw-dismiss", idx).into()),
-                            subtitle,
-                            ..Default::default()
-                        },
+                        ("cw-dismiss", idx),
+                        &entry,
                         cx,
                         move |s, _| s.details_with_episode(click_meta.clone(), click_vid.clone()),
-                        Some(Box::new(move |s, _| {
+                        move |s, _| {
                             s.data.history.retain(|h| {
                                 !(h.video_id == dismiss_vid && h.meta.kind == dismiss_kind)
                             });
                             s.save();
                             s.show_toast("Removed from Continue Watching.");
-                        })),
+                        },
                     );
                     grid = grid.child(card);
                 }

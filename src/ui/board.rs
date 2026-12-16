@@ -666,37 +666,27 @@ impl Session {
             .w_full()
             .overflow_x_scroll()
             .flex()
-            .gap(sp(16.))
+            .gap(sp(14.))
             .pb(sp(6.));
 
         for (idx, entry) in entries.into_iter().enumerate() {
-            let progress = (entry.duration > 0.).then(|| (entry.position / entry.duration) as f32);
-            let subtitle = episode_code(&entry.meta, &entry.video_id).map(SharedString::from);
             let click_meta = entry.meta.clone();
             let click_video = entry.video_id.clone();
             let dismiss_kind = entry.meta.kind.clone();
             let dismiss_id = entry.meta.id.clone();
-            strip = strip.child(self.poster_card(
+            strip = strip.child(self.continue_watching_card(
                 ("cw-card", idx),
-                entry.meta,
-                CardOptions {
-                    width: 162.,
-                    progress,
-                    show_dismiss: true,
-                    show_play_overlay: true,
-                    dismiss_id: Some(("board-cw-dismiss", idx).into()),
-                    subtitle,
-                    ..Default::default()
-                },
+                ("board-cw-dismiss", idx),
+                &entry,
                 cx,
                 move |s, _| s.details_with_episode(click_meta.clone(), click_video.clone()),
-                Some(Box::new(move |s, _| {
+                move |s, _| {
                     s.data.history.retain(|h| {
                         h.watched || h.meta.kind != dismiss_kind || h.meta.id != dismiss_id
                     });
                     s.save();
                     s.show_toast("Removed from Continue Watching.");
-                })),
+                },
             ));
         }
 

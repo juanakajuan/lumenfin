@@ -128,3 +128,12 @@ pub fn player_scrim_top() -> Background {
         linear_color_stop(cha(0x00000000), 1.0),
     )
 }
+
+/// Bottom-up scrim over landscape Continue Watching preview thumbnails.
+pub fn cw_card_scrim() -> Background {
+    linear_gradient(
+        0.0,
+        linear_color_stop(cha(0x000000eb), 0.0),
+        linear_color_stop(cha(0x00000000), 0.68),
+    )
+}

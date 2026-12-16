@@ -1233,4 +1233,282 @@ impl Session {
                 cx.notify();
             }))
     }
+
+    pub fn continue_watching_card(
+        &mut self,
+        id: impl Into<ElementId>,
+        dismiss_id: impl Into<ElementId>,
+        entry: &Entry,
+        cx: &Context<Self>,
+        on_click: impl Fn(&mut Session, &mut Context<Self>) + 'static,
+        on_dismiss: impl Fn(&mut Session, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let card_id: ElementId = id.into();
+        let group_name = SharedString::from(format!("cw-group-{card_id:?}"));
+        let width = 288.;
+        let height = 162.;
+
+        let (ep_label, ep_title, ep_thumb) =
+            continue_watching_episode_info(&entry.meta, &entry.video_id);
+        let art_url = ep_thumb
+            .or(entry.meta.background.as_ref())
+            .or(entry.meta.poster.as_ref());
+        let time_left = remaining_time_label(entry.position, entry.duration);
+        let progress = (entry.duration > 0.).then(|| (entry.position / entry.duration) as f32);
+
+        let mut text_stack = div().w_full().min_w_0().flex().flex_col().gap(sp(1.));
+        if let Some(code) = ep_label {
+            text_stack = text_stack.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(sp(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ca(FG_SECONDARY))
+                    .child(code),
+            );
+        }
+        text_stack = text_stack.child(
+            div()
+                .w_full()
+                .min_w_0()
+                .truncate()
+                .text_size(sp(15.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(ca(FG_PRIMARY))
+                .child(entry.meta.name.clone()),
+        );
+        if let Some(title) = ep_title {
+            text_stack = text_stack.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(sp(12.))
+                    .text_color(ca(FG_SECONDARY))
+                    .child(title),
+            );
+        }
+
+        let mut bottom = div()
+            .absolute()
+            .left(sp(12.))
+            .right(sp(12.))
+            .bottom(sp(10.))
+            .flex()
+            .flex_col()
+            .gap(sp(8.))
+            .child(text_stack);
+
+        if let Some(progress) = progress {
+            let pct = progress.clamp(0.02, 1.0);
+            bottom = bottom.child(
+                div()
+                    .w_full()
+                    .h(sp(3.))
+                    .rounded_full()
+                    .bg(ca(0xffffff3d))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(pct))
+                            .rounded_full()
+                            .bg(ca(FG_PRIMARY)),
+                    ),
+            );
+        }
+
+        let mut card = div()
+            .id(card_id)
+            .group(group_name.clone())
+            .relative()
+            .w(sp(width))
+            .h(sp(height))
+            .flex_shrink_0()
+            .rounded(sp(12.))
+            .overflow_hidden()
+            .bg(c(CARD_BG))
+            .border_2()
+            .border_color(ca(TRANSPARENT))
+            .cursor_pointer()
+            .hover(|s| s.border_color(ca(BORDER_ACTIVE)))
+            .child(crate::ui::board::art_cover_rounded(self, art_url, 12.))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(sp(12.))
+                    .bg(cw_card_scrim()),
+            )
+            .child(bottom);
+
+        if let Some(label) = time_left {
+            card = card.child(
+                div()
+                    .absolute()
+                    .top(sp(10.))
+                    .right(sp(10.))
+                    .px(sp(8.))
+                    .py(sp(3.))
+                    .rounded(sp(6.))
+                    .bg(ca(0x0b0b0bcc))
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .child(label),
+            );
+        }
+
+        card = card.child(
+            div()
+                .id(dismiss_id)
+                .absolute()
+                .top(sp(10.))
+                .left(sp(10.))
+                .size(sp(24.))
+                .rounded_full()
+                .bg(ca(OVERLAY_BADGE))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .opacity(0.0)
+                .group_hover(group_name, |s| s.opacity(1.0))
+                .hover(|s| s.bg(c(DANGER)))
+                .child(icons::icon(icons::CLOSE, 12., cha(FG_PRIMARY)))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    on_dismiss(s, cx);
+                    cx.notify();
+                })),
+        );
+
+        card.on_click(cx.listener(move |s, _, _, cx| {
+            on_click(s, cx);
+            cx.notify();
+        }))
+    }
+}
+
+fn remaining_time_label(position: f64, duration: f64) -> Option<String> {
+    if !duration.is_finite() || duration <= 0.0 {
+        return None;
+    }
+    let pos = if position.is_finite() {
+        position.max(0.0)
+    } else {
+        0.0
+    };
+    let rem_secs = (duration - pos).max(0.0);
+    if rem_secs <= 0.0 {
+        return None;
+    }
+    let total_mins = ((rem_secs / 60.0).ceil() as u64).max(1);
+    let hours = total_mins / 60;
+    let mins = total_mins % 60;
+    if hours > 0 && mins > 0 {
+        Some(format!("{hours}h {mins}m left"))
+    } else if hours > 0 {
+        Some(format!("{hours}h left"))
+    } else {
+        Some(format!("{mins}m left"))
+    }
+}
+
+fn continue_watching_episode_info<'a>(
+    meta: &'a Meta,
+    video_id: &str,
+) -> (Option<String>, Option<String>, Option<&'a String>) {
+    if let Some(v) = meta.videos.iter().find(|v| v.id == video_id) {
+        let label =
+            (v.season > 0 || v.episode > 0).then(|| format!("S{} E{}", v.season, v.episode));
+        let title = v.title.trim();
+        let ep_title = (!title.is_empty() && title != meta.name.trim()).then(|| title.to_owned());
+        return (label, ep_title, v.thumbnail.as_ref());
+    }
+    if video_id == meta.id {
+        return (None, None, None);
+    }
+    if let Some(rest) = video_id
+        .strip_prefix(meta.id.as_str())
+        .and_then(|s| s.strip_prefix(':'))
+        && let Some((season_s, ep_s)) = rest.split_once(':')
+        && let (Ok(season), Ok(ep)) = (season_s.parse::<u32>(), ep_s.parse::<u32>())
+    {
+        return (Some(format!("S{season} E{ep}")), None, None);
+    }
+    if meta.kind == "series" {
+        let mut parts = video_id.split(':');
+        if let (Some(prefix), Some(season_s), Some(ep_s), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+            && !prefix.is_empty()
+            && let (Ok(season), Ok(ep)) = (season_s.parse::<u32>(), ep_s.parse::<u32>())
+        {
+            return (Some(format!("S{season} E{ep}")), None, None);
+        }
+    }
+    (None, None, None)
+}
+
+#[cfg(test)]
+mod cw_tests {
+    use super::{continue_watching_episode_info, remaining_time_label};
+    use crate::addon::{Meta, Video};
+
+    #[test]
+    fn remaining_time_formats_minutes_and_hours() {
+        assert_eq!(remaining_time_label(0.0, 0.0), None);
+        assert_eq!(remaining_time_label(100.0, 100.0), None);
+        assert_eq!(remaining_time_label(2.0, 8.0).as_deref(), Some("1m left"));
+        assert_eq!(
+            remaining_time_label(1800.0, 2460.0).as_deref(),
+            Some("11m left")
+        );
+        assert_eq!(
+            remaining_time_label(0.0, 3600.0).as_deref(),
+            Some("1h left")
+        );
+        assert_eq!(
+            remaining_time_label(600.0, 6240.0).as_deref(),
+            Some("1h 34m left")
+        );
+    }
+
+    #[test]
+    fn episode_info_extracts_label_title_and_thumbnail() {
+        let meta = Meta {
+            id: "tt0460681".into(),
+            kind: "series".into(),
+            name: "Supernatural".into(),
+            videos: vec![Video {
+                id: "tt0460681:15:5".into(),
+                title: "Proverbs 17:3".into(),
+                season: 15,
+                episode: 5,
+                thumbnail: Some("https://example.test/ep.jpg".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let (label, title, thumb) = continue_watching_episode_info(&meta, "tt0460681:15:5");
+        assert_eq!(label.as_deref(), Some("S15 E5"));
+        assert_eq!(title.as_deref(), Some("Proverbs 17:3"));
+        assert_eq!(
+            thumb.map(String::as_str),
+            Some("https://example.test/ep.jpg")
+        );
+
+        let movie = Meta {
+            id: "tt0133093".into(),
+            kind: "movie".into(),
+            name: "The Matrix".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            continue_watching_episode_info(&movie, "tt0133093"),
+            (None, None, None)
+        );
+    }
 }
