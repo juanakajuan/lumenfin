@@ -14,7 +14,7 @@ Use this skill to drive the real `lumenfin` desktop binary and CLI the way a use
 - **Concurrent isolation:** Multiple verification instances can run side by side. Each run allocates its own `--run-id`, scratch directory `/tmp/lumenfin-verify-<run-id>`, dynamic `Xvfb` display (`-displayfd 1`), ephemeral loopback fixture server (`127.0.0.1:0`), isolated `XDG_DATA_HOME`, `XDG_CONFIG_HOME` (with `user-dirs.dirs` redirecting `XDG_DOWNLOAD_DIR` into `/tmp/lumenfin-verify-<run-id>/downloads`), and `XDG_CACHE_HOME`.
 - **Hard boundaries:** Never drive an instance started outside this harness, never read or write `~/.local/share/lumenfin/profile.json`, and never run live TorBox playback (`--features live-torbox`) unless the user explicitly asks to start a real stream.
 - **Host execution requirement:** Under a restricted sandbox, `Xvfb` cannot bind `/tmp/.X11-unix` and DRM acceleration (`amdgpu_query_info`) returns `EACCES` (`-13`). Run `control-lumenfin` commands that start or talk to `Xvfb` outside the sandbox. `cargo test --locked`, `cargo clippy`, and `cargo build --locked` run cleanly inside the sandbox.
-- **Bundled X11 tools:** This host keeps `Xvfb` and `xdotool` in `.audit/usr/bin` (with `.audit/usr/lib`). `control-lumenfin` prepends those directories automatically when present and uses system `import`, `identify`, `compare`, `ffmpeg`, `mpv`, and `python3` (with `PyQt6` for X11 clipboard actions).
+- **Bundled X11 tools:** This host keeps `Xvfb` and `xdotool` in `.audit/usr/bin` (with `.audit/usr/lib`). `control-lumenfin` prepends those directories automatically from the current checkout, the main git checkout (resolved via `.git` `gitdir`/`commondir` in worktrees), or `LUMENFIN_VERIFY_TOOLS_DIR`, and uses system `import`, `identify`, `compare`, `ffmpeg`, `mpv`, and `python3` (with `PyQt6` for X11 clipboard actions).
 
 ## Launch
 
@@ -83,7 +83,7 @@ GPUI renders directly via wgpu/X11 and exposes no DOM or AT-SPI tree. Prefer han
      - Movie Details (with `All` / `TorBox` filter pills): `All` `(875, 110)`, `TorBox` `(955, 110)`, first stream row `(1020, 210)`, second stream row `(1020, 290)`, bottom-left `Library` icon `(173, 770)` (when `Trailer` is present and no `Resume` button is shown), `Watched` eye icon `(220, 770)`.
      - Embedded Player HUD: SeekBar ~65% `(800, 746)`.
      - Calendar (`4`): `Today` `(80, 102)`, `Refresh` `(660, 102)`, `Export .ics` `(788, 102)`.
-     - Settings (`6`, `Interface` section): `Search settings...` `(150, 170)`, `UI Scale 125%` `(490, 460)`, `UI Scale 100%` `(425, 460)`, `Standard` nav card `(860, 650)`, `Minimalistic` nav card `(500, 650)`, sidebar `Player` `(120, 360)`, sidebar `Streaming` `(120, 545)`.
+     - Settings (`6`, `Interface` section): `Search settings...` `(150, 170)`, `UI Scale 125%` `(490, 460)`, `UI Scale 100%` `(425, 460)`, `Standard` nav card `(860, 650)`, `Minimalistic` nav card `(500, 650)`, sidebar `Player` `(120, 315)`, sidebar `Streaming` `(120, 500)`.
 4. **Synchronization (no blind sleeps for async state):**
    - `control-lumenfin wait-profile --expr '<python-bool-on-data>'`
    - `control-lumenfin wait-request --path-contains '<substr>' [--status 200]`

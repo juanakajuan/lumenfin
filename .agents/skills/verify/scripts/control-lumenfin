@@ -55,15 +55,78 @@ class RunState(TypedDict):
     seeded: bool
 
 
+def resolve_main_repo_root(repo_root: Path) -> Path | None:
+    dot_git = repo_root / ".git"
+    if not dot_git.is_file():
+        return None
+    try:
+        gitdir_line = dot_git.read_text(encoding="utf-8").splitlines()[0].strip()
+    except (OSError, IndexError):
+        return None
+    if not gitdir_line.startswith("gitdir:"):
+        return None
+    raw_gitdir = gitdir_line.split(":", 1)[1].strip()
+    if not raw_gitdir:
+        return None
+    gitdir = Path(raw_gitdir)
+    if not gitdir.is_absolute():
+        gitdir = (repo_root / gitdir).resolve()
+    else:
+        gitdir = gitdir.resolve()
+    commondir_file = gitdir / "commondir"
+    if commondir_file.is_file():
+        try:
+            raw_common = commondir_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            raw_common = ""
+        if raw_common:
+            common_git_dir = Path(raw_common)
+            if not common_git_dir.is_absolute():
+                common_git_dir = (gitdir / common_git_dir).resolve()
+            else:
+                common_git_dir = common_git_dir.resolve()
+            if common_git_dir.name == ".git":
+                return common_git_dir.parent
+    if gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
+        return gitdir.parent.parent.parent
+    return None
+
+
+def bundled_tool_roots() -> list[Path]:
+    candidates: list[Path] = []
+    override = os.environ.get("LUMENFIN_VERIFY_TOOLS_DIR", "").strip()
+    if override:
+        candidates.append(Path(override).expanduser())
+    candidates.append(REPO_ROOT / ".audit" / "usr")
+    main_root = resolve_main_repo_root(REPO_ROOT)
+    if main_root is not None and main_root != REPO_ROOT:
+        candidates.append(main_root / ".audit" / "usr")
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for path in candidates:
+        if path not in seen:
+            seen.add(path)
+            unique.append(path)
+    return unique
+
+
 def base_env(display: str | None = None, state: RunState | None = None) -> dict[str, str]:
     env = os.environ.copy()
-    audit_bin = REPO_ROOT / ".audit" / "usr" / "bin"
-    audit_lib = REPO_ROOT / ".audit" / "usr" / "lib"
-    if audit_bin.is_dir():
-        env["PATH"] = f"{audit_bin}:{env.get('PATH', '')}"
-    if audit_lib.is_dir():
+    bin_dirs: list[str] = []
+    lib_dirs: list[str] = []
+    for root in bundled_tool_roots():
+        audit_bin = root / "bin"
+        audit_lib = root / "lib"
+        if audit_bin.is_dir():
+            bin_dirs.append(str(audit_bin))
+        if audit_lib.is_dir():
+            lib_dirs.append(str(audit_lib))
+    if bin_dirs:
+        prev_path = env.get("PATH", "")
+        env["PATH"] = ":".join(bin_dirs + ([prev_path] if prev_path else []))
+    if lib_dirs:
         prev_ld = env.get("LD_LIBRARY_PATH", "")
-        env["LD_LIBRARY_PATH"] = f"{audit_lib}:{prev_ld}" if prev_ld else str(audit_lib)
+        env["LD_LIBRARY_PATH"] = ":".join(lib_dirs + ([prev_ld] if prev_ld else []))
     env["XDG_SESSION_TYPE"] = "x11"
     env["QT_QPA_PLATFORM"] = "xcb"
     env.pop("WAYLAND_DISPLAY", None)
@@ -154,7 +217,16 @@ def terminate_tracked_pid(pid: int | None, expected_token: str) -> None:
 def require_tool(name: str, env: dict[str, str]) -> str:
     found = shutil.which(name, path=env.get("PATH"))
     if not found:
-        raise SystemExit(f"Required tool not found on PATH or .audit/usr/bin: {name}")
+        checked = ", ".join(str(root / "bin") for root in bundled_tool_roots())
+        hint = (
+            " Run outside the sandbox in git worktrees so the main checkout's "
+            ".audit/usr/bin and /tmp/.X11-unix are accessible."
+            if resolve_main_repo_root(REPO_ROOT) is not None
+            else ""
+        )
+        raise SystemExit(
+            f"Required tool not found on PATH or bundled tool dirs ({checked}): {name}.{hint}"
+        )
     return found
 
 
