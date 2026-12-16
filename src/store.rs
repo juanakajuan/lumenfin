@@ -428,8 +428,14 @@ impl PlayerPrefs {
 pub struct Data {
     #[serde(default)]
     pub account: Option<crate::account::Account>,
+    #[serde(default)]
+    pub sync_account: Option<crate::sync::SyncAccount>,
     pub addons: Vec<Addon>,
     pub library: Vec<Meta>,
+    #[serde(default)]
+    pub library_updated_at: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub library_removed: BTreeMap<String, i64>,
     pub history: Vec<Entry>,
     pub language: String,
     pub autoplay: bool,
@@ -469,8 +475,11 @@ impl Default for Data {
     fn default() -> Self {
         Self {
             account: None,
+            sync_account: None,
             addons: vec![],
             library: vec![],
+            library_updated_at: BTreeMap::new(),
+            library_removed: BTreeMap::new(),
             history: vec![],
             language: String::new(),
             autoplay: false,
@@ -619,6 +628,12 @@ pub struct Entry {
     pub times_watched: u32,
     #[serde(default)]
     pub last_stream: Option<SavedStream>,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+pub fn library_key(kind: &str, id: &str) -> String {
+    format!("{kind}:{id}")
 }
 
 fn directory() -> Result<PathBuf, String> {
@@ -649,6 +664,9 @@ impl Data {
     }
 
     pub fn record(&mut self, mut entry: Entry) {
+        if entry.updated_at <= 0 {
+            entry.updated_at = chrono::Utc::now().timestamp_millis();
+        }
         let (prev_watched, prev_times) =
             if let Some(old) = self.history_entry(&entry.meta.kind, &entry.video_id) {
                 if entry.last_stream.is_none() {
@@ -753,6 +771,7 @@ mod tests {
             watched: false,
             times_watched: 0,
             last_stream: None,
+            updated_at: 0,
         }
     }
 
@@ -1116,6 +1135,7 @@ mod tests {
             watched,
             times_watched: 0,
             last_stream: None,
+            updated_at: 0,
         };
 
         data.record(make_movie(100.0, false));
@@ -1135,5 +1155,32 @@ mod tests {
         data.record(make_movie(7200.0, true));
         assert!(data.history[0].watched);
         assert_eq!(data.history[0].times_watched, 2);
+    }
+
+    #[test]
+    fn record_stamps_updated_at_and_never_auto_marks_watched_by_percentage() {
+        let mut data = Data::default();
+        let mut near_end = entry("tt99:1:1", 1770.0);
+        near_end.duration = 1800.0;
+        near_end.watched = false;
+        near_end.updated_at = 0;
+
+        data.record(near_end);
+        let saved = &data.history[0];
+        assert!(saved.updated_at > 0);
+        assert!(!saved.watched);
+        assert_eq!(saved.position, 1770.0);
+        assert_eq!(saved.duration, 1800.0);
+
+        let mut explicit = entry("tt99:1:2", 500.0);
+        explicit.updated_at = 1_700_000_000_000;
+        data.record(explicit);
+        assert_eq!(data.history[0].updated_at, 1_700_000_000_000);
+
+        let legacy = r#"{"addons":[],"library":[],"history":[],"language":"eng","autoplay":false}"#;
+        let parsed: Data = serde_json::from_str(legacy).unwrap();
+        assert!(parsed.sync_account.is_none());
+        assert!(parsed.library_updated_at.is_empty());
+        assert!(parsed.library_removed.is_empty());
     }
 }

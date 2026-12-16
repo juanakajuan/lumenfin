@@ -1,0 +1,1057 @@
+use crate::{
+    addon::Meta,
+    store::{Data, Entry, library_key},
+};
+use reqwest::blocking::{Client, RequestBuilder};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::{io::Read, time::Duration};
+use url::Url;
+
+pub const DEFAULT_SYNC_URL: &str = "https://lumenfin-sync.juanix.workers.dev";
+
+const FAILURE: &str = "Sync server did not accept the request. Check your server URL and connection.";
+const MAX_SYNC_BYTES: u64 = 16 * 1024 * 1024;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncAccount {
+    pub server_url: String,
+    pub account_id: String,
+    pub email: String,
+    pub token: String,
+    #[serde(default)]
+    pub cursor: i64,
+    #[serde(default)]
+    pub last_synced_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgressRecord {
+    pub kind: String,
+    pub meta_id: String,
+    pub video_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub poster: Option<String>,
+    pub position_ms: u64,
+    pub duration_ms: u64,
+    pub watched: bool,
+    #[serde(default)]
+    pub times_watched: u32,
+    pub updated_at_ms: i64,
+    #[serde(default)]
+    pub removed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryRecord {
+    pub kind: String,
+    pub meta_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub poster: Option<String>,
+    #[serde(default)]
+    pub removed: bool,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountPublic {
+    pub id: String,
+    pub email: String,
+    #[serde(default)]
+    pub created_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthResponse {
+    pub account: AccountPublic,
+    pub token: String,
+    #[serde(default)]
+    pub expires_at_ms: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgressPutResponse {
+    #[serde(default)]
+    pub cursor: i64,
+    #[serde(default)]
+    pub applied: bool,
+    #[serde(default)]
+    pub record: Option<ProgressRecord>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncPushResponse {
+    #[serde(default)]
+    pub cursor: i64,
+    #[serde(default)]
+    pub applied_progress: usize,
+    #[serde(default)]
+    pub applied_library: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncPullResponse {
+    #[serde(default)]
+    pub cursor: i64,
+    #[serde(default)]
+    pub progress: Vec<ProgressRecord>,
+    #[serde(default)]
+    pub library: Vec<LibraryRecord>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MergeSummary {
+    pub progress_updated: usize,
+    pub progress_removed: usize,
+    pub library_added: usize,
+    pub library_removed: usize,
+}
+
+fn is_loopback_host(host: Option<&str>) -> bool {
+    matches!(host, Some("127.0.0.1" | "localhost" | "[::1]"))
+}
+
+pub fn normalize_server_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a sync server URL.".to_owned());
+    }
+    let parsed = Url::parse(trimmed)
+        .map_err(|_| "Enter a valid https:// or localhost http:// sync server URL.".to_owned())?;
+    if parsed.cannot_be_a_base()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err("Sync server URL must not contain credentials, query parameters, or fragments.".to_owned());
+    }
+    let host = parsed.host_str();
+    match parsed.scheme() {
+        "https" if host.is_some() => {}
+        "http" if is_loopback_host(host) => {}
+        "http" => {
+            return Err("Use https:// for remote sync servers (http:// is allowed only for localhost).".to_owned());
+        }
+        _ => {
+            return Err("Sync server URL must use https:// (or http:// for localhost).".to_owned());
+        }
+    }
+    let normalized = parsed.as_str().trim_end_matches('/').to_owned();
+    Ok(normalized)
+}
+
+fn normalize_email(raw: &str) -> Result<String, String> {
+    let email = raw.trim().to_ascii_lowercase();
+    let Some((local, domain)) = email.split_once('@') else {
+        return Err("Enter a valid email address.".to_owned());
+    };
+    if local.is_empty() || domain.is_empty() || !domain.contains('.') || domain.contains('@') {
+        return Err("Enter a valid email address.".to_owned());
+    }
+    Ok(email)
+}
+
+fn sanitize_api_error(raw: &str) -> Option<String> {
+    let mut collapsed = String::new();
+    for word in raw.split_whitespace() {
+        let clean: String = word.chars().filter(|c| !c.is_control()).collect();
+        if clean.is_empty() {
+            continue;
+        }
+        if !collapsed.is_empty() {
+            collapsed.push(' ');
+        }
+        collapsed.push_str(&clean);
+    }
+    if collapsed.is_empty() {
+        return None;
+    }
+    let lower = collapsed.to_ascii_lowercase();
+    if lower.starts_with("<!doctype") || lower.starts_with("<html") {
+        return None;
+    }
+    const MAX_CHARS: usize = 160;
+    if collapsed.chars().count() > MAX_CHARS {
+        let truncated: String = collapsed.chars().take(MAX_CHARS - 1).collect();
+        Some(format!("{truncated}…"))
+    } else {
+        Some(collapsed)
+    }
+}
+
+fn extract_api_error(val: &Value) -> Option<String> {
+    let err = val.get("error")?;
+    let raw = err
+        .as_str()
+        .or_else(|| err.get("message").and_then(Value::as_str))?;
+    sanitize_api_error(raw)
+}
+
+fn parse_json_response<T: DeserializeOwned>(bytes: &[u8], status_ok: bool) -> Result<T, String> {
+    if !status_ok {
+        if let Ok(val) = serde_json::from_slice::<Value>(bytes)
+            && let Some(msg) = extract_api_error(&val)
+        {
+            return Err(msg);
+        }
+        return Err(FAILURE.to_owned());
+    }
+    if let Ok(val) = serde_json::from_slice::<Value>(bytes) {
+        if let Some(msg) = extract_api_error(&val) {
+            return Err(msg);
+        }
+        return serde_json::from_value(val).map_err(|_| FAILURE.to_owned());
+    }
+    Err(FAILURE.to_owned())
+}
+
+fn client_for(base_url: &str) -> Result<Client, String> {
+    let mut builder = Client::builder()
+        .timeout(REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none());
+    if Url::parse(base_url).is_ok_and(|u| is_loopback_host(u.host_str())) {
+        builder = builder.no_proxy();
+    }
+    builder.build().map_err(|_| FAILURE.to_owned())
+}
+
+fn send_json<T: DeserializeOwned>(req: RequestBuilder) -> Result<T, String> {
+    let res = req.send().map_err(|_| FAILURE.to_owned())?;
+    let status_ok = res.status().is_success();
+    let mut buf = Vec::new();
+    res.take(MAX_SYNC_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| FAILURE.to_owned())?;
+    if buf.len() as u64 > MAX_SYNC_BYTES {
+        return Err(FAILURE.to_owned());
+    }
+    parse_json_response(&buf, status_ok)
+}
+
+fn send_empty(req: RequestBuilder) -> Result<(), String> {
+    let res = req.send().map_err(|_| FAILURE.to_owned())?;
+    let status_ok = res.status().is_success();
+    let mut buf = Vec::new();
+    res.take(MAX_SYNC_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| FAILURE.to_owned())?;
+    if buf.len() as u64 > MAX_SYNC_BYTES {
+        return Err(FAILURE.to_owned());
+    }
+    if !status_ok {
+        if let Ok(val) = serde_json::from_slice::<Value>(&buf)
+            && let Some(msg) = extract_api_error(&val)
+        {
+            return Err(msg);
+        }
+        return Err(FAILURE.to_owned());
+    }
+    if !buf.is_empty()
+        && let Ok(val) = serde_json::from_slice::<Value>(&buf)
+        && let Some(msg) = extract_api_error(&val)
+    {
+        return Err(msg);
+    }
+    Ok(())
+}
+
+fn require_token(account: &SyncAccount) -> Result<&str, String> {
+    let token = account.token.trim();
+    if token.is_empty() {
+        return Err("Sign in to your sync account first.".to_owned());
+    }
+    Ok(token)
+}
+
+pub fn register(
+    server_url: &str,
+    email: &str,
+    password: &str,
+    confirm_password: &str,
+) -> Result<SyncAccount, String> {
+    let base = normalize_server_url(server_url)?;
+    let email = normalize_email(email)?;
+    if password.len() < 8 {
+        return Err("Password must be at least 8 characters.".to_owned());
+    }
+    if password != confirm_password {
+        return Err("Passwords do not match.".to_owned());
+    }
+    let body = serde_json::to_vec(&json!({
+        "email": email,
+        "password": password,
+        "confirm_password": confirm_password,
+    }))
+    .map_err(|_| FAILURE.to_owned())?;
+    let auth: AuthResponse = send_json(
+        client_for(&base)?
+            .post(format!("{base}/v1/auth/register"))
+            .header("Content-Type", "application/json")
+            .body(body),
+    )?;
+    if auth.token.trim().is_empty() || auth.account.id.trim().is_empty() {
+        return Err(FAILURE.to_owned());
+    }
+    Ok(SyncAccount {
+        server_url: base,
+        account_id: auth.account.id,
+        email: auth.account.email,
+        token: auth.token,
+        cursor: 0,
+        last_synced_at_ms: 0,
+    })
+}
+
+pub fn login(server_url: &str, email: &str, password: &str) -> Result<SyncAccount, String> {
+    let base = normalize_server_url(server_url)?;
+    let email = normalize_email(email)?;
+    if password.is_empty() {
+        return Err("Enter your password.".to_owned());
+    }
+    let body = serde_json::to_vec(&json!({
+        "email": email,
+        "password": password,
+    }))
+    .map_err(|_| FAILURE.to_owned())?;
+    let auth: AuthResponse = send_json(
+        client_for(&base)?
+            .post(format!("{base}/v1/auth/login"))
+            .header("Content-Type", "application/json")
+            .body(body),
+    )?;
+    if auth.token.trim().is_empty() || auth.account.id.trim().is_empty() {
+        return Err(FAILURE.to_owned());
+    }
+    Ok(SyncAccount {
+        server_url: base,
+        account_id: auth.account.id,
+        email: auth.account.email,
+        token: auth.token,
+        cursor: 0,
+        last_synced_at_ms: 0,
+    })
+}
+
+pub fn logout(account: &SyncAccount) -> Result<(), String> {
+    let base = normalize_server_url(&account.server_url)?;
+    let token = require_token(account)?;
+    send_empty(
+        client_for(&base)?
+            .post(format!("{base}/v1/auth/logout"))
+            .header("Authorization", format!("Bearer {token}")),
+    )
+}
+
+pub fn push_progress(
+    account: &SyncAccount,
+    record: &ProgressRecord,
+) -> Result<ProgressPutResponse, String> {
+    let base = normalize_server_url(&account.server_url)?;
+    let token = require_token(account)?;
+    let body = serde_json::to_vec(record).map_err(|_| FAILURE.to_owned())?;
+    send_json(
+        client_for(&base)?
+            .put(format!("{base}/v1/sync/progress"))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .body(body),
+    )
+}
+
+pub fn push_batch(
+    account: &SyncAccount,
+    progress: &[ProgressRecord],
+    library: &[LibraryRecord],
+) -> Result<SyncPushResponse, String> {
+    let base = normalize_server_url(&account.server_url)?;
+    let token = require_token(account)?;
+    let body = serde_json::to_vec(&json!({
+        "progress": progress,
+        "library": library,
+    }))
+    .map_err(|_| FAILURE.to_owned())?;
+    send_json(
+        client_for(&base)?
+            .post(format!("{base}/v1/sync/push"))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .body(body),
+    )
+}
+
+pub fn pull_since(account: &SyncAccount, since: i64) -> Result<SyncPullResponse, String> {
+    let base = normalize_server_url(&account.server_url)?;
+    let token = require_token(account)?;
+    send_json(
+        client_for(&base)?
+            .get(format!("{base}/v1/sync/pull"))
+            .query(&[("since", since.max(0))])
+            .header("Authorization", format!("Bearer {token}")),
+    )
+}
+
+fn secs_to_ms(secs: f64) -> u64 {
+    if !secs.is_finite() || secs <= 0.0 {
+        0
+    } else {
+        (secs * 1000.0).round().min(u64::MAX as f64) as u64
+    }
+}
+
+fn sanitize_poster(poster: Option<String>) -> Option<String> {
+    poster.filter(|s| {
+        Url::parse(s).is_ok_and(|u| {
+            u.scheme() == "https" || (u.scheme() == "http" && is_loopback_host(u.host_str()))
+        })
+    })
+}
+
+pub fn entry_to_record(entry: &Entry) -> ProgressRecord {
+    let meta_id = if entry.meta.id.is_empty() {
+        entry.video_id.clone()
+    } else {
+        entry.meta.id.clone()
+    };
+    ProgressRecord {
+        kind: entry.meta.kind.clone(),
+        meta_id,
+        video_id: entry.video_id.clone(),
+        title: entry.meta.name.clone(),
+        poster: entry.meta.poster.clone(),
+        position_ms: secs_to_ms(entry.position),
+        duration_ms: secs_to_ms(entry.duration),
+        watched: entry.watched,
+        times_watched: entry.times_watched,
+        updated_at_ms: entry.updated_at,
+        removed: false,
+    }
+}
+
+pub fn build_push_payload(data: &Data) -> (Vec<ProgressRecord>, Vec<LibraryRecord>) {
+    let progress = data
+        .history
+        .iter()
+        .filter(|entry| {
+            entry.meta.local.is_none()
+                && !entry.meta.kind.is_empty()
+                && entry.meta.kind != "local"
+                && !entry.video_id.is_empty()
+        })
+        .map(entry_to_record)
+        .collect();
+
+    let mut library = Vec::new();
+    for meta in &data.library {
+        if meta.local.is_some()
+            || meta.kind.is_empty()
+            || meta.kind == "local"
+            || meta.id.is_empty()
+        {
+            continue;
+        }
+        let key = library_key(&meta.kind, &meta.id);
+        let updated_at_ms = data.library_updated_at.get(&key).copied().unwrap_or(0);
+        library.push(LibraryRecord {
+            kind: meta.kind.clone(),
+            meta_id: meta.id.clone(),
+            title: meta.name.clone(),
+            poster: meta.poster.clone(),
+            removed: false,
+            updated_at_ms,
+        });
+    }
+
+    for (key, &removed_at_ms) in &data.library_removed {
+        let Some((kind, meta_id)) = key.split_once(':') else {
+            continue;
+        };
+        if kind.is_empty() || kind == "local" || meta_id.is_empty() {
+            continue;
+        }
+        let has_newer_live = data
+            .library
+            .iter()
+            .any(|m| m.kind == kind && m.id == meta_id)
+            && data
+                .library_updated_at
+                .get(key)
+                .copied()
+                .unwrap_or(0)
+                >= removed_at_ms;
+        if has_newer_live {
+            continue;
+        }
+        library.push(LibraryRecord {
+            kind: kind.to_owned(),
+            meta_id: meta_id.to_owned(),
+            title: String::new(),
+            poster: None,
+            removed: true,
+            updated_at_ms: removed_at_ms,
+        });
+    }
+
+    (progress, library)
+}
+
+pub fn merge_remote(
+    data: &mut Data,
+    progress: Vec<ProgressRecord>,
+    library: Vec<LibraryRecord>,
+) -> MergeSummary {
+    let mut summary = MergeSummary::default();
+
+    for rec in library {
+        if rec.kind.is_empty() || rec.kind == "local" || rec.meta_id.is_empty() {
+            continue;
+        }
+        let key = library_key(&rec.kind, &rec.meta_id);
+        let local_added = data.library_updated_at.get(&key).copied().unwrap_or(0);
+        let local_removed = data.library_removed.get(&key).copied().unwrap_or(0);
+        let local_ts = local_added.max(local_removed);
+
+        if rec.removed {
+            if rec.updated_at_ms > local_ts {
+                let before = data.library.len();
+                data.library
+                    .retain(|m| m.kind != rec.kind || m.id != rec.meta_id);
+                data.library_updated_at.remove(&key);
+                data.library_removed.insert(key, rec.updated_at_ms);
+                if data.library.len() < before {
+                    summary.library_removed += 1;
+                }
+            }
+            continue;
+        }
+
+        if let Some(existing) = data
+            .library
+            .iter_mut()
+            .find(|m| m.kind == rec.kind && m.id == rec.meta_id)
+        {
+            if rec.updated_at_ms > local_ts {
+                if existing.name.is_empty() && !rec.title.is_empty() {
+                    existing.name = rec.title;
+                }
+                if existing.poster.is_none() {
+                    existing.poster = sanitize_poster(rec.poster);
+                }
+                data.library_updated_at.insert(key.clone(), rec.updated_at_ms);
+                data.library_removed.remove(&key);
+            }
+        } else if local_removed == 0 || rec.updated_at_ms > local_removed {
+            data.library.push(Meta {
+                id: rec.meta_id,
+                kind: rec.kind,
+                name: rec.title,
+                poster: sanitize_poster(rec.poster),
+                ..Default::default()
+            });
+            data.library_updated_at.insert(key.clone(), rec.updated_at_ms);
+            data.library_removed.remove(&key);
+            summary.library_added += 1;
+        }
+    }
+
+    for rec in progress {
+        if rec.kind.is_empty() || rec.kind == "local" || rec.video_id.is_empty() {
+            continue;
+        }
+        let existing_idx = data
+            .history
+            .iter()
+            .position(|e| e.meta.kind == rec.kind && e.video_id == rec.video_id);
+
+        if rec.removed {
+            if let Some(idx) = existing_idx
+                && rec.updated_at_ms > data.history[idx].updated_at
+            {
+                data.history.remove(idx);
+                summary.progress_removed += 1;
+            }
+            continue;
+        }
+
+        let position = rec.position_ms as f64 / 1000.0;
+        let duration = rec.duration_ms as f64 / 1000.0;
+
+        if let Some(idx) = existing_idx {
+            let existing = &mut data.history[idx];
+            if rec.updated_at_ms <= existing.updated_at {
+                continue;
+            }
+            if existing.meta.id == rec.meta_id {
+                if existing.meta.name.is_empty() && !rec.title.is_empty() {
+                    existing.meta.name = rec.title;
+                }
+                if existing.meta.poster.is_none() {
+                    existing.meta.poster = sanitize_poster(rec.poster);
+                }
+            } else {
+                existing.meta = Meta {
+                    id: rec.meta_id,
+                    kind: rec.kind,
+                    name: rec.title,
+                    poster: sanitize_poster(rec.poster),
+                    ..Default::default()
+                };
+            }
+            existing.position = position;
+            existing.duration = duration;
+            existing.watched = rec.watched;
+            existing.times_watched = rec.times_watched;
+            existing.updated_at = rec.updated_at_ms;
+            summary.progress_updated += 1;
+        } else {
+            let meta = data
+                .library
+                .iter()
+                .find(|m| m.kind == rec.kind && m.id == rec.meta_id)
+                .cloned()
+                .unwrap_or_else(|| Meta {
+                    id: rec.meta_id,
+                    kind: rec.kind,
+                    name: rec.title,
+                    poster: sanitize_poster(rec.poster),
+                    ..Default::default()
+                });
+            data.history.push(Entry {
+                meta,
+                video_id: rec.video_id,
+                position,
+                duration,
+                watched: rec.watched,
+                times_watched: rec.times_watched,
+                last_stream: None,
+                updated_at: rec.updated_at_ms,
+            });
+            summary.progress_updated += 1;
+        }
+    }
+
+    data.history.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    summary
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{addon::Video, store::SavedStream};
+    use std::{
+        collections::BTreeMap,
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+        thread,
+    };
+
+    fn spawn_mock_server(
+        expected_method: &'static str,
+        expected_target: &'static str,
+        status_line: &'static str,
+        response_body: &'static str,
+    ) -> (String, thread::JoinHandle<(String, String, String)>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).unwrap();
+            let mut content_length = 0usize;
+            let mut auth_header = String::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let trimmed = line.trim_end_matches(['\r', '\n']);
+                if trimmed.is_empty() {
+                    break;
+                }
+                if let Some((name, val)) = trimmed.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = val.trim().parse().unwrap_or(0);
+                    } else if name.eq_ignore_ascii_case("authorization") {
+                        auth_header = val.trim().to_owned();
+                    }
+                }
+            }
+            let mut body_bytes = vec![0u8; content_length];
+            if content_length > 0 {
+                reader.read_exact(&mut body_bytes).unwrap();
+            }
+            let body = String::from_utf8(body_bytes).unwrap();
+            let req_parts: Vec<&str> = request_line.split_whitespace().collect();
+            assert_eq!(req_parts[0], expected_method);
+            assert_eq!(req_parts[1], expected_target);
+
+            write!(
+                conn,
+                "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                response_body.len()
+            )
+            .unwrap();
+            (request_line, auth_header, body)
+        });
+        (format!("http://{addr}"), handle)
+    }
+
+    #[test]
+    fn normalize_server_url_enforces_scheme_and_strips_trailing_slash() {
+        assert_eq!(
+            normalize_server_url(DEFAULT_SYNC_URL).unwrap(),
+            DEFAULT_SYNC_URL
+        );
+        assert_eq!(
+            normalize_server_url("https://sync.lumenfin.app///").unwrap(),
+            "https://sync.lumenfin.app"
+        );
+        assert_eq!(
+            normalize_server_url("  http://127.0.0.1:8787/ ").unwrap(),
+            "http://127.0.0.1:8787"
+        );
+        assert_eq!(
+            normalize_server_url("http://localhost:8787").unwrap(),
+            "http://localhost:8787"
+        );
+        assert!(normalize_server_url("").is_err());
+        assert!(normalize_server_url("http://sync.lumenfin.app").is_err());
+        assert!(normalize_server_url("ftp://sync.lumenfin.app").is_err());
+        assert!(normalize_server_url("https://user:pass@sync.lumenfin.app").is_err());
+    }
+
+    #[test]
+    fn exact_position_roundtrip_preserves_29m30s_and_unwatched_flag() {
+        let entry = Entry {
+            meta: Meta {
+                id: "tt1234567".into(),
+                kind: "series".into(),
+                name: "Test Show".into(),
+                poster: Some("https://img.example/poster.jpg".into()),
+                ..Default::default()
+            },
+            video_id: "tt1234567:1:3".into(),
+            position: 1770.0,
+            duration: 1800.0,
+            watched: false,
+            times_watched: 0,
+            last_stream: None,
+            updated_at: 1_700_000_000_000,
+        };
+
+        let record = entry_to_record(&entry);
+        assert_eq!(record.position_ms, 1_770_000);
+        assert_eq!(record.duration_ms, 1_800_000);
+        assert!(!record.watched);
+        assert_eq!(record.updated_at_ms, 1_700_000_000_000);
+
+        let mut data = Data::default();
+        let summary = merge_remote(&mut data, vec![record], vec![]);
+        assert_eq!(summary.progress_updated, 1);
+        assert_eq!(data.history.len(), 1);
+        let merged = &data.history[0];
+        assert_eq!(merged.video_id, "tt1234567:1:3");
+        assert_eq!(merged.position, 1770.0);
+        assert_eq!(merged.duration, 1800.0);
+        assert!(!merged.watched);
+        assert_eq!(merged.updated_at, 1_700_000_000_000);
+    }
+
+    #[test]
+    fn lww_merge_preserves_last_stream_and_rich_meta_and_blocks_older_remote() {
+        let saved_stream = SavedStream {
+            url: Url::parse("https://cdn.example/stream.mkv").unwrap(),
+            name: "1080p".into(),
+            description: "Show.S01E01.mkv".into(),
+            label: "1080p\nShow.S01E01.mkv".into(),
+            binge_group: Some("group-a".into()),
+            headers: BTreeMap::new(),
+            provider_url: None,
+        };
+        let mut data = Data::default();
+        data.history.push(Entry {
+            meta: Meta {
+                id: "tt555".into(),
+                kind: "series".into(),
+                name: "Rich Show".into(),
+                description: Some("Full synopsis".into()),
+                background: Some("https://img.example/bg.jpg".into()),
+                videos: vec![Video {
+                    id: "tt555:1:1".into(),
+                    title: "Pilot".into(),
+                    season: 1,
+                    episode: 1,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            video_id: "tt555:1:1".into(),
+            position: 600.0,
+            duration: 1800.0,
+            watched: false,
+            times_watched: 0,
+            last_stream: Some(saved_stream.clone()),
+            updated_at: 2_000,
+        });
+
+        let older_remote = ProgressRecord {
+            kind: "series".into(),
+            meta_id: "tt555".into(),
+            video_id: "tt555:1:1".into(),
+            title: "Rich Show".into(),
+            poster: None,
+            position_ms: 100_000,
+            duration_ms: 1_800_000,
+            watched: true,
+            times_watched: 1,
+            updated_at_ms: 1_500,
+            removed: false,
+        };
+        let summary = merge_remote(&mut data, vec![older_remote], vec![]);
+        assert_eq!(summary.progress_updated, 0);
+        assert_eq!(data.history[0].position, 600.0);
+        assert!(!data.history[0].watched);
+
+        let newer_remote = ProgressRecord {
+            kind: "series".into(),
+            meta_id: "tt555".into(),
+            video_id: "tt555:1:1".into(),
+            title: "Rich Show".into(),
+            poster: Some("https://img.example/poster.jpg".into()),
+            position_ms: 1_770_000,
+            duration_ms: 1_800_000,
+            watched: false,
+            times_watched: 0,
+            updated_at_ms: 3_000,
+            removed: false,
+        };
+        let summary = merge_remote(&mut data, vec![newer_remote], vec![]);
+        assert_eq!(summary.progress_updated, 1);
+        let updated = &data.history[0];
+        assert_eq!(updated.position, 1770.0);
+        assert!(!updated.watched);
+        assert_eq!(updated.updated_at, 3_000);
+        assert_eq!(updated.last_stream.as_ref(), Some(&saved_stream));
+        assert_eq!(updated.meta.description.as_deref(), Some("Full synopsis"));
+        assert_eq!(updated.meta.videos.len(), 1);
+        assert_eq!(
+            updated.meta.poster.as_deref(),
+            Some("https://img.example/poster.jpg")
+        );
+    }
+
+    #[test]
+    fn merge_sorts_history_descending_and_handles_tombstones() {
+        let mut data = Data::default();
+        let records = vec![
+            ProgressRecord {
+                kind: "movie".into(),
+                meta_id: "tt1".into(),
+                video_id: "tt1".into(),
+                title: "Older".into(),
+                poster: None,
+                position_ms: 50_000,
+                duration_ms: 100_000,
+                watched: false,
+                times_watched: 0,
+                updated_at_ms: 1_000,
+                removed: false,
+            },
+            ProgressRecord {
+                kind: "movie".into(),
+                meta_id: "tt2".into(),
+                video_id: "tt2".into(),
+                title: "Newest".into(),
+                poster: None,
+                position_ms: 20_000,
+                duration_ms: 100_000,
+                watched: false,
+                times_watched: 0,
+                updated_at_ms: 5_000,
+                removed: false,
+            },
+        ];
+        let lib = vec![LibraryRecord {
+            kind: "movie".into(),
+            meta_id: "tt1".into(),
+            title: "Older".into(),
+            poster: Some("https://img.example/1.jpg".into()),
+            removed: false,
+            updated_at_ms: 1_000,
+        }];
+        let first = merge_remote(&mut data, records, lib);
+        assert_eq!(first.progress_updated, 2);
+        assert_eq!(first.library_added, 1);
+        assert_eq!(data.history[0].video_id, "tt2");
+        assert_eq!(data.history[1].video_id, "tt1");
+        assert_eq!(data.library.len(), 1);
+
+        let remove_prog = vec![ProgressRecord {
+            kind: "movie".into(),
+            meta_id: "tt1".into(),
+            video_id: "tt1".into(),
+            title: String::new(),
+            poster: None,
+            position_ms: 0,
+            duration_ms: 0,
+            watched: false,
+            times_watched: 0,
+            updated_at_ms: 6_000,
+            removed: true,
+        }];
+        let remove_lib = vec![LibraryRecord {
+            kind: "movie".into(),
+            meta_id: "tt1".into(),
+            title: String::new(),
+            poster: None,
+            removed: true,
+            updated_at_ms: 6_000,
+        }];
+        let second = merge_remote(&mut data, remove_prog, remove_lib);
+        assert_eq!(second.progress_removed, 1);
+        assert_eq!(second.library_removed, 1);
+        assert_eq!(data.history.len(), 1);
+        assert_eq!(data.history[0].video_id, "tt2");
+        assert!(data.library.is_empty());
+        assert_eq!(data.library_removed.get("movie:tt1"), Some(&6_000));
+
+        let (push_prog, push_lib) = build_push_payload(&data);
+        assert_eq!(push_prog.len(), 1);
+        assert_eq!(push_prog[0].video_id, "tt2");
+        assert_eq!(push_lib.len(), 1);
+        assert!(push_lib[0].removed);
+        assert_eq!(push_lib[0].updated_at_ms, 6_000);
+    }
+
+    #[test]
+    fn http_register_login_push_progress_pull_and_errors() {
+        let (url, handle) = spawn_mock_server(
+            "POST",
+            "/v1/auth/register",
+            "201 Created",
+            r#"{"account":{"id":"acc_1","email":"user@example.com","created_at_ms":1000},"token":"tok_abc","expires_at_ms":999999}"#,
+        );
+        let account = register(&url, " User@Example.com ", "supersecret", "supersecret").unwrap();
+        let (_, _, body) = handle.join().unwrap();
+        assert!(body.contains(r#""email":"user@example.com""#));
+        assert_eq!(account.account_id, "acc_1");
+        assert_eq!(account.token, "tok_abc");
+
+        let (url, handle) = spawn_mock_server(
+            "POST",
+            "/v1/auth/login",
+            "200 OK",
+            r#"{"account":{"id":"acc_1","email":"user@example.com","created_at_ms":1000},"token":"tok_login","expires_at_ms":999999}"#,
+        );
+        let logged_in = login(&url, "user@example.com", "supersecret").unwrap();
+        handle.join().unwrap();
+        assert_eq!(logged_in.token, "tok_login");
+
+        let (url, handle) = spawn_mock_server(
+            "PUT",
+            "/v1/sync/progress",
+            "200 OK",
+            r#"{"cursor":42,"applied":true,"record":{"kind":"series","meta_id":"tt999","video_id":"tt999:2:5","title":"Show","poster":null,"position_ms":1770000,"duration_ms":1800000,"watched":false,"times_watched":0,"updated_at_ms":9000,"removed":false}}"#,
+        );
+        let acc = SyncAccount {
+            server_url: url,
+            ..logged_in
+        };
+        let rec = ProgressRecord {
+            kind: "series".into(),
+            meta_id: "tt999".into(),
+            video_id: "tt999:2:5".into(),
+            title: "Show".into(),
+            poster: None,
+            position_ms: 1_770_000,
+            duration_ms: 1_800_000,
+            watched: false,
+            times_watched: 0,
+            updated_at_ms: 9_000,
+            removed: false,
+        };
+        let put_res = push_progress(&acc, &rec).unwrap();
+        let (_, auth, body) = handle.join().unwrap();
+        assert_eq!(auth, "Bearer tok_login");
+        assert!(body.contains(r#""position_ms":1770000"#));
+        assert!(put_res.applied);
+        assert_eq!(put_res.cursor, 42);
+        assert_eq!(put_res.record.as_ref(), Some(&rec));
+
+        let (url, handle) = spawn_mock_server(
+            "GET",
+            "/v1/sync/pull?since=42",
+            "200 OK",
+            r#"{"cursor":43,"progress":[{"kind":"series","meta_id":"tt999","video_id":"tt999:2:5","title":"Show","poster":null,"position_ms":1770000,"duration_ms":1800000,"watched":false,"times_watched":0,"updated_at_ms":9000,"removed":false}],"library":[]}"#,
+        );
+        let pull_acc = SyncAccount {
+            server_url: url,
+            ..acc.clone()
+        };
+        let pulled = pull_since(&pull_acc, 42).unwrap();
+        let (_, auth, _) = handle.join().unwrap();
+        assert_eq!(auth, "Bearer tok_login");
+        assert_eq!(pulled.cursor, 43);
+        assert_eq!(pulled.progress.len(), 1);
+        assert_eq!(pulled.progress[0].position_ms, 1_770_000);
+        assert!(!pulled.progress[0].watched);
+
+        let (url, handle) = spawn_mock_server(
+            "POST",
+            "/v1/sync/push",
+            "200 OK",
+            r#"{"cursor":44,"applied_progress":1,"applied_library":1}"#,
+        );
+        let batch_acc = SyncAccount {
+            server_url: url,
+            ..acc.clone()
+        };
+        let lib_rec = LibraryRecord {
+            kind: "series".into(),
+            meta_id: "tt999".into(),
+            title: "Show".into(),
+            poster: None,
+            removed: false,
+            updated_at_ms: 9_000,
+        };
+        let batch_res = push_batch(&batch_acc, &[rec], &[lib_rec]).unwrap();
+        let (_, auth, body) = handle.join().unwrap();
+        assert_eq!(auth, "Bearer tok_login");
+        assert!(body.contains(r#""progress""#));
+        assert!(body.contains(r#""library""#));
+        assert_eq!(batch_res.applied_progress, 1);
+        assert_eq!(batch_res.applied_library, 1);
+        assert_eq!(batch_res.cursor, 44);
+
+        let (url, handle) = spawn_mock_server("POST", "/v1/auth/logout", "200 OK", r#"{"ok":true}"#);
+        let logout_acc = SyncAccount {
+            server_url: url,
+            ..acc
+        };
+        logout(&logout_acc).unwrap();
+        let (_, auth, _) = handle.join().unwrap();
+        assert_eq!(auth, "Bearer tok_login");
+
+        let (url, handle) = spawn_mock_server(
+            "POST",
+            "/v1/auth/login",
+            "401 Unauthorized",
+            r#"{"error":"Invalid\r\n  email or password"}"#,
+        );
+        let err = login(&url, "user@example.com", "wrongpass").unwrap_err();
+        handle.join().unwrap();
+        assert_eq!(err, "Invalid email or password");
+
+        let (url, handle) = spawn_mock_server(
+            "POST",
+            "/v1/auth/login",
+            "502 Bad Gateway",
+            r#"{"error":"<html>502 Bad Gateway</html>"}"#,
+        );
+        let err = login(&url, "user@example.com", "wrongpass").unwrap_err();
+        handle.join().unwrap();
+        assert_eq!(err, FAILURE);
+    }
+}

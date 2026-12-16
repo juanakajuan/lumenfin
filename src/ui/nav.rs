@@ -234,8 +234,9 @@ impl Session {
         };
 
         let menu_open = self.dropdown == Dropdown::ProfileMenu;
+        let has_account = self.data.sync_account.is_some() || self.data.account.is_some();
         let profile_active = menu_open
-            || self.data.account.is_some()
+            || has_account
             || matches!(page, Page::Addons | Page::Settings);
         let right_slot = div()
             .relative()
@@ -733,7 +734,7 @@ impl Session {
                             .rounded_full()
                             .bg(ca(SURFACE))
                             .border_2()
-                            .border_color(if menu_open || self.data.account.is_some() {
+                            .border_color(if menu_open || self.data.sync_account.is_some() || self.data.account.is_some() {
                                 c(ACCENT)
                             } else {
                                 ca(BORDER_MEDIUM)
@@ -955,7 +956,26 @@ impl Session {
     }
 
     fn render_profile_menu(&self, max_h: Pixels, cx: &Context<Self>) -> Stateful<Div> {
-        let linked = self.data.account.is_some();
+        let sync_email = self.data.sync_account.as_ref().map(|a| a.email.clone());
+        let stremio_linked = self.data.account.is_some();
+        let signed_in = sync_email.is_some() || stremio_linked;
+        let profile_title = sync_email.clone().unwrap_or_else(|| {
+            if stremio_linked {
+                "Stremio Account".to_owned()
+            } else {
+                "Guest Profile".to_owned()
+            }
+        });
+        let profile_subtitle = if sync_email.is_some() {
+            self.sync_status_text
+                .clone()
+                .unwrap_or_else(|| "Lumenfin Cloud Sync active".to_owned())
+        } else if stremio_linked {
+            "Linked via device code".to_owned()
+        } else {
+            "Local profile".to_owned()
+        };
+        let has_sync = sync_email.is_some();
         let menu_row = |id: &'static str,
                         ic: &'static [u8],
                         label: &'static str,
@@ -1027,7 +1047,7 @@ impl Session {
                                     .rounded_full()
                                     .bg(ca(SURFACE_HOVER))
                                     .border_2()
-                                    .border_color(if linked {
+                                    .border_color(if signed_in {
                                         c(ACCENT)
                                     } else {
                                         ca(BORDER_MEDIUM)
@@ -1050,11 +1070,7 @@ impl Session {
                                             .text_sm()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(ca(FG_PRIMARY))
-                                            .child(if linked {
-                                                "Stremio Account"
-                                            } else {
-                                                "Guest Profile"
-                                            }),
+                                            .child(profile_title),
                                     )
                                     .child(
                                         div()
@@ -1063,11 +1079,7 @@ impl Session {
                                             .truncate()
                                             .text_xs()
                                             .text_color(ca(FG_TERTIARY))
-                                            .child(if linked {
-                                                "Linked via device code"
-                                            } else {
-                                                "Local profile"
-                                            }),
+                                            .child(profile_subtitle),
                                     ),
                             ),
                     )
@@ -1106,7 +1118,7 @@ impl Session {
                                     .flex_1()
                                     .h(sp(34.))
                                     .rounded_full()
-                                    .bg(if linked { ca(SURFACE_HOVER) } else { c(ACCENT) })
+                                    .bg(if signed_in { ca(SURFACE_HOVER) } else { c(ACCENT) })
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -1117,13 +1129,13 @@ impl Session {
                                     .whitespace_nowrap()
                                     .cursor_pointer()
                                     .hover(move |s| {
-                                        if linked {
+                                        if signed_in {
                                             s.bg(ca(SURFACE_STRONG))
                                         } else {
                                             s.bg(c(ACCENT_HOVER))
                                         }
                                     })
-                                    .child(if linked {
+                                    .child(if signed_in {
                                         "Log out"
                                     } else {
                                         "Log in / Sign up"
@@ -1131,17 +1143,23 @@ impl Session {
                                     .on_click(cx.listener(move |s, _, _, cx| {
                                         cx.stop_propagation();
                                         s.dropdown = Dropdown::None;
-                                        if linked {
+                                        if has_sync {
+                                            s.sign_out_sync();
+                                        } else if stremio_linked {
                                             s.unlink_account();
                                         } else {
-                                            s.navigate(Page::Intro);
+                                            s.screen.settings_section =
+                                                crate::SettingsSection::Account;
+                                            s.navigate(Page::Settings);
                                         }
                                         cx.notify();
                                     }))
-                                    .tip(if linked {
+                                    .tip(if has_sync {
+                                        "Sign out of Lumenfin Cloud Sync"
+                                    } else if stremio_linked {
                                         "Unlink Stremio account"
                                     } else {
-                                        "Sign in or link a Stremio account"
+                                        "Sign in or create a Lumenfin Sync account"
                                     }),
                             ),
                     ),

@@ -244,6 +244,14 @@ impl Session {
                             ActiveInput::SettingsSearch => {
                                 self.screen.settings_search.push_str(&pasted)
                             }
+                            ActiveInput::SyncServerUrl => {
+                                self.sync_server_input.push_str(&pasted)
+                            }
+                            ActiveInput::SyncEmail => self.sync_email_input.push_str(&pasted),
+                            ActiveInput::SyncPassword => self.sync_password_input.push_str(&pasted),
+                            ActiveInput::SyncConfirmPassword => {
+                                self.sync_confirm_password_input.push_str(&pasted)
+                            }
                             ActiveInput::AddAddonUrl | ActiveInput::None => {}
                         }
                         cx.notify();
@@ -257,9 +265,30 @@ impl Session {
         if self.active_input != ActiveInput::None {
             match k.key.as_str() {
                 "enter" => {
-                    if self.active_input == ActiveInput::Search {
-                        self.submit_search();
+                    match self.active_input {
+                        ActiveInput::Search => self.submit_search(),
+                        ActiveInput::SyncServerUrl
+                        | ActiveInput::SyncEmail
+                        | ActiveInput::SyncPassword
+                        | ActiveInput::SyncConfirmPassword => self.submit_sync_auth(),
+                        _ => {}
                     }
+                    cx.notify();
+                }
+                "tab" => {
+                    self.active_input = match self.active_input {
+                        ActiveInput::SyncServerUrl => ActiveInput::SyncEmail,
+                        ActiveInput::SyncEmail => ActiveInput::SyncPassword,
+                        ActiveInput::SyncPassword => {
+                            if self.sync_register_mode {
+                                ActiveInput::SyncConfirmPassword
+                            } else {
+                                ActiveInput::SyncServerUrl
+                            }
+                        }
+                        ActiveInput::SyncConfirmPassword => ActiveInput::SyncServerUrl,
+                        other => other,
+                    };
                     cx.notify();
                 }
                 "backspace" => {
@@ -276,6 +305,18 @@ impl Session {
                         ActiveInput::SettingsSearch => {
                             self.screen.settings_search.pop();
                         }
+                        ActiveInput::SyncServerUrl => {
+                            self.sync_server_input.pop();
+                        }
+                        ActiveInput::SyncEmail => {
+                            self.sync_email_input.pop();
+                        }
+                        ActiveInput::SyncPassword => {
+                            self.sync_password_input.pop();
+                        }
+                        ActiveInput::SyncConfirmPassword => {
+                            self.sync_confirm_password_input.pop();
+                        }
                         ActiveInput::AddAddonUrl | ActiveInput::None => {}
                     }
                     cx.notify();
@@ -286,7 +327,14 @@ impl Session {
                         ActiveInput::EpisodeSearch => self.screen.episode_search.push(' '),
                         ActiveInput::AddonsSearch => self.screen.addons_filter.push(' '),
                         ActiveInput::SettingsSearch => self.screen.settings_search.push(' '),
-                        ActiveInput::AddAddonUrl | ActiveInput::None => {}
+                        ActiveInput::SyncPassword => self.sync_password_input.push(' '),
+                        ActiveInput::SyncConfirmPassword => {
+                            self.sync_confirm_password_input.push(' ')
+                        }
+                        ActiveInput::SyncServerUrl
+                        | ActiveInput::SyncEmail
+                        | ActiveInput::AddAddonUrl
+                        | ActiveInput::None => {}
                     }
                     cx.notify();
                 }
@@ -299,6 +347,12 @@ impl Session {
                             ActiveInput::EpisodeSearch => self.screen.episode_search.push_str(t),
                             ActiveInput::AddonsSearch => self.screen.addons_filter.push_str(t),
                             ActiveInput::SettingsSearch => self.screen.settings_search.push_str(t),
+                            ActiveInput::SyncServerUrl => self.sync_server_input.push_str(t),
+                            ActiveInput::SyncEmail => self.sync_email_input.push_str(t),
+                            ActiveInput::SyncPassword => self.sync_password_input.push_str(t),
+                            ActiveInput::SyncConfirmPassword => {
+                                self.sync_confirm_password_input.push_str(t)
+                            }
                             ActiveInput::AddAddonUrl | ActiveInput::None => {}
                         }
                         cx.notify();

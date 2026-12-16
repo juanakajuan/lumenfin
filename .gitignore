@@ -1,4 +1,8 @@
 /target
 /.audit
+/.cloudflare
 /dist
 /.claude/worktrees
+/sync-server/node_modules
+/sync-server/.cloudflare
+/sync-server/.wrangler

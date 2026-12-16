@@ -5,6 +5,7 @@ mod engine;
 mod player;
 mod server;
 mod store;
+mod sync;
 mod ui;
 
 use addon::{Addon, Catalog, Meta, Stream, Subtitle};
@@ -238,6 +239,10 @@ pub enum ActiveInput {
     EpisodeSearch,
     AddonsSearch,
     SettingsSearch,
+    SyncServerUrl,
+    SyncEmail,
+    SyncPassword,
+    SyncConfirmPassword,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -486,6 +491,11 @@ pub enum Message {
     Login(u64, Result<account::Account, String>),
     Download(u64, Result<Vec<account::Record>, String>),
     Upload(u64, Result<usize, String>),
+    SyncAuth(u64, Result<sync::SyncAccount, String>),
+    SyncFull(u64, bool, Result<(sync::SyncPullResponse, usize, usize), String>),
+    SyncPull(u64, Result<sync::SyncPullResponse, String>),
+    SyncProgressPushed(u64, Result<sync::ProgressPutResponse, String>),
+    SyncLoggedOut(u64),
     Devices(u64, Result<Vec<server::Device>, String>),
     EngineReady(Result<Arc<engine::StreamingEngine>, String>),
     EngineStats(engine::EngineStats),
@@ -506,6 +516,15 @@ pub struct Session {
     pub link: Option<account::Link>,
     pub syncing: bool,
     pub sync_op: SyncOp,
+    pub sync_server_input: String,
+    pub sync_email_input: String,
+    pub sync_password_input: String,
+    pub sync_confirm_password_input: String,
+    pub sync_register_mode: bool,
+    pub sync_busy: bool,
+    pub sync_status_text: Option<String>,
+    sync_generation: u64,
+    last_sync_push_at: Option<Instant>,
     pub calendar_loading: bool,
     pub calendar_fetched: bool,
     calendar_generation: u64,
@@ -670,11 +689,26 @@ impl Session {
         window.set_rem_size(px(16.0 * f32::from(data.ui_scale) / 100.0));
         let show_stats_default = data.show_player_stats;
         let initial_volume = data.player_prefs.volume;
+        let initial_sync_url = data
+            .sync_account
+            .as_ref()
+            .map(|a| a.server_url.clone())
+            .unwrap_or_else(|| sync::DEFAULT_SYNC_URL.to_owned());
+        let has_sync_account = data.sync_account.is_some();
         let mut s = Self {
             data,
             link: None,
             syncing: false,
             sync_op: SyncOp::None,
+            sync_server_input: initial_sync_url,
+            sync_email_input: String::new(),
+            sync_password_input: String::new(),
+            sync_confirm_password_input: String::new(),
+            sync_register_mode: false,
+            sync_busy: false,
+            sync_status_text: None,
+            sync_generation: 0,
+            last_sync_push_at: None,
             calendar_loading: false,
             calendar_fetched: false,
             calendar_generation: 0,
@@ -739,6 +773,30 @@ impl Session {
             volume_save_gen: 0,
             volume_save_timer: None,
         };
+        if has_sync_account {
+            s.sync_now(true);
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(15))
+                    .await;
+                if this
+                    .update(cx, |s, _| {
+                        if s.data.sync_account.is_some()
+                            && !s.sync_busy
+                            && s.playing.is_none()
+                        {
+                            s.sync_pull_background();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -1143,6 +1201,118 @@ impl Session {
         self.show_toast("Stremio account unlinked.");
     }
 
+    pub fn submit_sync_auth(&mut self) {
+        if self.sync_busy {
+            return;
+        }
+        let server_url = self.sync_server_input.trim().to_owned();
+        let email = self.sync_email_input.trim().to_owned();
+        let password = self.sync_password_input.clone();
+        let confirm = self.sync_confirm_password_input.clone();
+        let register_mode = self.sync_register_mode;
+        if email.is_empty() || password.is_empty() {
+            self.show_toast("Enter your email and password.");
+            return;
+        }
+        if register_mode && password != confirm {
+            self.show_toast("Passwords do not match.");
+            return;
+        }
+        self.sync_generation = self.sync_generation.wrapping_add(1);
+        let g = self.sync_generation;
+        self.sync_busy = true;
+        self.sync_status_text = Some(if register_mode {
+            "Creating account…".into()
+        } else {
+            "Signing in…".into()
+        });
+        self.task(move || {
+            let res = if register_mode {
+                sync::register(&server_url, &email, &password, &confirm)
+            } else {
+                sync::login(&server_url, &email, &password)
+            };
+            Message::SyncAuth(g, res)
+        });
+    }
+
+    pub fn sync_now(&mut self, silent: bool) {
+        if self.sync_busy {
+            return;
+        }
+        let Some(account) = self.data.sync_account.clone() else {
+            return;
+        };
+        let (progress, library) = sync::build_push_payload(&self.data);
+        let cursor = account.cursor;
+        self.sync_generation = self.sync_generation.wrapping_add(1);
+        let g = self.sync_generation;
+        self.sync_busy = true;
+        self.sync_status_text = Some("Syncing…".into());
+        self.task(move || {
+            let result = (|| -> Result<(sync::SyncPullResponse, usize, usize), String> {
+                let mut pushed_progress = 0usize;
+                let mut pushed_library = 0usize;
+                if !progress.is_empty() || !library.is_empty() {
+                    let pushed = sync::push_batch(&account, &progress, &library)?;
+                    pushed_progress = pushed.applied_progress;
+                    pushed_library = pushed.applied_library;
+                }
+                let pulled = sync::pull_since(&account, cursor)?;
+                Ok((pulled, pushed_progress, pushed_library))
+            })();
+            Message::SyncFull(g, silent, result)
+        });
+    }
+
+    pub fn sync_pull_background(&mut self) {
+        if self.sync_busy {
+            return;
+        }
+        let Some(account) = self.data.sync_account.clone() else {
+            return;
+        };
+        let cursor = account.cursor;
+        let g = self.sync_generation;
+        self.sync_busy = true;
+        self.task(move || Message::SyncPull(g, sync::pull_since(&account, cursor)));
+    }
+
+    pub fn push_entry_to_sync(&mut self, entry: &Entry) {
+        if self.data.sync_account.is_none() {
+            return;
+        }
+        let record = sync::entry_to_record(entry);
+        self.push_record_to_sync(record);
+    }
+
+    pub fn push_record_to_sync(&mut self, record: sync::ProgressRecord) {
+        let Some(account) = self.data.sync_account.clone() else {
+            return;
+        };
+        let g = self.sync_generation;
+        self.last_sync_push_at = Some(Instant::now());
+        self.task(move || Message::SyncProgressPushed(g, sync::push_progress(&account, &record)));
+    }
+
+    pub fn sign_out_sync(&mut self) {
+        let old = self.data.sync_account.take();
+        self.sync_generation = self.sync_generation.wrapping_add(1);
+        let g = self.sync_generation;
+        self.sync_busy = false;
+        self.sync_status_text = None;
+        self.sync_password_input.clear();
+        self.sync_confirm_password_input.clear();
+        self.save();
+        self.show_toast("Signed out of Lumenfin Sync.");
+        if let Some(acc) = old {
+            self.task(move || {
+                let _ = sync::logout(&acc);
+                Message::SyncLoggedOut(g)
+            });
+        }
+    }
+
     pub fn discover_cast_devices(&mut self) {
         self.devices_generation = self.devices_generation.wrapping_add(1);
         let g = self.devices_generation;
@@ -1177,6 +1347,9 @@ impl Session {
             && entry.duration > 0.0
         {
             self.data.record(entry);
+            if let Some(saved_entry) = self.data.history.first().cloned() {
+                self.push_entry_to_sync(&saved_entry);
+            }
             needs_save = true;
         }
         self.volume_save_dirty = false;
@@ -1824,6 +1997,96 @@ impl Session {
                 };
                 self.show_toast(msg);
             }
+            Message::SyncAuth(g, result) if g == self.sync_generation => {
+                self.sync_busy = false;
+                match result {
+                    Ok(account) => {
+                        let email = account.email.clone();
+                        self.sync_server_input = account.server_url.clone();
+                        self.sync_password_input.clear();
+                        self.sync_confirm_password_input.clear();
+                        self.active_input = ActiveInput::None;
+                        self.data.sync_account = Some(account);
+                        self.sync_status_text = Some("Signed in — syncing…".into());
+                        self.save();
+                        self.show_toast(format!("Signed in as {email}."));
+                        self.sync_now(true);
+                    }
+                    Err(err) => {
+                        self.sync_status_text = Some(err.clone());
+                        self.show_toast(err);
+                    }
+                }
+            }
+            Message::SyncFull(g, silent, result) if g == self.sync_generation => {
+                self.sync_busy = false;
+                match result {
+                    Ok((pulled, pushed_progress, pushed_library)) => {
+                        let summary =
+                            sync::merge_remote(&mut self.data, pulled.progress, pulled.library);
+                        if let Some(acc) = &mut self.data.sync_account {
+                            acc.cursor = pulled.cursor;
+                            acc.last_synced_at_ms = chrono::Utc::now().timestamp_millis();
+                        }
+                        if summary.library_added > 0 || summary.library_removed > 0 {
+                            self.calendar_fetched = false;
+                        }
+                        self.save();
+                        let updated = summary.progress_updated + summary.library_added;
+                        self.sync_status_text = Some(format!(
+                            "Synced ({} pulled, {} pushed)",
+                            updated,
+                            pushed_progress + pushed_library
+                        ));
+                        if !silent {
+                            self.show_toast(format!(
+                                "Sync complete: {} progress, {} library updated.",
+                                summary.progress_updated, summary.library_added
+                            ));
+                        }
+                    }
+                    Err(err) => {
+                        self.sync_status_text = Some(err.clone());
+                        if !silent {
+                            self.show_toast(err);
+                        }
+                    }
+                }
+            }
+            Message::SyncPull(g, result) if g == self.sync_generation => {
+                self.sync_busy = false;
+                if let Ok(pulled) = result {
+                    let changed = !pulled.progress.is_empty() || !pulled.library.is_empty();
+                    let summary =
+                        sync::merge_remote(&mut self.data, pulled.progress, pulled.library);
+                    if let Some(acc) = &mut self.data.sync_account {
+                        acc.cursor = pulled.cursor;
+                        acc.last_synced_at_ms = chrono::Utc::now().timestamp_millis();
+                    }
+                    if changed {
+                        if summary.library_added > 0 || summary.library_removed > 0 {
+                            self.calendar_fetched = false;
+                        }
+                        self.save();
+                        self.sync_status_text = Some("Synced".into());
+                    }
+                }
+            }
+            Message::SyncProgressPushed(g, result) if g == self.sync_generation => match result {
+                Ok(resp) => {
+                    if let Some(acc) = &mut self.data.sync_account {
+                        acc.last_synced_at_ms = chrono::Utc::now().timestamp_millis();
+                        if resp.cursor > acc.cursor {
+                            acc.cursor = resp.cursor;
+                        }
+                    }
+                    self.sync_status_text = Some("Synced".into());
+                }
+                Err(err) => {
+                    self.sync_status_text = Some(err);
+                }
+            },
+            Message::SyncLoggedOut(_) => {}
             Message::Devices(g, result) if g == self.devices_generation => match result {
                 Ok(devices) => {
                     let msg = if devices.is_empty() {
@@ -2426,6 +2689,7 @@ impl Session {
             watched: false,
             times_watched: prev_times,
             last_stream: Some(saved_stream),
+            updated_at: 0,
         };
         let prefs = self.data.player_prefs.sanitized();
         self.playback_generation = self.playback_generation.wrapping_add(1);
@@ -2619,8 +2883,18 @@ impl Session {
             self.fetch_streams(Arc::new(e.meta.clone()), id);
             self.screen.autoplay_group = group;
         }
+        let is_terminal = matches!(event, Ended | Stopped);
         self.data.record(e);
         self.save();
+        if let Some(saved_entry) = self.data.history.first().cloned() {
+            let should_push = is_terminal
+                || self
+                    .last_sync_push_at
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(8));
+            if should_push {
+                self.push_entry_to_sync(&saved_entry);
+            }
+        }
     }
 }
 

@@ -1,6 +1,6 @@
 use crate::{
     ActiveInput, AddonDetailInfo, AddonsCatalog, CINEMA, Dropdown, Modal, Page, Session,
-    SettingsSection, SyncOp,
+    SettingsSection,
     store::{
         AudioLeveler, NEXT_VIDEO_COUNTDOWN_OPTIONS, NavStyle, PLAYBACK_SPEED_PRESETS,
         SUB_BG_COLORS, SUB_OFFSET_MAX, SUB_OFFSET_MIN, SUB_OFFSET_STEP, SUB_OUTLINE_COLORS,
@@ -53,8 +53,8 @@ struct SettingsSearchItem {
 
 const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
     SettingsSearchItem {
-        title: "Stremio Account & Sync",
-        subtitle: "Link account, import library, and upload new titles",
+        title: "Lumenfin Account & Sync",
+        subtitle: "Sign in, sync watch progress, and manage your account",
         keywords: "account login sign in link sync import export unlink",
         section: SettingsSection::Account,
     },
@@ -1493,6 +1493,17 @@ impl Session {
         let search_trimmed = search_raw.trim().to_owned();
         let search_focused = self.active_input == ActiveInput::SettingsSearch;
         let is_linked = self.data.account.is_some();
+        let sync_email = self.data.sync_account.as_ref().map(|a| a.email.clone());
+        let sidebar_account_title = sync_email
+            .clone()
+            .unwrap_or_else(|| if is_linked { "Stremio Account".into() } else { "Guest".into() });
+        let sidebar_account_sub = if sync_email.is_some() {
+            "Lumenfin Sync active"
+        } else if is_linked {
+            "Stremio linked"
+        } else {
+            "Sign in / Create account"
+        };
 
         let account_selected = section == SettingsSection::Account && search_trimmed.is_empty();
         let account_row = div()
@@ -1543,22 +1554,14 @@ impl Session {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(ca(FG_PRIMARY))
-                            .child(if is_linked {
-                                "Stremio Account"
-                            } else {
-                                "Guest"
-                            }),
+                            .child(sidebar_account_title),
                     )
                     .child(
                         div()
                             .truncate()
                             .text_xs()
                             .text_color(ca(FG_TERTIARY))
-                            .child(if is_linked {
-                                "Linked"
-                            } else {
-                                "Log in / Sign up"
-                            }),
+                            .child(sidebar_account_sub),
                     ),
             )
             .child(icons::icon(icons::CHEVRON_FORWARD, 16., cha(FG_TERTIARY)))
@@ -1568,10 +1571,10 @@ impl Session {
                 s.active_input = ActiveInput::None;
                 cx.notify();
             }))
-            .tip(if is_linked {
-                "Manage linked Stremio account"
+            .tip(if self.data.sync_account.is_some() {
+                "Manage your Lumenfin account"
             } else {
-                "Link or sign in to a Stremio account"
+                "Sign in or create a Lumenfin account"
             });
 
         let search_field = div()
@@ -3521,35 +3524,108 @@ impl Session {
             .child(controls_group)
     }
 
-    fn render_settings_account(&self, cx: &Context<Self>) -> Div {
-        let is_linked = self.data.account.is_some();
-        let syncing = self.syncing;
-        let sync_op = self.sync_op;
-        let summary_line = format_account_summary(
-            self.data.library.len(),
-            self.data.history.len(),
-            self.data.addons.len(),
-        );
+    fn render_sync_input_field(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        placeholder: &'static str,
+        value: &str,
+        masked: bool,
+        target: ActiveInput,
+        cx: &Context<Self>,
+    ) -> Div {
+        let focused = self.active_input == target;
+        let display = if value.is_empty() {
+            if focused {
+                "│".to_owned()
+            } else {
+                placeholder.to_owned()
+            }
+        } else {
+            let shown = if masked {
+                "•".repeat(value.chars().count())
+            } else {
+                value.to_owned()
+            };
+            if focused {
+                format!("{shown}│")
+            } else {
+                shown
+            }
+        };
+        column()
+            .w_full()
+            .gap(sp(6.))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ca(FG_SECONDARY))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .id(id)
+                    .w_full()
+                    .h(sp(40.))
+                    .px(sp(14.))
+                    .rounded(sp(10.))
+                    .bg(ca(SURFACE_HOVER))
+                    .border_1()
+                    .border_color(if focused {
+                        c(ACCENT)
+                    } else {
+                        ca(BORDER_SUBTLE)
+                    })
+                    .flex()
+                    .items_center()
+                    .cursor_text()
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.active_input = target;
+                        s.dropdown = Dropdown::None;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .text_color(if value.is_empty() {
+                                ca(FG_TERTIARY)
+                            } else {
+                                ca(FG_PRIMARY)
+                            })
+                            .child(display),
+                    ),
+            )
+    }
 
-        let account_badge = if is_linked {
-            status_badge("Linked", ACTION_SOFT, ACTION_BORDER, ch(ACTION))
-        } else if self.link.is_some() {
-            status_badge("Awaiting approval", ACCENT_SOFT, ACCENT_BORDER, ch(ACCENT))
+    fn render_lumenfin_sync_card(&self, cx: &Context<Self>) -> Div {
+        let sync_account = self.data.sync_account.clone();
+        let busy = self.sync_busy;
+        let register_mode = self.sync_register_mode;
+
+        let badge = if busy {
+            status_badge("Syncing…", ACCENT_SOFT, ACCENT_BORDER, ch(ACCENT))
+        } else if sync_account.is_some() {
+            status_badge("Connected", ACTION_SOFT, ACTION_BORDER, ch(ACTION))
         } else {
             status_badge(
-                "Not linked",
+                "Signed out",
                 SURFACE_HOVER,
                 BORDER_SUBTLE,
                 cha(FG_SECONDARY),
             )
         };
 
-        let identity_header = row()
+        let header = row()
             .w_full()
-            .gap(sp(16.))
+            .gap(sp(14.))
             .child(
                 div()
-                    .size(sp(52.))
+                    .size(sp(46.))
                     .flex_shrink_0()
                     .rounded_full()
                     .bg(ca(ACCENT_SOFT))
@@ -3558,7 +3634,7 @@ impl Session {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icons::icon(icons::PERSON, 24., cha(FG_PRIMARY))),
+                    .child(icons::icon(icons::DOWNLOAD, 22., cha(FG_PRIMARY))),
             )
             .child(
                 column()
@@ -3574,199 +3650,154 @@ impl Session {
                                     .text_lg()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(ca(FG_PRIMARY))
-                                    .child(if is_linked {
-                                        "Stremio Account"
-                                    } else {
-                                        "Guest"
-                                    }),
+                                    .child(
+                                        sync_account
+                                            .as_ref()
+                                            .map(|a| a.email.clone())
+                                            .unwrap_or_else(|| "Lumenfin Cloud Sync".to_owned()),
+                                    ),
                             )
-                            .child(account_badge),
+                            .child(badge),
                     )
-                    .child(muted(summary_line)),
+                    .child(muted(
+                        self.sync_status_text
+                            .clone()
+                            .or_else(|| {
+                                sync_account
+                                    .as_ref()
+                                    .map(|a| format!("Server: {}", a.server_url))
+                            })
+                            .unwrap_or_else(|| {
+                                "Sync exact watch position and library between desktop and iPhone."
+                                    .to_owned()
+                            }),
+                    )),
             );
 
-        let account_body = if is_linked {
-            let import_btn = if syncing {
-                disabled_surface_pill(
-                    "acc-import-lib",
-                    Some(icons::DOWNLOAD),
-                    if sync_op == SyncOp::Download {
-                        "Syncing…"
-                    } else {
-                        "Import library"
-                    },
-                )
-                .tip("Sync in progress…")
+        let body = if let Some(acc) = sync_account {
+            let sync_btn = if busy {
+                disabled_surface_pill("lumenfin-sync-now", Some(icons::REFRESH), "Syncing…")
             } else {
                 surface_pill_btn(
-                    "acc-import-lib",
-                    Some(icons::DOWNLOAD),
-                    "Import library",
+                    "lumenfin-sync-now",
+                    Some(icons::REFRESH),
+                    "Sync now",
                     cx,
-                    |s, _| s.download_account_library(),
+                    |s, _| s.sync_now(false),
                 )
-                .tip("Download library from your Stremio account")
             };
-            let upload_btn = if syncing {
-                disabled_surface_pill(
-                    "acc-upload-lib",
-                    Some(icons::SHARE),
-                    if sync_op == SyncOp::Upload {
-                        "Syncing…"
-                    } else {
-                        "Send new titles to Stremio"
-                    },
-                )
-                .tip("Sync in progress…")
-            } else {
-                surface_pill_btn(
-                    "acc-upload-lib",
-                    Some(icons::SHARE),
-                    "Send new titles to Stremio",
-                    cx,
-                    |s, _| s.upload_account_library(),
-                )
-                .tip("Upload local library titles to Stremio")
-            };
-            let unlink_btn = danger_pill_btn("acc-unlink-btn", None, "Unlink", cx, |s, _| {
-                s.unlink_account();
-            })
-            .tip("Unlink this Stremio account from Lumenfin");
-
+            let sign_out_btn = danger_pill_btn(
+                "lumenfin-sync-signout",
+                Some(icons::CLOSE),
+                "Sign out",
+                cx,
+                |s, _| s.sign_out_sync(),
+            );
             column()
+                .w_full()
                 .gap(sp(12.))
+                .child(caption(format!(
+                    "Signed in on {} · Exact-position resume enabled (never auto-skips episodes).",
+                    acc.server_url
+                )))
                 .child(
                     row()
                         .flex_wrap()
                         .gap(sp(10.))
-                        .child(import_btn)
-                        .child(upload_btn)
-                        .child(unlink_btn),
-                )
-                .when(syncing, |d| d.child(muted("Communicating with Stremio…")))
-        } else if let Some(link) = self.link.clone() {
-            let link_url = link.link.to_string();
-            let finish_code = link.code.clone();
-            let finish_btn = if syncing {
-                disabled_tinted_pill(
-                    "acc-finish-link",
-                    Some(icons::CHECK),
-                    if sync_op == SyncOp::Login {
-                        "Syncing…"
-                    } else {
-                        "Finish"
-                    },
-                    ACTION_SOFT,
-                    ACTION_BORDER,
-                )
-                .px(sp(20.))
-                .tip("Sync in progress…")
-            } else {
-                action_pill_btn(
-                    "acc-finish-link",
-                    Some(icons::CHECK),
-                    "Finish",
-                    cx,
-                    move |s, _| s.finish_account_link(finish_code.clone()),
-                )
-                .h(sp(40.))
-                .tip("Complete Stremio account linking after approving code")
-            };
-            column()
-                .gap(sp(14.))
-                .child(
-                    column()
-                        .w_full()
-                        .p(sp(16.))
-                        .rounded(sp(12.))
-                        .bg(c(CARD_BG))
-                        .border_1()
-                        .border_color(ca(BORDER_MEDIUM))
-                        .gap(sp(6.))
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(ca(FG_TERTIARY))
-                                .child("DEVICE CODE"),
-                        )
-                        .child(
-                            div()
-                                .text_2xl()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(ca(FG_PRIMARY))
-                                .child(link.code),
-                        )
-                        .child(caption(
-                            "Open Stremio in your browser, approve this code, then click Finish.",
-                        )),
-                )
-                .child(
-                    row()
-                        .flex_wrap()
-                        .gap(sp(10.))
-                        .child(
-                            accent_pill_btn(
-                                "acc-open-stremio",
-                                Some(icons::EXTERNAL_LINK),
-                                "Open Stremio",
-                                cx,
-                                move |_, cx| cx.open_url(&link_url),
-                            )
-                            .h(sp(40.))
-                            .tip("Open Stremio approval page in browser"),
-                        )
-                        .child(finish_btn)
-                        .child(
-                            surface_pill_btn(
-                                "acc-cancel-link",
-                                Some(icons::CLOSE),
-                                "Cancel",
-                                cx,
-                                |s, _| s.cancel_account_link(),
-                            )
-                            .tip("Cancel pending account link"),
-                        ),
+                        .child(sync_btn)
+                        .child(sign_out_btn),
                 )
         } else {
-            let link_btn = if syncing {
-                disabled_tinted_pill(
-                    "acc-begin-link",
-                    Some(icons::LINK),
-                    if sync_op == SyncOp::Link {
-                        "Syncing…"
-                    } else {
-                        "Link Stremio Account"
+            let mode_toggle = row()
+                .gap(sp(8.))
+                .child(settings_option_pill(
+                    "sync-mode-signin",
+                    "Sign in",
+                    !register_mode,
+                    false,
+                    cx,
+                    |s, _| {
+                        s.sync_register_mode = false;
+                        s.sync_status_text = None;
                     },
-                    ACCENT_SOFT,
-                    ACCENT_BORDER,
-                )
-                .px(sp(20.))
-                .tip("Sync in progress…")
+                ))
+                .child(settings_option_pill(
+                    "sync-mode-register",
+                    "Create account",
+                    register_mode,
+                    false,
+                    cx,
+                    |s, _| {
+                        s.sync_register_mode = true;
+                        s.sync_status_text = None;
+                    },
+                ));
+
+            let submit_label = if busy {
+                if register_mode {
+                    "Creating…"
+                } else {
+                    "Signing in…"
+                }
+            } else if register_mode {
+                "Create account"
             } else {
-                accent_pill_btn(
-                    "acc-begin-link",
-                    Some(icons::LINK),
-                    "Link Stremio Account",
-                    cx,
-                    |s, _| s.begin_account_link(),
-                )
-                .h(sp(40.))
-                .tip("Generate a device code to link your Stremio account")
+                "Sign in"
             };
-            row().flex_wrap().gap(sp(12.)).child(link_btn).child(
-                surface_pill_btn(
-                    "acc-open-intro",
-                    Some(icons::PERSON),
-                    "Open Sign-In Screen",
+            let submit_btn = if busy {
+                disabled_surface_pill("lumenfin-sync-submit", None, submit_label)
+            } else {
+                accent_pill_btn("lumenfin-sync-submit", None, submit_label, cx, |s, _| {
+                    s.submit_sync_auth()
+                })
+            };
+
+            let mut form = column()
+                .w_full()
+                .gap(sp(12.))
+                .child(mode_toggle)
+                .child(self.render_sync_input_field(
+                    "sync-input-server",
+                    "Sync server URL",
+                    "https://lumenfin-sync.juanix.workers.dev",
+                    &self.sync_server_input,
+                    false,
+                    ActiveInput::SyncServerUrl,
                     cx,
-                    |s, _| s.navigate(Page::Intro),
-                )
-                .tip("Open the full-screen sign-in page"),
-            )
+                ))
+                .child(self.render_sync_input_field(
+                    "sync-input-email",
+                    "Email",
+                    "you@example.com",
+                    &self.sync_email_input,
+                    false,
+                    ActiveInput::SyncEmail,
+                    cx,
+                ))
+                .child(self.render_sync_input_field(
+                    "sync-input-password",
+                    "Password",
+                    "At least 8 characters",
+                    &self.sync_password_input,
+                    true,
+                    ActiveInput::SyncPassword,
+                    cx,
+                ));
+            if register_mode {
+                form = form.child(self.render_sync_input_field(
+                    "sync-input-confirm",
+                    "Confirm password",
+                    "Re-enter password",
+                    &self.sync_confirm_password_input,
+                    true,
+                    ActiveInput::SyncConfirmPassword,
+                    cx,
+                ));
+            }
+            form.child(row().pt(sp(4.)).child(submit_btn))
         };
 
-        let link_card = div()
+        div()
             .w_full()
             .p(sp(20.))
             .rounded(sp(16.))
@@ -3776,21 +3807,23 @@ impl Session {
             .flex()
             .flex_col()
             .gap(sp(16.))
-            .child(identity_header)
-            .child(account_body);
+            .child(header)
+            .child(body)
+    }
 
-        let plan_group = settings_group(
-            "Plan & Security",
+    fn render_settings_account(&self, cx: &Context<Self>) -> Div {
+        let summary_line = format_account_summary(
+            self.data.library.len(),
+            self.data.history.len(),
+            self.data.addons.len(),
+        );
+
+        let security_group = settings_group(
+            "Security",
             vec![
                 settings_row(
-                    "Subscription Plan",
-                    Some("Manage your Stremio account tier"),
-                    not_implemented_badge(),
-                )
-                .into_any_element(),
-                settings_row(
                     "Password & Security",
-                    Some("Update password and active sessions on stremio.com"),
+                    Some("Update your Lumenfin account password and active sessions"),
                     not_implemented_badge(),
                 )
                 .into_any_element(),
@@ -3801,6 +3834,12 @@ impl Session {
             "Your Data",
             vec![
                 settings_row(
+                    "Account Summary",
+                    Some(&summary_line),
+                    div().into_any_element(),
+                )
+                .into_any_element(),
+                settings_row(
                     "Export Account Data",
                     Some("Download a full copy of your library and history"),
                     not_implemented_badge(),
@@ -3808,7 +3847,7 @@ impl Session {
                 .into_any_element(),
                 settings_row(
                     "Clear Cloud History",
-                    Some("Reset synced watch progress on Stremio"),
+                    Some("Reset synced watch progress on Lumenfin"),
                     not_implemented_badge(),
                 )
                 .into_any_element(),
@@ -3819,8 +3858,8 @@ impl Session {
             "Account Deletion",
             vec![
                 settings_row(
-                    "Delete Stremio Account",
-                    Some("Permanently remove your Stremio account and cloud data"),
+                    "Delete Lumenfin Account",
+                    Some("Permanently remove your Lumenfin account and cloud data"),
                     not_implemented_badge(),
                 )
                 .into_any_element(),
@@ -3835,11 +3874,11 @@ impl Session {
                     .gap(sp(4.))
                     .child(heading("Account"))
                     .child(caption(
-                        "Link your Stremio account to import or export your library.",
+                        "Sign in to Lumenfin Cloud Sync for instant exact-position sync across desktop and iPhone.",
                     )),
             )
-            .child(link_card)
-            .child(plan_group)
+            .child(self.render_lumenfin_sync_card(cx))
+            .child(security_group)
             .child(data_group)
             .child(deletion_group)
     }

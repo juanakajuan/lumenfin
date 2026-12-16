@@ -1045,26 +1045,37 @@ impl Session {
     }
 
     pub fn toggle_library(&mut self, meta: Meta) {
+        let now = chrono::Utc::now().timestamp_millis();
+        let key = crate::store::library_key(&meta.kind, &meta.id);
         if self.is_in_library(&meta) {
             self.data
                 .library
                 .retain(|v| v.kind != meta.kind || v.id != meta.id);
+            self.data.library_updated_at.remove(&key);
+            self.data.library_removed.insert(key, now);
             self.show_toast("Removed from Library.");
         } else {
             self.data.library.insert(0, meta);
+            self.data.library_removed.remove(&key);
+            self.data.library_updated_at.insert(key, now);
             self.show_toast("Added to Library.");
         }
         self.save();
+        self.sync_now(true);
     }
 
     pub fn toggle_watched(&mut self, meta: Meta, video_id: String) {
+        let now = chrono::Utc::now().timestamp_millis();
         if self.data.is_video_watched(&meta.kind, &video_id) {
             let mut preserved_stream = false;
+            let mut updated_entry: Option<Entry> = None;
             for e in &mut self.data.history {
                 if e.meta.kind == meta.kind && e.video_id == video_id {
                     if e.last_stream.is_some() {
                         e.watched = false;
                         e.position = 0.;
+                        e.updated_at = now;
+                        updated_entry = Some(e.clone());
                         preserved_stream = true;
                     }
                     break;
@@ -1074,6 +1085,21 @@ impl Session {
                 self.data
                     .history
                     .retain(|e| e.meta.kind != meta.kind || e.video_id != video_id);
+                self.push_record_to_sync(crate::sync::ProgressRecord {
+                    kind: meta.kind.clone(),
+                    meta_id: meta.id.clone(),
+                    video_id,
+                    title: meta.name.clone(),
+                    poster: meta.poster.clone(),
+                    position_ms: 0,
+                    duration_ms: 0,
+                    watched: false,
+                    times_watched: 0,
+                    updated_at_ms: now,
+                    removed: false,
+                });
+            } else if let Some(entry) = updated_entry {
+                self.push_entry_to_sync(&entry);
             }
             self.show_toast("Marked as unwatched.");
         } else {
@@ -1085,7 +1111,11 @@ impl Session {
                 watched: true,
                 times_watched: 1,
                 last_stream: None,
+                updated_at: now,
             });
+            if let Some(entry) = self.data.history.first().cloned() {
+                self.push_entry_to_sync(&entry);
+            }
             self.show_toast("Marked as watched.");
         }
         self.save();
@@ -1148,12 +1178,14 @@ impl Session {
                         watched: true,
                         times_watched: 1,
                         last_stream: None,
+                        updated_at: 0,
                     });
                 }
             }
             self.show_toast("Marked all episodes as watched.");
         }
         self.save();
+        self.sync_now(true);
     }
 
     pub fn poster_card(

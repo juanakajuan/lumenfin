@@ -2199,11 +2199,19 @@ impl Session {
     }
 
     pub fn render_user_profiles(&self, cx: &Context<Self>) -> Div {
-        let active_name = if self.data.account.is_some() {
-            "Stremio Account"
-        } else {
-            "Guest"
-        };
+        let has_account = self.data.sync_account.is_some() || self.data.account.is_some();
+        let active_name = self
+            .data
+            .sync_account
+            .as_ref()
+            .map(|a| a.email.clone())
+            .unwrap_or_else(|| {
+                if self.data.account.is_some() {
+                    "Stremio Account".to_owned()
+                } else {
+                    "Guest".to_owned()
+                }
+            });
 
         let active_profile_card = div()
             .id("profile-card-active")
@@ -2233,9 +2241,9 @@ impl Session {
                     .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ca(FG_PRIMARY))
-                    .child(active_name),
+                    .child(active_name.clone()),
             )
-            .when(self.data.account.is_some(), |d| {
+            .when(has_account, |d| {
                 d.child(
                     div()
                         .px(sp(10.))
