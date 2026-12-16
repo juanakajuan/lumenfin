@@ -84,7 +84,6 @@ pub(crate) fn open_genre_in_discover(s: &mut Session, kind: &str, genre: String)
             (idx, cat.clone(), exact)
         });
     if let Some((addon_idx, cat, exact)) = target {
-        s.screen.discover_epg_mode = false;
         s.discover(addon_idx, cat, exact);
     } else {
         s.input = genre;
@@ -289,36 +288,6 @@ impl Session {
                     cx,
                 ));
             }
-        }
-
-        if !self.data.history.iter().any(|e| e.meta.kind == "tv") {
-            rows_body = rows_body.child(
-                row()
-                    .w_full()
-                    .flex_wrap()
-                    .justify_between()
-                    .gap(sp(12.))
-                    .px(sp(18.))
-                    .py(sp(14.))
-                    .rounded(sp(12.))
-                    .bg(ca(SURFACE))
-                    .border_1()
-                    .border_color(ca(BORDER_SUBTLE))
-                    .child(
-                        row()
-                            .gap(sp(12.))
-                            .child(icons::icon(icons::TV, 20., cha(FG_TERTIARY)))
-                            .child(
-                                div()
-                                    .text_base()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(ca(FG_SECONDARY))
-                                    .child("Live TV Channels"),
-                            )
-                            .child(not_implemented_badge()),
-                    )
-                    .child(muted("Live TV Continue Watching & EPG")),
-            );
         }
 
         div().size_full().child(scroll.child(rows_body))

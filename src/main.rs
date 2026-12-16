@@ -110,7 +110,6 @@ pub enum SettingsSection {
     Account,
     #[default]
     Interface,
-    Content,
     Player,
     Integrations,
     Device,
@@ -125,7 +124,6 @@ impl SettingsSection {
         match self {
             Self::Account => "Account",
             Self::Interface => "Interface",
-            Self::Content => "Content",
             Self::Player => "Player",
             Self::Integrations => "Integrations",
             Self::Device => "Playback & App",
@@ -404,7 +402,6 @@ pub struct Screen {
     pub genre: String,
     pub discover_type: String,
     pub discover_selected: usize,
-    pub discover_epg_mode: bool,
     pub spotlight_index: usize,
     pub spotlight_paused: bool,
     pub title: Option<Arc<Meta>>,
@@ -449,7 +446,6 @@ impl Screen {
             genre: String::new(),
             discover_type: "movie".into(),
             discover_selected: 0,
-            discover_epg_mode: false,
             spotlight_index: 0,
             spotlight_paused: false,
             title: None,

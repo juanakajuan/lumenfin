@@ -114,7 +114,6 @@ impl Session {
             }
         }
 
-        let epg_mode = self.screen.discover_epg_mode;
         let current_type = if self.screen.discover_type.is_empty() {
             types.first().cloned().unwrap_or_else(|| "movie".into())
         } else {
@@ -134,11 +133,7 @@ impl Session {
 
         // 1. Type dropdown
         let type_open = self.dropdown == Dropdown::DiscoverType;
-        let type_label = if epg_mode {
-            "Live TV (EPG)".to_owned()
-        } else {
-            kind_label(&current_type)
-        };
+        let type_label = kind_label(&current_type);
         let mut type_dropdown = div().relative().child(
             dropdown_trigger(
                 "discover-type-trigger",
@@ -161,7 +156,7 @@ impl Session {
                 .on_click(|_, _, cx| cx.stop_propagation());
             for (idx, kind) in types.iter().enumerate() {
                 let target_cat = all_catalogs.iter().find(|(_, c)| c.kind == *kind).cloned();
-                let selected = !epg_mode && *kind == current_type;
+                let selected = *kind == current_type;
                 let kind_for_click = kind.clone();
                 list = list.child(dropdown_option(
                     ("discover-type-opt", idx),
@@ -169,7 +164,6 @@ impl Session {
                     selected,
                     cx,
                     move |s, _| {
-                        s.screen.discover_epg_mode = false;
                         if let Some((addon_idx, cat)) = target_cat.clone() {
                             s.discover(addon_idx, cat, String::new());
                         } else {
@@ -178,16 +172,6 @@ impl Session {
                     },
                 ));
             }
-            list = list.child(div().h(sp(1.)).my(sp(4.)).bg(ca(BORDER_SUBTLE)));
-            list = list.child(dropdown_option(
-                "discover-type-epg",
-                "Live TV (EPG)",
-                epg_mode,
-                cx,
-                |s, _| {
-                    s.screen.discover_epg_mode = true;
-                },
-            ));
             type_dropdown =
                 type_dropdown.child(deferred(dropdown_panel(170.).child(list)).with_priority(1));
         }
@@ -255,7 +239,6 @@ impl Session {
                         selected,
                         cx,
                         move |s, _| {
-                            s.screen.discover_epg_mode = false;
                             s.discover(addon_i, cat_clone.clone(), String::new());
                         },
                     ));
@@ -332,21 +315,10 @@ impl Session {
             .flex()
             .items_center()
             .gap(sp(14.))
-            .child(type_dropdown);
-        if !epg_mode {
-            filter_bar = filter_bar.child(catalog_dropdown);
-            if has_genres {
-                filter_bar = filter_bar.child(genre_dropdown);
-            }
-        }
-
-        if epg_mode {
-            return div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(filter_bar)
-                .child(self.render_discover_epg(cx));
+            .child(type_dropdown)
+            .child(catalog_dropdown);
+        if has_genres {
+            filter_bar = filter_bar.child(genre_dropdown);
         }
 
         // Left poster grid
@@ -546,59 +518,6 @@ impl Session {
         let right_panel = self.render_discover_preview(selected_meta, selected_idx, cx);
 
         div().size_full().flex().child(left_col).child(right_panel)
-    }
-
-    fn render_discover_epg(&self, cx: &Context<Self>) -> Div {
-        div()
-            .flex_1()
-            .min_h_0()
-            .px(sp(24.))
-            .pb(sp(28.))
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex_1()
-                    .rounded(sp(16.))
-                    .bg(ca(SURFACE))
-                    .border_1()
-                    .border_color(ca(BORDER_SUBTLE))
-                    .p(sp(28.))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(sp(20.))
-                    .child(
-                        div()
-                            .size(sp(68.))
-                            .rounded_full()
-                            .bg(ca(SURFACE_HOVER))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icons::icon(icons::TV, 34., cha(FG_SECONDARY))),
-                    )
-                    .child(div().max_w(sp(560.)).w_full().child(not_implemented_banner(
-                        "Live TV EPG Guide",
-                        "Electronic Program Guide and live TV channels are not yet implemented in Lumenfin.",
-                    )))
-                    .child(
-                        accent_pill_btn(
-                            "epg-back-catalogs",
-                            Some(icons::DISCOVER_OUTLINE),
-                            "Return to Movies & Series",
-                            cx,
-                            |s, _| {
-                                s.screen.discover_epg_mode = false;
-                                if s.screen.shelves.is_empty() {
-                                    s.navigate(Page::Discover);
-                                }
-                            },
-                        )
-                        .tip("Switch back to Movies & Series catalogs"),
-                    ),
-            )
     }
 
     fn render_discover_preview(

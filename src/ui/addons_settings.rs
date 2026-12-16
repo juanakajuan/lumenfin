@@ -95,24 +95,6 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
         section: SettingsSection::Interface,
     },
     SettingsSearchItem {
-        title: "Gamepad support",
-        subtitle: "Navigate with a controller",
-        keywords: "gamepad controller joystick",
-        section: SettingsSection::Interface,
-    },
-    SettingsSearchItem {
-        title: "Organize Content & Catalogs",
-        subtitle: "Catalog ordering and visibility",
-        keywords: "content catalogs organize reorder visibility addons add-ons",
-        section: SettingsSection::Content,
-    },
-    SettingsSearchItem {
-        title: "Filter Streams",
-        subtitle: "Stream filter presets and TorBox filtering",
-        keywords: "filter streams presets 4k 1080p bluray cam hdts torbox",
-        section: SettingsSection::Content,
-    },
-    SettingsSearchItem {
         title: "Subtitles & Default Language",
         subtitle: "Default subtitle/audio language and subtitle appearance",
         keywords: "subtitles language english spanish french german japanese portuguese size text color bold ass captions",
@@ -1670,7 +1652,6 @@ impl Session {
                 "PREFERENCES",
                 &[
                     (SettingsSection::Interface, icons::GRID),
-                    (SettingsSection::Content, icons::LIST),
                     (SettingsSection::Player, icons::TRAILER),
                     (SettingsSection::Integrations, icons::LINK),
                 ],
@@ -1787,7 +1768,6 @@ impl Session {
         } else {
             match section {
                 SettingsSection::Interface => self.render_settings_interface(cx),
-                SettingsSection::Content => self.render_settings_content(cx),
                 SettingsSection::Player => self.render_settings_player(cx),
                 SettingsSection::Integrations => self.render_settings_integrations(),
                 SettingsSection::Device => self.render_settings_device(cx),
@@ -2331,12 +2311,6 @@ impl Session {
                     }),
                 )
                 .into_any_element(),
-                settings_row(
-                    "Spotlight Catalogs",
-                    Some("Select which catalogs populate the Board hero banner"),
-                    not_implemented_badge(),
-                )
-                .into_any_element(),
             ],
         );
 
@@ -2362,12 +2336,6 @@ impl Session {
                     }),
                 )
                 .into_any_element(),
-                settings_row(
-                    "Gamepad support",
-                    Some("Control navigation and playback with a game controller"),
-                    not_implemented_badge(),
-                )
-                .into_any_element(),
             ],
         );
 
@@ -2386,96 +2354,6 @@ impl Session {
             .child(nav_style_group)
             .child(board_group)
             .child(behavior_group)
-    }
-
-    fn render_settings_content(&self, cx: &Context<Self>) -> Div {
-        let organize_group = settings_group(
-            "Organize Content",
-            vec![
-                settings_row(
-                    "Catalog ordering & visibility",
-                    Some("Reorder or hide catalog rows provided by your installed add-ons"),
-                    row()
-                        .flex_wrap()
-                        .gap(sp(10.))
-                        .child(not_implemented_badge())
-                        .child(
-                            surface_pill_btn(
-                                "content-open-addons",
-                                Some(icons::ADDONS_OUTLINE),
-                                "Open Add-ons",
-                                cx,
-                                |s, _| s.navigate(Page::Addons),
-                            )
-                            .tip("Go to Add-ons page"),
-                        ),
-                )
-                .into_any_element(),
-            ],
-        );
-
-        let presets = ["4K", "1080p", "BluRay", "Exclude CAM / HDTS"];
-        let mut preset_row = div().w_full().flex().flex_wrap().gap(sp(8.));
-        for label in presets {
-            preset_row = preset_row.child(
-                div()
-                    .h(sp(30.))
-                    .px(sp(12.))
-                    .rounded_full()
-                    .bg(ca(SURFACE))
-                    .border_1()
-                    .border_color(ca(BORDER_SUBTLE))
-                    .flex()
-                    .items_center()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(ca(FG_MUTED))
-                    .whitespace_nowrap()
-                    .flex_shrink_0()
-                    .cursor_default()
-                    .child(label),
-            );
-        }
-
-        let filter_group = settings_group(
-            "Filter Streams",
-            vec![
-                settings_row(
-                    "Stream Filter Presets",
-                    Some(
-                        "Global stream quality presets (live TorBox filtering is available in Details)",
-                    ),
-                    not_implemented_badge(),
-                )
-                .into_any_element(),
-                div()
-                    .w_full()
-                    .px(sp(18.))
-                    .py(sp(14.))
-                    .flex()
-                    .flex_col()
-                    .gap(sp(10.))
-                    .child(preset_row)
-                    .child(muted(
-                        "Tip: Toggle \"TorBox only\" directly inside any title's Details page to filter streams live.",
-                    ))
-                    .into_any_element(),
-            ],
-        );
-
-        column()
-            .w_full()
-            .gap(sp(22.))
-            .child(
-                column()
-                    .gap(sp(4.))
-                    .child(heading("Content"))
-                    .child(caption(
-                        "Manage catalog organization and stream filtering rules.",
-                    )),
-            )
-            .child(organize_group)
-            .child(filter_group)
     }
 
     fn render_settings_player(&self, cx: &Context<Self>) -> Div {
@@ -3471,14 +3349,6 @@ impl Session {
         }
 
         server_rows.push(stats_strip.into_any_element());
-        server_rows.push(
-            settings_row(
-                "Additional Server URL",
-                Some("Connect to an external remote streaming server instance"),
-                not_implemented_badge(),
-            )
-            .into_any_element(),
-        );
 
         let server_group = settings_group("Built-in Streaming Engine", server_rows);
 
@@ -3541,12 +3411,6 @@ impl Session {
                     false,
                     None,
                     profile_pills,
-                )
-                .into_any_element(),
-                settings_row(
-                    "Remote HTTPS Connections",
-                    Some("Expose the local streaming server over HTTPS on your LAN"),
-                    not_implemented_badge(),
                 )
                 .into_any_element(),
                 settings_row(
