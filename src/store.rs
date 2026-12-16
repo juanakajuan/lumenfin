@@ -467,6 +467,10 @@ pub struct Data {
     pub cache_size_gb: Option<u32>,
     #[serde(default)]
     pub player_prefs: PlayerPrefs,
+    #[serde(default)]
+    pub discord_rich_presence: bool,
+    #[serde(default)]
+    pub discord_client_id: String,
 }
 
 impl Default for Data {
@@ -496,6 +500,8 @@ impl Default for Data {
             torrent_profile: TorrentProfile::Default,
             cache_size_gb: default_cache_size_gb(),
             player_prefs: PlayerPrefs::default(),
+            discord_rich_presence: false,
+            discord_client_id: String::new(),
         }
     }
 }
@@ -1171,5 +1177,34 @@ mod tests {
         assert!(parsed.sync_account.is_none());
         assert!(parsed.library_updated_at.is_empty());
         assert!(parsed.library_removed.is_empty());
+    }
+
+    #[test]
+    fn discord_settings_default_on_legacy_json_and_round_trip() {
+        let legacy = r#"{"addons":[],"library":[],"history":[],"language":"eng","autoplay":false}"#;
+        let parsed: Data = serde_json::from_str(legacy).unwrap();
+        assert!(!parsed.discord_rich_presence);
+        assert!(parsed.discord_client_id.is_empty());
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("profile");
+        let mut data = Data {
+            discord_rich_presence: true,
+            discord_client_id: "1234567890123456789".into(),
+            ..Data::default()
+        };
+        data.write(&dir).unwrap();
+
+        let reloaded = Data::read(&dir).unwrap();
+        assert!(reloaded.discord_rich_presence);
+        assert_eq!(reloaded.discord_client_id, "1234567890123456789");
+
+        data.discord_rich_presence = false;
+        data.discord_client_id.clear();
+        data.write(&dir).unwrap();
+
+        let cleared = Data::read(&dir).unwrap();
+        assert!(!cleared.discord_rich_presence);
+        assert!(cleared.discord_client_id.is_empty());
     }
 }
