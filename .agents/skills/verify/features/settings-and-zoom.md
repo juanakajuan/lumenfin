@@ -9,13 +9,15 @@ Settings and UI zoom let a user browse or search configuration sections, switch 
 - `settings-nav-style` switches between `Minimalistic` floating pill bar and `Standard` top bar + left icon rail.
 - `zoom-shortcuts` adjusts UI scale via `Ctrl++`, `Ctrl+-`, and `Ctrl+0` and persists `ui_scale`.
 - `shortcuts-modal` opens and closes the `Keyboard Shortcuts` reference modal via `Ctrl+/`.
+- `settings-account-sync` opens `Settings -> Account` to inspect or sign in to Lumenfin Cloud Sync (`Sync server URL`, `Email`, `Password`, `Sync now`, `Sign out`).
 - `settings-persistence` preserves `nav_style` and `ui_scale` across a full app relaunch.
 
 ## How to get to it (user POV)
 
 - Press `6` when focus is outside a text input or modal.
 - Open the top-right profile menu and choose `Settings` (or click `Settings` in the Standard left side rail).
-- Press `Ctrl++` (`Ctrl+=`), `Ctrl+-`, or `Ctrl+0` from any non-player screen to zoom in, zoom out, or reset to `100%`.
+- Click the top-left Account card in the Settings sidebar (or search `sync` in Settings search) to open `Lumenfin Cloud Sync`.
+- Press `Ctrl++` (`Ctrl+=`), `Ctrl+-`, or `Ctrl+0` from any screen (including player, modals, and text inputs) to zoom in, zoom out, or reset to `100%`.
 - Press `Ctrl+/` (or open the profile menu -> `Keyboard Shortcuts`) to open the shortcuts dialog.
 
 ## Driving it with control-lumenfin
@@ -51,10 +53,12 @@ Preconditions:
   - `.agents/skills/verify/scripts/control-lumenfin screenshot --run-id <run-id> settings/shortcuts-modal.png`
   - `.agents/skills/verify/scripts/control-lumenfin key --run-id <run-id> --wait 0.3 Escape`
 - **Search Settings.** Click `Search settings...` (with Standard rail active, x shifts right by ~84 px, or restore `Minimalistic` first before using baseline `(150, 170)`), type `torrent`, and capture `settings/search-torrent.png`. Results show `Streaming Server`.
+- **Open Account Cloud Sync.** With `Minimalistic` nav restored, press `Escape` to clear Settings search, click the Account header card at `(120, 115)`, and capture `settings/account-sync.png`. `Account` displays the `Lumenfin Cloud Sync` card (`Sign in` / `Create account`, `Sync server URL`, `Email`, `Password`). (Live sign-in requires a reachable sync server or local `sync-server/dev-server.mjs` over loopback `http://`.)
 
 ## Gotchas
 
 - Switching `Navigation Style` to `Standard` adds an `84 px` left side rail and shifts main content right by `84 px`. Reset to `Minimalistic` and `100%` UI scale (`Ctrl+0`) before running baseline click coordinates from other feature files.
+- Clicking `Log in / Sign up` in the top-right profile menu currently lands on `Settings -> Interface` rather than `Settings -> Account`; open `Account` via the Settings sidebar header card `(120, 115)` or Settings search (`sync`).
 - `Interface Language` and non-Monochrome `Theme` options are marked `Not yet implemented` in the UI and do not mutate `profile.json`.
 - `Ctrl++`, `Ctrl+-`, and `Ctrl+0` step by `10%` (`50%`–`200%`), whereas the Settings quick-select pills jump to `75%`, `100%`, `125%`, `150%`, `175%`. Assert the exact value written to `ui_scale`.
 - `Ctrl+/` toggles the `Keyboard Shortcuts` modal; pressing `1`–`6` while the modal is open is blocked until `Escape` or `Ctrl+/` closes it.

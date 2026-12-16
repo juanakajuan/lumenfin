@@ -209,7 +209,43 @@ class FixtureContext:
                         "thumbnail": f"{base}/art/breakingbad-bg.png",
                     },
                 ],
-            }
+            },
+            {
+                "id": "lfx-calendar-show",
+                "type": "series",
+                "name": "Lumenfin Fixture Show",
+                "poster": f"{base}/art/breakingbad-poster.png",
+                "background": f"{base}/art/breakingbad-bg.png",
+                "description": (
+                    "Deterministic local series with current-month air dates that online Cinemeta does not shadow."
+                ),
+                "releaseInfo": f"{today.year}",
+                "imdbRating": "9.0",
+                "runtime": "45 min",
+                "genres": ["Drama"],
+                "cast": ["Fixture Lead"],
+                "director": ["Fixture Director"],
+                "videos": [
+                    {
+                        "id": "lfx-calendar-show:1:1",
+                        "title": "Pilot",
+                        "season": 1,
+                        "episode": 1,
+                        "released": f"{today.isoformat()}T20:00:00.000Z",
+                        "description": "First deterministic episode airing today.",
+                        "thumbnail": f"{base}/art/breakingbad-bg.png",
+                    },
+                    {
+                        "id": "lfx-calendar-show:1:2",
+                        "title": "Next Episode",
+                        "season": 1,
+                        "episode": 2,
+                        "released": f"{tomorrow.isoformat()}T20:00:00.000Z",
+                        "description": "Second deterministic episode airing tomorrow.",
+                        "thumbnail": f"{base}/art/breakingbad-bg.png",
+                    },
+                ],
+            },
         ]
 
     def filter_catalog(
@@ -359,7 +395,7 @@ def make_handler(ctx: FixtureContext) -> type[BaseHTTPRequestHandler]:
                         "name": "Lumenfin Fixture",
                         "description": "Local deterministic catalog, metadata, stream, and subtitle add-on",
                         "types": ["movie", "series"],
-                        "idPrefixes": ["tt"],
+                        "idPrefixes": ["tt", "lfx-"],
                         "resources": ["catalog", "meta", "stream", "subtitles"],
                         "catalogs": [
                             {

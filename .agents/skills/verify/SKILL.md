@@ -69,8 +69,8 @@ If `doctor` reports `build_matches_disk: false`, run `control-lumenfin relaunch 
 GPUI renders directly via wgpu/X11 and exposes no DOM or AT-SPI tree. Prefer handles in this strict order:
 
 1. **Keyboard shortcuts (no coordinates):**
-   - Global navigation (only when no text input or modal is focused): `1` Board, `2` Discover, `3` Library, `4` Calendar, `5` Add-ons, `6` Settings, `0` or `ctrl+k` Search, `Escape` / `BackSpace` back or close modal/dropdown, `ctrl+slash` Keyboard Shortcuts modal, `ctrl+plus` / `ctrl+minus` / `ctrl+0` UI zoom in/out/reset, `f` fullscreen.
-   - Text inputs (`Search`, `Add Add-on` modal URL, `Add-ons` filter, `Settings` search): `control-lumenfin type [--enter] "<text>"`, `ctrl+v` (after `clipboard-set`), `BackSpace`, `Return`.
+   - Global navigation: `1` Board, `2` Discover, `3` Library, `4` Calendar, `5` Add-ons, `6` Settings, `0` Search, `BackSpace` back, `f` fullscreen (only when no text input or modal is focused); `ctrl+k` Search and `ctrl+slash` Keyboard Shortcuts modal (work even when a text input is focused, when no modal is open); `Escape` back or close modal/dropdown; `ctrl+plus` / `ctrl+minus` / `ctrl+0` UI zoom in/out/reset (work everywhere, including player, modals, and text inputs).
+   - Text inputs (`Search`, `Add Add-on` modal URL, `Add-ons` filter, `Settings` search, `Settings -> Account` Cloud Sync fields `Sync server URL` / `Email` / `Password` / `Confirm password`): `control-lumenfin type [--enter] "<text>"`, `ctrl+v` (after `clipboard-set`), `BackSpace`, `Return`, and `Tab` (cycles Cloud Sync fields).
    - Embedded video player: `space` play/pause, `Left`/`Right` seek, `Shift+Left`/`Shift+Right` half-step seek, `Up`/`Down` volume +/-5%, `m` mute, `a` Audio menu, `s` Subtitles menu, `j`/`c` cycle subtitles, `g`/`h` sub delay -/+0.25s, `minus`/`equal` sub scale -/+10%, `r` Speed menu, `bracketleft`/`bracketright` speed -/+0.25x, `i` episode drawer (series), `d` Debug Telemetry overlay, `f` fullscreen, `q` or `Escape` exit player / close menu.
 2. **CLI surface:**
    - `control-lumenfin cli --run-id <run-id> -- --import-addon --check < manifest-url.txt`
@@ -83,7 +83,7 @@ GPUI renders directly via wgpu/X11 and exposes no DOM or AT-SPI tree. Prefer han
      - Movie Details (with `All` / `TorBox` filter pills): `All` `(875, 110)`, `TorBox` `(955, 110)`, first stream row `(1020, 210)`, second stream row `(1020, 290)`, bottom-left `Library` icon `(173, 770)` (when `Trailer` is present and no `Resume` button is shown), `Watched` eye icon `(220, 770)`.
      - Embedded Player HUD: SeekBar ~65% `(800, 746)`.
      - Calendar (`4`): `Today` `(80, 102)`, `Refresh` `(660, 102)`, `Export .ics` `(788, 102)`.
-     - Settings (`6`, `Interface` section): `Search settings...` `(150, 170)`, `UI Scale 125%` `(490, 460)`, `UI Scale 100%` `(425, 460)`, `Standard` nav card `(860, 650)`, `Minimalistic` nav card `(500, 650)`, sidebar `Player` `(120, 315)`, sidebar `Streaming` `(120, 500)`.
+     - Settings (`6`, `Interface` section): `Account` header card `(120, 115)`, `Search settings...` `(150, 170)`, `UI Scale 125%` `(490, 460)`, `UI Scale 100%` `(425, 460)`, `Standard` nav card `(860, 650)`, `Minimalistic` nav card `(500, 650)`, sidebar `Player` `(120, 315)`, sidebar `Streaming` `(120, 500)`.
 4. **Synchronization (no blind sleeps for async state):**
    - `control-lumenfin wait-profile --expr '<python-bool-on-data>'`
    - `control-lumenfin wait-request --path-contains '<substr>' [--status 200]`

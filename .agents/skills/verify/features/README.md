@@ -7,7 +7,7 @@ This directory is the maintained source for verifying the user-facing behavior o
 - Build the current binary with `cargo build --locked` (or pass `--build` to `launch`).
 - Launch an isolated instance with `.agents/skills/verify/scripts/control-lumenfin launch --run-id <run-id>` outside the sandbox so `Xvfb` can bind `/tmp/.X11-unix` and render at `1280x820`.
 - Keep state inside `/tmp/lumenfin-verify-<run-id>` (`XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, and isolated `downloads/`). Never touch `~/.local/share/lumenfin/profile.json`.
-- Confirm baseline seeding installed `Lumenfin Fixture` (providing movies `The Matrix` and `Interstellar`, series `Breaking Bad` with current-month episodes, TorBox and direct streams, WebVTT subtitles, and a secondary `Fixture Nightly` manifest).
+- Confirm baseline seeding installed `Lumenfin Fixture` (providing movies `The Matrix` and `Interstellar`, series `Breaking Bad` and `Lumenfin Fixture Show` (`lfx-calendar-show`) with current-month episodes, TorBox and direct streams, WebVTT subtitles, and a secondary `Fixture Nightly` manifest).
 - Run `.agents/skills/verify/scripts/control-lumenfin doctor --run-id <run-id>` and require `healthy: true`, `build_matches_disk: true`, `profile_mode: "0o600"`, and `1280x820` geometry.
 - Never drive a Lumenfin instance that was not started by this verification run.
 
@@ -47,4 +47,4 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Search and inspect titles](./search-and-details.md) covers keyboard search, query results and history persistence, clearing search, opening Details, and filtering streams with `All` / `TorBox`.
 - [Play, seek, control, and resume video](./playback-and-resume.md) covers embedded libmpv playback, pause stillness, SeekBar and keyboard seeking, headerless subtitles, debug telemetry, volume persistence, and resume to watched completion.
 - [Save to Library and track Calendar](./library-and-calendar.md) covers toggling Library and Watched status, viewing Library and Continue Watching, browsing Calendar episodes, and exporting `.ics` schedules.
-- [Configure Settings and UI zoom](./settings-and-zoom.md) covers Settings navigation and search, switching Minimalistic/Standard navigation styles, UI zoom shortcuts and presets, Keyboard Shortcuts modal, and persistence across relaunch.
+- [Configure Settings and UI zoom](./settings-and-zoom.md) covers Settings navigation and search, Account Cloud Sync, switching Minimalistic/Standard navigation styles, UI zoom shortcuts and presets, Keyboard Shortcuts modal, and persistence across relaunch.
