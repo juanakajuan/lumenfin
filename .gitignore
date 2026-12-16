@@ -6,3 +6,7 @@
 /sync-server/node_modules
 /sync-server/.cloudflare
 /sync-server/.wrangler
+__pycache__/
+/ios/Lumenfin.xcodeproj
+/ios/DerivedData
+/ios/.build

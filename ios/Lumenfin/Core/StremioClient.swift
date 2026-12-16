@@ -1,0 +1,613 @@
+import Foundation
+
+public enum StremioClientError: LocalizedError, Sendable {
+    case invalidManifestURL
+    case configurationRequired
+    case invalidManifest
+    case missingAddonName
+    case invalidIdentifier
+    case invalidEndpointURL
+    case networkFailure(String)
+    case httpStatus(Int)
+    case responseTooLarge
+    case invalidResponse
+    case missingPayload(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidManifestURL:
+            return "Use a configured HTTPS or stremio:// link ending in /manifest.json."
+        case .configurationRequired:
+            return "Configure this add-on first, then copy its install link."
+        case .invalidManifest:
+            return "Invalid add-on manifest."
+        case .missingAddonName:
+            return "Add-on manifest is missing a name."
+        case .invalidIdentifier:
+            return "Invalid add-on resource identifier."
+        case .invalidEndpointURL:
+            return "Could not build add-on request URL."
+        case .networkFailure(let message):
+            return message
+        case .httpStatus(let code):
+            return "Add-on returned HTTP \(code)."
+        case .responseTooLarge:
+            return "Add-on response exceeded the 16 MB limit."
+        case .invalidResponse:
+            return "Invalid JSON response from add-on."
+        case .missingPayload(let field):
+            return "Add-on response is missing \(field)."
+        }
+    }
+}
+
+public enum JSONValue: Decodable, Hashable, Sendable {
+    case string(String)
+    case int(Int)
+    case double(Double)
+    case bool(Bool)
+    case array([JSONValue])
+    case object([String: JSONValue])
+    case null
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let boolValue = try? container.decode(Bool.self) {
+            self = .bool(boolValue)
+        } else if let intValue = try? container.decode(Int.self) {
+            self = .int(intValue)
+        } else if let doubleValue = try? container.decode(Double.self) {
+            self = .double(doubleValue)
+        } else if let stringValue = try? container.decode(String.self) {
+            self = .string(stringValue)
+        } else if let arrayValue = try? container.decode([JSONValue].self) {
+            self = .array(arrayValue)
+        } else if let objectValue = try? container.decode([String: JSONValue].self) {
+            self = .object(objectValue)
+        } else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Unsupported JSON value"
+            )
+        }
+    }
+
+    public subscript(_ key: String) -> JSONValue? {
+        guard case .object(let dict) = self else { return nil }
+        return dict[key]
+    }
+
+    public var nonEmptyString: String? {
+        guard case .string(let value) = self else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    public var numberText: String? {
+        switch self {
+        case .string:
+            return nonEmptyString
+        case .int(let value):
+            return String(value)
+        case .double(let value):
+            if value.rounded() == value, value >= Double(Int.min), value <= Double(Int.max) {
+                return String(Int(value))
+            }
+            return String(value)
+        default:
+            return nil
+        }
+    }
+
+    public var intValue: Int? {
+        switch self {
+        case .int(let value):
+            return value
+        case .double(let value):
+            return Int(value)
+        case .string(let value):
+            return Int(value.trimmingCharacters(in: .whitespacesAndNewlines))
+        default:
+            return nil
+        }
+    }
+
+    public var boolValue: Bool? {
+        guard case .bool(let value) = self else { return nil }
+        return value
+    }
+
+    public var arrayValue: [JSONValue]? {
+        guard case .array(let items) = self else { return nil }
+        return items
+    }
+
+    public var objectValue: [String: JSONValue]? {
+        guard case .object(let dict) = self else { return nil }
+        return dict
+    }
+
+    public var stringArray: [String] {
+        guard case .array(let items) = self else { return [] }
+        return items.compactMap(\.nonEmptyString)
+    }
+
+    public var httpURL: URL? {
+        guard let raw = nonEmptyString, let url = URL(string: raw) else { return nil }
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            return nil
+        }
+        return url
+    }
+
+    public var youtubeURL: URL? {
+        guard let ytId = nonEmptyString else { return nil }
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-_")
+        guard ytId.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return nil }
+        return URL(string: "https://www.youtube.com/watch?v=\(ytId)")
+    }
+}
+
+public actor StremioClient {
+    public static let defaultCinemetaManifestURL = "https://v3-cinemeta.strem.io/manifest.json"
+    private static let maxResponseBytes = 16 * 1024 * 1024
+
+    private static let pathSegmentAllowed: CharacterSet = {
+        var set = CharacterSet.urlPathAllowed
+        set.remove(charactersIn: "/?#%")
+        return set
+    }()
+
+    private static let extraValueAllowed: CharacterSet = {
+        var set = CharacterSet.alphanumerics
+        set.insert(charactersIn: "-._~")
+        return set
+    }()
+
+    private let session: URLSession
+
+    public init(session: URLSession? = nil) {
+        if let session {
+            self.session = session
+        } else {
+            let config = URLSessionConfiguration.default
+            config.timeoutIntervalForRequest = 15
+            config.timeoutIntervalForResource = 45
+            config.httpAdditionalHeaders = [
+                "User-Agent": "Lumenfin-iOS/1.0",
+                "Accept": "application/json",
+            ]
+            self.session = URLSession(configuration: config)
+        }
+    }
+
+    public nonisolated func normalizeManifestURL(_ input: String) throws -> URL {
+        try Self.normalizeManifestURL(input)
+    }
+
+    public static func normalizeManifestURL(_ input: String) throws -> URL {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw StremioClientError.invalidManifestURL
+        }
+
+        let candidate: String
+        if trimmed.lowercased().hasPrefix("stremio://") {
+            let suffix = trimmed.dropFirst("stremio://".count)
+            candidate = "https://\(suffix)"
+        } else {
+            candidate = trimmed
+        }
+
+        guard var components = URLComponents(string: candidate),
+              let scheme = components.scheme?.lowercased(),
+              let host = components.host?.lowercased(),
+              !host.isEmpty
+        else {
+            throw StremioClientError.invalidManifestURL
+        }
+
+        let isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+        let schemeAllowed = scheme == "https" || (isLoopback && scheme == "http")
+        guard schemeAllowed, components.path.hasSuffix("/manifest.json") else {
+            throw StremioClientError.invalidManifestURL
+        }
+
+        components.fragment = nil
+        guard let normalized = components.url else {
+            throw StremioClientError.invalidManifestURL
+        }
+        return normalized
+    }
+
+    public func installAddon(from rawInput: String) async throws -> Addon {
+        let manifestURL = try normalizeManifestURL(rawInput)
+        let root = try await fetchJSON(from: manifestURL)
+        return try parseManifest(url: manifestURL, value: root)
+    }
+
+    public func fetchCatalog(
+        addon: Addon,
+        catalog: AddonCatalog,
+        search: String? = nil,
+        genre: String? = nil,
+        skip: Int = 0
+    ) async throws -> [MediaMeta] {
+        var extras: [(String, String)] = []
+        if let search = search?.trimmingCharacters(in: .whitespacesAndNewlines), !search.isEmpty {
+            extras.append(("search", search))
+        }
+        if let genre = genre?.trimmingCharacters(in: .whitespacesAndNewlines), !genre.isEmpty {
+            extras.append(("genre", genre))
+        }
+        if skip > 0 {
+            extras.append(("skip", String(skip)))
+        }
+
+        let url = try buildEndpoint(
+            for: addon,
+            resource: "catalog",
+            kind: catalog.kind,
+            id: catalog.id,
+            extras: extras
+        )
+        let root = try await fetchJSON(from: url)
+        guard let entries = root["metas"]?.arrayValue ?? root["metasDetailed"]?.arrayValue else {
+            throw StremioClientError.missingPayload("catalog metas")
+        }
+        return entries.compactMap { parseMeta($0, fallbackKind: catalog.kind) }
+    }
+
+    public func fetchMeta(addon: Addon, kind: String, id: String) async throws -> MediaMeta {
+        let url = try buildEndpoint(
+            for: addon,
+            resource: "meta",
+            kind: kind,
+            id: id,
+            extras: []
+        )
+        let root = try await fetchJSON(from: url)
+        guard let metaValue = root["meta"],
+              let parsed = parseMeta(metaValue, fallbackKind: kind)
+        else {
+            throw StremioClientError.missingPayload("meta")
+        }
+        return parsed
+    }
+
+    public func fetchStreams(addon: Addon, kind: String, videoId: String) async throws -> [StreamSource] {
+        let url = try buildEndpoint(
+            for: addon,
+            resource: "stream",
+            kind: kind,
+            id: videoId,
+            extras: []
+        )
+        let root = try await fetchJSON(from: url)
+        guard let entries = root["streams"]?.arrayValue else {
+            throw StremioClientError.missingPayload("streams")
+        }
+        return entries.compactMap { parseStream($0, addonName: addon.name) }
+    }
+
+    public func fetchSubtitles(addon: Addon, kind: String, videoId: String) async throws -> [SubtitleTrack] {
+        let url = try buildEndpoint(
+            for: addon,
+            resource: "subtitles",
+            kind: kind,
+            id: videoId,
+            extras: []
+        )
+        let root = try await fetchJSON(from: url)
+        guard let entries = root["subtitles"]?.arrayValue else {
+            return []
+        }
+        return entries.compactMap { parseSubtitle($0) }
+    }
+
+    // MARK: - Networking
+
+    private func fetchJSON(from url: URL) async throws -> JSONValue {
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let error as URLError where error.code == .timedOut {
+            throw StremioClientError.networkFailure("Add-on timed out.")
+        } catch {
+            throw StremioClientError.networkFailure("Cannot reach add-on: \(error.localizedDescription)")
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw StremioClientError.invalidResponse
+        }
+        guard (200...299).contains(http.statusCode) else {
+            throw StremioClientError.httpStatus(http.statusCode)
+        }
+        guard data.count <= Self.maxResponseBytes else {
+            throw StremioClientError.responseTooLarge
+        }
+
+        do {
+            return try JSONDecoder().decode(JSONValue.self, from: data)
+        } catch {
+            throw StremioClientError.invalidResponse
+        }
+    }
+
+    // MARK: - Endpoint Building
+
+    private func buildEndpoint(
+        for addon: Addon,
+        resource: String,
+        kind: String,
+        id: String,
+        extras: [(String, String)]
+    ) throws -> URL {
+        if kind.isEmpty || kind == "." || kind == ".." || id.isEmpty || id == "." || id == ".." {
+            throw StremioClientError.invalidIdentifier
+        }
+
+        guard var components = URLComponents(url: addon.url, resolvingAgainstBaseURL: false) else {
+            throw StremioClientError.invalidEndpointURL
+        }
+
+        let manifestSuffix = "/manifest.json"
+        var basePath = components.percentEncodedPath
+        guard basePath.hasSuffix(manifestSuffix) else {
+            throw StremioClientError.invalidEndpointURL
+        }
+        basePath.removeLast(manifestSuffix.count)
+
+        guard let encodedResource = resource.addingPercentEncoding(withAllowedCharacters: Self.pathSegmentAllowed),
+              let encodedKind = kind.addingPercentEncoding(withAllowedCharacters: Self.pathSegmentAllowed),
+              let encodedId = id.addingPercentEncoding(withAllowedCharacters: Self.pathSegmentAllowed)
+        else {
+            throw StremioClientError.invalidEndpointURL
+        }
+
+        var fullPath = "\(basePath)/\(encodedResource)/\(encodedKind)/\(encodedId)"
+        if !extras.isEmpty {
+            let encodedPairs: [String] = try extras.map { key, value in
+                guard let k = key.addingPercentEncoding(withAllowedCharacters: Self.extraValueAllowed),
+                      let v = value.addingPercentEncoding(withAllowedCharacters: Self.extraValueAllowed)
+                else {
+                    throw StremioClientError.invalidEndpointURL
+                }
+                return "\(k)=\(v)"
+            }
+            fullPath += "/\(encodedPairs.joined(separator: "&"))"
+        }
+        fullPath += ".json"
+
+        components.percentEncodedPath = fullPath
+        components.fragment = nil
+        guard let url = components.url else {
+            throw StremioClientError.invalidEndpointURL
+        }
+        return url
+    }
+
+    // MARK: - Manifest & Payload Parsing
+
+    private func parseManifest(url: URL, value: JSONValue) throws -> Addon {
+        if value["behaviorHints"]?["configurationRequired"]?.boolValue == true {
+            throw StremioClientError.configurationRequired
+        }
+
+        guard let manifestId = value["id"]?.nonEmptyString else {
+            throw StremioClientError.invalidManifest
+        }
+        guard let name = value["name"]?.nonEmptyString else {
+            throw StremioClientError.missingAddonName
+        }
+
+        let topTypes = value["types"]?.stringArray ?? []
+        let topPrefixes = value["idPrefixes"]?.stringArray ?? []
+
+        let rawResources = value["resources"]?.arrayValue ?? []
+        let resources: [AddonResource] = rawResources.compactMap { entry in
+            if let resourceName = entry.nonEmptyString {
+                return AddonResource(name: resourceName, types: topTypes, prefixes: topPrefixes)
+            }
+            guard let resourceName = entry["name"]?.nonEmptyString else { return nil }
+            let types = entry["types"]?.arrayValue != nil ? (entry["types"]?.stringArray ?? []) : topTypes
+            let prefixes = entry["idPrefixes"]?.arrayValue != nil ? (entry["idPrefixes"]?.stringArray ?? []) : topPrefixes
+            return AddonResource(name: resourceName, types: types, prefixes: prefixes)
+        }
+
+        guard !resources.isEmpty else {
+            throw StremioClientError.invalidManifest
+        }
+
+        let catalogs = (value["catalogs"]?.arrayValue ?? []).compactMap(parseCatalog)
+        let configurable = value["behaviorHints"]?["configurable"]?.boolValue ?? false
+
+        return Addon(
+            manifestId: manifestId,
+            name: name,
+            url: url,
+            version: value["version"]?.nonEmptyString,
+            description: value["description"]?.nonEmptyString,
+            logo: value["logo"]?.httpURL,
+            types: topTypes,
+            configurable: configurable,
+            catalogs: catalogs,
+            resources: resources
+        )
+    }
+
+    private func parseCatalog(_ value: JSONValue) -> AddonCatalog? {
+        guard let id = value["id"]?.nonEmptyString,
+              let kind = value["type"]?.nonEmptyString
+        else {
+            return nil
+        }
+
+        var genres = value["genres"]?.stringArray ?? []
+        var required = value["extraRequired"]?.stringArray ?? []
+        var supported = value["extraSupported"]?.stringArray ?? []
+
+        for extra in value["extra"]?.arrayValue ?? [] {
+            guard let extraName = extra["name"]?.nonEmptyString else { continue }
+            if extraName == "genre", genres.isEmpty {
+                genres = extra["options"]?.stringArray ?? []
+            }
+            if extra["isRequired"]?.boolValue == true, !required.contains(extraName) {
+                required.append(extraName)
+            }
+            supported.append(extraName)
+        }
+
+        return AddonCatalog(
+            id: id,
+            kind: kind,
+            name: value["name"]?.nonEmptyString ?? id,
+            genres: genres,
+            search: supported.contains("search"),
+            required: required,
+            paginate: supported.contains("skip")
+        )
+    }
+
+    private func parseMeta(_ value: JSONValue, fallbackKind: String) -> MediaMeta? {
+        guard let id = value["id"]?.nonEmptyString,
+              let name = value["name"]?.nonEmptyString
+        else {
+            return nil
+        }
+
+        let resolvedKind = value["type"]?.nonEmptyString ?? fallbackKind
+        var videos = (value["videos"]?.arrayValue ?? []).compactMap(parseVideo)
+        if resolvedKind == "series" || videos.contains(where: { $0.season > 0 || $0.episode > 0 }) {
+            videos.sort { lhs, rhs in
+                if lhs.season != rhs.season {
+                    return lhs.season < rhs.season
+                }
+                return lhs.episode < rhs.episode
+            }
+        }
+
+        let genres: [String]
+        if value["genres"]?.arrayValue != nil {
+            genres = value["genres"]?.stringArray ?? []
+        } else {
+            genres = value["genre"]?.stringArray ?? []
+        }
+
+        var directors = value["director"]?.stringArray ?? []
+        if directors.isEmpty {
+            directors = (value["links"]?.arrayValue ?? []).compactMap { link in
+                guard let category = link["category"]?.nonEmptyString?.lowercased(),
+                      category == "director" || category == "directors"
+                else {
+                    return nil
+                }
+                return link["name"]?.nonEmptyString
+            }
+        }
+
+        return MediaMeta(
+            id: id,
+            kind: resolvedKind,
+            name: name,
+            poster: value["poster"]?.httpURL,
+            background: value["background"]?.httpURL,
+            logo: value["logo"]?.httpURL,
+            description: value["description"]?.nonEmptyString,
+            year: value["releaseInfo"]?.numberText ?? value["year"]?.numberText,
+            rating: value["imdbRating"]?.numberText,
+            genres: genres,
+            videos: videos,
+            defaultVideo: value["behaviorHints"]?["defaultVideoId"]?.nonEmptyString,
+            runtime: value["runtime"]?.nonEmptyString,
+            cast: value["cast"]?.stringArray ?? [],
+            directors: directors
+        )
+    }
+
+    private func parseVideo(_ value: JSONValue) -> VideoEpisode? {
+        guard let id = value["id"]?.nonEmptyString else { return nil }
+        let title = value["title"]?.nonEmptyString
+            ?? value["name"]?.nonEmptyString
+            ?? id
+        let season = max(0, value["season"]?.intValue ?? 0)
+        let episode = max(0, value["episode"]?.intValue ?? value["number"]?.intValue ?? 0)
+        let released = value["released"]?.nonEmptyString ?? value["firstAired"]?.nonEmptyString
+        let description = value["description"]?.nonEmptyString ?? value["overview"]?.nonEmptyString
+
+        return VideoEpisode(
+            id: id,
+            title: title,
+            season: season,
+            episode: episode,
+            released: released,
+            description: description,
+            thumbnail: value["thumbnail"]?.httpURL
+        )
+    }
+
+    private func parseSubtitle(_ value: JSONValue) -> SubtitleTrack? {
+        guard let lang = value["lang"]?.nonEmptyString,
+              let url = value["url"]?.httpURL
+        else {
+            return nil
+        }
+        return SubtitleTrack(lang: lang, url: url)
+    }
+
+    private func parseStream(_ value: JSONValue, addonName: String) -> StreamSource? {
+        let resolvedURL: URL
+        let isExternal: Bool
+
+        if let directURL = value["url"]?.httpURL {
+            resolvedURL = directURL
+            isExternal = false
+        } else if let externalURL = value["externalUrl"]?.httpURL
+            ?? value["playerFrameUrl"]?.httpURL
+            ?? value["ytId"]?.youtubeURL
+        {
+            resolvedURL = externalURL
+            isExternal = true
+        } else {
+            // Bare P2P infoHash streams without a direct HTTP URL are not playable on iOS.
+            return nil
+        }
+
+        var headers: [String: String] = [:]
+        if let requestHeaders = value["behaviorHints"]?["proxyHeaders"]?["request"]?.objectValue {
+            for (headerKey, headerVal) in requestHeaders {
+                if let headerString = headerVal.nonEmptyString {
+                    headers[headerKey] = headerString
+                }
+            }
+        }
+
+        let name = value["name"]?.nonEmptyString ?? "Play"
+        let description = value["description"]?.nonEmptyString
+            ?? value["title"]?.nonEmptyString
+            ?? ""
+        let label = description.isEmpty ? name : "\(name)  ·  \(description)"
+        let bingeGroup = value["behaviorHints"]?["bingeGroup"]?.nonEmptyString
+        let subtitles = (value["subtitles"]?.arrayValue ?? []).compactMap(parseSubtitle)
+
+        return StreamSource(
+            addonName: addonName,
+            bingeGroup: bingeGroup,
+            name: name,
+            description: description,
+            label: label,
+            url: resolvedURL,
+            external: isExternal,
+            headers: headers,
+            subtitles: subtitles
+        )
+    }
+}
