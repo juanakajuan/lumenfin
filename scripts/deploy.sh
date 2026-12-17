@@ -3,35 +3,87 @@ set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
-if [[ $(uname -s) != Linux ]]; then
-    echo "This script supports Linux only." >&2
-    exit 1
-fi
-if ! command -v desktop-file-install >/dev/null; then
-    echo "Install desktop-file-utils and run this script again." >&2
-    exit 1
-fi
+usage() {
+    cat <<'EOF'
+Usage: scripts/deploy.sh [linux|ios|all ...] [options]
 
-CARGO_TARGET_DIR=target scripts/package.sh
+Targets (default: all):
+  linux                 Build and install the Linux desktop app to ~/.local/bin.
+  ios                   Sync ios/ to the Mac host, build, and deploy to iPhone.
+  all                   Deploy both linux and ios.
 
-package=dist/Lumenfin
-bin_dir="$HOME/.local/bin"
-data_dir=${XDG_DATA_HOME:-$HOME/.local/share}
-icon="$data_dir/icons/lumenfin.png"
+Options:
+  --ios-host <host>     SSH host for macOS iOS builds (default: $LUMENFIN_IOS_HOST or apple)
+  --ios-dir <dir>       Remote iOS workspace on Mac host (default: $LUMENFIN_IOS_DIR or ~/lumenfin-ios)
+  --ios-device <udid>   Target iPhone UDID (default: $LUMENFIN_IOS_DEVICE or 00008150-000E54910AD9401C)
+  -h, --help            Show this help message
+EOF
+}
 
-mkdir -p "$bin_dir" "$data_dir/applications"
-for name in lumenfin-video lumenfin; do
-    staged=$(mktemp "$bin_dir/$name.XXXXXXXX")
-    trap 'rm -f -- "$staged"' EXIT
-    install -m 755 "$package/$name" "$staged"
-    mv -fT -- "$staged" "$bin_dir/$name"
-    trap - EXIT
+deploy_linux_flag=0
+deploy_ios_flag=0
+ios_host="${LUMENFIN_IOS_HOST:-apple}"
+ios_dir="${LUMENFIN_IOS_DIR:-~/lumenfin-ios}"
+ios_device="${LUMENFIN_IOS_DEVICE:-00008150-000E54910AD9401C}"
+
+while (( $# > 0 )); do
+    case "$1" in
+        linux)
+            deploy_linux_flag=1
+            shift
+            ;;
+        ios)
+            deploy_ios_flag=1
+            shift
+            ;;
+        all)
+            deploy_linux_flag=1
+            deploy_ios_flag=1
+            shift
+            ;;
+        --ios-host)
+            if (( $# < 2 )); then
+                echo "Missing value for --ios-host" >&2
+                usage >&2
+                exit 2
+            fi
+            ios_host="$2"
+            shift 2
+            ;;
+        --ios-dir)
+            if (( $# < 2 )); then
+                echo "Missing value for --ios-dir" >&2
+                usage >&2
+                exit 2
+            fi
+            ios_dir="$2"
+            shift 2
+            ;;
+        --ios-device)
+            if (( $# < 2 )); then
+                echo "Missing value for --ios-device" >&2
+                usage >&2
+                exit 2
+            fi
+            ios_device="$2"
+            shift 2
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Unknown argument: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
 done
 
-install -Dm 644 "$package/lumenfin-256.png" "$icon"
-desktop-file-install --dir="$data_dir/applications" \
-    --set-key=Exec --set-value="\"${bin_dir//%/%%}/lumenfin\"" \
-    --set-key=Icon --set-value="$icon" "$package/lumenfin.desktop"
+if (( deploy_linux_flag == 0 && deploy_ios_flag == 0 )); then
+    deploy_linux_flag=1
+    deploy_ios_flag=1
+fi
 
 restart_if_running() {
     local bin="$1"
@@ -82,8 +134,83 @@ restart_if_running() {
     fi
 }
 
-if restart_if_running "$bin_dir/lumenfin"; then
-    echo "Installed and restarted Lumenfin."
-else
-    echo "Installed Lumenfin. Open it from the application menu."
+deploy_linux() {
+    echo "==> Deploying Lumenfin for Linux..."
+    if [[ $(uname -s) != Linux ]]; then
+        echo "Linux deploy requires a Linux host." >&2
+        exit 1
+    fi
+    if ! command -v desktop-file-install >/dev/null; then
+        echo "Install desktop-file-utils and run this script again." >&2
+        exit 1
+    fi
+
+    CARGO_TARGET_DIR=target scripts/package.sh
+
+    local package=dist/Lumenfin
+    local bin_dir="$HOME/.local/bin"
+    local data_dir=${XDG_DATA_HOME:-$HOME/.local/share}
+    local icon="$data_dir/icons/lumenfin.png"
+    local name staged
+
+    mkdir -p "$bin_dir" "$data_dir/applications"
+    for name in lumenfin-video lumenfin; do
+        staged=$(mktemp "$bin_dir/$name.XXXXXXXX")
+        trap 'rm -f -- "$staged"' EXIT
+        install -m 755 "$package/$name" "$staged"
+        mv -fT -- "$staged" "$bin_dir/$name"
+        trap - EXIT
+    done
+
+    install -Dm 644 "$package/lumenfin-256.png" "$icon"
+    desktop-file-install --dir="$data_dir/applications" \
+        --set-key=Exec --set-value="\"${bin_dir//%/%%}/lumenfin\"" \
+        --set-key=Icon --set-value="$icon" "$package/lumenfin.desktop"
+
+    if restart_if_running "$bin_dir/lumenfin"; then
+        echo "Installed and restarted Lumenfin."
+    else
+        echo "Installed Lumenfin. Open it from the application menu."
+    fi
+}
+
+deploy_ios() {
+    echo "==> Deploying Lumenfin for iOS..."
+    if [[ $(uname -s) == Darwin ]]; then
+        ios/scripts/deploy-to-iphone.sh "$ios_device"
+        return 0
+    fi
+
+    if ! command -v rsync >/dev/null; then
+        echo "Install rsync and run this script again." >&2
+        exit 1
+    fi
+    if ! command -v ssh >/dev/null; then
+        echo "Install ssh and run this script again." >&2
+        exit 1
+    fi
+
+    echo "Syncing ios/ to ${ios_host}:${ios_dir}/..."
+    rsync -az --delete \
+        --exclude DerivedData \
+        --exclude Lumenfin.xcodeproj \
+        --exclude .DS_Store \
+        ios/ "${ios_host}:${ios_dir}/"
+
+    local ssh_flags=()
+    if [[ -t 0 && -t 1 ]]; then
+        ssh_flags+=(-t)
+    fi
+
+    local quoted_device
+    printf -v quoted_device '%q' "$ios_device"
+    ssh "${ssh_flags[@]}" "$ios_host" "bash ${ios_dir}/scripts/deploy-to-iphone.sh ${quoted_device}"
+}
+
+if (( deploy_linux_flag == 1 )); then
+    deploy_linux
+fi
+
+if (( deploy_ios_flag == 1 )); then
+    deploy_ios
 fi

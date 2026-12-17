@@ -4,8 +4,14 @@ set -euo pipefail
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DEVICE="${1:-00008150-000E54910AD9401C}"
 
-echo "1/4 Unlocking login keychain..."
-security unlock-keychain ~/Library/Keychains/login.keychain-db
+echo "1/4 Checking login keychain..."
+if [[ -n "${LUMENFIN_KEYCHAIN_PASSWORD:-}" ]]; then
+  security unlock-keychain -p "$LUMENFIN_KEYCHAIN_PASSWORD" ~/Library/Keychains/login.keychain-db
+elif [[ -t 0 ]]; then
+  security unlock-keychain ~/Library/Keychains/login.keychain-db
+else
+  echo "    Non-interactive session; using current keychain state."
+fi
 
 echo "2/4 Generating Xcode project..."
 cd "$DIR"
