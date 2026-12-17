@@ -63,7 +63,7 @@ Preconditions:
 
 ## Gotchas
 
-- The player overlay auto-hides after 3 seconds of unpaused inactivity. Pause with `space` (or send a key/mouse move) before clicking the SeekBar at `(800, 746)`.
+- The player overlay auto-hides after 3 seconds of unpaused inactivity, and also hides immediately when the pointer leaves the window or the window loses focus (while unpaused, no menu is open, and a frame is rendered). Pause with `space` (or wake the overlay with a key/pointer move inside the window) before clicking the SeekBar at `(800, 746)`.
 - Resume accuracy requires HTTP `206 Partial Content` (`Accept-Ranges: bytes`). `scripts/fixture-server.py` implements HTTP/1.1 range requests; the older `tests/nightly.py` server uses HTTP/1.0 without range support and starts resumed playback near `00:00`.
-- Pressing `Escape` while a player popup (`a`, `s`, `r`, `i`) or the `d` debug card is open closes that overlay first; press `q` to stop playback immediately regardless of open overlays.
+- Pressing `Escape` cascades in order: closes an open player popup menu (`a`, `s`, `r`, `i`, Cast, Options) -> closes the `d` debug telemetry card -> exits fullscreen -> stops playback. Press `q` to stop playback immediately regardless of open overlays.
 - Volume changes are debounced (~350 ms) before writing to `profile.json`, or flushed immediately when `q` stops playback.

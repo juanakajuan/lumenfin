@@ -10,12 +10,13 @@ Settings and UI zoom let a user browse or search configuration sections, switch 
 - `zoom-shortcuts` adjusts UI scale via `Ctrl++`, `Ctrl+-`, and `Ctrl+0` and persists `ui_scale`.
 - `shortcuts-modal` opens and closes the `Keyboard Shortcuts` reference modal via `Ctrl+/`.
 - `settings-persistence` preserves `nav_style` and `ui_scale` across a full app relaunch.
+- `settings-device-profiles-account` navigates to `Playback & App` (Audio Channels, HW decoding, Pause on Minimize, Custom `mpv.conf`, Discord Rich Presence), `Manage Profiles` (multi-profile CRUD and PIN lock), and `Account` (Lumenfin Cloud Sync).
 
 ## How to get to it (user POV)
 
 - Press `6` when focus is outside a text input or modal.
 - Open the top-right profile menu and choose `Settings` (or click `Settings` in the Standard left side rail).
-- Press `Ctrl++` (`Ctrl+=`), `Ctrl+-`, or `Ctrl+0` from any non-player screen to zoom in, zoom out, or reset to `100%`.
+- Press `Ctrl+=` (`Ctrl++`), `Ctrl+-`, or `Ctrl+0` from anywhere in the app (including player, modals, text inputs, and PIN lock) to zoom in, zoom out, or reset to `100%`.
 - Press `Ctrl+/` (or open the profile menu -> `Keyboard Shortcuts`) to open the shortcuts dialog.
 
 ## Driving it with control-lumenfin
@@ -50,11 +51,12 @@ Preconditions:
   - `.agents/skills/verify/scripts/control-lumenfin key --run-id <run-id> --wait 0.4 ctrl+slash`
   - `.agents/skills/verify/scripts/control-lumenfin screenshot --run-id <run-id> settings/shortcuts-modal.png`
   - `.agents/skills/verify/scripts/control-lumenfin key --run-id <run-id> --wait 0.3 Escape`
-- **Search Settings.** Click `Search settings...` (with Standard rail active, x shifts right by ~84 px, or restore `Minimalistic` first before using baseline `(150, 170)`), type `torrent`, and capture `settings/search-torrent.png`. Results show `Streaming Server`.
+- **Search Settings.** Restore `Minimalistic` first (click `(584, 650)` while the `84 px` Standard rail is active and wait for `nav_style == "Minimalistic"`), click `Search settings...` at `(150, 170)`, type `torrent`, and capture `settings/search-torrent.png`. Results show `Streaming Server`.
+- **Inspect Playback & App, Manage Profiles, and Account.** Click sidebar `Playback & App` `(120, 404)` -> `settings/playback-and-app.png`, `Manage Profiles` `(120, 540)` -> `settings/manage-profiles.png`, and `Account` `(120, 106)` -> `settings/account.png`. Each section renders its controls cleanly (`Account` live sign-in requires external Lumenfin Cloud Sync credentials).
 
 ## Gotchas
 
 - Switching `Navigation Style` to `Standard` adds an `84 px` left side rail and shifts main content right by `84 px`. Reset to `Minimalistic` and `100%` UI scale (`Ctrl+0`) before running baseline click coordinates from other feature files.
 - `Interface Language` and non-Monochrome `Theme` options are marked `Not yet implemented` in the UI and do not mutate `profile.json`.
-- `Ctrl++`, `Ctrl+-`, and `Ctrl+0` step by `10%` (`50%`–`200%`), whereas the Settings quick-select pills jump to `75%`, `100%`, `125%`, `150%`, `175%`. Assert the exact value written to `ui_scale`.
-- `Ctrl+/` toggles the `Keyboard Shortcuts` modal; pressing `1`–`6` while the modal is open is blocked until `Escape` or `Ctrl+/` closes it.
+- `Ctrl+=` (`Ctrl++`), `Ctrl+-`, `Ctrl+0`, and the `−`/`+` UI Scale stepper buttons step by `10%` (`50%`–`200%`), whereas the Settings quick-select pills jump to `75%`, `100%`, `125%`, `150%`, `175%`. Assert the exact value written to `ui_scale`.
+- `Ctrl+/` toggles the `Keyboard Shortcuts` modal; pressing `1`–`6` while the modal is open is blocked until `Escape` or `Ctrl+/` closes it. When a profile PIN lock is active, all non-zoom shortcuts (`1`–`6`, `0`, `Ctrl+K`, `Ctrl+/`) are blocked until unlocked.

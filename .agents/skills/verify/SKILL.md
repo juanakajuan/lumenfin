@@ -69,8 +69,10 @@ If `doctor` reports `build_matches_disk: false`, run `control-lumenfin relaunch 
 GPUI renders directly via wgpu/X11 and exposes no DOM or AT-SPI tree. Prefer handles in this strict order:
 
 1. **Keyboard shortcuts (no coordinates):**
-   - Global navigation (only when no text input or modal is focused): `1` Board, `2` Discover, `3` Library, `4` Calendar, `5` Add-ons, `6` Settings, `0` or `ctrl+k` Search, `Escape` / `BackSpace` back or close modal/dropdown, `ctrl+slash` Keyboard Shortcuts modal, `ctrl+plus` / `ctrl+minus` / `ctrl+0` UI zoom in/out/reset, `f` fullscreen.
-   - Text inputs (`Search`, `Add Add-on` modal URL, `Add-ons` filter, `Settings` search): `control-lumenfin type [--enter] "<text>"`, `ctrl+v` (after `clipboard-set`), `BackSpace`, `Return`.
+   - Global navigation (only when no text input, modal, or PIN lock is active): `1` Board, `2` Discover, `3` Library, `4` Calendar, `5` Add-ons, `6` Settings, `0` Search, `Escape` / `BackSpace` back or close modal/dropdown, `ctrl+slash` Keyboard Shortcuts modal, `f` fullscreen.
+   - `ctrl+k` opens Search from any non-player screen when no modal or PIN lock is active (works even when another text input is focused).
+   - UI zoom (`ctrl+equal` / `ctrl+plus` zoom in, `ctrl+minus` zoom out, `ctrl+0` reset to `100%`) works everywhere (including player, modals, text inputs, and PIN lock); prefer `ctrl+equal` in `xdotool` so Shift is not required.
+   - Text inputs (`Search`, `Add Add-on` modal URL, `Add-ons` filter, `Settings` search): `control-lumenfin type [--enter] "<text>"`, `ctrl+v` (after `clipboard-set`), `BackSpace`, `Return`. Search also supports `Left`/`Right`/`Home`/`End`/`Delete`, `Ctrl+A`/`C`/`X`, and `Up`/`Down`+`Return` in the suggestions/recent-searches dropdown.
    - Embedded video player: `space` play/pause, `Left`/`Right` seek, `Shift+Left`/`Shift+Right` half-step seek, `Up`/`Down` volume +/-5%, `m` mute, `a` Audio menu, `s` Subtitles menu, `j`/`c` cycle subtitles, `g`/`h` sub delay -/+0.25s, `minus`/`equal` sub scale -/+10%, `r` Speed menu, `bracketleft`/`bracketright` speed -/+0.25x, `i` episode drawer (series), `d` Debug Telemetry overlay, `f` fullscreen, `q` or `Escape` exit player / close menu.
 2. **CLI surface:**
    - `control-lumenfin cli --run-id <run-id> -- --import-addon --check < manifest-url.txt`
@@ -80,10 +82,10 @@ GPUI renders directly via wgpu/X11 and exposes no DOM or AT-SPI tree. Prefer han
    - Verified targets at `1280x820` (`100%` scale, `Minimalistic` nav):
      - Add-ons page (`5`): `+ Add Add-on` `(908, 110)`, `Search add-ons...` `(1120, 110)`, second add-on `Uninstall` `(1170, 336)`.
      - Search results (`0` -> query -> `Return`): `Clear` `(1200, 110)`, first movie poster `(115, 300)`.
-     - Movie Details (with `All` / `TorBox` filter pills): `All` `(875, 110)`, `TorBox` `(955, 110)`, first stream row `(1020, 210)`, second stream row `(1020, 290)`, bottom-left `Library` icon `(173, 770)` (when `Trailer` is present and no `Resume` button is shown), `Watched` eye icon `(220, 770)`.
+     - Movie/Series Details (with `All` / `TorBox` filter pills): `All` `(875, 110)`, `TorBox` `(955, 110)`, first stream row `(1020, 210)`, second stream row `(1020, 290)`, bottom-left `Library` / `Watched` icons `(173, 770)` / `(220, 770)` when `Trailer` is present and no `Resume` button is shown, or `(58, 770)` / `(105, 770)` when `Trailer` is absent.
      - Embedded Player HUD: SeekBar ~65% `(800, 746)`.
      - Calendar (`4`): `Today` `(80, 102)`, `Refresh` `(800, 102)`.
-     - Settings (`6`, `Interface` section): `Search settings...` `(150, 170)`, `UI Scale 125%` `(490, 460)`, `UI Scale 100%` `(425, 460)`, `Standard` nav card `(860, 650)`, `Minimalistic` nav card `(500, 650)`, sidebar `Player` `(120, 315)`, sidebar `Streaming` `(120, 452)`.
+     - Settings (`6`, `Interface` section): sidebar `Account` `(120, 106)`, `Search settings...` `(150, 170)`, `UI Scale 125%` `(490, 460)`, `UI Scale 100%` `(425, 460)`, `Standard` nav card `(860, 650)`, `Minimalistic` nav card `(500, 650)`, sidebar `Player` `(120, 315)`, sidebar `Playback & App` `(120, 404)`, sidebar `Streaming` `(120, 452)`, sidebar `Manage Profiles` `(120, 540)`.
 4. **Synchronization (no blind sleeps for async state):**
    - `control-lumenfin wait-profile --expr '<python-bool-on-data>'`
    - `control-lumenfin wait-request --path-contains '<substr>' [--status 200]`
