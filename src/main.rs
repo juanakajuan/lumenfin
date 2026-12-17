@@ -576,7 +576,7 @@ pub enum Message {
     Subs(u64, Result<Vec<Subtitle>, String>),
     Playback(u64, player::Event),
     Art(String, Option<Arc<Image>>),
-    SpotlightBackdrop(String, u32, Option<Arc<RenderImage>>),
+    SpotlightBackdrop(String, u32, Option<Arc<ui::spotlight::PreparedBackdrop>>),
 }
 
 pub struct Session {
@@ -2190,8 +2190,8 @@ impl Session {
                 }
                 self.art.insert(url, entry);
             }
-            Message::SpotlightBackdrop(url, aspect_bucket, image) => {
-                self.receive_spotlight_backdrop(url, aspect_bucket, image);
+            Message::SpotlightBackdrop(url, aspect_bucket, backdrop) => {
+                self.receive_spotlight_backdrop(url, aspect_bucket, backdrop);
             }
             Message::Suggestions(revision, items) => self.receive_suggestions(revision, items),
             Message::Shelf(g, i, res) if g == self.generation => {
