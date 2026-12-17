@@ -752,10 +752,6 @@ pub fn custom_mpv_config_path() -> Option<PathBuf> {
     dirs::config_dir().map(|base| base.join("lumenfin").join("mpv.conf"))
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired by follow-up settings UI module")
-)]
 pub fn display_path_with_tilde(path: &Path) -> String {
     if let Some(home) = dirs::home_dir()
         && let Ok(rest) = path.strip_prefix(&home)
@@ -769,10 +765,6 @@ pub fn display_path_with_tilde(path: &Path) -> String {
     path.display().to_string()
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired by follow-up settings UI module")
-)]
 pub fn ensure_custom_mpv_config_file(path: &Path) -> Result<PathBuf, String> {
     const STARTER: &str = "# Lumenfin custom mpv.conf\n# Applied on next playback.\n";
 

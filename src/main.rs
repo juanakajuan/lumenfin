@@ -908,6 +908,19 @@ impl Session {
             }
         })
         .detach();
+        cx.observe_window_visibility(window, |s, visibility, _, cx| {
+            if should_pause_for_window_visibility(
+                visibility,
+                s.data.player_prefs.pause_on_minimize,
+                s.playing.is_some(),
+                s.data.external_player,
+                s.playback_state.paused,
+            ) {
+                s.send_control(player::Control::SetPause(true));
+                cx.notify();
+            }
+        })
+        .detach();
         s.start_engine();
         if !s.read_only && s.data.addons.is_empty() {
             s.install(CINEMA.into(), true)
@@ -1563,6 +1576,46 @@ impl Session {
         self.data.player_prefs.audio_leveler = leveler;
         self.send_control(player::Control::SetAudioLeveler(leveler));
         self.save();
+    }
+
+    pub fn set_audio_channels(&mut self, channels: store::AudioChannels) {
+        self.data.player_prefs.audio_channels = channels;
+        self.send_control(player::Control::SetAudioChannels(channels));
+        self.save();
+    }
+
+    pub fn set_hwdec_mode(&mut self, mode: store::HwdecMode) {
+        self.data.player_prefs.hwdec_mode = mode;
+        self.save();
+    }
+
+    pub fn set_pause_on_minimize(&mut self, enabled: bool) {
+        self.data.player_prefs.pause_on_minimize = enabled;
+        self.save();
+    }
+
+    pub fn set_custom_mpv_config(&mut self, enabled: bool) {
+        self.data.player_prefs.custom_mpv_config = enabled;
+        self.save();
+    }
+
+    pub fn open_custom_mpv_config(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = store::custom_mpv_config_path() else {
+            self.show_toast("Cannot find your config directory.");
+            return;
+        };
+        let ready_path = match store::ensure_custom_mpv_config_file(&path) {
+            Ok(ready_path) => ready_path,
+            Err(msg) => {
+                self.show_toast(msg);
+                return;
+            }
+        };
+        cx.open_with_system(&ready_path);
+        self.show_toast(format!(
+            "Opened {}",
+            store::display_path_with_tilde(&ready_path)
+        ));
     }
 
     pub fn set_playback_speed(&mut self, speed: f64) {
@@ -2949,6 +3002,20 @@ fn apply_playback_state(
     volume_changed
 }
 
+pub(crate) fn should_pause_for_window_visibility(
+    visibility: WindowVisibility,
+    pause_on_minimize: bool,
+    is_playing: bool,
+    external_player: bool,
+    already_paused: bool,
+) -> bool {
+    visibility == WindowVisibility::Hidden
+        && pause_on_minimize
+        && is_playing
+        && !external_player
+        && !already_paused
+}
+
 fn import_addon(check: bool) -> Result<(), String> {
     let mut input = String::new();
     std::io::stdin()
@@ -3130,7 +3197,8 @@ fn main() {
 mod tests {
     use super::{
         Data, DropCounts, FrameMetrics, PLAYER_OVERLAY_IDLE_TIMEOUT, PlayerOverlayIdle,
-        SearchAction, apply_playback_state, classify_search_input, player, store,
+        SearchAction, WindowVisibility, apply_playback_state, classify_search_input, player,
+        should_pause_for_window_visibility, store,
     };
     use std::time::{Duration, Instant};
 
@@ -3512,5 +3580,51 @@ mod tests {
             classify_search_input("Blade Runner 2049"),
             SearchAction::SearchQuery
         );
+    }
+
+    #[test]
+    fn should_pause_for_window_visibility_checks_all_preconditions() {
+        assert!(should_pause_for_window_visibility(
+            WindowVisibility::Hidden,
+            true,
+            true,
+            false,
+            false,
+        ));
+        assert!(!should_pause_for_window_visibility(
+            WindowVisibility::Visible,
+            true,
+            true,
+            false,
+            false,
+        ));
+        assert!(!should_pause_for_window_visibility(
+            WindowVisibility::Hidden,
+            false,
+            true,
+            false,
+            false,
+        ));
+        assert!(!should_pause_for_window_visibility(
+            WindowVisibility::Hidden,
+            true,
+            false,
+            false,
+            false,
+        ));
+        assert!(!should_pause_for_window_visibility(
+            WindowVisibility::Hidden,
+            true,
+            true,
+            true,
+            false,
+        ));
+        assert!(!should_pause_for_window_visibility(
+            WindowVisibility::Hidden,
+            true,
+            true,
+            false,
+            true,
+        ));
     }
 }

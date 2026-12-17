@@ -1,10 +1,11 @@
 use crate::{
     ActiveInput, AddonDetailInfo, AddonsCatalog, CINEMA, Dropdown, Modal, Session, SettingsSection,
     store::{
-        AudioLeveler, NEXT_VIDEO_COUNTDOWN_OPTIONS, NavStyle, PLAYBACK_SPEED_PRESETS,
-        SUB_BG_COLORS, SUB_OFFSET_MAX, SUB_OFFSET_MIN, SUB_OFFSET_STEP, SUB_OUTLINE_COLORS,
-        SUB_SIZE_MAX, SUB_SIZE_MIN, SUB_SIZE_STEP, SUB_TEXT_COLORS, TorrentProfile, UI_SCALE_MAX,
-        UI_SCALE_MIN, parse_css_hex_rgba,
+        AudioChannels, AudioLeveler, HwdecMode, NEXT_VIDEO_COUNTDOWN_OPTIONS, NavStyle,
+        PLAYBACK_SPEED_PRESETS, SUB_BG_COLORS, SUB_OFFSET_MAX, SUB_OFFSET_MIN, SUB_OFFSET_STEP,
+        SUB_OUTLINE_COLORS, SUB_SIZE_MAX, SUB_SIZE_MIN, SUB_SIZE_STEP, SUB_TEXT_COLORS,
+        TorrentProfile, UI_SCALE_MAX, UI_SCALE_MIN, custom_mpv_config_path,
+        display_path_with_tilde, parse_css_hex_rgba,
     },
     ui::{components::*, icons, theme::*},
 };
@@ -173,8 +174,8 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
     },
     SettingsSearchItem {
         title: "Use Separate External mpv Window",
-        subtitle: "Launch standalone mpv with native GPU video output (--no-config)",
-        keywords: "external player mpv window gpu hwdec embedded lumenfin-video no-config",
+        subtitle: "Launch standalone mpv with native GPU video output",
+        keywords: "external player mpv window gpu hwdec embedded lumenfin-video",
         section: SettingsSection::Player,
     },
     SettingsSearchItem {
@@ -190,9 +191,27 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
         section: SettingsSection::Integrations,
     },
     SettingsSearchItem {
-        title: "Hardware-Accelerated Decoding & Playback",
-        subtitle: "Surround sound, hardware decoding, pause on minimize, and custom mpv config",
-        keywords: "device playback audio channels surround sound hardware decoding hwdec pause minimize custom mpv config lumenfin-video",
+        title: "Audio Channels",
+        subtitle: "Choose auto, stereo, 5.1, or 7.1 surround sound output",
+        keywords: "device playback audio channels surround sound stereo 5.1 7.1",
+        section: SettingsSection::Device,
+    },
+    SettingsSearchItem {
+        title: "Hardware-Accelerated Decoding",
+        subtitle: "Select automatic, software, VA-API, or NVDEC video decoding",
+        keywords: "device playback hardware-accelerated decoding hwdec vaapi nvdec cpu lumenfin-video",
+        section: SettingsSection::Device,
+    },
+    SettingsSearchItem {
+        title: "Pause on Minimize",
+        subtitle: "Pause embedded playback automatically when the window is minimized or hidden",
+        keywords: "device playback pause minimize hidden window",
+        section: SettingsSection::Device,
+    },
+    SettingsSearchItem {
+        title: "Custom MPV Config",
+        subtitle: "Load custom mpv.conf parameters on next playback",
+        keywords: "device playback custom mpv config mpv.conf include",
         section: SettingsSection::Device,
     },
     SettingsSearchItem {
@@ -3003,7 +3022,7 @@ impl Session {
                 settings_row(
                     "Use Separate External mpv Window",
                     Some(
-                        "Launch standalone mpv with native GPU video output (--no-config) instead of embedded lumenfin-video (hwdec=auto-copy-safe over shared memory); stop playback before switching",
+                        "Launch standalone mpv with native GPU video output instead of embedded lumenfin-video over shared memory; stop playback before switching",
                     ),
                     toggle_switch(
                         "set-external-player",
@@ -3077,6 +3096,20 @@ impl Session {
     }
 
     fn render_settings_device(&self, cx: &Context<Self>) -> Div {
+        let prefs = self.data.player_prefs.sanitized();
+        let config_display = custom_mpv_config_path()
+            .map(|p| display_path_with_tilde(&p))
+            .unwrap_or_else(|| "~/.config/lumenfin/mpv.conf".to_owned());
+        let custom_config_note = if prefs.custom_mpv_config {
+            format!("Custom mpv.conf ({config_display}) is enabled for both modes.")
+        } else {
+            "Custom mpv.conf is disabled.".to_owned()
+        };
+        let hw_note_text = format!(
+            "Embedded playback runs lumenfin-video with hwdec={} over shared memory. External mpv mode (Player → Use Separate External mpv Window) launches standalone mpv with hwdec={}. {custom_config_note}",
+            prefs.hwdec_mode.mpv_embedded_value(),
+            prefs.hwdec_mode.mpv_external_value(),
+        );
         let hw_note = row()
             .w_full()
             .flex_wrap()
@@ -3093,51 +3126,134 @@ impl Session {
                     .min_w(sp(200.))
                     .text_xs()
                     .text_color(ca(FG_PRIMARY))
-                    .child(
-                        "Embedded playback runs lumenfin-video with hwdec=auto-copy-safe over shared memory. External mpv mode (Player → Use Separate External mpv Window) launches standalone mpv with native GPU video output (--no-config).",
-                    ),
+                    .child(hw_note_text),
             )
             .child(
-                surface_pill_btn(
-                    "device-open-player",
-                    None,
-                    "Player Settings",
-                    cx,
-                    |s, _| {
-                        s.screen.settings_section = SettingsSection::Player;
-                        s.active_input = ActiveInput::None;
-                    },
-                )
+                surface_pill_btn("device-open-player", None, "Player Settings", cx, |s, _| {
+                    s.screen.settings_section = SettingsSection::Player;
+                    s.active_input = ActiveInput::None;
+                })
                 .tip("Open Player settings"),
             );
+
+        let mut audio_channel_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
+        for (idx, channels) in AudioChannels::ALL.into_iter().enumerate() {
+            audio_channel_pills = audio_channel_pills.child(
+                settings_option_pill(
+                    ("set-audio-channels", idx),
+                    channels.label(),
+                    prefs.audio_channels == channels,
+                    false,
+                    cx,
+                    move |s, _| s.set_audio_channels(channels),
+                )
+                .tip(format!(
+                    "Audio channels: {} — {}",
+                    channels.label(),
+                    channels.description()
+                )),
+            );
+        }
+        let audio_channels_subtitle =
+            format!("{} · Applies live", prefs.audio_channels.description());
+        let audio_channels_row = settings_stacked_row(
+            "Audio Channels",
+            Some(&audio_channels_subtitle),
+            false,
+            Some(settings_readout_pill(prefs.audio_channels.label(), true).into_any_element()),
+            audio_channel_pills,
+        );
+
+        let mut hwdec_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
+        for (idx, mode) in HwdecMode::ALL.into_iter().enumerate() {
+            hwdec_pills = hwdec_pills.child(
+                settings_option_pill(
+                    ("set-hwdec-mode", idx),
+                    mode.label(),
+                    prefs.hwdec_mode == mode,
+                    false,
+                    cx,
+                    move |s, _| s.set_hwdec_mode(mode),
+                )
+                .tip(format!(
+                    "Hardware decoding: {} — {}",
+                    mode.label(),
+                    mode.description()
+                )),
+            );
+        }
+        let hwdec_subtitle = format!(
+            "{} (embedded: {}, external: {}) · Applies on next playback",
+            prefs.hwdec_mode.description(),
+            prefs.hwdec_mode.mpv_embedded_value(),
+            prefs.hwdec_mode.mpv_external_value(),
+        );
+        let hwdec_row = settings_stacked_row(
+            "Hardware-Accelerated Decoding",
+            Some(&hwdec_subtitle),
+            false,
+            Some(settings_readout_pill(prefs.hwdec_mode.label(), true).into_any_element()),
+            hwdec_pills,
+        );
+
+        let custom_mpv_subtitle =
+            format!("Load {config_display} on next playback; core embedded options stay protected");
 
         let playback_group = settings_group(
             "Playback",
             vec![
-                settings_row(
-                    "Surround Sound",
-                    Some("Multi-channel 5.1 / 7.1 audio output configuration"),
-                    not_implemented_badge(),
-                )
-                .into_any_element(),
-                settings_row(
-                    "Hardware-Accelerated Decoding",
-                    Some(
-                        "Embedded playback already tries hwdec=auto-copy-safe via lumenfin-video; manual decoder selection is not yet implemented",
-                    ),
-                    not_implemented_badge(),
-                )
-                .into_any_element(),
+                audio_channels_row.into_any_element(),
+                hwdec_row.into_any_element(),
                 settings_row(
                     "Pause on Minimize",
-                    Some("Pause playback automatically when the window is minimized"),
-                    not_implemented_badge(),
+                    Some("Pause embedded playback automatically when the window is minimized or hidden"),
+                    toggle_switch(
+                        "set-pause-on-minimize",
+                        prefs.pause_on_minimize,
+                        cx,
+                        |s, _| {
+                            let next = !s.data.player_prefs.pause_on_minimize;
+                            s.set_pause_on_minimize(next);
+                        },
+                    )
+                    .tip(if prefs.pause_on_minimize {
+                        "Disable automatic pause on minimize"
+                    } else {
+                        "Pause embedded playback when minimized"
+                    }),
                 )
                 .into_any_element(),
                 settings_row(
                     "Custom MPV Config",
-                    Some("Load custom mpv.conf parameters for playback tuning"),
-                    not_implemented_badge(),
+                    Some(&custom_mpv_subtitle),
+                    row()
+                        .gap(sp(10.))
+                        .child(
+                            surface_pill_btn(
+                                "open-custom-mpv-config",
+                                None,
+                                "Open Config",
+                                cx,
+                                |s, cx| s.open_custom_mpv_config(cx),
+                            )
+                            .tip("Create if needed and open mpv.conf"),
+                        )
+                        .child(
+                            toggle_switch(
+                                "set-custom-mpv-config",
+                                prefs.custom_mpv_config,
+                                cx,
+                                |s, _| {
+                                    let next = !s.data.player_prefs.custom_mpv_config;
+                                    s.set_custom_mpv_config(next);
+                                },
+                            )
+                            .tip(if prefs.custom_mpv_config {
+                                "Disable loading custom mpv.conf"
+                            } else {
+                                "Enable loading custom mpv.conf"
+                            }),
+                        ),
                 )
                 .into_any_element(),
             ],
