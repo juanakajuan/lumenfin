@@ -12,7 +12,7 @@ use std::{
 };
 
 pub const SPOTLIGHT_MAX_ITEMS: usize = 6;
-pub const SPOTLIGHT_HERO_HEIGHT: f32 = 520.0;
+pub const SPOTLIGHT_HERO_HEIGHT: f32 = 576.0;
 pub const SPOTLIGHT_INTERVAL: Duration = Duration::from_secs(8);
 pub const SPOTLIGHT_FADE_DURATION: Duration = Duration::from_millis(520);
 pub const SPOTLIGHT_CONTENT_FADE_DURATION: Duration = Duration::from_millis(360);
@@ -1455,25 +1455,22 @@ impl Session {
             backdrop_layers.push(active_layer);
         }
 
-        let logo_el = item
-            .logo
-            .as_ref()
-            .map(|_| self.art_contain(item.logo.as_ref()));
-        let logo_loaded = item
-            .logo
-            .as_ref()
-            .and_then(|u| self.loaded_art(u))
-            .is_some();
+        let logo_img = item.logo.as_ref().and_then(|url| {
+            self.request_art(url);
+            self.loaded_art(url).cloned()
+        });
 
         let title_item = item.clone();
         let title_tip = format!("View details for {}", item.name);
-        let title_block = if logo_loaded && let Some(logo) = logo_el {
+        let title_block = if let Some(image) = logo_img {
             div()
                 .id("spotlight-title")
                 .h(sp(88.))
                 .max_w(sp(360.))
+                .flex()
+                .items_center()
                 .cursor_pointer()
-                .child(logo)
+                .child(contained_logo(image, Some(sp(360.)), sp(88.)))
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.details(title_item.clone());
                     cx.notify();

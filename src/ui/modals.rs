@@ -425,12 +425,14 @@ impl Session {
         let logo_inner = if let Some(url) = logo.as_ref() {
             self.request_art(url);
             if let Some(image) = self.loaded_art(url).cloned() {
-                div().size_full().rounded(sp(12.)).overflow_hidden().child(
-                    img(image)
-                        .size_full()
-                        .rounded(sp(12.))
-                        .object_fit(ObjectFit::Contain),
-                )
+                div()
+                    .size_full()
+                    .rounded(sp(12.))
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(contained_logo(image, Some(sp(70.)), sp(70.)).rounded(sp(12.)))
             } else {
                 div()
                     .size_full()

@@ -589,8 +589,9 @@ impl Session {
                 .w_full()
                 .h(sp(68.))
                 .flex_shrink_0()
-                .overflow_hidden()
-                .child(img(image).size_full().object_fit(ObjectFit::Contain))
+                .flex()
+                .items_center()
+                .child(contained_logo(image, None, sp(68.)))
         } else {
             div()
                 .w_full()

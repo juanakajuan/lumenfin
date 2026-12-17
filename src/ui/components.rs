@@ -976,6 +976,14 @@ fn released_episodes(videos: &[Video], today: chrono::NaiveDate) -> Vec<&Video> 
         .collect()
 }
 
+pub fn contained_logo(image: std::sync::Arc<Image>, max_width: Option<Rems>, height: Rems) -> Img {
+    let node = img(image).h(height).object_fit(ObjectFit::Contain);
+    match max_width {
+        Some(width) => node.max_w(width),
+        None => node.max_w_full(),
+    }
+}
+
 impl Session {
     pub fn art_cover(&mut self, url: Option<&String>) -> Div {
         let mut node = div().size_full().bg(c(CARD_BG)).overflow_hidden();
@@ -983,17 +991,6 @@ impl Session {
             self.request_art(url);
             if let Some(image) = self.loaded_art(url).cloned() {
                 node = node.child(img(image).size_full().object_fit(ObjectFit::Cover));
-            }
-        }
-        node
-    }
-
-    pub fn art_contain(&mut self, url: Option<&String>) -> Div {
-        let mut node = div().size_full().overflow_hidden();
-        if let Some(url) = url {
-            self.request_art(url);
-            if let Some(image) = self.loaded_art(url).cloned() {
-                node = node.child(img(image).size_full().object_fit(ObjectFit::Contain));
             }
         }
         node

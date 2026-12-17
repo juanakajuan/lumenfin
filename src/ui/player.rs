@@ -719,7 +719,7 @@ impl Session {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(img(image).size_full().object_fit(ObjectFit::Contain))
+                    .child(contained_logo(image, Some(sp(340.)), sp(120.)))
             } else {
                 div()
                     .flex()
