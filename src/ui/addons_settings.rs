@@ -403,19 +403,32 @@ fn settings_group(title: &str, rows: Vec<AnyElement>) -> Div {
         .child(card)
 }
 
-fn settings_row(title: &str, subtitle: Option<&str>, right: impl IntoElement) -> Div {
+fn settings_row_with_dimmed(
+    title: &str,
+    subtitle: Option<&str>,
+    dimmed: bool,
+    right: impl IntoElement,
+) -> Div {
     let mut left = column().flex_1().min_w(sp(180.)).gap(sp(2.)).child(
         div()
             .text_sm()
             .font_weight(FontWeight::MEDIUM)
-            .text_color(ca(FG_PRIMARY))
+            .text_color(if dimmed {
+                ca(FG_SECONDARY)
+            } else {
+                ca(FG_PRIMARY)
+            })
             .child(title.to_owned()),
     );
     if let Some(sub) = subtitle {
         left = left.child(
             div()
                 .text_xs()
-                .text_color(ca(FG_TERTIARY))
+                .text_color(if dimmed {
+                    ca(FG_MUTED)
+                } else {
+                    ca(FG_TERTIARY)
+                })
                 .child(sub.to_owned()),
         );
     }
@@ -431,6 +444,10 @@ fn settings_row(title: &str, subtitle: Option<&str>, right: impl IntoElement) ->
         .gap(sp(12.))
         .child(left)
         .child(div().flex_shrink_0().max_w_full().child(right))
+}
+
+fn settings_row(title: &str, subtitle: Option<&str>, right: impl IntoElement) -> Div {
+    settings_row_with_dimmed(title, subtitle, false, right)
 }
 
 fn settings_stacked_row(
@@ -544,6 +561,42 @@ fn settings_option_pill(
             on_click(s, cx);
             cx.notify();
         }))
+}
+
+struct EnumPillRow<'a, T: Copy + Eq + 'static> {
+    id_prefix: &'static str,
+    title: &'a str,
+    subtitle: &'a str,
+    tip_prefix: &'static str,
+    options: &'static [T],
+    selected: T,
+    label: fn(T) -> &'static str,
+    description: fn(T) -> &'static str,
+    on_select: fn(&mut Session, T),
+}
+
+fn settings_enum_pill_row<T: Copy + Eq + 'static>(
+    cfg: EnumPillRow<'_, T>,
+    cx: &Context<Session>,
+) -> Div {
+    let mut pills = div().w_full().flex().flex_wrap().gap(sp(6.));
+    for (idx, option) in cfg.options.iter().copied().enumerate() {
+        let label = (cfg.label)(option);
+        let description = (cfg.description)(option);
+        let on_select = cfg.on_select;
+        pills = pills.child(
+            settings_option_pill(
+                (cfg.id_prefix, idx),
+                label,
+                cfg.selected == option,
+                false,
+                cx,
+                move |s, _| on_select(s, option),
+            )
+            .tip(format!("{}: {label} — {description}", cfg.tip_prefix)),
+        );
+    }
+    settings_stacked_row(cfg.title, Some(cfg.subtitle), false, None, pills)
 }
 
 struct StepperConfig {
@@ -2811,34 +2864,23 @@ impl Session {
             sec_audio_pills,
         );
 
-        let mut leveler_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
-        for (idx, leveler) in AudioLeveler::ALL.into_iter().enumerate() {
-            leveler_pills = leveler_pills.child(
-                settings_option_pill(
-                    ("set-audio-leveler", idx),
-                    leveler.label(),
-                    prefs.audio_leveler == leveler,
-                    false,
-                    cx,
-                    move |s, _| s.set_audio_leveler(leveler),
-                )
-                .tip(format!(
-                    "Volume leveling: {} — {}",
-                    leveler.label(),
-                    leveler.description()
-                )),
-            );
-        }
         let leveler_subtitle = format!(
             "Balance loud scenes and quiet dialogue · {}",
             prefs.audio_leveler.description()
         );
-        let leveler_row = settings_stacked_row(
-            "Volume Leveling",
-            Some(&leveler_subtitle),
-            false,
-            None,
-            leveler_pills,
+        let leveler_row = settings_enum_pill_row(
+            EnumPillRow {
+                id_prefix: "set-audio-leveler",
+                title: "Volume Leveling",
+                subtitle: &leveler_subtitle,
+                tip_prefix: "Volume leveling",
+                options: &AudioLeveler::ALL,
+                selected: prefs.audio_leveler,
+                label: AudioLeveler::label,
+                description: AudioLeveler::description,
+                on_select: Session::set_audio_leveler,
+            },
+            cx,
         );
 
         let audio_group = settings_group(
@@ -3097,13 +3139,16 @@ impl Session {
 
     fn render_settings_device(&self, cx: &Context<Self>) -> Div {
         let prefs = self.data.player_prefs.sanitized();
-        let config_display = custom_mpv_config_path()
-            .map(|p| display_path_with_tilde(&p))
-            .unwrap_or_else(|| "~/.config/lumenfin/mpv.conf".to_owned());
-        let custom_config_note = if prefs.custom_mpv_config {
-            format!("Custom mpv.conf ({config_display}) is enabled for both modes.")
-        } else {
-            "Custom mpv.conf is disabled.".to_owned()
+        let config_display = custom_mpv_config_path().map(|p| display_path_with_tilde(&p));
+        let custom_config_note = match (prefs.custom_mpv_config, config_display.as_deref()) {
+            (true, Some(display)) => {
+                format!("Custom mpv.conf ({display}) is enabled for both modes.")
+            }
+            (true, None) => {
+                "Custom mpv.conf is enabled, but the config directory is unavailable on this system."
+                    .to_owned()
+            }
+            (false, _) => "Custom mpv.conf is disabled.".to_owned(),
         };
         let hw_note_text = format!(
             "Embedded playback runs lumenfin-video with hwdec={} over shared memory. External mpv mode (Player → Use Separate External mpv Window) launches standalone mpv with hwdec={}. {custom_config_note}",
@@ -3136,68 +3181,68 @@ impl Session {
                 .tip("Open Player settings"),
             );
 
-        let mut audio_channel_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
-        for (idx, channels) in AudioChannels::ALL.into_iter().enumerate() {
-            audio_channel_pills = audio_channel_pills.child(
-                settings_option_pill(
-                    ("set-audio-channels", idx),
-                    channels.label(),
-                    prefs.audio_channels == channels,
-                    false,
-                    cx,
-                    move |s, _| s.set_audio_channels(channels),
-                )
-                .tip(format!(
-                    "Audio channels: {} — {}",
-                    channels.label(),
-                    channels.description()
-                )),
-            );
-        }
         let audio_channels_subtitle =
             format!("{} · Applies live", prefs.audio_channels.description());
-        let audio_channels_row = settings_stacked_row(
-            "Audio Channels",
-            Some(&audio_channels_subtitle),
-            false,
-            Some(settings_readout_pill(prefs.audio_channels.label(), true).into_any_element()),
-            audio_channel_pills,
+        let audio_channels_row = settings_enum_pill_row(
+            EnumPillRow {
+                id_prefix: "set-audio-channels",
+                title: "Audio Channels",
+                subtitle: &audio_channels_subtitle,
+                tip_prefix: "Audio channels",
+                options: &AudioChannels::ALL,
+                selected: prefs.audio_channels,
+                label: AudioChannels::label,
+                description: AudioChannels::description,
+                on_select: Session::set_audio_channels,
+            },
+            cx,
         );
 
-        let mut hwdec_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
-        for (idx, mode) in HwdecMode::ALL.into_iter().enumerate() {
-            hwdec_pills = hwdec_pills.child(
-                settings_option_pill(
-                    ("set-hwdec-mode", idx),
-                    mode.label(),
-                    prefs.hwdec_mode == mode,
-                    false,
-                    cx,
-                    move |s, _| s.set_hwdec_mode(mode),
-                )
-                .tip(format!(
-                    "Hardware decoding: {} — {}",
-                    mode.label(),
-                    mode.description()
-                )),
-            );
-        }
         let hwdec_subtitle = format!(
             "{} (embedded: {}, external: {}) · Applies on next playback",
             prefs.hwdec_mode.description(),
             prefs.hwdec_mode.mpv_embedded_value(),
             prefs.hwdec_mode.mpv_external_value(),
         );
-        let hwdec_row = settings_stacked_row(
-            "Hardware-Accelerated Decoding",
-            Some(&hwdec_subtitle),
-            false,
-            Some(settings_readout_pill(prefs.hwdec_mode.label(), true).into_any_element()),
-            hwdec_pills,
+        let hwdec_row = settings_enum_pill_row(
+            EnumPillRow {
+                id_prefix: "set-hwdec-mode",
+                title: "Hardware-Accelerated Decoding",
+                subtitle: &hwdec_subtitle,
+                tip_prefix: "Hardware decoding",
+                options: &HwdecMode::ALL,
+                selected: prefs.hwdec_mode,
+                label: HwdecMode::label,
+                description: HwdecMode::description,
+                on_select: Session::set_hwdec_mode,
+            },
+            cx,
         );
 
-        let custom_mpv_subtitle =
-            format!("Load {config_display} on next playback; core embedded options stay protected");
+        let (custom_mpv_subtitle, custom_mpv_unavailable, open_config_btn) = match config_display
+            .as_deref()
+        {
+            Some(display) => (
+                format!("Load {display} on next playback; core playback options stay protected"),
+                false,
+                surface_pill_btn(
+                    "open-custom-mpv-config",
+                    None,
+                    "Open Config",
+                    cx,
+                    |s, cx| s.open_custom_mpv_config(cx),
+                )
+                .tip("Create if needed and open mpv.conf")
+                .into_any_element(),
+            ),
+            None => (
+                "Config directory unavailable on this system".to_owned(),
+                true,
+                disabled_surface_pill("open-custom-mpv-config", None, "Open Config")
+                    .tip("Config directory unavailable on this system")
+                    .into_any_element(),
+            ),
+        };
 
         let playback_group = settings_group(
             "Playback",
@@ -3223,21 +3268,13 @@ impl Session {
                     }),
                 )
                 .into_any_element(),
-                settings_row(
+                settings_row_with_dimmed(
                     "Custom MPV Config",
                     Some(&custom_mpv_subtitle),
+                    custom_mpv_unavailable,
                     row()
                         .gap(sp(10.))
-                        .child(
-                            surface_pill_btn(
-                                "open-custom-mpv-config",
-                                None,
-                                "Open Config",
-                                cx,
-                                |s, cx| s.open_custom_mpv_config(cx),
-                            )
-                            .tip("Create if needed and open mpv.conf"),
-                        )
+                        .child(open_config_btn)
                         .child(
                             toggle_switch(
                                 "set-custom-mpv-config",

@@ -654,6 +654,7 @@ pub struct Session {
     pub read_only: bool,
     opened_at: Instant,
     awaiting_initial_maximize: bool,
+    window_visibility: WindowVisibility,
     window_save_dirty: bool,
     window_save_gen: u64,
     volume_save_dirty: bool,
@@ -826,6 +827,7 @@ impl Session {
             read_only,
             opened_at: Instant::now(),
             awaiting_initial_maximize,
+            window_visibility: window.visibility(),
             window_save_dirty: false,
             window_save_gen: 0,
             volume_save_dirty: false,
@@ -908,16 +910,15 @@ impl Session {
             }
         })
         .detach();
-        cx.observe_window_visibility(window, |s, visibility, _, cx| {
+        cx.observe_window_visibility(window, |s, visibility, _, _| {
+            s.window_visibility = visibility;
             if should_pause_for_window_visibility(
                 visibility,
-                s.data.player_prefs.pause_on_minimize,
+                &s.data,
                 s.playing.is_some(),
-                s.data.external_player,
-                s.playback_state.paused,
+                &s.playback_state,
             ) {
                 s.send_control(player::Control::SetPause(true));
-                cx.notify();
             }
         })
         .detach();
@@ -1579,22 +1580,34 @@ impl Session {
     }
 
     pub fn set_audio_channels(&mut self, channels: store::AudioChannels) {
+        if self.data.player_prefs.audio_channels == channels {
+            return;
+        }
         self.data.player_prefs.audio_channels = channels;
         self.send_control(player::Control::SetAudioChannels(channels));
         self.save();
     }
 
     pub fn set_hwdec_mode(&mut self, mode: store::HwdecMode) {
+        if self.data.player_prefs.hwdec_mode == mode {
+            return;
+        }
         self.data.player_prefs.hwdec_mode = mode;
         self.save();
     }
 
     pub fn set_pause_on_minimize(&mut self, enabled: bool) {
+        if self.data.player_prefs.pause_on_minimize == enabled {
+            return;
+        }
         self.data.player_prefs.pause_on_minimize = enabled;
         self.save();
     }
 
     pub fn set_custom_mpv_config(&mut self, enabled: bool) {
+        if self.data.player_prefs.custom_mpv_config == enabled {
+            return;
+        }
         self.data.player_prefs.custom_mpv_config = enabled;
         self.save();
     }
@@ -1604,18 +1617,12 @@ impl Session {
             self.show_toast("Cannot find your config directory.");
             return;
         };
-        let ready_path = match store::ensure_custom_mpv_config_file(&path) {
-            Ok(ready_path) => ready_path,
-            Err(msg) => {
-                self.show_toast(msg);
-                return;
-            }
-        };
-        cx.open_with_system(&ready_path);
-        self.show_toast(format!(
-            "Opened {}",
-            store::display_path_with_tilde(&ready_path)
-        ));
+        if let Err(msg) = store::ensure_custom_mpv_config_file(&path) {
+            self.show_toast(msg);
+            return;
+        }
+        cx.open_with_system(&path);
+        self.show_toast(format!("Opened {}", store::display_path_with_tilde(&path)));
     }
 
     pub fn set_playback_speed(&mut self, speed: f64) {
@@ -2816,6 +2823,7 @@ impl Session {
         let config = player::PlaybackConfig {
             language: self.data.language.clone(),
             prefs,
+            custom_mpv_config_path: None,
         };
         let tx = self.tx.clone();
         self.status.clear();
@@ -2835,6 +2843,14 @@ impl Session {
             });
         });
         self.player_thread = Some(handle);
+        if should_pause_for_window_visibility(
+            self.window_visibility,
+            &self.data,
+            true,
+            &self.playback_state,
+        ) {
+            self.send_control(player::Control::SetPause(true));
+        }
     }
 
     pub fn play_next_episode(&mut self) {
@@ -3002,18 +3018,17 @@ fn apply_playback_state(
     volume_changed
 }
 
-pub(crate) fn should_pause_for_window_visibility(
+fn should_pause_for_window_visibility(
     visibility: WindowVisibility,
-    pause_on_minimize: bool,
+    data: &Data,
     is_playing: bool,
-    external_player: bool,
-    already_paused: bool,
+    playback: &player::PlaybackState,
 ) -> bool {
     visibility == WindowVisibility::Hidden
-        && pause_on_minimize
+        && data.player_prefs.pause_on_minimize
         && is_playing
-        && !external_player
-        && !already_paused
+        && !data.external_player
+        && !playback.paused
 }
 
 fn import_addon(check: bool) -> Result<(), String> {
@@ -3584,47 +3599,54 @@ mod tests {
 
     #[test]
     fn should_pause_for_window_visibility_checks_all_preconditions() {
+        let mut enabled = Data::default();
+        enabled.player_prefs.pause_on_minimize = true;
+        let playing = player::PlaybackState::default();
+        let paused = player::PlaybackState {
+            paused: true,
+            ..Default::default()
+        };
+
         assert!(should_pause_for_window_visibility(
             WindowVisibility::Hidden,
+            &enabled,
             true,
-            true,
-            false,
-            false,
+            &playing,
         ));
         assert!(!should_pause_for_window_visibility(
             WindowVisibility::Visible,
+            &enabled,
             true,
+            &playing,
+        ));
+
+        let disabled = Data::default();
+        assert!(!should_pause_for_window_visibility(
+            WindowVisibility::Hidden,
+            &disabled,
             true,
-            false,
-            false,
+            &playing,
         ));
         assert!(!should_pause_for_window_visibility(
             WindowVisibility::Hidden,
+            &enabled,
             false,
+            &playing,
+        ));
+
+        let mut external = enabled.clone();
+        external.external_player = true;
+        assert!(!should_pause_for_window_visibility(
+            WindowVisibility::Hidden,
+            &external,
             true,
-            false,
-            false,
+            &playing,
         ));
         assert!(!should_pause_for_window_visibility(
             WindowVisibility::Hidden,
+            &enabled,
             true,
-            false,
-            false,
-            false,
-        ));
-        assert!(!should_pause_for_window_visibility(
-            WindowVisibility::Hidden,
-            true,
-            true,
-            true,
-            false,
-        ));
-        assert!(!should_pause_for_window_visibility(
-            WindowVisibility::Hidden,
-            true,
-            true,
-            false,
-            true,
+            &paused,
         ));
     }
 }

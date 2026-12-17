@@ -23,6 +23,7 @@ const SUB_SCALE_DEFAULT: f64 = 1.0;
 pub struct PlaybackConfig {
     pub language: String,
     pub prefs: PlayerPrefs,
+    pub custom_mpv_config_path: Option<PathBuf>,
 }
 
 impl PlaybackConfig {
@@ -60,12 +61,16 @@ impl PlaybackConfig {
         ]));
         cmds.push(json!(["set_property", "speed", prefs.playback_speed]));
         cmds.push(json!(["set_property", "volume", prefs.volume]));
-        cmds.push(json!(["set_property", "af", prefs.mpv_af()]));
-        cmds.push(json!([
-            "set_property",
-            "audio-channels",
-            prefs.mpv_audio_channels()
-        ]));
+        if !prefs.custom_mpv_config || prefs.audio_leveler != AudioLeveler::Off {
+            cmds.push(json!(["set_property", "af", prefs.mpv_af()]));
+        }
+        if !prefs.custom_mpv_config || prefs.audio_channels != AudioChannels::Auto {
+            cmds.push(json!([
+                "set_property",
+                "audio-channels",
+                prefs.audio_channels.mpv_value()
+            ]));
+        }
         cmds
     }
 }
@@ -291,7 +296,10 @@ use std::{
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     os::{
         fd::OwnedFd,
-        unix::{fs::FileExt, net::UnixStream},
+        unix::{
+            fs::{FileExt, PermissionsExt},
+            net::UnixStream,
+        },
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -573,17 +581,42 @@ fn resolve_custom_mpv_config_path(enabled: bool, candidate: Option<PathBuf>) -> 
     if !enabled {
         return None;
     }
-    candidate.filter(|path| path.is_absolute() && path.is_file())
+    candidate.filter(|path| {
+        path.is_absolute()
+            && std::fs::metadata(path).is_ok_and(|metadata| {
+                metadata.is_file() && metadata.permissions().mode() & 0o022 == 0
+            })
+    })
+}
+
+fn build_embedded_video_command(
+    shm_path: Option<&Path>,
+    hwdec_mode: HwdecMode,
+    custom_config: Option<&Path>,
+) -> io::Result<Command> {
+    let helper = std::env::current_exe()?.with_file_name("lumenfin-video");
+    let mut child = if helper.is_file() {
+        Command::new(helper)
+    } else {
+        Command::new(env!("LUMENFIN_RENDERER"))
+    };
+    if let Some(shm) = shm_path {
+        child.arg("--shm").arg(shm);
+    }
+    child.arg("--hwdec").arg(hwdec_mode.mpv_embedded_value());
+    if let Some(config_path) = custom_config {
+        child.arg("--config-file").arg(config_path);
+    }
+    if cfg!(test) {
+        child.arg("--no-audio");
+    }
+    child.stdout(Stdio::piped());
+    Ok(child)
 }
 
 fn build_external_mpv_command(hwdec_mode: HwdecMode, custom_config: Option<&Path>) -> Command {
     let mut child = Command::new("mpv");
-    child.args([
-        "--no-config",
-        "--no-terminal",
-        "--network-timeout=45",
-        "--title=Lumenfin",
-    ]);
+    child.args(["--no-config", "--network-timeout=45", "--title=Lumenfin"]);
     child.arg(format!("--hwdec={}", hwdec_mode.mpv_external_value()));
     if let Some(path) = custom_config {
         let mut include_arg = OsString::from("--include=");
@@ -592,6 +625,9 @@ fn build_external_mpv_command(hwdec_mode: HwdecMode, custom_config: Option<&Path
     }
     child
         .args([
+            "--no-terminal",
+            "--no-config",
+            "--no-load-scripts",
             "--idle=yes",
             "--input-ipc-client=fd://0",
             "--no-ytdl",
@@ -612,26 +648,6 @@ fn run(
     controls: Receiver<Control>,
     emit: &mut impl FnMut(Event),
 ) -> io::Result<Event> {
-    run_with_config_path(
-        stream,
-        start,
-        config,
-        video,
-        controls,
-        emit,
-        custom_mpv_config_path(),
-    )
-}
-
-fn run_with_config_path(
-    stream: &Stream,
-    start: f64,
-    config: &PlaybackConfig,
-    video: Option<VideoSink>,
-    controls: Receiver<Control>,
-    emit: &mut impl FnMut(Event),
-    custom_config_path: Option<PathBuf>,
-) -> io::Result<Event> {
     use reqwest::header::{HeaderName, HeaderValue};
     if stream.external || !matches!(stream.url.scheme(), "https" | "http" | "file") {
         return Ok(Event::Error("Unsupported stream link.".into()));
@@ -646,30 +662,24 @@ fn run_with_config_path(
     let (ipc, child_socket) = UnixStream::pair()?;
     ipc.set_write_timeout(Some(Duration::from_secs(10)))?;
     let prefs = config.prefs.sanitized();
-    let custom_config = resolve_custom_mpv_config_path(prefs.custom_mpv_config, custom_config_path);
+    let custom_config = resolve_custom_mpv_config_path(
+        prefs.custom_mpv_config,
+        config
+            .custom_mpv_config_path
+            .clone()
+            .or_else(custom_mpv_config_path),
+    );
     let mut shm_file = None;
     let mut command = if video.is_some() {
-        let helper = std::env::current_exe()?.with_file_name("lumenfin-video");
-        let mut child = if helper.is_file() {
-            Command::new(helper)
-        } else {
-            Command::new(env!("LUMENFIN_RENDERER"))
-        };
-        if let Ok(file) = create_shm_file() {
-            child.arg("--shm").arg(file.path());
-            shm_file = Some(file);
-        }
-        child
-            .arg("--hwdec")
-            .arg(prefs.hwdec_mode.mpv_embedded_value());
-        if let Some(config_path) = &custom_config {
-            child.arg("--config-file").arg(config_path);
-        }
+        shm_file = create_shm_file().ok();
+        let child = build_embedded_video_command(
+            shm_file.as_ref().map(|file| file.path()),
+            prefs.hwdec_mode,
+            custom_config.as_deref(),
+        )?;
         if cfg!(test) {
-            child.arg("--no-audio");
             ipc.set_read_timeout(Some(Duration::from_secs(45)))?;
         }
-        child.stdout(Stdio::piped());
         child
     } else {
         let child = build_external_mpv_command(prefs.hwdec_mode, custom_config.as_deref());
@@ -1452,6 +1462,7 @@ mod tests {
                 audio_leveler: AudioLeveler::Off,
                 ..Default::default()
             },
+            ..Default::default()
         };
         let mut events = vec![];
         play(
@@ -1502,6 +1513,7 @@ mod tests {
                 audio_channels: AudioChannels::Surround51,
                 ..Default::default()
             },
+            ..Default::default()
         };
         let cmds = cfg.startup_commands();
         assert!(cmds.contains(&json!(["set_property", "slang", ["eng", "spa"]])));
@@ -1526,6 +1538,46 @@ mod tests {
         assert!(default_cmds.contains(&json!(["set_property", "af", ""])));
         assert!(default_cmds.contains(&json!(["set_property", "volume", 100.0])));
         assert!(default_cmds.contains(&json!(["set_property", "audio-channels", "auto-safe"])));
+
+        let custom_defaults_cmds = PlaybackConfig {
+            prefs: PlayerPrefs {
+                custom_mpv_config: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .startup_commands();
+        assert!(
+            !custom_defaults_cmds.iter().any(|cmd| cmd[1] == "af"),
+            "custom_mpv_config with AudioLeveler::Off must not clobber mpv.conf af: {custom_defaults_cmds:?}"
+        );
+        assert!(
+            !custom_defaults_cmds
+                .iter()
+                .any(|cmd| cmd[1] == "audio-channels"),
+            "custom_mpv_config with AudioChannels::Auto must not clobber mpv.conf audio-channels: {custom_defaults_cmds:?}"
+        );
+
+        let custom_explicit_cmds = PlaybackConfig {
+            prefs: PlayerPrefs {
+                custom_mpv_config: true,
+                audio_leveler: AudioLeveler::Light,
+                audio_channels: AudioChannels::Stereo,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .startup_commands();
+        assert!(custom_explicit_cmds.contains(&json!([
+            "set_property",
+            "af",
+            AudioLeveler::Light.mpv_af()
+        ])));
+        assert!(custom_explicit_cmds.contains(&json!([
+            "set_property",
+            "audio-channels",
+            "stereo"
+        ])));
 
         assert_eq!(
             Control::SetPause(true).command(),
@@ -1748,6 +1800,7 @@ mod tests {
             PlaybackConfig {
                 language: String::new(),
                 prefs: prefs.clone(),
+                ..Default::default()
             },
             None,
             rx,
@@ -1800,6 +1853,7 @@ mod tests {
             PlaybackConfig {
                 language: String::new(),
                 prefs,
+                ..Default::default()
             },
             None,
             rx2,
@@ -2716,21 +2770,31 @@ mod tests {
         assert!(!shm_path.exists());
     }
 
-    fn run_external_mpv_ipc_commands(
-        hwdec_mode: HwdecMode,
-        custom_config: Option<&Path>,
+    fn run_ipc_commands(
+        mut command: Command,
+        expected_magic: Option<&[u8; 4]>,
         commands: &[serde_json::Value],
     ) -> Vec<serde_json::Value> {
         let (ipc, child_socket) = UnixStream::pair().unwrap();
         ipc.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
         ipc.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let mut command = build_external_mpv_command(hwdec_mode, custom_config);
         let mut child = command
             .stdin(Stdio::from(OwnedFd::from(child_socket)))
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
         drop(command);
+
+        let _stdout_guard = expected_magic.map(|magic| {
+            let mut stdout = child.stdout.take().unwrap();
+            let mut header = [0u8; 4];
+            stdout.read_exact(&mut header).unwrap();
+            assert_eq!(
+                &header, magic,
+                "embedded renderer stdout header corrupted: {header:?}"
+            );
+            stdout
+        });
 
         let reader = ipc.try_clone().unwrap();
         let writer = Mutex::new(ipc);
@@ -2764,11 +2828,36 @@ mod tests {
         replies
     }
 
+    fn run_external_mpv_ipc_commands(
+        hwdec_mode: HwdecMode,
+        custom_config: Option<&Path>,
+        commands: &[serde_json::Value],
+    ) -> Vec<serde_json::Value> {
+        run_ipc_commands(
+            build_external_mpv_command(hwdec_mode, custom_config),
+            None,
+            commands,
+        )
+    }
+
+    fn run_embedded_video_ipc_commands(
+        hwdec_mode: HwdecMode,
+        custom_config: Option<&Path>,
+        commands: &[serde_json::Value],
+    ) -> Vec<serde_json::Value> {
+        run_ipc_commands(
+            build_embedded_video_command(None, hwdec_mode, custom_config).unwrap(),
+            Some(b"LF2\n"),
+            commands,
+        )
+    }
+
     #[test]
     fn resolve_custom_mpv_config_path_validates_flag_and_filesystem() {
         let dir = tempfile::tempdir().unwrap();
         let valid_file = dir.path().join("mpv.conf");
         std::fs::write(&valid_file, "volume-max=145\n").unwrap();
+        std::fs::set_permissions(&valid_file, std::fs::Permissions::from_mode(0o600)).unwrap();
         let missing_file = dir.path().join("missing.conf");
 
         assert_eq!(
@@ -2794,7 +2883,35 @@ mod tests {
         );
         assert_eq!(
             resolve_custom_mpv_config_path(true, Some(valid_file.clone())),
-            Some(valid_file)
+            Some(valid_file.clone())
+        );
+
+        std::fs::set_permissions(&valid_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            resolve_custom_mpv_config_path(true, Some(valid_file.clone())),
+            Some(valid_file.clone())
+        );
+
+        for writable_mode in [0o664, 0o602, 0o666] {
+            std::fs::set_permissions(&valid_file, std::fs::Permissions::from_mode(writable_mode))
+                .unwrap();
+            assert_eq!(
+                resolve_custom_mpv_config_path(true, Some(valid_file.clone())),
+                None,
+                "expected mode {writable_mode:o} to be rejected"
+            );
+        }
+
+        let symlink_path = dir.path().join("symlink.conf");
+        std::os::unix::fs::symlink(&valid_file, &symlink_path).unwrap();
+        assert_eq!(
+            resolve_custom_mpv_config_path(true, Some(symlink_path.clone())),
+            None
+        );
+        std::fs::set_permissions(&valid_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            resolve_custom_mpv_config_path(true, Some(symlink_path.clone())),
+            Some(symlink_path)
         );
     }
 
@@ -2819,6 +2936,7 @@ mod tests {
                 audio_channels: AudioChannels::Surround51,
                 ..Default::default()
             },
+            ..Default::default()
         };
         let (tx, rx) = std::sync::mpsc::channel();
         let mut phase = 0u8;
@@ -2911,9 +3029,67 @@ mod tests {
         let conf_path = dir.path().join("mpv.conf");
         std::fs::write(
             &conf_path,
-            "vo=null\nidle=no\nytdl=yes\nautoload-files=yes\nvolume-max=145\nsub-delay=0.75\n",
+            "vo=null\nidle=no\nytdl=yes\nautoload-files=yes\nterminal=yes\nconfig=yes\nload-scripts=yes\nvolume-max=145\nsub-delay=0.75\n",
         )
         .unwrap();
+        std::fs::set_permissions(&conf_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let embedded_replies = run_embedded_video_ipc_commands(
+            HwdecMode::Off,
+            Some(&conf_path),
+            &[
+                json!(["get_property", "idle"]),
+                json!(["get_property", "ytdl"]),
+                json!(["get_property", "autoload-files"]),
+                json!(["get_property", "terminal"]),
+                json!(["get_property", "config"]),
+                json!(["get_property", "load-scripts"]),
+                json!(["get_property", "volume-max"]),
+                json!(["get_property", "sub-delay"]),
+            ],
+        );
+        assert_eq!(
+            embedded_replies[0]["data"].as_bool(),
+            Some(true),
+            "{embedded_replies:?}"
+        );
+        assert_eq!(
+            embedded_replies[1]["data"].as_bool(),
+            Some(false),
+            "{embedded_replies:?}"
+        );
+        assert_eq!(
+            embedded_replies[2]["data"].as_bool(),
+            Some(false),
+            "{embedded_replies:?}"
+        );
+        assert_eq!(
+            embedded_replies[3]["data"].as_bool(),
+            Some(false),
+            "{embedded_replies:?}"
+        );
+        assert_eq!(
+            embedded_replies[4]["data"].as_bool(),
+            Some(false),
+            "{embedded_replies:?}"
+        );
+        assert_eq!(
+            embedded_replies[5]["data"].as_bool(),
+            Some(false),
+            "{embedded_replies:?}"
+        );
+        assert!(
+            embedded_replies[6]["data"]
+                .as_f64()
+                .is_some_and(|v| (v - 145.0).abs() < 0.01),
+            "expected volume-max=145 from custom mpv.conf, got {embedded_replies:?}"
+        );
+        assert!(
+            embedded_replies[7]["data"]
+                .as_f64()
+                .is_some_and(|v| (v - 0.75).abs() < 0.01),
+            "expected sub-delay=0.75 from custom mpv.conf, got {embedded_replies:?}"
+        );
 
         let stream = Stream {
             binge_group: None,
@@ -2932,6 +3108,7 @@ mod tests {
                 custom_mpv_config: true,
                 ..Default::default()
             },
+            custom_mpv_config_path: Some(conf_path),
         };
 
         let (tx, rx) = async_channel::bounded::<image::RgbaImage>(4);
@@ -2947,27 +3124,29 @@ mod tests {
 
         let mut saw_custom_sub_delay = false;
         let mut stats_events = Vec::new();
-        let outcome = run_with_config_path(
-            &stream,
+        let mut outcome = None;
+        play(
+            stream,
             0.0,
-            &config,
+            config,
             Some(tx),
             std::sync::mpsc::channel().1,
-            &mut |e| match e {
-                Event::State(state) => {
-                    if (state.sub_delay - 0.75).abs() < 0.01 {
-                        saw_custom_sub_delay = true;
+            |e| {
+                match &e {
+                    Event::State(state) => {
+                        if (state.sub_delay - 0.75).abs() < 0.01 {
+                            saw_custom_sub_delay = true;
+                        }
                     }
+                    Event::Stats(stats) => stats_events.push(stats.clone()),
+                    _ => {}
                 }
-                Event::Stats(stats) => stats_events.push(stats),
-                _ => {}
+                outcome = Some(e);
             },
-            Some(conf_path),
-        )
-        .unwrap();
+        );
 
         let (frame_count, sample) = reader.join().unwrap();
-        assert_eq!(outcome, Event::Ended);
+        assert_eq!(outcome, Some(Event::Ended));
         assert!(frame_count > 0, "expected real frames from lumenfin-video");
         let frame = sample.unwrap();
         assert_eq!(frame.dimensions(), (160, 120));
@@ -2998,9 +3177,10 @@ mod tests {
         let conf_path = dir.path().join("mpv.conf");
         std::fs::write(
             &conf_path,
-            "idle=no\nytdl=yes\nautoload-files=yes\nvolume-max=145\nsub-delay=0.75\n",
+            "idle=no\nytdl=yes\nautoload-files=yes\nterminal=yes\nconfig=yes\nload-scripts=yes\nvolume-max=145\nsub-delay=0.75\n",
         )
         .unwrap();
+        std::fs::set_permissions(&conf_path, std::fs::Permissions::from_mode(0o600)).unwrap();
 
         let replies = run_external_mpv_ipc_commands(
             HwdecMode::Auto,
@@ -3009,6 +3189,9 @@ mod tests {
                 json!(["get_property", "idle"]),
                 json!(["get_property", "ytdl"]),
                 json!(["get_property", "autoload-files"]),
+                json!(["get_property", "terminal"]),
+                json!(["get_property", "config"]),
+                json!(["get_property", "load-scripts"]),
                 json!(["get_property", "volume-max"]),
                 json!(["get_property", "sub-delay"]),
             ],
@@ -3016,14 +3199,17 @@ mod tests {
         assert_eq!(replies[0]["data"].as_bool(), Some(true), "{replies:?}");
         assert_eq!(replies[1]["data"].as_bool(), Some(false), "{replies:?}");
         assert_eq!(replies[2]["data"].as_bool(), Some(false), "{replies:?}");
+        assert_eq!(replies[3]["data"].as_bool(), Some(false), "{replies:?}");
+        assert_eq!(replies[4]["data"].as_bool(), Some(false), "{replies:?}");
+        assert_eq!(replies[5]["data"].as_bool(), Some(false), "{replies:?}");
         assert!(
-            replies[3]["data"]
+            replies[6]["data"]
                 .as_f64()
                 .is_some_and(|v| (v - 145.0).abs() < 0.01),
             "expected volume-max=145 from custom mpv.conf, got {replies:?}"
         );
         assert!(
-            replies[4]["data"]
+            replies[7]["data"]
                 .as_f64()
                 .is_some_and(|v| (v - 0.75).abs() < 0.01),
             "expected sub-delay=0.75 from custom mpv.conf, got {replies:?}"
@@ -3031,6 +3217,7 @@ mod tests {
 
         let hwdec_conf = dir.path().join("hwdec_override.conf");
         std::fs::write(&hwdec_conf, "hwdec=no\n").unwrap();
+        std::fs::set_permissions(&hwdec_conf, std::fs::Permissions::from_mode(0o600)).unwrap();
         let hwdec_replies = run_external_mpv_ipc_commands(
             HwdecMode::Auto,
             Some(&hwdec_conf),
@@ -3061,34 +3248,28 @@ mod tests {
                 custom_mpv_config: true,
                 ..Default::default()
             },
+            custom_mpv_config_path: Some(conf_path.clone()),
         };
         let (tx, rx) = std::sync::mpsc::channel();
         let mut sent_vol = false;
         let mut saw_custom_sub_delay = false;
         let mut saw_vol_update = false;
-        let outcome = run_with_config_path(
-            &stream,
-            0.0,
-            &enabled_cfg,
-            None,
-            rx,
-            &mut |e| {
-                if let Event::State(state) = e {
-                    if (state.sub_delay - 0.75).abs() < 0.01 {
-                        saw_custom_sub_delay = true;
-                    }
-                    if !sent_vol {
-                        sent_vol = true;
-                        let _ = tx.send(Control::SetVolume(85.0));
-                    } else if (state.volume - 85.0).abs() < 0.01 {
-                        saw_vol_update = true;
-                    }
+        let mut outcome = None;
+        play(stream.clone(), 0.0, enabled_cfg, None, rx, |e| {
+            if let Event::State(state) = &e {
+                if (state.sub_delay - 0.75).abs() < 0.01 {
+                    saw_custom_sub_delay = true;
                 }
-            },
-            Some(conf_path.clone()),
-        )
-        .unwrap();
-        assert_eq!(outcome, Event::Ended);
+                if !sent_vol {
+                    sent_vol = true;
+                    let _ = tx.send(Control::SetVolume(85.0));
+                } else if (state.volume - 85.0).abs() < 0.01 {
+                    saw_vol_update = true;
+                }
+            }
+            outcome = Some(e);
+        });
+        assert_eq!(outcome, Some(Event::Ended));
         assert!(
             saw_custom_sub_delay,
             "external mpv did not apply custom mpv.conf"
@@ -3104,25 +3285,26 @@ mod tests {
                 custom_mpv_config: false,
                 ..Default::default()
             },
+            custom_mpv_config_path: Some(conf_path),
         };
         let mut saw_disabled_sub_delay = false;
-        let disabled_outcome = run_with_config_path(
-            &stream,
+        let mut disabled_outcome = None;
+        play(
+            stream,
             0.0,
-            &disabled_cfg,
+            disabled_cfg,
             None,
             std::sync::mpsc::channel().1,
-            &mut |e| {
-                if let Event::State(state) = e
+            |e| {
+                if let Event::State(state) = &e
                     && (state.sub_delay - 0.75).abs() < 0.01
                 {
                     saw_disabled_sub_delay = true;
                 }
+                disabled_outcome = Some(e);
             },
-            Some(conf_path),
-        )
-        .unwrap();
-        assert_eq!(disabled_outcome, Event::Ended);
+        );
+        assert_eq!(disabled_outcome, Some(Event::Ended));
         assert!(
             !saw_disabled_sub_delay,
             "custom mpv.conf should not load when custom_mpv_config is false"

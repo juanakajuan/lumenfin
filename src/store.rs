@@ -530,10 +530,6 @@ impl PlayerPrefs {
     pub fn mpv_af(&self) -> &'static str {
         self.audio_leveler.mpv_af()
     }
-
-    pub fn mpv_audio_channels(&self) -> &'static str {
-        self.audio_channels.mpv_value()
-    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -752,9 +748,9 @@ pub fn custom_mpv_config_path() -> Option<PathBuf> {
     dirs::config_dir().map(|base| base.join("lumenfin").join("mpv.conf"))
 }
 
-pub fn display_path_with_tilde(path: &Path) -> String {
-    if let Some(home) = dirs::home_dir()
-        && let Ok(rest) = path.strip_prefix(&home)
+fn format_path_with_tilde(path: &Path, home: Option<&Path>) -> String {
+    if let Some(home) = home
+        && let Ok(rest) = path.strip_prefix(home)
     {
         return if rest.as_os_str().is_empty() {
             "~".to_owned()
@@ -765,7 +761,11 @@ pub fn display_path_with_tilde(path: &Path) -> String {
     path.display().to_string()
 }
 
-pub fn ensure_custom_mpv_config_file(path: &Path) -> Result<PathBuf, String> {
+pub fn display_path_with_tilde(path: &Path) -> String {
+    format_path_with_tilde(path, dirs::home_dir().as_deref())
+}
+
+pub fn ensure_custom_mpv_config_file(path: &Path) -> Result<(), String> {
     const STARTER: &str = "# Lumenfin custom mpv.conf\n# Applied on next playback.\n";
 
     if !path.is_absolute() {
@@ -795,11 +795,11 @@ pub fn ensure_custom_mpv_config_file(path: &Path) -> Result<PathBuf, String> {
                 let _ = fs::remove_file(path);
                 return Err("Cannot write your custom mpv config file.".to_owned());
             }
-            Ok(path.to_path_buf())
+            Ok(())
         }
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {
             if path.is_file() {
-                Ok(path.to_path_buf())
+                Ok(())
             } else {
                 Err("Custom mpv config path must be a regular file.".to_owned())
             }
@@ -1160,7 +1160,7 @@ mod tests {
         assert_eq!(clean.mpv_sub_ass_override(), "force");
         assert_eq!(clean.mpv_sub_back_color(), "#CC151515");
         assert_eq!(clean.mpv_af(), AudioLeveler::Medium.mpv_af());
-        assert_eq!(clean.mpv_audio_channels(), "5.1");
+        assert_eq!(clean.audio_channels.mpv_value(), "5.1");
 
         let default_prefs = PlayerPrefs::default();
         assert_eq!(default_prefs.mpv_sub_pos(), 90);
@@ -1169,7 +1169,7 @@ mod tests {
         assert_eq!(default_prefs.mpv_sub_back_color(), "#B3000000");
         assert_eq!(default_prefs.mpv_slang(""), "");
         assert_eq!(default_prefs.mpv_af(), "");
-        assert_eq!(default_prefs.mpv_audio_channels(), "auto-safe");
+        assert_eq!(default_prefs.audio_channels.mpv_value(), "auto-safe");
         assert_eq!(default_prefs.audio_channels, AudioChannels::Auto);
         assert_eq!(default_prefs.hwdec_mode, HwdecMode::Auto);
         assert!(!default_prefs.pause_on_minimize);
@@ -1207,7 +1207,7 @@ mod tests {
 
         let prefs: PlayerPrefs = serde_json::from_str(r#"{"audio_channels":"7.1"}"#).unwrap();
         assert_eq!(prefs.audio_channels, AudioChannels::Surround71);
-        assert_eq!(prefs.mpv_audio_channels(), "7.1");
+        assert_eq!(prefs.audio_channels.mpv_value(), "7.1");
     }
 
     #[test]
@@ -1288,8 +1288,7 @@ mod tests {
         let nested_dir = root.path().join("config").join("lumenfin");
         let conf_path = nested_dir.join("mpv.conf");
 
-        let created = ensure_custom_mpv_config_file(&conf_path).unwrap();
-        assert_eq!(created, conf_path);
+        ensure_custom_mpv_config_file(&conf_path).unwrap();
         assert_eq!(fs::metadata(&nested_dir).unwrap().mode() & 0o777, 0o700);
         assert_eq!(fs::metadata(&conf_path).unwrap().mode() & 0o777, 0o600);
         assert_eq!(
@@ -1301,8 +1300,7 @@ mod tests {
         fs::write(&conf_path, user_edit).unwrap();
         let original_ino = fs::metadata(&conf_path).unwrap().ino();
 
-        let existing = ensure_custom_mpv_config_file(&conf_path).unwrap();
-        assert_eq!(existing, conf_path);
+        ensure_custom_mpv_config_file(&conf_path).unwrap();
         assert_eq!(fs::read_to_string(&conf_path).unwrap(), user_edit);
         assert_eq!(fs::metadata(&conf_path).unwrap().ino(), original_ino);
 
@@ -1316,30 +1314,28 @@ mod tests {
     }
 
     #[test]
-    fn display_path_with_tilde_shortens_only_home_descendants() {
+    fn format_path_with_tilde_shortens_only_home_descendants() {
+        let home = Path::new("/home/alice");
         assert_eq!(
-            display_path_with_tilde(Path::new("/etc/mpv/mpv.conf")),
+            format_path_with_tilde(Path::new("/etc/mpv/mpv.conf"), Some(home)),
             "/etc/mpv/mpv.conf"
         );
-
-        if let Some(home) = dirs::home_dir() {
-            let nested = home.join(".config").join("lumenfin").join("mpv.conf");
-            assert_eq!(
-                display_path_with_tilde(&nested),
-                "~/.config/lumenfin/mpv.conf"
-            );
-            assert_eq!(display_path_with_tilde(&home), "~");
-
-            if let Some(name) = home.file_name().and_then(|n| n.to_str()) {
-                let sibling = home
-                    .with_file_name(format!("{name}-sibling"))
-                    .join("mpv.conf");
-                assert_eq!(
-                    display_path_with_tilde(&sibling),
-                    sibling.display().to_string()
-                );
-            }
-        }
+        assert_eq!(
+            format_path_with_tilde(
+                Path::new("/home/alice/.config/lumenfin/mpv.conf"),
+                Some(home)
+            ),
+            "~/.config/lumenfin/mpv.conf"
+        );
+        assert_eq!(format_path_with_tilde(home, Some(home)), "~");
+        assert_eq!(
+            format_path_with_tilde(Path::new("/home/alice-sibling/mpv.conf"), Some(home)),
+            "/home/alice-sibling/mpv.conf"
+        );
+        assert_eq!(
+            format_path_with_tilde(Path::new("/home/alice/.config/lumenfin/mpv.conf"), None),
+            "/home/alice/.config/lumenfin/mpv.conf"
+        );
     }
 
     #[test]

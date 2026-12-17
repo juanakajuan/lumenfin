@@ -311,6 +311,9 @@ int main(int argc, char **argv) {
         mpv_set_option_string(player, "idle", "yes") < 0 ||
         mpv_set_option_string(player, "ytdl", "no") < 0 ||
         mpv_set_option_string(player, "autoload-files", "no") < 0 ||
+        mpv_set_option_string(player, "terminal", "no") < 0 ||
+        mpv_set_option_string(player, "config", "no") < 0 ||
+        mpv_set_option_string(player, "load-scripts", "no") < 0 ||
         mpv_set_option_string(player, "input-ipc-client", "fd://0") < 0 ||
         mpv_initialize(player) < 0) {
         goto done;
