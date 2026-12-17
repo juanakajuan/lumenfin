@@ -444,6 +444,25 @@ impl PlayerOverlayIdle {
         true
     }
 
+    pub fn hide_immediately(
+        &mut self,
+        playing: bool,
+        external_player: bool,
+        keep_visible: bool,
+    ) -> bool {
+        if self.hidden || !playing || external_player {
+            return false;
+        }
+        if keep_visible {
+            self.armed_seq = self.seq.wrapping_sub(1);
+            return false;
+        }
+        self.hidden = true;
+        self.seq = self.seq.wrapping_add(1);
+        self.armed_seq = self.seq;
+        true
+    }
+
     pub fn reset(&mut self) {
         self.hidden = false;
         self.seq = self.seq.wrapping_add(1);
@@ -1077,6 +1096,12 @@ impl Session {
                     });
                 })
                 .detach();
+            }
+        })
+        .detach();
+        cx.observe_window_activation(window, |s, window, cx| {
+            if !window.is_window_active() {
+                s.hide_player_overlay_on_focus_loss(cx);
             }
         })
         .detach();
@@ -2511,6 +2536,21 @@ impl Session {
             if was_hidden {
                 cx.notify();
             }
+        }
+    }
+
+    pub fn hide_player_overlay_on_focus_loss(&mut self, cx: &mut Context<Self>) {
+        self.player_hud_hovered = false;
+        let keep_visible = self.keep_player_overlay_visible();
+        if self.player_overlay.hide_immediately(
+            self.playing.is_some(),
+            self.data.external_player,
+            keep_visible,
+        ) {
+            self.player_overlay_timer = None;
+            cx.notify();
+        } else if keep_visible {
+            self.player_overlay_timer = None;
         }
     }
 
@@ -4569,6 +4609,47 @@ mod tests {
         let rearmed = idle.take_timer_to_arm(false).unwrap();
         assert_eq!(rearmed, seq);
         assert!(idle.try_hide(rearmed, true, false, false));
+        assert!(idle.is_hidden());
+    }
+
+    #[test]
+    fn hide_immediately_hides_active_overlay_and_invalidates_pending_timer() {
+        let mut idle = PlayerOverlayIdle::default();
+        assert!(idle.on_mouse_move((200.0, 200.0)));
+        let pending_seq = idle.take_timer_to_arm(false).unwrap();
+
+        assert!(idle.hide_immediately(true, false, false));
+        assert!(idle.is_hidden());
+        assert!(!idle.hide_immediately(true, false, false));
+        assert_eq!(idle.take_timer_to_arm(false), None);
+        assert!(!idle.try_hide(pending_seq, true, false, false));
+
+        assert!(idle.on_mouse_move((220.0, 200.0)));
+        assert!(!idle.is_hidden());
+        let next_seq = idle.take_timer_to_arm(false).unwrap();
+        assert_ne!(next_seq, pending_seq);
+        assert!(!idle.try_hide(pending_seq, true, false, false));
+        assert!(idle.try_hide(next_seq, true, false, false));
+        assert!(idle.is_hidden());
+    }
+
+    #[test]
+    fn hide_immediately_respects_playback_mode_and_keep_visible() {
+        let mut idle = PlayerOverlayIdle::default();
+        idle.wake();
+        let seq = idle.take_timer_to_arm(false).unwrap();
+
+        assert!(!idle.hide_immediately(false, false, false));
+        assert!(!idle.is_hidden());
+
+        assert!(!idle.hide_immediately(true, true, false));
+        assert!(!idle.is_hidden());
+
+        assert!(!idle.hide_immediately(true, false, true));
+        assert!(!idle.is_hidden());
+        assert_eq!(idle.take_timer_to_arm(false), Some(seq));
+
+        assert!(idle.hide_immediately(true, false, false));
         assert!(idle.is_hidden());
     }
 
