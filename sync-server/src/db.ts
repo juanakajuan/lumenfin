@@ -45,6 +45,7 @@ export interface SyncDatabase {
   deleteOtherSessions(
     accountId: string,
     keepTokenHash: string,
+    nowMs: number,
   ): Promise<number>;
   deleteSessionForAccount(
     accountId: string,
@@ -328,14 +329,22 @@ export class D1SyncDatabase implements SyncDatabase {
   async deleteOtherSessions(
     accountId: string,
     keepTokenHash: string,
+    nowMs: number,
   ): Promise<number> {
+    await this.#db
+      .prepare(
+        `DELETE FROM sessions
+         WHERE account_id = ? AND expires_at_ms <= ?`,
+      )
+      .bind(accountId, nowMs)
+      .run();
     const deleted = await this.#db
       .prepare(
         `DELETE FROM sessions
-         WHERE account_id = ? AND token_hash != ?
+         WHERE account_id = ? AND token_hash != ? AND expires_at_ms > ?
          RETURNING token_hash`,
       )
-      .bind(accountId, keepTokenHash)
+      .bind(accountId, keepTokenHash, nowMs)
       .all();
     return deleted.results.length;
   }

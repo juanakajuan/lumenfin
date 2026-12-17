@@ -235,7 +235,8 @@ export function createRouter(
       if (method !== "POST") {
         return errorResponse("Method not allowed", 405);
       }
-      const auth = await authenticate(request, db, clock());
+      const nowMs = clock();
+      const auth = await authenticate(request, db, nowMs);
       if (auth === null) {
         return errorResponse("Unauthorized", 401);
       }
@@ -261,7 +262,7 @@ export function createRouter(
       const nextPasswordHash = await hashPassword(parsed.value.new_password);
       await db.updateAccountPassword(account.id, nextPasswordHash);
       const revokedSessions = parsed.value.revoke_other_sessions
-        ? await db.deleteOtherSessions(account.id, auth.tokenHash)
+        ? await db.deleteOtherSessions(account.id, auth.tokenHash, nowMs)
         : 0;
       const response: ChangePasswordResponse = {
         ok: true,
@@ -295,6 +296,7 @@ export function createRouter(
       const revokedSessions = await db.deleteOtherSessions(
         auth.account.id,
         auth.tokenHash,
+        nowMs,
       );
       const response: RevokeSessionsResponse = {
         ok: true,

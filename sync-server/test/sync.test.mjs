@@ -159,7 +159,6 @@ test("auth lifecycle: register, duplicate, mismatch, login, wrong password, me, 
   });
   assert.equal(meAfterLogout.status, 401);
 
-  // Original registration token still works until expiry
   const meStillValid = await harness.request("GET", "/v1/auth/me", {
     token: reg.json.token,
   });
@@ -255,7 +254,6 @@ test("LWW conflict resolution rejects stale writes and accepts newer writes", as
   assert.equal(first.json.applied, true);
   assert.equal(first.json.cursor, 1);
 
-  // Stale write must be rejected without incrementing cursor
   const stale = await harness.request("PUT", "/v1/sync/progress", {
     token,
     body: {
@@ -269,7 +267,6 @@ test("LWW conflict resolution rejects stale writes and accepts newer writes", as
   assert.equal(stale.json.cursor, 1);
   assert.equal(stale.json.record.position_ms, 500_000);
 
-  // Newer write must be accepted and increment cursor
   const newer = await harness.request("PUT", "/v1/sync/progress", {
     token,
     body: {
@@ -305,7 +302,6 @@ test("delta pull across two simulated devices (Desktop + iPhone) and account iso
   });
   const iphoneToken = loginIphone.json.token;
 
-  // Second account to verify strict data isolation
   const regB = await harness.request("POST", "/v1/auth/register", {
     body: {
       email: "other@example.com",
@@ -315,7 +311,6 @@ test("delta pull across two simulated devices (Desktop + iPhone) and account iso
   });
   const otherToken = regB.json.token;
 
-  // Desktop pushes initial progress + library batch
   const push1 = await harness.request("POST", "/v1/sync/push", {
     token: desktopToken,
     body: {
@@ -351,7 +346,6 @@ test("delta pull across two simulated devices (Desktop + iPhone) and account iso
   assert.equal(push1.json.applied_library, 1);
   assert.equal(push1.json.cursor, 2);
 
-  // iPhone pulls since=0
   const iphonePull1 = await harness.request("GET", "/v1/sync/pull", {
     token: iphoneToken,
   });
@@ -363,7 +357,6 @@ test("delta pull across two simulated devices (Desktop + iPhone) and account iso
   assert.equal(iphonePull1.json.library.length, 1);
   assert.equal(iphonePull1.json.library[0].meta_id, "tt111");
 
-  // iPhone pulls again since=2 -> empty delta
   const iphonePullEmpty = await harness.request(
     "GET",
     "/v1/sync/pull?since=2",
@@ -374,7 +367,6 @@ test("delta pull across two simulated devices (Desktop + iPhone) and account iso
   assert.deepEqual(iphonePullEmpty.json.progress, []);
   assert.deepEqual(iphonePullEmpty.json.library, []);
 
-  // iPhone watches 15s more and pushes stale library + newer progress
   const push2 = await harness.request("POST", "/v1/sync/push", {
     token: iphoneToken,
     body: {
@@ -410,7 +402,6 @@ test("delta pull across two simulated devices (Desktop + iPhone) and account iso
   assert.equal(push2.json.applied_library, 0);
   assert.equal(push2.json.cursor, 3);
 
-  // Desktop pulls delta since=2 -> only sees updated progress, not unchanged library
   const desktopDelta = await harness.request("GET", "/v1/sync/pull?since=2", {
     token: desktopToken,
   });
@@ -421,7 +412,6 @@ test("delta pull across two simulated devices (Desktop + iPhone) and account iso
   assert.equal(desktopDelta.json.progress[0].watched, false);
   assert.deepEqual(desktopDelta.json.library, []);
 
-  // Other account sees nothing
   const otherPull = await harness.request("GET", "/v1/sync/pull?since=0", {
     token: otherToken,
   });
@@ -633,7 +623,6 @@ test("password change: validation, wrong password, and session revocation modes"
   assert.equal(wrongCurrent.status, 401);
   assert.equal(wrongCurrent.json.error, "Current password is incorrect");
 
-  // Preserve other sessions when revoke_other_sessions is false
   const keepOthers = await harness.request("POST", "/v1/auth/password", {
     token: token1,
     body: {
@@ -663,7 +652,6 @@ test("password change: validation, wrong password, and session revocation modes"
     200,
   );
 
-  // Default revoke_other_sessions is true and revokes every other session
   const revokeOthers = await harness.request("POST", "/v1/auth/password", {
     token: token1,
     body: {
@@ -728,7 +716,6 @@ test("sessions management: list, secret isolation, expiry filtering, single/curr
   });
   const tokenB = regB.json.token;
 
-  // Expire token1 while token2, token3, and tokenB stay active
   harness.advanceTime(90 * 24 * 60 * 60 * 1000 - 15_000);
 
   const listRes = await harness.request("GET", "/v1/auth/sessions", {
@@ -747,7 +734,6 @@ test("sessions management: list, secret isolation, expiry filtering, single/curr
     assert.match(session.id, /^[0-9a-f]{24}$/);
   }
 
-  // Must never leak raw tokens or token hashes
   const serialized = JSON.stringify(listRes.json);
   const token1Hash = await hashSessionToken(token1);
   const token2Hash = await hashSessionToken(token2);
@@ -764,7 +750,6 @@ test("sessions management: list, secret isolation, expiry filtering, single/curr
   }
   assert.equal(serialized.includes("token_hash"), false);
 
-  // Wrong methods and invalid IDs
   assert.equal(
     (await harness.request("POST", "/v1/auth/sessions", { token: token3 }))
       .status,
@@ -799,7 +784,6 @@ test("sessions management: list, secret isolation, expiry filtering, single/curr
     400,
   );
 
-  // Cannot revoke another account's session or an expired session
   const listB = await harness.request("GET", "/v1/auth/sessions", {
     token: tokenB,
   });
@@ -824,7 +808,6 @@ test("sessions management: list, secret isolation, expiry filtering, single/curr
   );
   assert.equal(revokeExpired.status, 404);
 
-  // Revoke one specific non-current session (token2)
   const session2Id = listRes.json.sessions[1].id;
   const revokeOne = await harness.request(
     "DELETE",
@@ -850,7 +833,6 @@ test("sessions management: list, secret isolation, expiry filtering, single/curr
     404,
   );
 
-  // Create two more sessions and revoke all other sessions in bulk
   const login4 = await harness.request("POST", "/v1/auth/login", {
     body: { email: "sessions@example.com", password: "password123" },
   });
@@ -862,8 +844,7 @@ test("sessions management: list, secret isolation, expiry filtering, single/curr
   });
   assert.equal(revokeBulk.status, 200);
   assert.equal(revokeBulk.json.ok, true);
-  // Removes expired token1 plus login4 and login5
-  assert.equal(revokeBulk.json.revoked_sessions, 3);
+  assert.equal(revokeBulk.json.revoked_sessions, 2);
   assert.equal(
     (await harness.request("GET", "/v1/auth/me", { token: login4.json.token }))
       .status,
@@ -879,7 +860,6 @@ test("sessions management: list, secret isolation, expiry filtering, single/curr
     200,
   );
 
-  // Revoke current session by ID
   const session3Id = listRes.json.sessions[0].id;
   const revokeCurrent = await harness.request(
     "DELETE",
@@ -1008,7 +988,6 @@ test("clear cloud history tombstones progress for delta pull, preserves library,
   assert.equal(clearRes.status, 200);
   assert.deepEqual(clearRes.json, { ok: true, cleared: 2, cursor: 5 });
 
-  // Second device pulling since prevCursor receives tombstones for both items
   const deltaPull = await harness.request(
     "GET",
     `/v1/sync/pull?since=${prevCursor}`,
@@ -1038,7 +1017,6 @@ test("clear cloud history tombstones progress for delta pull, preserves library,
   assert.equal(skewedTombstone.times_watched, 0);
   assert.equal(skewedTombstone.updated_at_ms, futureSkewMs + 1);
 
-  // Library stays untouched on full pull
   const fullPull = await harness.request("GET", "/v1/sync/pull?since=0", {
     token: iphoneToken,
   });
@@ -1046,14 +1024,12 @@ test("clear cloud history tombstones progress for delta pull, preserves library,
   assert.equal(fullPull.json.library[0].meta_id, "tt100");
   assert.equal(fullPull.json.library[0].removed, false);
 
-  // Second clear is idempotent and does not advance cursor
   const secondClear = await harness.request("POST", "/v1/sync/history/clear", {
     token: desktopToken,
   });
   assert.equal(secondClear.status, 200);
   assert.deepEqual(secondClear.json, { ok: true, cleared: 0, cursor: 5 });
 
-  // Other account's progress stays intact
   const otherPull = await harness.request("GET", "/v1/sync/pull?since=0", {
     token: otherToken,
   });
@@ -1131,7 +1107,6 @@ test("account export returns complete ordered account data without leaking hashe
     },
   });
 
-  // Expire token1 so only token2 and token3 are active
   harness.advanceTime(90 * 24 * 60 * 60 * 1000 - 15_000);
   const expectedExportMs = startMs + 20_000 + 90 * 24 * 60 * 60 * 1000 - 15_000;
 
@@ -1293,7 +1268,6 @@ test("account deletion verifies password, purges sessions and data, and allows c
   assert.equal(deleted.status, 200);
   assert.deepEqual(deleted.json, { ok: true });
 
-  // All sessions and login immediately return 401
   assert.equal(
     (await harness.request("GET", "/v1/auth/me", { token: tokenA1 })).status,
     401,
@@ -1314,7 +1288,6 @@ test("account deletion verifies password, purges sessions and data, and allows c
     401,
   );
 
-  // Other account remains intact
   const pullB = await harness.request("GET", "/v1/sync/pull?since=0", {
     token: tokenB,
   });
@@ -1322,7 +1295,6 @@ test("account deletion verifies password, purges sessions and data, and allows c
   assert.equal(pullB.json.progress.length, 1);
   assert.equal(pullB.json.progress[0].video_id, "tt777");
 
-  // Email can be re-registered cleanly with empty progress and library
   const rereg = await harness.request("POST", "/v1/auth/register", {
     body: {
       email: "delete-me@example.com",
