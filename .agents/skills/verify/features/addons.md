@@ -14,7 +14,7 @@ Add-on management lets a user view installed Stremio add-ons, install new add-on
 
 - Press `5` when focus is outside a text input or modal.
 - Open the top-right profile menu and choose `Add-ons` (or click `Add-ons` in the Standard left side rail).
-- Open Search (`0` or `Ctrl+K`), enter or paste a `manifest.json` URL, and press `Enter`.
+- Open Search (`0` or `Ctrl+K`), type a `manifest.json` or `stremio://` URL and press `Enter` (or paste with `Ctrl+V`, which installs immediately without pressing `Enter`).
 - Run `lumenfin --import-addon [--check] < link.txt` in a terminal.
 
 ## Driving it with control-lumenfin

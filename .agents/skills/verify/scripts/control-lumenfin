@@ -131,6 +131,7 @@ def base_env(display: str | None = None, state: RunState | None = None) -> dict[
     env["XDG_SESSION_TYPE"] = "x11"
     env["QT_QPA_PLATFORM"] = "xcb"
     env.pop("WAYLAND_DISPLAY", None)
+    env.pop("CARGO_MANIFEST_DIR", None)
     if display is not None:
         env["DISPLAY"] = display
     else:
@@ -233,7 +234,7 @@ def require_tool(name: str, env: dict[str, str]) -> str:
 
 def xdotool_window_search(env: dict[str, str]) -> str | None:
     res = subprocess.run(
-        ["xdotool", "search", "--name", "^Lumenfin$"],
+        ["xdotool", "search", "--name", "^Lumenfin( \\(Dev\\))?$"],
         env=env,
         capture_output=True,
         text=True,
@@ -1091,6 +1092,18 @@ def cmd_profile(args: argparse.Namespace) -> int:
         "search_history": data.get("search_history", []),
         "ui_scale": data.get("ui_scale"),
         "nav_style": data.get("nav_style"),
+        "spotlight_autoplay": data.get("spotlight_autoplay"),
+        "discord_rich_presence": data.get("discord_rich_presence"),
+        "active_profile_id": data.get("active_profile_id"),
+        "profiles": [
+            {
+                "id": p.get("id"),
+                "name": p.get("name"),
+                "has_pin": bool(p.get("pin_hash")),
+            }
+            for p in data.get("profiles", [])
+            if isinstance(p, dict)
+        ],
         "external_player": data.get("external_player"),
         "seek_seconds": data.get("seek_seconds"),
         "player_prefs": data.get("player_prefs"),
