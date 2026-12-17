@@ -2,8 +2,11 @@ import SwiftUI
 
 public struct DetailView: View {
     @Environment(AppStore.self) private var store
+    @Environment(AppNavigationRouter.self) private var router
+    @Environment(\.openURL) private var openURL
 
     private let initialMeta: MediaMeta
+    private let initialEpisodeId: String?
 
     private struct StreamPickerTarget: Identifiable, Hashable {
         let id = UUID()
@@ -13,13 +16,17 @@ public struct DetailView: View {
 
     @State private var fullMeta: MediaMeta
     @State private var isLoadingMeta = true
+    @State private var metaLoadError: String?
     @State private var selectedSeason: Int?
     @State private var hasUserSelectedSeason = false
     @State private var isSynopsisExpanded = false
+    @State private var episodeSearchQuery = ""
     @State private var streamPickerTarget: StreamPickerTarget?
+    @State private var skeletonPulse = false
 
-    public init(meta: MediaMeta) {
+    public init(meta: MediaMeta, initialEpisodeId: String? = nil) {
         self.initialMeta = meta
+        self.initialEpisodeId = initialEpisodeId
         self._fullMeta = State(initialValue: meta)
     }
 
@@ -31,8 +38,19 @@ public struct DetailView: View {
         store.isInLibrary(fullMeta)
     }
 
+    private var isMediaWatched: Bool {
+        store.isMediaWatched(fullMeta)
+    }
+
     private var primaryEpisode: VideoEpisode? {
         guard fullMeta.isSeries else { return nil }
+
+        if let initialEpisodeId,
+           !initialEpisodeId.isEmpty,
+           let matchedInitial = fullMeta.videos.first(where: { $0.id == initialEpisodeId })
+        {
+            return matchedInitial
+        }
 
         if let history = historyEntry {
             if let match = fullMeta.videos.first(where: { $0.id == history.videoId }) {
@@ -40,7 +58,8 @@ public struct DetailView: View {
             }
             if let season = history.season,
                let episodeNum = history.episode,
-               let match = fullMeta.videos.first(where: { $0.season == season && $0.episode == episodeNum }) {
+               let match = fullMeta.videos.first(where: { $0.season == season && $0.episode == episodeNum })
+            {
                 return match
             }
             return VideoEpisode(
@@ -52,30 +71,53 @@ public struct DetailView: View {
         }
 
         if let firstSeason = fullMeta.seasons.first,
-           let firstEpisode = fullMeta.episodes(in: firstSeason).first {
+           let firstEpisode = fullMeta.episodes(in: firstSeason).first
+        {
             return firstEpisode
         }
 
         return fullMeta.videos.first
     }
 
+    private var activeHistoryEntry: WatchHistoryEntry? {
+        if fullMeta.isSeries {
+            if let episode = primaryEpisode {
+                return store.historyEntry(for: fullMeta, videoId: episode.id)
+            }
+            return historyEntry
+        }
+        return store.historyEntry(for: fullMeta, videoId: fullMeta.primaryVideoId) ?? historyEntry
+    }
+
+    private var canDirectResume: Bool {
+        guard let entry = activeHistoryEntry,
+              !entry.watched,
+              entry.progress > 0,
+              entry.lastStream?.url != nil
+        else {
+            return false
+        }
+        return true
+    }
+
     private var primaryActionTitle: String {
+        if let entry = activeHistoryEntry, !entry.watched, entry.progress > 0 {
+            let remainingSuffix = remainingTimeSuffix(for: entry)
+            if fullMeta.isSeries {
+                let code = episodeCodeLabel(entry: entry, episode: primaryEpisode)
+                if !code.isEmpty {
+                    return remainingSuffix.isEmpty ? "Resume \(code)" : "Resume \(code) · \(remainingSuffix)"
+                }
+            }
+            return remainingSuffix.isEmpty ? "Resume" : "Resume · \(remainingSuffix)"
+        }
+
         guard fullMeta.isSeries else {
             return "Find Streams"
         }
 
-        if let history = historyEntry {
-            if let season = history.season, let episodeNum = history.episode, season > 0 || episodeNum > 0 {
-                return String(format: "Resume S%02dE%02d", season, episodeNum)
-            }
-            if let code = primaryEpisode?.shortCode, !code.isEmpty {
-                return "Resume \(code)"
-            }
-            return "Resume"
-        }
-
-        if let firstEpisode = primaryEpisode {
-            let code = firstEpisode.shortCode
+        if let episode = primaryEpisode {
+            let code = episode.shortCode
             return code.isEmpty ? "Watch Episode 1" : "Watch \(code)"
         }
 
@@ -85,6 +127,12 @@ public struct DetailView: View {
     private var activeSeason: Int? {
         if let selectedSeason, fullMeta.seasons.contains(selectedSeason) {
             return selectedSeason
+        }
+        if let initialEpisodeId,
+           let targetSeason = fullMeta.videos.first(where: { $0.id == initialEpisodeId })?.season,
+           fullMeta.seasons.contains(targetSeason)
+        {
+            return targetSeason
         }
         if let remembered = store.rememberedSeason(for: fullMeta.id)
             ?? store.rememberedSeason(for: initialMeta.id),
@@ -98,6 +146,52 @@ public struct DetailView: View {
         return fullMeta.seasons.first
     }
 
+    private var trimmedEpisodeQuery: String {
+        episodeSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var displayedEpisodes: [VideoEpisode] {
+        let query = trimmedEpisodeQuery
+        if !query.isEmpty {
+            return fullMeta.videos
+                .filter { episode in
+                    if episode.title.localizedCaseInsensitiveContains(query) {
+                        return true
+                    }
+                    if !episode.shortCode.isEmpty && episode.shortCode.localizedCaseInsensitiveContains(query) {
+                        return true
+                    }
+                    if let released = episode.released, released.localizedCaseInsensitiveContains(query) {
+                        return true
+                    }
+                    return false
+                }
+                .sorted { lhs, rhs in
+                    if lhs.season != rhs.season {
+                        if lhs.season == 0 { return false }
+                        if rhs.season == 0 { return true }
+                        return lhs.season < rhs.season
+                    }
+                    return lhs.episode < rhs.episode
+                }
+        }
+
+        guard let season = activeSeason else { return [] }
+        return fullMeta.episodes(in: season)
+    }
+
+    private var shareURL: URL? {
+        guard fullMeta.id.hasPrefix("tt") else { return nil }
+        return URL(string: "https://www.imdb.com/title/\(fullMeta.id)/")
+    }
+
+    private var shareText: String {
+        if let year = fullMeta.year, !year.isEmpty {
+            return "\(fullMeta.name) (\(year))"
+        }
+        return fullMeta.name
+    }
+
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -105,6 +199,10 @@ public struct DetailView: View {
 
                 VStack(alignment: .leading, spacing: 20) {
                     primaryActionBar
+
+                    if let metaLoadError {
+                        metaErrorBanner(message: metaLoadError)
+                    }
 
                     if hasSynopsisOrCredits {
                         synopsisAndCreditsSection
@@ -119,7 +217,7 @@ public struct DetailView: View {
             .padding(.bottom, 100)
         }
         .ignoresSafeArea(edges: .top)
-        .background(LumenfinTheme.pageBackground.ignoresSafeArea())
+        .background(LumenfinTheme.pageBackgroundGradient.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .preferredColorScheme(.dark)
@@ -128,11 +226,16 @@ public struct DetailView: View {
         }
         .onAppear {
             applyDefaultSeason(for: fullMeta)
+            withAnimation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true)) {
+                skeletonPulse = true
+            }
         }
         .task(id: initialMeta.id) {
             await loadFullMeta()
         }
     }
+
+    // MARK: - Hero
 
     private var heroSection: some View {
         ZStack(alignment: .bottomLeading) {
@@ -211,19 +314,24 @@ public struct DetailView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
                             ForEach(fullMeta.genres, id: \.self) { genre in
-                                Text(genre)
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(LumenfinTheme.fgSecondary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 4)
-                                    .background(
-                                        Capsule()
-                                            .fill(LumenfinTheme.overlayBadge)
-                                            .overlay(
-                                                Capsule()
-                                                    .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                                            )
-                                    )
+                                Button {
+                                    router.openDiscover(kind: fullMeta.kind, genre: genre)
+                                } label: {
+                                    Text(genre)
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(LumenfinTheme.fgSecondary)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 4)
+                                        .background(
+                                            Capsule()
+                                                .fill(LumenfinTheme.overlayBadge)
+                                                .overlay(
+                                                    Capsule()
+                                                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
+                                                )
+                                        )
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
                     }
@@ -274,18 +382,7 @@ public struct DetailView: View {
     private var metadataPillsRow: some View {
         HStack(spacing: 6) {
             if let rating = fullMeta.rating, !rating.isEmpty {
-                HStack(spacing: 3) {
-                    Image(systemName: "star.fill")
-                        .font(.system(size: 10, weight: .bold))
-                    Text(rating)
-                        .font(.caption2.weight(.bold))
-                }
-                .foregroundStyle(LumenfinTheme.pureBlack)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(
-                    Capsule().fill(LumenfinTheme.imdbGold)
-                )
+                IMDbBadge(rating: rating)
             }
 
             if let year = fullMeta.year, !year.isEmpty {
@@ -316,60 +413,224 @@ public struct DetailView: View {
             )
     }
 
-    private var primaryActionBar: some View {
-        HStack(spacing: 10) {
-            Button {
-                streamPickerTarget = StreamPickerTarget(meta: fullMeta, episode: primaryEpisode)
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "play.fill")
-                        .font(.subheadline.weight(.bold))
-                    Text(primaryActionTitle)
-                        .font(.subheadline.weight(.bold))
-                }
-                .foregroundStyle(LumenfinTheme.pureBlack)
-                .frame(maxWidth: .infinity)
-                .frame(height: 48)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(LumenfinTheme.action)
-                )
-            }
-            .buttonStyle(.plain)
+    // MARK: - Primary Action Bar
 
-            Button {
-                store.toggleLibrary(fullMeta)
-            } label: {
-                Image(systemName: inLibrary ? "bookmark.fill" : "bookmark")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(inLibrary ? LumenfinTheme.action : LumenfinTheme.fgPrimary)
-                    .frame(width: 52, height: 48)
+    private var primaryActionBar: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Button {
+                    handlePrimaryPlay()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "play.fill")
+                            .font(.subheadline.weight(.bold))
+                        Text(primaryActionTitle)
+                            .font(.subheadline.weight(.bold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .foregroundStyle(LumenfinTheme.pureBlack)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 48)
+                    .padding(.horizontal, 12)
                     .background(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(inLibrary ? LumenfinTheme.actionSoft : LumenfinTheme.surface)
+                            .fill(LumenfinTheme.action)
+                    )
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    store.toggleLibrary(fullMeta)
+                } label: {
+                    Image(systemName: inLibrary ? "bookmark.fill" : "bookmark")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(inLibrary ? LumenfinTheme.action : LumenfinTheme.fgPrimary)
+                        .frame(width: 48, height: 48)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(inLibrary ? LumenfinTheme.actionSoft : LumenfinTheme.surface)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .strokeBorder(
+                                            inLibrary ? LumenfinTheme.actionBorder : LumenfinTheme.borderGlass,
+                                            lineWidth: 1
+                                        )
+                                )
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(inLibrary ? "Remove from Library" : "Add to Library")
+
+                Button {
+                    if fullMeta.isSeries {
+                        store.markSeriesWatched(meta: fullMeta, watched: !isMediaWatched)
+                    } else {
+                        store.markWatched(meta: fullMeta, episode: nil, watched: !isMediaWatched)
+                    }
+                } label: {
+                    Image(systemName: isMediaWatched ? "checkmark.circle.fill" : "checkmark.circle")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(isMediaWatched ? LumenfinTheme.action : LumenfinTheme.fgPrimary)
+                        .frame(width: 48, height: 48)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(isMediaWatched ? LumenfinTheme.actionSoft : LumenfinTheme.surface)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .strokeBorder(
+                                            isMediaWatched ? LumenfinTheme.actionBorder : LumenfinTheme.borderGlass,
+                                            lineWidth: 1
+                                        )
+                                )
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isMediaWatched ? "Mark as Unwatched" : "Mark as Watched")
+
+                shareButton
+            }
+
+            if canDirectResume || fullMeta.trailer != nil {
+                HStack(spacing: 8) {
+                    if canDirectResume {
+                        Button {
+                            streamPickerTarget = StreamPickerTarget(meta: fullMeta, episode: primaryEpisode)
+                        } label: {
+                            Label("Choose Stream", systemImage: "list.bullet.rectangle")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(LumenfinTheme.fgPrimary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(
+                                    Capsule()
+                                        .fill(LumenfinTheme.surface)
+                                        .overlay(
+                                            Capsule()
+                                                .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
+                                        )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if let trailerURL = fullMeta.trailer {
+                        Button {
+                            openURL(trailerURL)
+                        } label: {
+                            Label("Trailer", systemImage: "play.rectangle.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(LumenfinTheme.fgPrimary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(
+                                    Capsule()
+                                        .fill(LumenfinTheme.surface)
+                                        .overlay(
+                                            Capsule()
+                                                .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
+                                        )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var shareButton: some View {
+        if let shareURL {
+            ShareLink(item: shareURL, subject: Text(fullMeta.name), message: Text(shareText)) {
+                shareButtonIcon
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Share \(fullMeta.name)")
+        } else {
+            ShareLink(item: shareText) {
+                shareButtonIcon
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Share \(fullMeta.name)")
+        }
+    }
+
+    private var shareButtonIcon: some View {
+        Image(systemName: "square.and.arrow.up")
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(LumenfinTheme.fgPrimary)
+            .frame(width: 48, height: 48)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(LumenfinTheme.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
+                    )
+            )
+    }
+
+    private func metaErrorBanner(message: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.subheadline)
+                .foregroundStyle(LumenfinTheme.warning)
+
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(LumenfinTheme.fgPrimary)
+                .lineLimit(2)
+
+            Spacer(minLength: 8)
+
+            Button {
+                Task {
+                    await loadFullMeta()
+                }
+            } label: {
+                Text("Retry")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(LumenfinTheme.fgPrimary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(
+                        Capsule()
+                            .fill(LumenfinTheme.surfaceStrong)
                             .overlay(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .strokeBorder(
-                                        inLibrary ? LumenfinTheme.actionBorder : LumenfinTheme.borderGlass,
-                                        lineWidth: 1
-                                    )
+                                Capsule()
+                                    .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
                             )
                     )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(inLibrary ? "Remove from Library" : "Add to Library")
         }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(LumenfinTheme.warningSoft)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(LumenfinTheme.warningBorder, lineWidth: 1)
+                )
+        )
     }
+
+    // MARK: - Synopsis, Awards & Credits
 
     private var hasSynopsisOrCredits: Bool {
         let hasDesc = !(fullMeta.description?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        return hasDesc || !fullMeta.cast.isEmpty || !fullMeta.directors.isEmpty
+        let hasAwards = !(fullMeta.awards?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        return hasDesc || hasAwards || !fullMeta.cast.isEmpty || !fullMeta.directors.isEmpty
     }
 
     private var synopsisAndCreditsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             if let description = fullMeta.description?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !description.isEmpty {
+               !description.isEmpty
+            {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(description)
                         .font(.subheadline)
@@ -390,21 +651,34 @@ public struct DetailView: View {
                 }
             }
 
-            if !fullMeta.directors.isEmpty || !fullMeta.cast.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    if !fullMeta.directors.isEmpty {
-                        creditLine(
-                            label: fullMeta.directors.count == 1 ? "Director" : "Directors",
-                            names: fullMeta.directors
-                        )
-                    }
-                    if !fullMeta.cast.isEmpty {
-                        creditLine(
-                            label: "Cast",
-                            names: Array(fullMeta.cast.prefix(6))
-                        )
-                    }
+            if let awards = fullMeta.awards?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !awards.isEmpty
+            {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "trophy.fill")
+                        .font(.caption)
+                        .foregroundStyle(LumenfinTheme.imdbGold)
+                        .padding(.top, 2)
+
+                    Text(awards)
+                        .font(.caption)
+                        .foregroundStyle(LumenfinTheme.fgSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+            }
+
+            if !fullMeta.directors.isEmpty {
+                interactiveCreditRow(
+                    label: fullMeta.directors.count == 1 ? "Director" : "Directors",
+                    names: fullMeta.directors
+                )
+            }
+
+            if !fullMeta.cast.isEmpty {
+                interactiveCreditRow(
+                    label: "Cast",
+                    names: Array(fullMeta.cast.prefix(10))
+                )
             }
         }
         .padding(14)
@@ -412,17 +686,41 @@ public struct DetailView: View {
         .lumenfinGlassCard(cornerRadius: 14)
     }
 
-    private func creditLine(label: String, names: [String]) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text("\(label):")
-                .font(.caption.weight(.semibold))
+    private func interactiveCreditRow(label: String, names: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label)
+                .font(.caption2.weight(.semibold))
                 .foregroundStyle(LumenfinTheme.fgTertiary)
-            Text(names.joined(separator: ", "))
-                .font(.caption)
-                .foregroundStyle(LumenfinTheme.fgSecondary)
-                .lineLimit(2)
+                .textCase(.uppercase)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(names, id: \.self) { person in
+                        Button {
+                            router.openSearch(query: person)
+                        } label: {
+                            Text(person)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(LumenfinTheme.fgPrimary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(
+                                    Capsule()
+                                        .fill(LumenfinTheme.surface)
+                                        .overlay(
+                                            Capsule()
+                                                .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
+                                        )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
         }
     }
+
+    // MARK: - Episodes
 
     @ViewBuilder
     private var episodesSection: some View {
@@ -441,24 +739,103 @@ public struct DetailView: View {
                 }
             }
 
-            if !fullMeta.seasons.isEmpty {
-                seasonPickerRow
+            if isLoadingMeta && fullMeta.seasons.isEmpty {
+                episodeSkeletonList
+            } else if !fullMeta.seasons.isEmpty {
+                episodeSearchBar
 
-                if let season = activeSeason {
-                    let episodes = fullMeta.episodes(in: season)
+                if trimmedEpisodeQuery.isEmpty {
+                    seasonPickerRow
+                }
+
+                let episodes = displayedEpisodes
+                if episodes.isEmpty {
+                    Text("No episodes match \"\(trimmedEpisodeQuery)\".")
+                        .font(.subheadline)
+                        .foregroundStyle(LumenfinTheme.fgTertiary)
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .lumenfinGlassCard(cornerRadius: 14)
+                } else {
                     LazyVStack(spacing: 10) {
                         ForEach(episodes) { episode in
-                            episodeRow(episode)
+                            episodeRow(episode, showSeasonCode: !trimmedEpisodeQuery.isEmpty)
                         }
                     }
                 }
-            } else if !isLoadingMeta {
+            } else {
                 Text("No episodes available from installed metadata add-ons.")
                     .font(.subheadline)
                     .foregroundStyle(LumenfinTheme.fgTertiary)
                     .padding(16)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .lumenfinGlassCard(cornerRadius: 14)
+            }
+        }
+    }
+
+    private var episodeSearchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(LumenfinTheme.fgTertiary)
+
+            TextField("Search episodes (title, S01E02, date)...", text: $episodeSearchQuery)
+                .font(.subheadline)
+                .foregroundStyle(LumenfinTheme.fgPrimary)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+
+            if !episodeSearchQuery.isEmpty {
+                Button {
+                    episodeSearchQuery = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(LumenfinTheme.fgTertiary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear episode search")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(LumenfinTheme.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
+                )
+        )
+    }
+
+    private var episodeSkeletonList: some View {
+        VStack(spacing: 10) {
+            ForEach(0..<4, id: \.self) { _ in
+                HStack(spacing: 12) {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(LumenfinTheme.surfaceStrong)
+                        .frame(width: 112, height: 63)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(LumenfinTheme.surfaceStrong)
+                            .frame(width: 72, height: 10)
+
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(LumenfinTheme.surfaceStrong)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 14)
+
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(LumenfinTheme.surface)
+                            .frame(width: 140, height: 10)
+                    }
+                }
+                .padding(10)
+                .lumenfinGlassCard(cornerRadius: 14)
+                .opacity(skeletonPulse ? 0.55 : 0.9)
             }
         }
     }
@@ -498,21 +875,29 @@ public struct DetailView: View {
         }
     }
 
-    private func episodeRow(_ episode: VideoEpisode) -> some View {
+    private func episodeRow(_ episode: VideoEpisode, showSeasonCode: Bool) -> some View {
         let episodeHistory = store.historyEntry(for: fullMeta, videoId: episode.id)
         let watched = episodeHistory?.watched ?? store.isEpisodeWatched(metaId: fullMeta.id, videoId: episode.id)
         let progress = episodeHistory?.progress ?? 0
+        let shouldBlurSpoiler = store.blurUnwatched && !watched
+        let parsedReleaseDate = episode.released.flatMap { CalendarYMD.parse($0) }
+        let today = CalendarYMD.today()
+        let isUpcoming = parsedReleaseDate?.isFuture(from: today) ?? false
+        let isTBA = parsedReleaseDate == nil
+        let badgeCode = showSeasonCode && !episode.shortCode.isEmpty
+            ? episode.shortCode
+            : String(format: "E%02d", episode.episode)
 
         return HStack(alignment: .center, spacing: 10) {
             Button {
                 streamPickerTarget = StreamPickerTarget(meta: fullMeta, episode: episode)
             } label: {
                 HStack(alignment: .center, spacing: 12) {
-                    episodeThumbnail(episode, progress: progress)
+                    episodeThumbnail(episode, progress: progress, blurSpoiler: shouldBlurSpoiler)
 
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
-                            Text(String(format: "E%02d", episode.episode))
+                            Text(badgeCode)
                                 .font(.caption2.weight(.bold))
                                 .foregroundStyle(LumenfinTheme.fgPrimary)
                                 .padding(.horizontal, 6)
@@ -521,6 +906,36 @@ public struct DetailView: View {
                                     Capsule()
                                         .fill(LumenfinTheme.surfaceStrong)
                                 )
+
+                            if isUpcoming {
+                                Text("UPCOMING")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(LumenfinTheme.notice)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        Capsule()
+                                            .fill(LumenfinTheme.warningSoft)
+                                            .overlay(
+                                                Capsule()
+                                                    .strokeBorder(LumenfinTheme.warningBorder, lineWidth: 1)
+                                            )
+                                    )
+                            } else if isTBA {
+                                Text("TBA")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(LumenfinTheme.fgTertiary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        Capsule()
+                                            .fill(LumenfinTheme.surface)
+                                            .overlay(
+                                                Capsule()
+                                                    .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
+                                            )
+                                    )
+                            }
 
                             if let airDate = formattedReleaseDate(episode.released) {
                                 Text(airDate)
@@ -544,7 +959,8 @@ public struct DetailView: View {
                             .lineLimit(1)
 
                         if let desc = episode.description?.trimmingCharacters(in: .whitespacesAndNewlines),
-                           !desc.isEmpty {
+                           !desc.isEmpty
+                        {
                             Text(desc)
                                 .font(.caption)
                                 .foregroundStyle(LumenfinTheme.fgSecondary)
@@ -587,40 +1003,67 @@ public struct DetailView: View {
         }
     }
 
-    private func episodeThumbnail(_ episode: VideoEpisode, progress: Double) -> some View {
+    private func episodeThumbnail(
+        _ episode: VideoEpisode,
+        progress: Double,
+        blurSpoiler: Bool
+    ) -> some View {
         let thumbURL = episode.thumbnail ?? fullMeta.background ?? fullMeta.poster
         let clampedProgress = min(max(progress, 0), 1)
 
         return Color.clear
             .frame(width: 112, height: 63)
             .overlay {
-                if let thumbURL {
-                    AsyncImage(url: thumbURL) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image
-                                .resizable()
-                                .scaledToFill()
-                        case .failure, .empty:
-                            episodeThumbnailFallback
-                        @unknown default:
-                            episodeThumbnailFallback
+                Group {
+                    if let thumbURL {
+                        AsyncImage(url: thumbURL) { phase in
+                            switch phase {
+                            case .success(let image):
+                                image
+                                    .resizable()
+                                    .scaledToFill()
+                            case .failure, .empty:
+                                episodeThumbnailFallback
+                            @unknown default:
+                                episodeThumbnailFallback
+                            }
                         }
+                    } else {
+                        episodeThumbnailFallback
                     }
-                } else {
-                    episodeThumbnailFallback
                 }
+                .blur(radius: blurSpoiler ? 14 : 0)
             }
             .overlay {
-                Circle()
-                    .fill(LumenfinTheme.overlayBadge)
-                    .frame(width: 28, height: 28)
-                    .overlay {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(LumenfinTheme.fgPrimary)
-                            .offset(x: 1)
+                if blurSpoiler {
+                    HStack(spacing: 4) {
+                        Image(systemName: "eye.slash.fill")
+                            .font(.system(size: 9, weight: .bold))
+                        Text("Spoiler hidden")
+                            .font(.system(size: 9, weight: .semibold))
                     }
+                    .foregroundStyle(LumenfinTheme.fgPrimary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule()
+                            .fill(LumenfinTheme.overlayBadge)
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
+                            )
+                    )
+                } else {
+                    Circle()
+                        .fill(LumenfinTheme.overlayBadge)
+                        .frame(width: 28, height: 28)
+                        .overlay {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(LumenfinTheme.fgPrimary)
+                                .offset(x: 1)
+                        }
+                }
             }
             .overlay(alignment: .bottomLeading) {
                 if clampedProgress > 0.01 {
@@ -650,6 +1093,45 @@ public struct DetailView: View {
         }
     }
 
+    // MARK: - Helpers
+
+    private func handlePrimaryPlay() {
+        if canDirectResume,
+           let saved = activeHistoryEntry?.lastStream,
+           let streamURL = saved.url
+        {
+            let directStream = StreamSource(
+                addonName: saved.name.isEmpty ? "Saved Stream" : saved.name,
+                bingeGroup: saved.bingeGroup,
+                name: saved.name,
+                description: saved.description,
+                label: saved.label,
+                url: streamURL,
+                external: false,
+                headers: saved.headers,
+                subtitles: [],
+                providerURL: saved.providerURL
+            )
+            store.startPlayback(meta: fullMeta, episode: primaryEpisode, stream: directStream)
+            return
+        }
+        streamPickerTarget = StreamPickerTarget(meta: fullMeta, episode: primaryEpisode)
+    }
+
+    private func remainingTimeSuffix(for entry: WatchHistoryEntry) -> String {
+        guard entry.durationSeconds > 1 else { return "" }
+        let remainingSeconds = max(0, entry.durationSeconds - entry.positionSeconds)
+        let remainingMinutes = max(1, Int((remainingSeconds / 60.0).rounded()))
+        return "\(remainingMinutes) min left"
+    }
+
+    private func episodeCodeLabel(entry: WatchHistoryEntry, episode: VideoEpisode?) -> String {
+        if let season = entry.season, let ep = entry.episode, season > 0 || ep > 0 {
+            return String(format: "S%02dE%02d", season, ep)
+        }
+        return episode?.shortCode ?? ""
+    }
+
     private func formattedReleaseDate(_ raw: String?) -> String? {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -662,6 +1144,7 @@ public struct DetailView: View {
 
     private func loadFullMeta() async {
         isLoadingMeta = true
+        metaLoadError = nil
         applyDefaultSeason(for: fullMeta)
 
         do {
@@ -671,7 +1154,7 @@ public struct DetailView: View {
         } catch is CancellationError {
             return
         } catch {
-            // Keep initial metadata visible if full metadata fetch fails.
+            metaLoadError = error.localizedDescription
         }
 
         isLoadingMeta = false
@@ -682,6 +1165,14 @@ public struct DetailView: View {
         guard !seasons.isEmpty else { return }
 
         if hasUserSelectedSeason, let current = selectedSeason, seasons.contains(current) {
+            return
+        }
+
+        if let initialEpisodeId,
+           let targetSeason = meta.videos.first(where: { $0.id == initialEpisodeId })?.season,
+           seasons.contains(targetSeason)
+        {
+            selectedSeason = targetSeason
             return
         }
 

@@ -8,6 +8,7 @@ public struct DiscoverView: View {
     }
 
     @Environment(AppStore.self) private var store
+    @Environment(AppNavigationRouter.self) private var router
 
     @State private var selectedType: String = ""
     @State private var selectedCatalogId: String = ""
@@ -82,7 +83,7 @@ public struct DiscoverView: View {
     public var body: some View {
         NavigationStack {
             ZStack {
-                LumenfinTheme.pageBackground
+                LumenfinTheme.pageBackgroundGradient
                     .ignoresSafeArea()
 
                 VStack(spacing: 0) {
@@ -161,6 +162,16 @@ public struct DiscoverView: View {
             }
             .onChange(of: store.addons, initial: true) { _, _ in
                 reconcileSelections()
+                consumePendingNavigation()
+            }
+            .onAppear {
+                consumePendingNavigation()
+            }
+            .onChange(of: router.pendingDiscoverKind) { _, _ in
+                consumePendingNavigation()
+            }
+            .onChange(of: router.pendingDiscoverGenre) { _, _ in
+                consumePendingNavigation()
             }
             .task(id: queryKey) {
                 guard let catalog = activeCatalog else {
@@ -349,6 +360,48 @@ public struct DiscoverView: View {
         }
     }
 
+    private func consumePendingNavigation() {
+        let pendingKind = router.pendingDiscoverKind?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pendingGenre = router.pendingDiscoverGenre?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (pendingKind != nil && !(pendingKind?.isEmpty ?? true))
+            || (pendingGenre != nil && !(pendingGenre?.isEmpty ?? true))
+        else {
+            return
+        }
+
+        let types = store.discoverTypes
+        guard !types.isEmpty else { return }
+
+        if let pendingKind, !pendingKind.isEmpty {
+            if let matchedType = types.first(where: { $0.caseInsensitiveCompare(pendingKind) == .orderedSame }) {
+                selectedType = matchedType
+            }
+        }
+
+        let resolvedType = activeType ?? types[0]
+        let catalogs = store.discoverCatalogs(for: resolvedType)
+
+        if let pendingGenre, !pendingGenre.isEmpty {
+            if let matchingCatalog = catalogs.first(where: { option in
+                option.catalog.genres.contains { $0.caseInsensitiveCompare(pendingGenre) == .orderedSame }
+            }) {
+                selectedCatalogId = matchingCatalog.id
+                selectedGenre = matchingCatalog.catalog.genres.first {
+                    $0.caseInsensitiveCompare(pendingGenre) == .orderedSame
+                }
+            } else {
+                selectedCatalogId = catalogs.first?.id ?? ""
+                selectedGenre = nil
+            }
+        } else {
+            selectedCatalogId = catalogs.first?.id ?? ""
+            selectedGenre = nil
+        }
+
+        router.pendingDiscoverKind = nil
+        router.pendingDiscoverGenre = nil
+    }
+
     private func loadInitialPage(
         for option: DiscoverCatalogOption,
         genre: String?,
@@ -523,7 +576,7 @@ public struct CatalogGridView: View {
 
     public var body: some View {
         ZStack {
-            LumenfinTheme.pageBackground
+            LumenfinTheme.pageBackgroundGradient
                 .ignoresSafeArea()
 
             VStack(spacing: 0) {
@@ -749,10 +802,14 @@ public struct CatalogGridView: View {
 private enum DiscoverFormatting {
     static func typeLabel(for kind: String) -> String {
         switch kind.lowercased() {
+        case "tv":
+            return "TV"
         case "movie":
-            return "Movies"
+            return "Movie"
         case "series":
             return "Series"
+        case "channel":
+            return "Channel"
         default:
             return kind.capitalized
         }
@@ -830,6 +887,8 @@ private struct DiscoverFilterPill: View {
 }
 
 private struct DiscoverPosterGrid: View {
+    @Environment(AppStore.self) private var store
+
     let items: [MediaMeta]
     let canLoadMore: Bool
     let isLoadingMore: Bool
@@ -847,10 +906,36 @@ private struct DiscoverPosterGrid: View {
         VStack(spacing: 18) {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
                 ForEach(items) { meta in
+                    let inLibrary = store.isInLibrary(meta)
+                    let isWatched = store.isMediaWatched(meta)
+
                     NavigationLink(value: meta) {
-                        PosterCard(meta: meta)
+                        PosterCard(meta: meta, showWatchedBadge: isWatched)
                     }
                     .buttonStyle(.plain)
+                    .contextMenu {
+                        Button {
+                            store.toggleLibrary(meta)
+                        } label: {
+                            Label(
+                                inLibrary ? "Remove from Library" : "Add to Library",
+                                systemImage: inLibrary ? "bookmark.slash" : "bookmark.fill"
+                            )
+                        }
+
+                        Button {
+                            if meta.isSeries {
+                                store.markSeriesWatched(meta: meta, watched: !isWatched)
+                            } else {
+                                store.markWatched(meta: meta, episode: nil, watched: !isWatched)
+                            }
+                        } label: {
+                            Label(
+                                isWatched ? "Mark Unwatched" : "Mark Watched",
+                                systemImage: isWatched ? "eye.slash" : "checkmark.circle"
+                            )
+                        }
+                    }
                     .onAppear {
                         onItemAppear(meta)
                     }

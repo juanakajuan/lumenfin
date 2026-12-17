@@ -244,6 +244,48 @@ public struct PlayerTracksSheet: View {
             .padding(11)
             .lumenfinGlassCard(cornerRadius: 12)
         }
+
+        VStack(alignment: .leading, spacing: 8) {
+            sectionTitle("AUDIO CHANNELS")
+
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 6) {
+                    ForEach(AudioChannels.allCases) { channel in
+                        let isSelected = store.audioChannels == channel
+                        Button {
+                            store.audioChannels = channel
+                            controller.ksController.setAudioChannels(channel)
+                        } label: {
+                            Text(channel.label)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .foregroundStyle(isSelected ? Color.white : LumenfinTheme.fgSecondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(isSelected ? LumenfinTheme.accent : LumenfinTheme.surface)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .strokeBorder(
+                                                    isSelected ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
+                                                    lineWidth: 1
+                                                )
+                                        )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                Text(store.audioChannels.summary)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(LumenfinTheme.fgSecondary)
+            }
+            .padding(11)
+            .lumenfinGlassCard(cornerRadius: 12)
+        }
     }
 
     // MARK: Subtitles Tab
@@ -419,7 +461,10 @@ public struct PlayerTracksSheet: View {
                         .buttonStyle(.plain)
                     }
 
-                    HStack(spacing: 6) {
+                    LazyVGrid(
+                        columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3),
+                        spacing: 6
+                    ) {
                         ForEach(SubtitleColorPreset.allCases) { preset in
                             let isSelected = appearance.color == preset
                             Button {
@@ -460,8 +505,82 @@ public struct PlayerTracksSheet: View {
 
                 Divider().overlay(LumenfinTheme.borderSubtle)
 
-                // Background Opacity (0% - 85%)
+                // Outline Color
                 VStack(alignment: .leading, spacing: 6) {
+                    Text("Outline Color")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(LumenfinTheme.fgPrimary)
+
+                    HStack(spacing: 6) {
+                        ForEach(SubtitleOutlineColor.allCases) { outline in
+                            let isSelected = store.subtitleOutlineColor == outline
+                            Button {
+                                store.subtitleOutlineColor = outline
+                            } label: {
+                                Text(outline.label)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                    .foregroundStyle(isSelected ? Color.white : LumenfinTheme.fgSecondary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 7.5)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .fill(isSelected ? LumenfinTheme.accent : LumenfinTheme.surface)
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                    .strokeBorder(
+                                                        isSelected ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
+                                                        lineWidth: 1
+                                                    )
+                                            )
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                Divider().overlay(LumenfinTheme.borderSubtle)
+
+                // Background Color & Opacity (0% - 85%)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Background Color")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(LumenfinTheme.fgPrimary)
+
+                    LazyVGrid(
+                        columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 2),
+                        spacing: 6
+                    ) {
+                        ForEach(SubtitleBackgroundColor.allCases) { bg in
+                            let isSelected = store.subtitleBackgroundColor == bg
+                            Button {
+                                store.subtitleBackgroundColor = bg
+                            } label: {
+                                Text(bg.label)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                    .foregroundStyle(isSelected ? Color.white : LumenfinTheme.fgSecondary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 7.5)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .fill(isSelected ? LumenfinTheme.accent : LumenfinTheme.surface)
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                    .strokeBorder(
+                                                        isSelected ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
+                                                        lineWidth: 1
+                                                    )
+                                            )
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
                     HStack(spacing: 6) {
                         Text("Background Opacity")
                             .font(.system(size: 13, weight: .semibold))
@@ -524,73 +643,27 @@ public struct PlayerTracksSheet: View {
 
                 Divider().overlay(LumenfinTheme.borderSubtle)
 
-                // Scale multiplier
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Text("Text Scale")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(LumenfinTheme.fgPrimary)
-                        Spacer()
-                        Text("\(Int((controller.subtitleScale * 100).rounded()))%")
-                            .font(.system(size: 12, weight: .bold).monospacedDigit())
-                            .foregroundStyle(LumenfinTheme.accent)
-
-                        if abs(controller.subtitleScale - 1.0) > 0.01 {
-                            Button("Reset") {
-                                store.subtitleScale = 1.0
-                                controller.setSubtitleScale(1.0)
-                            }
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(LumenfinTheme.fgSecondary)
-                            .buttonStyle(.plain)
+                // ASS/SSA Styling Toggle
+                Toggle(
+                    isOn: Binding(
+                        get: { store.assStyling },
+                        set: { newValue in
+                            store.assStyling = newValue
+                            controller.ksController.setAssStyling(newValue)
                         }
-                    }
-
-                    Slider(
-                        value: Binding(
-                            get: { min(max(controller.subtitleScale, 0.60), 1.60) },
-                            set: { newValue in
-                                let stepped = (newValue * 20).rounded() / 20
-                                store.subtitleScale = stepped
-                                controller.setSubtitleScale(stepped)
-                            }
-                        ),
-                        in: 0.60...1.60,
-                        step: 0.05
                     )
-                    .tint(LumenfinTheme.accent)
-                }
-
-                Divider().overlay(LumenfinTheme.borderSubtle)
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("Position Offset")
+                ) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("ASS / Styled Subtitles")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(LumenfinTheme.fgPrimary)
-                        Spacer()
-                        Text("\(controller.subtitleOffset)%")
-                            .font(.system(size: 12, weight: .bold).monospacedDigit())
-                            .foregroundStyle(LumenfinTheme.accent)
-                    }
-
-                    HStack(spacing: 6) {
-                        stepperPill("Higher", systemImage: "arrow.up") {
-                            let next = max(60, controller.subtitleOffset - 5)
-                            store.subtitleOffset = next
-                            controller.setSubtitleOffset(next)
-                        }
-                        stepperPill("Default", systemImage: nil) {
-                            store.subtitleOffset = 95
-                            controller.setSubtitleOffset(95)
-                        }
-                        stepperPill("Lower", systemImage: "arrow.down") {
-                            let next = min(100, controller.subtitleOffset + 5)
-                            store.subtitleOffset = next
-                            controller.setSubtitleOffset(next)
-                        }
+                        Text("Keep embedded formatting, or strip to plain text")
+                            .font(.system(size: 11))
+                            .foregroundStyle(LumenfinTheme.fgTertiary)
+                            .lineLimit(2)
                     }
                 }
+                .tint(LumenfinTheme.accent)
 
                 Divider().overlay(LumenfinTheme.borderSubtle)
 
@@ -631,7 +704,7 @@ public struct PlayerTracksSheet: View {
                                 controller.setSubtitleDelay(clampDelay(snapped))
                             }
                         ),
-                        in: -5.0...5.0,
+                        in: -60.0...60.0,
                         step: 0.25
                     )
                     .tint(LumenfinTheme.accent)
@@ -644,7 +717,17 @@ public struct PlayerTracksSheet: View {
 
     private func subtitlePreviewBanner(_ appearance: SubtitleAppearance) -> some View {
         let previewSize = CGFloat(min(max(appearance.fontSize * 0.72, 12.0), 24.0))
-        let hasBackdrop = appearance.backgroundOpacity > 0.01
+        let bgColor = store.subtitleBackgroundColor
+        let presetAlpha = Double(bgColor.hexRGBA & 0xFF) / 255.0
+        let hasBackdrop = bgColor != .none && appearance.backgroundOpacity > 0.01 && presetAlpha > 0.01
+        let bgFill = Color(
+            hex: bgColor.hexRGBA >> 8,
+            alpha: min(max(presetAlpha * (appearance.backgroundOpacity / 0.70), 0.0), 0.96)
+        )
+        let outline = store.subtitleOutlineColor
+        let outlineShadowColor: Color = outline == .none
+            ? .clear
+            : Color(hex: outline.hexRGBA >> 8, alpha: Double(outline.hexRGBA & 0xFF) / 255.0)
 
         return ZStack {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -658,13 +741,14 @@ public struct PlayerTracksSheet: View {
                 .font(.system(size: previewSize, weight: appearance.isBold ? .bold : .medium))
                 .foregroundStyle(Color(hex: appearance.color.hexRGB))
                 .lineLimit(1)
-                .shadow(color: Color.black.opacity(0.9), radius: 2, x: 0, y: 1)
+                .shadow(color: outlineShadowColor.opacity(0.95), radius: 1.2, x: 0, y: 1)
+                .shadow(color: outlineShadowColor.opacity(0.8), radius: 2, x: 0, y: 0)
                 .padding(.horizontal, hasBackdrop ? 10 : 4)
                 .padding(.vertical, hasBackdrop ? 4 : 2)
                 .background {
                     if hasBackdrop {
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(Color.black.opacity(appearance.backgroundOpacity))
+                            .fill(bgFill)
                     }
                 }
                 .padding(.horizontal, 10)
@@ -800,7 +884,7 @@ public struct PlayerTracksSheet: View {
     }
 
     private func clampDelay(_ value: Double) -> Double {
-        min(max(value, -5.0), 5.0)
+        min(max(value, -60.0), 60.0)
     }
 
     private func formatDelay(_ seconds: Double) -> String {
@@ -845,7 +929,7 @@ public struct PlayerSettingsSheet: View {
     private let onClose: (@MainActor () -> Void)?
 
     private let seekSteps: [Int] = [5, 10, 15, 30]
-    private let speedPresets: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
+    private let speedPresets: [Float] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
 
     public init(
         controller: UnifiedPlayerController,
@@ -1020,12 +1104,13 @@ public struct PlayerSettingsSheet: View {
             sectionTitle("PLAYBACK SPEED")
 
             LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4),
+                columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3),
                 spacing: 6
             ) {
                 ForEach(speedPresets, id: \.self) { rate in
                     let isSelected = abs(controller.playbackRate - rate) < 0.01
                     Button {
+                        store.defaultPlaybackSpeed = Double(rate)
                         controller.setRate(rate)
                     } label: {
                         Text(formatRate(rate))

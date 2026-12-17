@@ -215,7 +215,7 @@ public struct SyncLibraryRecord: Codable, Hashable, Identifiable, Sendable {
 public struct SyncProgressPutResponse: Codable, Hashable, Sendable {
     public let applied: Bool
     public let cursor: Int64
-    public let record: SyncProgressRecord
+    public let record: SyncProgressRecord?
 
     enum CodingKeys: String, CodingKey {
         case applied
@@ -223,10 +223,200 @@ public struct SyncProgressPutResponse: Codable, Hashable, Sendable {
         case record
     }
 
-    public init(applied: Bool, cursor: Int64, record: SyncProgressRecord) {
+    public init(applied: Bool = false, cursor: Int64 = 0, record: SyncProgressRecord? = nil) {
         self.applied = applied
         self.cursor = cursor
         self.record = record
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.applied = try container.decodeIfPresent(Bool.self, forKey: .applied) ?? false
+        self.cursor = try container.decodeIfPresent(Int64.self, forKey: .cursor) ?? 0
+        self.record = try container.decodeIfPresent(SyncProgressRecord.self, forKey: .record)
+    }
+}
+
+public struct SessionInfo: Codable, Hashable, Identifiable, Sendable {
+    public let id: String
+    public let createdAtMs: Int64
+    public let expiresAtMs: Int64
+    public let current: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case createdAtMs = "created_at_ms"
+        case expiresAtMs = "expires_at_ms"
+        case current
+    }
+
+    public init(
+        id: String,
+        createdAtMs: Int64,
+        expiresAtMs: Int64,
+        current: Bool = false
+    ) {
+        self.id = id
+        self.createdAtMs = createdAtMs
+        self.expiresAtMs = expiresAtMs
+        self.current = current
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.createdAtMs = try container.decode(Int64.self, forKey: .createdAtMs)
+        self.expiresAtMs = try container.decode(Int64.self, forKey: .expiresAtMs)
+        self.current = try container.decodeIfPresent(Bool.self, forKey: .current) ?? false
+    }
+}
+
+public struct SessionsListResponse: Codable, Hashable, Sendable {
+    public let sessions: [SessionInfo]
+
+    enum CodingKeys: String, CodingKey {
+        case sessions
+    }
+
+    public init(sessions: [SessionInfo] = []) {
+        self.sessions = sessions
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.sessions = try container.decodeIfPresent([SessionInfo].self, forKey: .sessions) ?? []
+    }
+}
+
+public struct ChangePasswordResponse: Codable, Hashable, Sendable {
+    public let ok: Bool
+    public let revokedSessions: Int
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case revokedSessions = "revoked_sessions"
+    }
+
+    public init(ok: Bool = false, revokedSessions: Int = 0) {
+        self.ok = ok
+        self.revokedSessions = revokedSessions
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = try container.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        self.revokedSessions = try container.decodeIfPresent(Int.self, forKey: .revokedSessions) ?? 0
+    }
+}
+
+public struct RevokeSessionsResponse: Codable, Hashable, Sendable {
+    public let ok: Bool
+    public let revokedSessions: Int
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case revokedSessions = "revoked_sessions"
+    }
+
+    public init(ok: Bool = false, revokedSessions: Int = 0) {
+        self.ok = ok
+        self.revokedSessions = revokedSessions
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = try container.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        self.revokedSessions = try container.decodeIfPresent(Int.self, forKey: .revokedSessions) ?? 0
+    }
+}
+
+public struct RevokeSessionResponse: Codable, Hashable, Sendable {
+    public let ok: Bool
+    public let revokedCurrent: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case revokedCurrent = "revoked_current"
+    }
+
+    public init(ok: Bool = false, revokedCurrent: Bool = false) {
+        self.ok = ok
+        self.revokedCurrent = revokedCurrent
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = try container.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        self.revokedCurrent = try container.decodeIfPresent(Bool.self, forKey: .revokedCurrent) ?? false
+    }
+}
+
+public struct ClearHistoryResponse: Codable, Hashable, Sendable {
+    public let ok: Bool
+    public let cleared: Int
+    public let cursor: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case cleared
+        case cursor
+    }
+
+    public init(ok: Bool = false, cleared: Int = 0, cursor: Int64 = 0) {
+        self.ok = ok
+        self.cleared = cleared
+        self.cursor = cursor
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = try container.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        self.cleared = try container.decodeIfPresent(Int.self, forKey: .cleared) ?? 0
+        self.cursor = try container.decodeIfPresent(Int64.self, forKey: .cursor) ?? 0
+    }
+}
+
+public struct CloudAccountExport: Codable, Hashable, Sendable {
+    public let exportedAtMs: Int64
+    public let account: SyncAccount
+    public let cursor: Int64
+    public let activeSessions: Int
+    public let progress: [SyncProgressRecord]
+    public let library: [SyncLibraryRecord]
+
+    enum CodingKeys: String, CodingKey {
+        case exportedAtMs = "exported_at_ms"
+        case account
+        case cursor
+        case activeSessions = "active_sessions"
+        case progress
+        case library
+    }
+
+    public init(
+        exportedAtMs: Int64,
+        account: SyncAccount,
+        cursor: Int64 = 0,
+        activeSessions: Int = 0,
+        progress: [SyncProgressRecord] = [],
+        library: [SyncLibraryRecord] = []
+    ) {
+        self.exportedAtMs = exportedAtMs
+        self.account = account
+        self.cursor = cursor
+        self.activeSessions = activeSessions
+        self.progress = progress
+        self.library = library
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.exportedAtMs = try container.decode(Int64.self, forKey: .exportedAtMs)
+        self.account = try container.decode(SyncAccount.self, forKey: .account)
+        self.cursor = try container.decodeIfPresent(Int64.self, forKey: .cursor) ?? 0
+        self.activeSessions = try container.decodeIfPresent(Int.self, forKey: .activeSessions) ?? 0
+        self.progress = try container.decodeIfPresent([SyncProgressRecord].self, forKey: .progress) ?? []
+        self.library = try container.decodeIfPresent([SyncLibraryRecord].self, forKey: .library) ?? []
     }
 }
 
@@ -390,6 +580,54 @@ public actor LumenfinSyncClient {
         }
     }
 
+    public static func normalizeServerURL(_ raw: String) throws -> URL {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              var components = URLComponents(string: trimmed)
+        else {
+            throw SyncError.invalidBaseURL
+        }
+
+        guard components.user == nil,
+              components.password == nil,
+              components.query == nil,
+              components.percentEncodedQuery == nil,
+              components.fragment == nil,
+              components.percentEncodedFragment == nil
+        else {
+            throw SyncError.invalidBaseURL
+        }
+
+        let scheme = components.scheme?.lowercased()
+        let host = components.host?.lowercased()
+        switch scheme {
+        case "https":
+            guard let host, !host.isEmpty else {
+                throw SyncError.invalidBaseURL
+            }
+        case "http":
+            guard isLoopbackHost(host) else {
+                throw SyncError.invalidBaseURL
+            }
+        default:
+            throw SyncError.invalidBaseURL
+        }
+
+        while components.path.hasSuffix("/") {
+            components.path.removeLast()
+        }
+
+        guard let normalized = components.url else {
+            throw SyncError.invalidBaseURL
+        }
+        return normalized
+    }
+
+    private static func isLoopbackHost(_ host: String?) -> Bool {
+        guard let host else { return false }
+        return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+    }
+
     public func currentToken() -> String? {
         authToken
     }
@@ -514,6 +752,187 @@ public actor LumenfinSyncClient {
         )
     }
 
+    public func changePassword(
+        currentPassword: String,
+        newPassword: String,
+        confirmPassword: String,
+        revokeOtherSessions: Bool = true
+    ) async throws -> ChangePasswordResponse {
+        guard !currentPassword.isEmpty else {
+            throw SyncError.invalidCredentials("Enter your current password.")
+        }
+        guard currentPassword.count <= 128 else {
+            throw SyncError.invalidCredentials("Current password is too long.")
+        }
+        guard newPassword.count >= 8 else {
+            throw SyncError.invalidCredentials("New password must be at least 8 characters.")
+        }
+        guard newPassword.count <= 128 else {
+            throw SyncError.invalidCredentials("New password must be at most 128 characters.")
+        }
+        guard newPassword == confirmPassword else {
+            throw SyncError.invalidCredentials("New passwords do not match.")
+        }
+        guard newPassword != currentPassword else {
+            throw SyncError.invalidCredentials("New password must be different from your current password.")
+        }
+
+        let payload = ChangePasswordRequest(
+            currentPassword: currentPassword,
+            newPassword: newPassword,
+            confirmPassword: confirmPassword,
+            revokeOtherSessions: revokeOtherSessions
+        )
+        let url = try makeURL(path: "/v1/auth/password")
+        return try await send(
+            method: "POST",
+            url: url,
+            body: payload,
+            requiresAuth: true
+        )
+    }
+
+    public func listSessions() async throws -> SessionsListResponse {
+        let url = try makeURL(path: "/v1/auth/sessions")
+        return try await send(
+            method: "GET",
+            url: url,
+            requiresAuth: true
+        )
+    }
+
+    public func revokeOtherSessions() async throws -> RevokeSessionsResponse {
+        let url = try makeURL(path: "/v1/auth/sessions")
+        return try await send(
+            method: "DELETE",
+            url: url,
+            requiresAuth: true
+        )
+    }
+
+    public func revokeSession(sessionId: String) async throws -> RevokeSessionResponse {
+        let normalizedId = try Self.validateSessionId(sessionId)
+        let url = try makeURL(path: "/v1/auth/sessions/\(normalizedId)")
+        return try await send(
+            method: "DELETE",
+            url: url,
+            requiresAuth: true
+        )
+    }
+
+    public func clearCloudHistory() async throws -> ClearHistoryResponse {
+        let url = try makeURL(path: "/v1/sync/history/clear")
+        return try await send(
+            method: "POST",
+            url: url,
+            requiresAuth: true
+        )
+    }
+
+    public func exportCloudAccount() async throws -> CloudAccountExport {
+        let url = try makeURL(path: "/v1/account/export")
+        return try await send(
+            method: "GET",
+            url: url,
+            requiresAuth: true
+        )
+    }
+
+    public func deleteAccount(password: String) async throws {
+        guard !password.isEmpty else {
+            throw SyncError.invalidCredentials("Enter your password to confirm account deletion.")
+        }
+        guard password.count <= 128 else {
+            throw SyncError.invalidCredentials("Password is too long.")
+        }
+
+        let payload = DeleteAccountRequest(password: password)
+        let url = try makeURL(path: "/v1/account")
+        let _: EmptyOrOkResponse = try await send(
+            method: "DELETE",
+            url: url,
+            body: payload,
+            requiresAuth: true
+        )
+        authToken = nil
+    }
+
+    // MARK: - Static Account Management Convenience Methods
+
+    public static func changePassword(
+        baseURL: URL,
+        token: String,
+        currentPassword: String,
+        newPassword: String,
+        confirmPassword: String,
+        revokeOtherSessions: Bool = true
+    ) async throws -> ChangePasswordResponse {
+        let normalized = try normalizeServerURL(baseURL.absoluteString)
+        let client = LumenfinSyncClient(baseURL: normalized, authToken: token)
+        return try await client.changePassword(
+            currentPassword: currentPassword,
+            newPassword: newPassword,
+            confirmPassword: confirmPassword,
+            revokeOtherSessions: revokeOtherSessions
+        )
+    }
+
+    public static func listSessions(
+        baseURL: URL,
+        token: String
+    ) async throws -> SessionsListResponse {
+        let normalized = try normalizeServerURL(baseURL.absoluteString)
+        let client = LumenfinSyncClient(baseURL: normalized, authToken: token)
+        return try await client.listSessions()
+    }
+
+    public static func revokeOtherSessions(
+        baseURL: URL,
+        token: String
+    ) async throws -> RevokeSessionsResponse {
+        let normalized = try normalizeServerURL(baseURL.absoluteString)
+        let client = LumenfinSyncClient(baseURL: normalized, authToken: token)
+        return try await client.revokeOtherSessions()
+    }
+
+    public static func revokeSession(
+        baseURL: URL,
+        token: String,
+        sessionId: String
+    ) async throws -> RevokeSessionResponse {
+        let normalized = try normalizeServerURL(baseURL.absoluteString)
+        let client = LumenfinSyncClient(baseURL: normalized, authToken: token)
+        return try await client.revokeSession(sessionId: sessionId)
+    }
+
+    public static func clearCloudHistory(
+        baseURL: URL,
+        token: String
+    ) async throws -> ClearHistoryResponse {
+        let normalized = try normalizeServerURL(baseURL.absoluteString)
+        let client = LumenfinSyncClient(baseURL: normalized, authToken: token)
+        return try await client.clearCloudHistory()
+    }
+
+    public static func exportCloudAccount(
+        baseURL: URL,
+        token: String
+    ) async throws -> CloudAccountExport {
+        let normalized = try normalizeServerURL(baseURL.absoluteString)
+        let client = LumenfinSyncClient(baseURL: normalized, authToken: token)
+        return try await client.exportCloudAccount()
+    }
+
+    public static func deleteAccount(
+        baseURL: URL,
+        token: String,
+        password: String
+    ) async throws {
+        let normalized = try normalizeServerURL(baseURL.absoluteString)
+        let client = LumenfinSyncClient(baseURL: normalized, authToken: token)
+        try await client.deleteAccount(password: password)
+    }
+
     // MARK: - Private Wire Types
 
     private struct RegisterRequest: Encodable, Sendable {
@@ -548,6 +967,28 @@ public actor LumenfinSyncClient {
         }
     }
 
+    private struct ChangePasswordRequest: Encodable, Sendable {
+        let currentPassword: String
+        let newPassword: String
+        let confirmPassword: String
+        let revokeOtherSessions: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case currentPassword = "current_password"
+            case newPassword = "new_password"
+            case confirmPassword = "confirm_password"
+            case revokeOtherSessions = "revoke_other_sessions"
+        }
+    }
+
+    private struct DeleteAccountRequest: Encodable, Sendable {
+        let password: String
+
+        enum CodingKeys: String, CodingKey {
+            case password
+        }
+    }
+
     private struct HealthResponse: Decodable, Sendable {
         let ok: Bool
     }
@@ -556,12 +997,86 @@ public actor LumenfinSyncClient {
         let ok: Bool?
     }
 
-    private struct ErrorEnvelope: Decodable, Sendable {
-        let error: String?
+    private struct NestedErrorMessage: Decodable, Sendable {
         let message: String?
     }
 
+    private enum ErrorField: Decodable, Sendable {
+        case string(String)
+        case object(NestedErrorMessage)
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            if let value = try? container.decode(String.self) {
+                self = .string(value)
+            } else if let nested = try? container.decode(NestedErrorMessage.self) {
+                self = .object(nested)
+            } else {
+                self = .object(NestedErrorMessage(message: nil))
+            }
+        }
+
+        var message: String? {
+            switch self {
+            case .string(let value):
+                return value
+            case .object(let nested):
+                return nested.message
+            }
+        }
+    }
+
+    private struct ErrorEnvelope: Decodable, Sendable {
+        let error: ErrorField?
+        let message: String?
+
+        var rawMessage: String? {
+            if let errorMessage = error?.message {
+                return errorMessage
+            }
+            return message
+        }
+    }
+
     // MARK: - Request Execution
+
+    private static func validateSessionId(_ sessionId: String) throws -> String {
+        guard sessionId.utf8.count == 24,
+              sessionId.utf8.allSatisfy({ byte in
+                  (0x30 ... 0x39).contains(byte)
+                      || (0x61 ... 0x66).contains(byte)
+                      || (0x41 ... 0x46).contains(byte)
+              })
+        else {
+            throw SyncError.invalidCredentials("Invalid session ID.")
+        }
+        return sessionId.lowercased()
+    }
+
+    private static func sanitizeAPIError(_ raw: String) -> String? {
+        let collapsed = raw
+            .split(whereSeparator: \.isWhitespace)
+            .map { word in
+                String(word.unicodeScalars.filter { $0.properties.generalCategory != .control })
+            }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+
+        guard !collapsed.isEmpty else {
+            return nil
+        }
+
+        let lower = collapsed.lowercased()
+        if lower.hasPrefix("<!doctype") || lower.hasPrefix("<html") {
+            return nil
+        }
+
+        let maxChars = 160
+        if collapsed.count > maxChars {
+            return String(collapsed.prefix(maxChars - 1)) + "…"
+        }
+        return collapsed
+    }
 
     private static func normalizeToken(_ token: String?) -> String? {
         guard let trimmed = token?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -638,13 +1153,21 @@ public actor LumenfinSyncClient {
         }
 
         guard (200 ..< 300).contains(httpResponse.statusCode) else {
-            if let envelope = try? decoder.decode(ErrorEnvelope.self, from: data) {
-                let message = envelope.error ?? envelope.message
-                if let message, !message.isEmpty {
-                    throw SyncError.serverError(statusCode: httpResponse.statusCode, message: message)
-                }
+            if let envelope = try? decoder.decode(ErrorEnvelope.self, from: data),
+               let rawMessage = envelope.rawMessage,
+               let sanitized = Self.sanitizeAPIError(rawMessage)
+            {
+                throw SyncError.serverError(statusCode: httpResponse.statusCode, message: sanitized)
             }
             throw SyncError.httpStatus(httpResponse.statusCode)
+        }
+
+        if !data.isEmpty,
+           let envelope = try? decoder.decode(ErrorEnvelope.self, from: data),
+           let rawError = envelope.error?.message,
+           let sanitized = Self.sanitizeAPIError(rawError)
+        {
+            throw SyncError.serverError(statusCode: httpResponse.statusCode, message: sanitized)
         }
 
         if ResponsePayload.self == EmptyOrOkResponse.self, data.isEmpty {

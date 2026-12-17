@@ -4,17 +4,65 @@ import Observation
 import UIKit
 #endif
 
+public enum AppStoreProfileError: LocalizedError, Sendable, Equatable {
+    case profileNotFound
+    case cannotDeleteLastProfile
+    case invalidPin
+    case pinRequired
+    case addonNotFound
+    case invalidPersistenceData(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .profileNotFound:
+            return "Profile not found."
+        case .cannotDeleteLastProfile:
+            return "Cannot delete the last remaining profile."
+        case .invalidPin:
+            return "Incorrect PIN."
+        case .pinRequired:
+            return "Enter the profile PIN to continue."
+        case .addonNotFound:
+            return "Add-on not found."
+        case .invalidPersistenceData(let reason):
+            return reason
+        }
+    }
+}
+
 @MainActor
 @Observable
 public final class AppStore {
+    public static let defaultSyncServerURL = "https://lumenfin-sync.juanix.workers.dev"
+    public static let coreCinemetaManifestId = "com.linvo.cinemeta"
+    private static let maxSearchHistoryCount = 12
+
+    // MARK: - Multi-Profile & Lock State
+
+    public private(set) var profiles: [StoredProfile] = [StoredProfile(meta: .mainDefault())]
+    public private(set) var activeProfileId: ProfileId = .main
+    public private(set) var lockState: ProfileLockState = .unlocked(lastActivity: Date())
+
+    public var activeProfile: ProfileMeta {
+        profiles.first(where: { $0.id == activeProfileId })?.meta
+            ?? profiles.first?.meta
+            ?? .mainDefault()
+    }
+
+    // MARK: - Active Profile Collections
+
     public private(set) var addons: [Addon] = []
     public private(set) var library: [MediaMeta] = []
     public private(set) var history: [WatchHistoryEntry] = []
+    public private(set) var searchHistory: [String] = []
+    public private(set) var rememberedSeasons: [String: Int] = [:]
+
+    // MARK: - Playback & Appearance Settings
 
     public var preferredPlayer: PreferredPlayer = .inApp {
         didSet {
             if hasLoadedProfile, preferredPlayer != oldValue {
-                saveProfile()
+                scheduleSave()
             }
         }
     }
@@ -22,7 +70,7 @@ public final class AppStore {
     public var internalPlayerEngine: InternalPlayerEngine = .ksPlayer {
         didSet {
             if hasLoadedProfile, internalPlayerEngine != oldValue {
-                saveProfile()
+                scheduleSave()
             }
         }
     }
@@ -30,7 +78,7 @@ public final class AppStore {
     public var seekIntervalSeconds: Int = 10 {
         didSet {
             if hasLoadedProfile, seekIntervalSeconds != oldValue {
-                saveProfile()
+                scheduleSave()
             }
         }
     }
@@ -38,7 +86,7 @@ public final class AppStore {
     public var audioLeveler: AudioLeveler = .off {
         didSet {
             if hasLoadedProfile, audioLeveler != oldValue {
-                saveProfile()
+                scheduleSave()
             }
         }
     }
@@ -46,7 +94,7 @@ public final class AppStore {
     public var hdrMode: HDRMode = .auto {
         didSet {
             if hasLoadedProfile, hdrMode != oldValue {
-                saveProfile()
+                scheduleSave()
             }
         }
     }
@@ -54,7 +102,7 @@ public final class AppStore {
     public var videoFillMode: VideoFillMode = .fit {
         didSet {
             if hasLoadedProfile, videoFillMode != oldValue {
-                saveProfile()
+                scheduleSave()
             }
         }
     }
@@ -62,7 +110,7 @@ public final class AppStore {
     public var subtitleScale: Double = 1.0 {
         didSet {
             if hasLoadedProfile, abs(subtitleScale - oldValue) > 0.001 {
-                saveProfile()
+                scheduleSave()
             }
         }
     }
@@ -70,7 +118,7 @@ public final class AppStore {
     public var subtitleOffset: Int = 95 {
         didSet {
             if hasLoadedProfile, subtitleOffset != oldValue {
-                saveProfile()
+                scheduleSave()
             }
         }
     }
@@ -78,12 +126,146 @@ public final class AppStore {
     public var subtitleAppearance: SubtitleAppearance = SubtitleAppearance() {
         didSet {
             if hasLoadedProfile, subtitleAppearance != oldValue {
-                saveProfile()
+                scheduleSave()
             }
         }
     }
 
-    public private(set) var rememberedSeasons: [String: Int] = [:]
+    public var themeId: String = "monochrome" {
+        didSet {
+            if hasLoadedProfile, themeId != oldValue {
+                scheduleSave()
+            }
+        }
+    }
+
+    public var spotlightAutoplay: Bool = true {
+        didSet {
+            if hasLoadedProfile, spotlightAutoplay != oldValue {
+                scheduleSave()
+            }
+        }
+    }
+
+    public var showSpotlight: Bool = true {
+        didSet {
+            if hasLoadedProfile, showSpotlight != oldValue {
+                scheduleSave()
+            }
+        }
+    }
+
+    public var blurUnwatched: Bool = false {
+        didSet {
+            if hasLoadedProfile, blurUnwatched != oldValue {
+                scheduleSave()
+            }
+        }
+    }
+
+    public var showPlayerClock: Bool = false {
+        didSet {
+            if hasLoadedProfile, showPlayerClock != oldValue {
+                scheduleSave()
+            }
+        }
+    }
+
+    public var showPlayerStats: Bool = false {
+        didSet {
+            if hasLoadedProfile, showPlayerStats != oldValue {
+                scheduleSave()
+            }
+        }
+    }
+
+    public var autoplayNextEpisode: Bool = true {
+        didSet {
+            if hasLoadedProfile, autoplayNextEpisode != oldValue {
+                scheduleSave()
+            }
+        }
+    }
+
+    public var nextVideoCountdownSecs: Int = 10 {
+        didSet {
+            if hasLoadedProfile, nextVideoCountdownSecs != oldValue {
+                scheduleSave()
+            }
+        }
+    }
+
+    public var defaultPlaybackSpeed: Double = 1.0 {
+        didSet {
+            if hasLoadedProfile, abs(defaultPlaybackSpeed - oldValue) > 0.001 {
+                scheduleSave()
+            }
+        }
+    }
+
+    public var primaryAudioLanguage: String = "eng" {
+        didSet {
+            if hasLoadedProfile, primaryAudioLanguage != oldValue {
+                scheduleSave()
+            }
+        }
+    }
+
+    public var secondaryAudioLanguage: String = "" {
+        didSet {
+            if hasLoadedProfile, secondaryAudioLanguage != oldValue {
+                scheduleSave()
+            }
+        }
+    }
+
+    public var primarySubLanguage: String = "eng" {
+        didSet {
+            if hasLoadedProfile, primarySubLanguage != oldValue {
+                scheduleSave()
+            }
+        }
+    }
+
+    public var secondarySubLanguage: String = "" {
+        didSet {
+            if hasLoadedProfile, secondarySubLanguage != oldValue {
+                scheduleSave()
+            }
+        }
+    }
+
+    public var assStyling: Bool = true {
+        didSet {
+            if hasLoadedProfile, assStyling != oldValue {
+                scheduleSave()
+            }
+        }
+    }
+
+    public var audioChannels: AudioChannels = .auto {
+        didSet {
+            if hasLoadedProfile, audioChannels != oldValue {
+                scheduleSave()
+            }
+        }
+    }
+
+    public var subtitleBackgroundColor: SubtitleBackgroundColor = .translucentBlack {
+        didSet {
+            if hasLoadedProfile, subtitleBackgroundColor != oldValue {
+                scheduleSave()
+            }
+        }
+    }
+
+    public var subtitleOutlineColor: SubtitleOutlineColor = .black {
+        didSet {
+            if hasLoadedProfile, subtitleOutlineColor != oldValue {
+                scheduleSave()
+            }
+        }
+    }
 
     public var verifyShowTelemetry: Bool = false
     public var verifyEngineOverride: InternalPlayerEngine? = nil
@@ -92,7 +274,7 @@ public final class AppStore {
         verifyEngineOverride ?? internalPlayerEngine
     }
 
-    public static let defaultSyncServerURL = "https://lumenfin-sync.juanix.workers.dev"
+    // MARK: - Accounts & Sync State
 
     public private(set) var stremioEmail: String?
     public var isStremioLinked: Bool { stremioAuthKey != nil }
@@ -100,7 +282,7 @@ public final class AppStore {
     public var syncServerURL: String = AppStore.defaultSyncServerURL {
         didSet {
             if hasLoadedProfile, syncServerURL != oldValue {
-                saveProfile()
+                scheduleSave()
             }
         }
     }
@@ -109,8 +291,11 @@ public final class AppStore {
     public var isSyncSignedIn: Bool { syncToken != nil }
     public private(set) var isSyncing: Bool = false
     public private(set) var lastSyncDate: Date?
+    public private(set) var lastSyncedAtMs: Int64?
     public var syncStatusMessage: String?
     public var syncErrorMessage: String?
+
+    // MARK: - Board, Search, Calendar & Playback UI State
 
     public private(set) var boardRails: [CatalogRail] = []
     public private(set) var featuredMeta: MediaMeta?
@@ -122,6 +307,10 @@ public final class AppStore {
     public private(set) var searchResults: [MediaMeta] = []
     public private(set) var isSearching: Bool = false
     public var searchError: String?
+
+    public private(set) var calendarLoading: Bool = false
+    public var calendarError: String?
+    public private(set) var calendarLastUpdated: Date?
 
     public var activePlayback: PlaybackSession?
 
@@ -163,6 +352,298 @@ public final class AppStore {
         loadProfile()
         self.hasLoadedProfile = true
         observeAppForeground()
+    }
+
+    // MARK: - Multi-Profile Management
+
+    @discardableResult
+    public func createProfile(
+        name: String,
+        color: ProfileAvatarColor,
+        copyAddons: Bool
+    ) throws -> ProfileMeta {
+        let validatedName = try ProfileMeta.validateName(name)
+        syncActiveProfileIntoStore()
+
+        var newId = ProfileId.generate()
+        while profiles.contains(where: { $0.id == newId }) {
+            newId = ProfileId.generate()
+        }
+
+        let meta = ProfileMeta(
+            id: newId,
+            name: validatedName,
+            avatarColor: color,
+            isAdmin: false,
+            pinHash: nil,
+            lockTimeout: .never
+        )
+        var data = ProfileData(
+            themeId: themeId,
+            spotlightAutoplay: spotlightAutoplay
+        )
+        if copyAddons {
+            data.addons = addons
+        }
+
+        profiles.append(StoredProfile(meta: meta, data: data))
+        saveProfile()
+        return meta
+    }
+
+    public func updateProfile(
+        id: ProfileId,
+        name: String,
+        color: ProfileAvatarColor
+    ) throws {
+        guard let index = profiles.firstIndex(where: { $0.id == id }) else {
+            throw AppStoreProfileError.profileNotFound
+        }
+        let validatedName = try ProfileMeta.validateName(name)
+        profiles[index].meta.name = validatedName
+        profiles[index].meta.avatarColor = color
+        saveProfile()
+    }
+
+    public func switchProfile(to id: ProfileId) {
+        guard id != activeProfileId,
+              let targetIndex = profiles.firstIndex(where: { $0.id == id })
+        else {
+            return
+        }
+
+        syncActiveProfileIntoStore()
+        resetTransientProfileState()
+
+        activeProfileId = id
+        let target = profiles[targetIndex]
+        applyProfileData(target.data, preserveGlobalTheme: true)
+        lockState = ProfileLockState.initial(for: target.meta)
+        saveProfile()
+
+        startSyncPollingIfNeeded()
+        if isSyncSignedIn {
+            Task { [weak self] in
+                await self?.syncNow()
+            }
+        }
+        Task { [weak self] in
+            await self?.refreshBoard()
+        }
+    }
+
+    public func deleteProfile(id: ProfileId, pin: String?) throws {
+        guard profiles.count > 1 else {
+            throw AppStoreProfileError.cannotDeleteLastProfile
+        }
+        guard let index = profiles.firstIndex(where: { $0.id == id }) else {
+            throw AppStoreProfileError.profileNotFound
+        }
+
+        if profiles[index].meta.hasPin {
+            guard let pin, !pin.isEmpty else {
+                throw AppStoreProfileError.pinRequired
+            }
+            guard verifyProfilePin(id: id, pin: pin) else {
+                throw AppStoreProfileError.invalidPin
+            }
+        }
+
+        syncActiveProfileIntoStore()
+        let deletingActive = (id == activeProfileId)
+        profiles.remove(at: index)
+
+        if !profiles.contains(where: { $0.meta.isAdmin }) {
+            profiles[0].meta.isAdmin = true
+        }
+
+        if deletingActive {
+            resetTransientProfileState()
+            let fallback = profiles[0]
+            activeProfileId = fallback.id
+            applyProfileData(fallback.data, preserveGlobalTheme: true)
+            lockState = ProfileLockState.initial(for: fallback.meta)
+            saveProfile()
+
+            startSyncPollingIfNeeded()
+            if isSyncSignedIn {
+                Task { [weak self] in
+                    await self?.syncNow()
+                }
+            }
+            Task { [weak self] in
+                await self?.refreshBoard()
+            }
+        } else {
+            saveProfile()
+        }
+    }
+
+    public func profileCounts(for id: ProfileId) -> ProfileCounts {
+        if id == activeProfileId {
+            return ProfileCounts(
+                libraryCount: library.count,
+                historyCount: history.count,
+                addonCount: addons.count
+            )
+        }
+        guard let stored = profiles.first(where: { $0.id == id }) else {
+            return ProfileCounts(libraryCount: 0, historyCount: 0, addonCount: 0)
+        }
+        return ProfileCounts(
+            libraryCount: stored.data.library.count,
+            historyCount: stored.data.history.count,
+            addonCount: stored.data.addons.count
+        )
+    }
+
+    public func cloneAddons(
+        from sourceId: ProfileId,
+        to targetId: ProfileId,
+        mode: AddonCloneMode
+    ) throws {
+        syncActiveProfileIntoStore()
+        guard let sourceIndex = profiles.firstIndex(where: { $0.id == sourceId }),
+              let targetIndex = profiles.firstIndex(where: { $0.id == targetId })
+        else {
+            throw AppStoreProfileError.profileNotFound
+        }
+        guard sourceId != targetId else { return }
+
+        let sourceAddons = profiles[sourceIndex].data.addons
+        let updatedAddons: [Addon]
+        switch mode {
+        case .replace:
+            updatedAddons = sourceAddons
+        case .merge:
+            var merged = profiles[targetIndex].data.addons
+            var existingURLs = Set(merged.map(\.url))
+            for addon in sourceAddons where existingURLs.insert(addon.url).inserted {
+                merged.append(addon)
+            }
+            updatedAddons = merged
+        }
+
+        profiles[targetIndex].data.addons = updatedAddons
+        if targetId == activeProfileId {
+            addons = updatedAddons
+            saveProfile()
+            Task { [weak self] in
+                await self?.refreshBoard()
+            }
+        } else {
+            saveProfile()
+        }
+    }
+
+    // MARK: - PIN Lock State Machine
+
+    public func setProfilePin(id: ProfileId, newPin: String) throws {
+        guard let index = profiles.firstIndex(where: { $0.id == id }) else {
+            throw AppStoreProfileError.profileNotFound
+        }
+        let code = try PinCode.parse(newPin)
+        let hash = try PinHash.hash(code)
+        profiles[index].meta.pinHash = hash
+        saveProfile()
+    }
+
+    public func changeProfilePin(
+        id: ProfileId,
+        currentPin: String,
+        newPin: String
+    ) throws {
+        guard let index = profiles.firstIndex(where: { $0.id == id }) else {
+            throw AppStoreProfileError.profileNotFound
+        }
+        if profiles[index].meta.hasPin {
+            guard verifyProfilePin(id: id, pin: currentPin) else {
+                throw AppStoreProfileError.invalidPin
+            }
+        }
+        let code = try PinCode.parse(newPin)
+        let hash = try PinHash.hash(code)
+        profiles[index].meta.pinHash = hash
+        saveProfile()
+    }
+
+    public func removeProfilePin(id: ProfileId, currentPin: String) throws {
+        guard let index = profiles.firstIndex(where: { $0.id == id }) else {
+            throw AppStoreProfileError.profileNotFound
+        }
+        if profiles[index].meta.hasPin {
+            guard verifyProfilePin(id: id, pin: currentPin) else {
+                throw AppStoreProfileError.invalidPin
+            }
+        }
+        profiles[index].meta.pinHash = nil
+        if id == activeProfileId && lockState.isLocked {
+            lockState = .unlocked(lastActivity: Date())
+        }
+        saveProfile()
+    }
+
+    public func verifyProfilePin(id: ProfileId, pin: String) -> Bool {
+        guard let profile = profiles.first(where: { $0.id == id }),
+              let pinHash = profile.meta.pinHash,
+              let code = try? PinCode.parse(pin)
+        else {
+            return false
+        }
+        return pinHash.verify(code)
+    }
+
+    public func setProfileLockTimeout(id: ProfileId, timeout: ProfileLockTimeout) {
+        guard let index = profiles.firstIndex(where: { $0.id == id }) else { return }
+        guard profiles[index].meta.lockTimeout != timeout else { return }
+        profiles[index].meta.lockTimeout = timeout
+        saveProfile()
+    }
+
+    public func lockActiveProfile() {
+        guard activeProfile.hasPin else { return }
+        lockState = .locked(profileId: activeProfileId, reason: .manualLock)
+    }
+
+    @discardableResult
+    public func unlockWithPin(_ pin: String) -> Bool {
+        let targetId = lockState.lockedProfileId ?? activeProfileId
+        guard verifyProfilePin(id: targetId, pin: pin) else {
+            return false
+        }
+        lockState = .unlocked(lastActivity: Date())
+        return true
+    }
+
+    public func recordUserActivity() {
+        lockState = lockState.recordingActivity(now: Date())
+    }
+
+    public func checkInactivityLock(activelyPlaying: Bool) {
+        lockState = lockState.checkInactivity(
+            active: activeProfile,
+            activelyPlaying: activelyPlaying,
+            now: Date()
+        )
+    }
+
+    // MARK: - Search History
+
+    public func rememberSearch(_ query: String) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        searchHistory.removeAll { $0.caseInsensitiveCompare(trimmed) == .orderedSame }
+        searchHistory.insert(trimmed, at: 0)
+        if searchHistory.count > Self.maxSearchHistoryCount {
+            searchHistory = Array(searchHistory.prefix(Self.maxSearchHistoryCount))
+        }
+        scheduleSave()
+    }
+
+    public func clearSearchHistory() {
+        guard !searchHistory.isEmpty else { return }
+        searchHistory = []
+        scheduleSave()
     }
 
     // MARK: - Bootstrap & Board
@@ -561,7 +1042,33 @@ public final class AppStore {
         return result
     }
 
-    // MARK: - Add-ons
+    // MARK: - Add-ons & Directory
+
+    public func isCoreAddon(_ addon: Addon) -> Bool {
+        addon.manifestId.caseInsensitiveCompare(Self.coreCinemetaManifestId) == .orderedSame
+            || addon.url.absoluteString.caseInsensitiveCompare(StremioClient.defaultCinemetaManifestURL) == .orderedSame
+    }
+
+    public func fetchAddonDirectory(official: Bool) async throws -> [AddonListing] {
+        try await stremioClient.fetchAddonDirectory(official: official)
+    }
+
+    public func refreshAddon(id: String) async throws {
+        guard let index = addons.firstIndex(where: { $0.id == id || $0.manifestId == id }) else {
+            throw AppStoreProfileError.addonNotFound
+        }
+        let target = addons[index]
+        let refreshed = try await stremioClient.installAddon(from: target.url.absoluteString)
+        if let currentIndex = addons.firstIndex(where: { $0.url == target.url }) {
+            addons[currentIndex] = refreshed
+        } else {
+            addons.append(refreshed)
+        }
+        addonStatusMessage = "Refreshed \(refreshed.name)."
+        addonErrorMessage = nil
+        saveProfile()
+        await refreshBoard()
+    }
 
     public func installAddon(from rawInput: String) async {
         isInstallingAddon = true
@@ -586,11 +1093,66 @@ public final class AppStore {
     }
 
     public func removeAddon(_ addon: Addon) {
+        guard !isCoreAddon(addon) else { return }
         addons.removeAll { $0.id == addon.id }
         saveProfile()
         Task { [weak self] in
             await self?.refreshBoard()
         }
+    }
+
+    // MARK: - Calendar
+
+    public func refreshCalendar() async {
+        guard !calendarLoading else { return }
+        calendarLoading = true
+        calendarError = nil
+        defer { calendarLoading = false }
+
+        let report = await CalendarEngine.fetchLibrarySeriesMetas(
+            library: library,
+            addons: addons,
+            client: stremioClient
+        )
+
+        var didUpdate = false
+        for item in report.updated {
+            if let idx = library.firstIndex(where: { $0.kind == item.kind && $0.id == item.id }) {
+                let current = library[idx]
+                if current.videos != item.videos {
+                    library[idx] = Self.replacingVideos(on: current, with: item.videos)
+                    didUpdate = true
+                }
+            }
+        }
+
+        if didUpdate {
+            saveProfile()
+        }
+
+        if report.attempted > 0 && report.updated.isEmpty && report.failed == report.attempted {
+            calendarError = "Could not refresh episode schedules from installed add-ons."
+        }
+        calendarLastUpdated = Date()
+    }
+
+    public func monthCalendarEpisodes(year: Int, month: Int) -> [Int: [CalendarEpisode]] {
+        CalendarEngine.collectMonthEpisodes(
+            library: library,
+            history: history,
+            year: year,
+            month: month
+        )
+    }
+
+    public func upcomingAndRecentCalendarEpisodes(
+        windowDays: Int = 14
+    ) -> (upcoming: [CalendarEpisode], recent: [CalendarEpisode]) {
+        CalendarEngine.collectUpcomingAndRecent(
+            library: library,
+            history: history,
+            windowDays: windowDays
+        )
     }
 
     // MARK: - Library
@@ -628,7 +1190,116 @@ public final class AppStore {
         pushLibraryRecordsInBackground([record])
     }
 
+    public func sortedLibrary(kindFilter: String?, sort: LibrarySort) -> [MediaMeta] {
+        let trimmedFilter = kindFilter?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered: [MediaMeta]
+        if let trimmedFilter, !trimmedFilter.isEmpty, trimmedFilter.lowercased() != "all" {
+            filtered = library.filter { $0.kind == trimmedFilter }
+        } else {
+            filtered = library
+        }
+
+        var lastWatchedByKey: [String: Date] = [:]
+        var timesWatchedByKey: [String: Int] = [:]
+        for entry in history {
+            let key = Self.libraryKey(kind: entry.meta.kind, id: entry.meta.id)
+            if let existing = lastWatchedByKey[key] {
+                if entry.updatedAt > existing {
+                    lastWatchedByKey[key] = entry.updatedAt
+                }
+            } else {
+                lastWatchedByKey[key] = entry.updatedAt
+            }
+            timesWatchedByKey[key, default: 0] += entry.timesWatched
+        }
+
+        let indexed = filtered.enumerated().map { (offset: $0.offset, meta: $0.element) }
+
+        switch sort {
+        case .lastWatched:
+            return indexed.sorted { lhs, rhs in
+                let lk = Self.libraryKey(kind: lhs.meta.kind, id: lhs.meta.id)
+                let rk = Self.libraryKey(kind: rhs.meta.kind, id: rhs.meta.id)
+                let ld = lastWatchedByKey[lk] ?? .distantPast
+                let rd = lastWatchedByKey[rk] ?? .distantPast
+                if ld != rd { return ld > rd }
+                return lhs.meta.name.localizedCaseInsensitiveCompare(rhs.meta.name) == .orderedAscending
+            }.map(\.meta)
+
+        case .name:
+            return filtered.sorted { lhs, rhs in
+                lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+            }
+
+        case .nameReverse:
+            return filtered.sorted { lhs, rhs in
+                lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedDescending
+            }
+
+        case .timesWatched:
+            return indexed.sorted { lhs, rhs in
+                let lk = Self.libraryKey(kind: lhs.meta.kind, id: lhs.meta.id)
+                let rk = Self.libraryKey(kind: rhs.meta.kind, id: rhs.meta.id)
+                let lt = timesWatchedByKey[lk] ?? 0
+                let rt = timesWatchedByKey[rk] ?? 0
+                if lt != rt { return lt > rt }
+                return lhs.meta.name.localizedCaseInsensitiveCompare(rhs.meta.name) == .orderedAscending
+            }.map(\.meta)
+
+        case .notWatched:
+            return indexed.sorted { lhs, rhs in
+                let lw = isMediaWatched(lhs.meta)
+                let rw = isMediaWatched(rhs.meta)
+                if lw != rw { return !lw }
+                let lk = Self.libraryKey(kind: lhs.meta.kind, id: lhs.meta.id)
+                let rk = Self.libraryKey(kind: rhs.meta.kind, id: rhs.meta.id)
+                let ld = lastWatchedByKey[lk] ?? .distantPast
+                let rd = lastWatchedByKey[rk] ?? .distantPast
+                if ld != rd { return ld > rd }
+                return lhs.meta.name.localizedCaseInsensitiveCompare(rhs.meta.name) == .orderedAscending
+            }.map(\.meta)
+
+        case .watched:
+            return indexed.sorted { lhs, rhs in
+                let lw = isMediaWatched(lhs.meta)
+                let rw = isMediaWatched(rhs.meta)
+                if lw != rw { return lw }
+                let lk = Self.libraryKey(kind: lhs.meta.kind, id: lhs.meta.id)
+                let rk = Self.libraryKey(kind: rhs.meta.kind, id: rhs.meta.id)
+                let ld = lastWatchedByKey[lk] ?? .distantPast
+                let rd = lastWatchedByKey[rk] ?? .distantPast
+                if ld != rd { return ld > rd }
+                return lhs.meta.name.localizedCaseInsensitiveCompare(rhs.meta.name) == .orderedAscending
+            }.map(\.meta)
+
+        case .lastAdded:
+            return indexed.sorted { lhs, rhs in
+                let lk = Self.libraryKey(kind: lhs.meta.kind, id: lhs.meta.id)
+                let rk = Self.libraryKey(kind: rhs.meta.kind, id: rhs.meta.id)
+                let la = libraryUpdatedAtMs[lk] ?? 0
+                let ra = libraryUpdatedAtMs[rk] ?? 0
+                if la != ra { return la > ra }
+                return lhs.offset < rhs.offset
+            }.map(\.meta)
+        }
+    }
+
     // MARK: - Watch History
+
+    public var continueWatchingEntries: [WatchHistoryEntry] {
+        var latestByMedia: [String: WatchHistoryEntry] = [:]
+        for entry in history where !entry.watched {
+            let key = Self.libraryKey(kind: entry.meta.kind, id: entry.meta.id)
+            if let existing = latestByMedia[key] {
+                if entry.updatedAt > existing.updatedAt {
+                    latestByMedia[key] = entry
+                }
+            } else {
+                latestByMedia[key] = entry
+            }
+        }
+        return latestByMedia.values.sorted { $0.updatedAt > $1.updatedAt }
+    }
 
     public func historyEntry(for meta: MediaMeta) -> WatchHistoryEntry? {
         history
@@ -642,9 +1313,35 @@ public final class AppStore {
         }
     }
 
-    public func isEpisodeWatched(metaId: String, videoId: String) -> Bool {
+    public func isEpisodeWatched(kind: String, metaId: String, videoId: String) -> Bool {
         history.contains { entry in
-            entry.meta.id == metaId && entry.videoId == videoId && entry.watched
+            entry.meta.kind == kind && entry.meta.id == metaId && entry.videoId == videoId && entry.watched
+        }
+    }
+
+    public func isEpisodeWatched(metaId: String, videoId: String) -> Bool {
+        if let entry = history.first(where: { $0.meta.id == metaId && $0.videoId == videoId }) {
+            return isEpisodeWatched(kind: entry.meta.kind, metaId: metaId, videoId: videoId)
+        }
+        return isEpisodeWatched(kind: "series", metaId: metaId, videoId: videoId)
+    }
+
+    public func isMediaWatched(_ meta: MediaMeta) -> Bool {
+        if meta.isSeries {
+            if !meta.videos.isEmpty {
+                let released = Self.releasedEpisodes(for: meta)
+                if !released.isEmpty {
+                    return released.allSatisfy {
+                        isEpisodeWatched(kind: meta.kind, metaId: meta.id, videoId: $0.id)
+                    }
+                }
+            }
+            return history.contains { entry in
+                entry.meta.kind == meta.kind && entry.meta.id == meta.id && entry.watched
+            }
+        }
+        return history.contains { entry in
+            entry.meta.kind == meta.kind && entry.meta.id == meta.id && entry.watched
         }
     }
 
@@ -655,7 +1352,8 @@ public final class AppStore {
         positionSeconds: Double,
         durationSeconds: Double,
         watched: Bool? = nil,
-        immediateSync: Bool = false
+        immediateSync: Bool = false,
+        lastStream: SavedStream? = nil
     ) {
         let videoId = episode?.id ?? meta.primaryVideoId
         let existing = historyEntry(for: meta, videoId: videoId)
@@ -669,7 +1367,7 @@ public final class AppStore {
                     ? max(existing?.timesWatched ?? 1, 1)
                     : (existing?.timesWatched ?? 0) + 1
             } else {
-                resolvedTimesWatched = 0
+                resolvedTimesWatched = existing?.timesWatched ?? 0
             }
         } else {
             resolvedWatched = existing?.watched ?? false
@@ -680,6 +1378,7 @@ public final class AppStore {
         let sanitizedDuration = durationSeconds.isFinite && durationSeconds > 0
             ? durationSeconds
             : (existing?.durationSeconds ?? 0)
+        let resolvedSavedStream = lastStream ?? SavedStream(from: stream)
 
         let entry = WatchHistoryEntry(
             meta: meta,
@@ -692,7 +1391,8 @@ public final class AppStore {
             watched: resolvedWatched,
             timesWatched: resolvedTimesWatched,
             updatedAt: Date(),
-            bingeGroup: stream.bingeGroup ?? existing?.bingeGroup
+            bingeGroup: stream.bingeGroup ?? existing?.bingeGroup,
+            lastStream: resolvedSavedStream
         )
 
         history.removeAll {
@@ -705,6 +1405,56 @@ public final class AppStore {
         pushProgressIfNeeded(for: entry, immediate: immediateSync)
     }
 
+    public func recordPlaybackProgress(
+        meta: MediaMeta,
+        episode: VideoEpisode?,
+        stream: StreamSource,
+        positionSeconds: Double,
+        durationSeconds: Double,
+        watched: Bool? = nil,
+        immediateSync: Bool = false,
+        lastStream: SavedStream? = nil
+    ) {
+        recordProgress(
+            meta: meta,
+            episode: episode,
+            stream: stream,
+            positionSeconds: positionSeconds,
+            durationSeconds: durationSeconds,
+            watched: watched,
+            immediateSync: immediateSync,
+            lastStream: lastStream
+        )
+    }
+
+    public func saveLastStream(
+        meta: MediaMeta,
+        episode: VideoEpisode?,
+        lastStream: SavedStream?
+    ) {
+        let videoId = episode?.id ?? meta.primaryVideoId
+        let existing = historyEntry(for: meta, videoId: videoId)
+        let entry = WatchHistoryEntry(
+            meta: meta,
+            videoId: videoId,
+            episodeTitle: episode?.title ?? existing?.episodeTitle,
+            season: episode?.season ?? existing?.season,
+            episode: episode?.episode ?? existing?.episode,
+            positionSeconds: existing?.positionSeconds ?? 0,
+            durationSeconds: existing?.durationSeconds ?? 0,
+            watched: existing?.watched ?? false,
+            timesWatched: existing?.timesWatched ?? 0,
+            updatedAt: existing?.updatedAt ?? Date(),
+            bingeGroup: lastStream?.bingeGroup ?? existing?.bingeGroup,
+            lastStream: lastStream ?? existing?.lastStream
+        )
+        history.removeAll {
+            $0.meta.kind == meta.kind && $0.meta.id == meta.id && $0.videoId == videoId
+        }
+        history.insert(entry, at: 0)
+        saveProfile()
+    }
+
     public func markWatched(meta: MediaMeta, episode: VideoEpisode?, watched: Bool) {
         let videoId = episode?.id ?? meta.primaryVideoId
         let existing = historyEntry(for: meta, videoId: videoId)
@@ -715,7 +1465,7 @@ public final class AppStore {
                 ? max(existing?.timesWatched ?? 1, 1)
                 : (existing?.timesWatched ?? 0) + 1
         } else {
-            timesWatched = 0
+            timesWatched = existing?.timesWatched ?? 0
         }
 
         let entry = WatchHistoryEntry(
@@ -729,7 +1479,8 @@ public final class AppStore {
             watched: watched,
             timesWatched: timesWatched,
             updatedAt: Date(),
-            bingeGroup: existing?.bingeGroup
+            bingeGroup: existing?.bingeGroup,
+            lastStream: existing?.lastStream
         )
 
         history.removeAll {
@@ -740,6 +1491,63 @@ public final class AppStore {
         saveProfile()
 
         pushProgressIfNeeded(for: entry, immediate: true)
+    }
+
+    public func markSeriesWatched(meta: MediaMeta, watched: Bool) {
+        let episodes = Self.releasedEpisodes(for: meta)
+        guard !episodes.isEmpty else {
+            markWatched(meta: meta, episode: nil, watched: watched)
+            return
+        }
+
+        let now = Date()
+        var syncRecords: [SyncProgressRecord] = []
+        syncRecords.reserveCapacity(episodes.count)
+
+        for episode in episodes {
+            let existing = historyEntry(for: meta, videoId: episode.id)
+            let timesWatched: Int
+            if watched {
+                timesWatched = existing?.watched == true
+                    ? max(existing?.timesWatched ?? 1, 1)
+                    : (existing?.timesWatched ?? 0) + 1
+            } else {
+                timesWatched = existing?.timesWatched ?? 0
+            }
+
+            let entry = WatchHistoryEntry(
+                meta: meta,
+                videoId: episode.id,
+                episodeTitle: episode.title,
+                season: episode.season,
+                episode: episode.episode,
+                positionSeconds: existing?.positionSeconds ?? 0,
+                durationSeconds: existing?.durationSeconds ?? 0,
+                watched: watched,
+                timesWatched: timesWatched,
+                updatedAt: now,
+                bingeGroup: existing?.bingeGroup,
+                lastStream: existing?.lastStream
+            )
+
+            history.removeAll {
+                $0.meta.kind == meta.kind && $0.meta.id == meta.id && $0.videoId == episode.id
+            }
+            history.insert(entry, at: 0)
+            pendingRemovedProgress.removeValue(forKey: entry.id)
+            syncRecords.append(makeSyncProgressRecord(from: entry, removed: false))
+        }
+
+        history.sort { $0.updatedAt > $1.updatedAt }
+        saveProfile()
+
+        if isSyncSignedIn && !syncRecords.isEmpty {
+            pushProgressBatchInBackground(syncRecords)
+        }
+    }
+
+    public func dismissContinueWatching(entry: WatchHistoryEntry) {
+        removeHistoryEntry(entry)
     }
 
     public func removeHistoryEntry(_ entry: WatchHistoryEntry) {
@@ -819,7 +1627,8 @@ public final class AppStore {
                 stream: stream,
                 positionSeconds: resumeSeconds,
                 durationSeconds: existing?.durationSeconds ?? 0,
-                immediateSync: true
+                immediateSync: true,
+                lastStream: SavedStream(from: stream)
             )
             openExternalURL(externalURL)
             return
@@ -863,6 +1672,23 @@ public final class AppStore {
 
     // MARK: - Stremio Account Sync
 
+    public func createStremioLinkCode() async throws -> StremioLinkCode {
+        try await accountClient.createLinkCode()
+    }
+
+    public func pollStremioLinkCode(_ code: String) async throws -> Bool {
+        guard let session = try await accountClient.readLinkCode(code: code) else {
+            return false
+        }
+        stremioAuthKey = session.authKey
+        if let email = session.email {
+            stremioEmail = email
+        }
+        saveProfile()
+        _ = try await syncStremioAccount()
+        return true
+    }
+
     public func loginStremio(email: String, password: String) async throws -> Int {
         let authKey = try await accountClient.login(email: email, password: password)
         stremioAuthKey = authKey
@@ -879,10 +1705,10 @@ public final class AppStore {
 
         let account = accountClient
         async let remoteAddonURLsTask = account.fetchAddons(authKey: authKey)
-        async let remoteLibraryTask = account.fetchLibrary(authKey: authKey)
+        async let remoteLibraryItemsTask = account.fetchLibraryItems(authKey: authKey)
 
         let remoteAddonURLs = try await remoteAddonURLsTask
-        let remoteLibrary = try await remoteLibraryTask
+        let remoteItems = try await remoteLibraryItemsTask
 
         var existingURLs = Set(addons.map(\.url))
         var addonsAdded = 0
@@ -900,33 +1726,111 @@ public final class AppStore {
             }
         }
 
-        var existingLibraryKeys = Set(library.map { "\($0.kind)::\($0.id)" })
+        var existingLibraryKeys = Set(library.map { Self.libraryKey(kind: $0.kind, id: $0.id) })
+        var remoteLiveLibraryKeys = Set<String>()
         var libraryAdded = 0
         let nowMs = Self.epochMilliseconds(Date())
         var newlyAddedLibraryRecords: [SyncLibraryRecord] = []
-        for item in remoteLibrary {
-            let key = "\(item.kind)::\(item.id)"
-            if existingLibraryKeys.insert(key).inserted {
-                library.append(item)
-                libraryUpdatedAtMs[key] = nowMs
-                libraryRemovedAtMs.removeValue(forKey: key)
-                libraryAdded += 1
-                newlyAddedLibraryRecords.append(
-                    SyncLibraryRecord(
-                        kind: item.kind,
-                        metaId: item.id,
-                        title: item.name,
-                        poster: item.poster?.absoluteString,
-                        removed: false,
-                        updatedAtMs: nowMs
+        var importedHistoryRecords: [SyncProgressRecord] = []
+
+        for item in remoteItems {
+            let key = Self.libraryKey(kind: item.meta.kind, id: item.meta.id)
+            if !item.removed && !item.temp {
+                remoteLiveLibraryKeys.insert(key)
+                if existingLibraryKeys.insert(key).inserted {
+                    library.append(item.meta)
+                    let updatedMs = item.state.mtimeMs ?? nowMs
+                    libraryUpdatedAtMs[key] = updatedMs
+                    libraryRemovedAtMs.removeValue(forKey: key)
+                    libraryAdded += 1
+                    newlyAddedLibraryRecords.append(
+                        SyncLibraryRecord(
+                            kind: item.meta.kind,
+                            metaId: item.meta.id,
+                            title: item.meta.name,
+                            poster: item.meta.poster?.absoluteString,
+                            removed: false,
+                            updatedAtMs: updatedMs
+                        )
                     )
+                }
+            }
+
+            let hasState = item.state.timeOffset > 0
+                || item.state.flaggedWatched
+                || item.state.timesWatched > 0
+            if !item.removed && hasState {
+                let videoId = item.state.videoId ?? item.meta.primaryVideoId
+                let remoteUpdatedAt = item.state.mtimeMs.map {
+                    Date(timeIntervalSince1970: Double($0) / 1000.0)
+                } ?? Date()
+                let existing = historyEntry(for: item.meta, videoId: videoId)
+                if existing == nil || remoteUpdatedAt > (existing?.updatedAt ?? .distantPast) {
+                    let parsedEpisode = Self.parseSeasonEpisode(from: videoId, metaId: item.meta.id)
+                    let entry = WatchHistoryEntry(
+                        meta: existing?.meta ?? item.meta,
+                        videoId: videoId,
+                        episodeTitle: existing?.episodeTitle,
+                        season: existing?.season ?? parsedEpisode?.season,
+                        episode: existing?.episode ?? parsedEpisode?.episode,
+                        positionSeconds: item.state.timeOffset.isFinite ? max(0, item.state.timeOffset) : 0,
+                        durationSeconds: item.state.duration.isFinite && item.state.duration > 0
+                            ? item.state.duration
+                            : (existing?.durationSeconds ?? 0),
+                        watched: item.state.flaggedWatched,
+                        timesWatched: max(item.state.timesWatched, existing?.timesWatched ?? 0),
+                        updatedAt: remoteUpdatedAt,
+                        bingeGroup: existing?.bingeGroup,
+                        lastStream: existing?.lastStream
+                    )
+                    history.removeAll {
+                        $0.meta.kind == item.meta.kind && $0.meta.id == item.meta.id && $0.videoId == videoId
+                    }
+                    history.insert(entry, at: 0)
+                    importedHistoryRecords.append(makeSyncProgressRecord(from: entry, removed: false))
+                }
+            }
+        }
+
+        if !importedHistoryRecords.isEmpty {
+            history.sort { $0.updatedAt > $1.updatedAt }
+        }
+
+        let localUploadItems: [StremioLibraryUploadItem] = library.compactMap { meta in
+            guard meta.id.hasPrefix("tt") else { return nil }
+            let key = Self.libraryKey(kind: meta.kind, id: meta.id)
+            guard !remoteLiveLibraryKeys.contains(key) else { return nil }
+            let latestHistory = historyEntry(for: meta)
+            let state: StremioLibraryItemState? = latestHistory.map { entry in
+                StremioLibraryItemState(
+                    mtimeMs: Self.epochMilliseconds(entry.updatedAt),
+                    timeOffset: entry.positionSeconds,
+                    duration: entry.durationSeconds,
+                    flaggedWatched: entry.watched,
+                    videoId: entry.videoId,
+                    timesWatched: entry.timesWatched
                 )
             }
+            return StremioLibraryUploadItem(
+                id: meta.id,
+                kind: meta.kind,
+                name: meta.name,
+                removed: false,
+                temp: false,
+                state: state
+            )
+        }
+
+        if !localUploadItems.isEmpty {
+            try? await account.putLibraryItems(authKey: authKey, items: localUploadItems)
         }
 
         saveProfile()
         if !newlyAddedLibraryRecords.isEmpty && isSyncSignedIn {
             pushLibraryRecordsInBackground(newlyAddedLibraryRecords)
+        }
+        if !importedHistoryRecords.isEmpty && isSyncSignedIn {
+            pushProgressBatchInBackground(importedHistoryRecords)
         }
         if addonsAdded > 0 {
             await refreshBoard()
@@ -1041,7 +1945,9 @@ public final class AppStore {
             applyRemoteProgress(delta.progress)
             applyRemoteLibrary(delta.library)
             syncCursor = max(syncCursor, delta.cursor)
-            lastSyncDate = Date()
+            let now = Date()
+            lastSyncDate = now
+            lastSyncedAtMs = Self.epochMilliseconds(now)
             saveProfile()
             syncStatusMessage = "Synced."
         } catch {
@@ -1054,27 +1960,166 @@ public final class AppStore {
         let oldToken = syncToken
         let oldServerURL = syncServerURL
 
-        syncGeneration &+= 1
-        syncPollTask?.cancel()
-        syncPollTask = nil
-        syncToken = nil
-        syncEmail = nil
-        syncAccountId = nil
-        syncCursor = 0
-        isSyncing = false
-        lastSyncDate = nil
-        syncStatusMessage = nil
-        syncErrorMessage = nil
-        lastProgressPushTimes = [:]
-        pendingRemovedProgress = [:]
-        cachedSyncClient = nil
-        cachedSyncClientURL = nil
-        saveProfile()
+        clearLocalSyncSession()
 
         if let oldToken, let parsed = try? Self.parseSyncBaseURL(oldServerURL) {
             let client = LumenfinSyncClient(baseURL: parsed.url, authToken: oldToken)
             try? await client.logout()
         }
+    }
+
+    public func changeSyncPassword(
+        currentPassword: String,
+        newPassword: String,
+        confirmPassword: String,
+        revokeOtherSessions: Bool = true
+    ) async throws -> ChangePasswordResponse {
+        guard isSyncSignedIn, let token = syncToken else {
+            throw SyncError.missingAuthToken
+        }
+        let client = try resolvedSyncClient(for: syncServerURL)
+        await client.setAuthToken(token)
+        return try await client.changePassword(
+            currentPassword: currentPassword,
+            newPassword: newPassword,
+            confirmPassword: confirmPassword,
+            revokeOtherSessions: revokeOtherSessions
+        )
+    }
+
+    public func listSyncSessions() async throws -> [SessionInfo] {
+        guard isSyncSignedIn, let token = syncToken else {
+            throw SyncError.missingAuthToken
+        }
+        let client = try resolvedSyncClient(for: syncServerURL)
+        await client.setAuthToken(token)
+        return try await client.listSessions().sessions
+    }
+
+    public func revokeSyncSession(id: String) async throws -> RevokeSessionResponse {
+        guard isSyncSignedIn, let token = syncToken else {
+            throw SyncError.missingAuthToken
+        }
+        let client = try resolvedSyncClient(for: syncServerURL)
+        await client.setAuthToken(token)
+        let response = try await client.revokeSession(sessionId: id)
+        if response.revokedCurrent {
+            clearLocalSyncSession()
+        }
+        return response
+    }
+
+    public func revokeOtherSyncSessions() async throws -> RevokeSessionsResponse {
+        guard isSyncSignedIn, let token = syncToken else {
+            throw SyncError.missingAuthToken
+        }
+        let client = try resolvedSyncClient(for: syncServerURL)
+        await client.setAuthToken(token)
+        return try await client.revokeOtherSessions()
+    }
+
+    public func clearCloudHistory() async throws -> ClearHistoryResponse {
+        guard isSyncSignedIn, let token = syncToken else {
+            throw SyncError.missingAuthToken
+        }
+        let client = try resolvedSyncClient(for: syncServerURL)
+        await client.setAuthToken(token)
+        let response = try await client.clearCloudHistory()
+        history = []
+        pendingRemovedProgress = [:]
+        lastProgressPushTimes = [:]
+        syncCursor = max(syncCursor, response.cursor)
+        let now = Date()
+        lastSyncDate = now
+        lastSyncedAtMs = Self.epochMilliseconds(now)
+        saveProfile()
+        return response
+    }
+
+    public func exportAccountDataJSON() async throws -> Data {
+        syncActiveProfileIntoStore()
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+
+        let profileSummaries: [ExportProfileSummary] = profiles.map { stored in
+            let syncSummary: ExportSyncSummary?
+            if let accountId = stored.data.syncAccountId,
+               let email = stored.data.syncEmail,
+               stored.data.syncToken != nil
+            {
+                syncSummary = ExportSyncSummary(
+                    serverURL: stored.data.syncServerURL,
+                    accountId: accountId,
+                    email: email,
+                    cursor: stored.data.syncCursor,
+                    lastSyncedAtMs: stored.data.lastSyncedAtMs ?? 0
+                )
+            } else {
+                syncSummary = nil
+            }
+            return ExportProfileSummary(
+                id: stored.meta.id,
+                name: stored.meta.name,
+                avatarColor: stored.meta.avatarColor,
+                isAdmin: stored.meta.isAdmin,
+                pinLocked: stored.meta.hasPin,
+                lockTimeout: stored.meta.lockTimeout,
+                syncAccount: syncSummary,
+                stremioLinked: stored.data.stremioAuthKey != nil,
+                addons: stored.data.addons,
+                library: stored.data.library,
+                history: stored.data.history,
+                searchHistory: stored.data.searchHistory
+            )
+        }
+
+        let activeSyncSummary: ExportSyncSummary?
+        if isSyncSignedIn, let accountId = syncAccountId, let email = syncEmail {
+            activeSyncSummary = ExportSyncSummary(
+                serverURL: syncServerURL,
+                accountId: accountId,
+                email: email,
+                cursor: syncCursor,
+                lastSyncedAtMs: lastSyncedAtMs ?? 0
+            )
+        } else {
+            activeSyncSummary = nil
+        }
+
+        var cloudExportJSON: String?
+        if isSyncSignedIn, let token = syncToken {
+            if let client = try? resolvedSyncClient(for: syncServerURL) {
+                await client.setAuthToken(token)
+                if let cloudExport = try? await client.exportCloudAccount(),
+                   let cloudData = try? encoder.encode(cloudExport)
+                {
+                    cloudExportJSON = String(data: cloudData, encoding: .utf8)
+                }
+            }
+        }
+
+        let exportPayload = AccountExport(
+            schemaVersion: AccountExport.currentSchemaVersion,
+            exportedAtMs: Self.epochMilliseconds(Date()),
+            profiles: profileSummaries,
+            activeProfileId: activeProfileId.rawValue,
+            sync: activeSyncSummary,
+            cloudExportJSON: cloudExportJSON
+        )
+
+        return try encoder.encode(exportPayload)
+    }
+
+    public func deleteSyncAccount(password: String) async throws {
+        guard isSyncSignedIn, let token = syncToken else {
+            throw SyncError.missingAuthToken
+        }
+        let client = try resolvedSyncClient(for: syncServerURL)
+        await client.setAuthToken(token)
+        try await client.deleteAccount(password: password)
+        clearLocalSyncSession()
     }
 
     public func startSyncPollingIfNeeded() {
@@ -1098,6 +2143,26 @@ public final class AppStore {
     }
 
     // MARK: - Sync Helpers
+
+    private func clearLocalSyncSession() {
+        syncGeneration &+= 1
+        syncPollTask?.cancel()
+        syncPollTask = nil
+        syncToken = nil
+        syncEmail = nil
+        syncAccountId = nil
+        syncCursor = 0
+        isSyncing = false
+        lastSyncDate = nil
+        lastSyncedAtMs = nil
+        syncStatusMessage = nil
+        syncErrorMessage = nil
+        lastProgressPushTimes = [:]
+        pendingRemovedProgress = [:]
+        cachedSyncClient = nil
+        cachedSyncClientURL = nil
+        saveProfile()
+    }
 
     private func applyAuthenticatedSyncSession(
         session: SyncAccountSession,
@@ -1421,13 +2486,15 @@ public final class AppStore {
                 await client.setAuthToken(token)
                 let response = try await client.pushProgress(record)
                 guard self.syncGeneration == generation else { return }
-                if !response.applied {
-                    self.applyRemoteProgress([response.record])
+                if !response.applied, let remoteRecord = response.record {
+                    self.applyRemoteProgress([remoteRecord])
                 }
                 if self.syncCursor > 0 && response.cursor == self.syncCursor + 1 {
                     self.syncCursor = response.cursor
                 }
-                self.lastSyncDate = Date()
+                let now = Date()
+                self.lastSyncDate = now
+                self.lastSyncedAtMs = Self.epochMilliseconds(now)
                 self.syncErrorMessage = nil
                 self.saveProfile()
             } catch {
@@ -1452,7 +2519,9 @@ public final class AppStore {
                 if self.syncCursor > 0 && response.cursor == self.syncCursor + Int64(response.appliedProgress) {
                     self.syncCursor = response.cursor
                 }
-                self.lastSyncDate = Date()
+                let now = Date()
+                self.lastSyncDate = now
+                self.lastSyncedAtMs = Self.epochMilliseconds(now)
                 self.syncErrorMessage = nil
                 self.saveProfile()
             } catch {
@@ -1477,7 +2546,9 @@ public final class AppStore {
                 if self.syncCursor > 0 && response.cursor == self.syncCursor + Int64(response.appliedLibrary) {
                     self.syncCursor = response.cursor
                 }
-                self.lastSyncDate = Date()
+                let now = Date()
+                self.lastSyncDate = now
+                self.lastSyncedAtMs = Self.epochMilliseconds(now)
                 self.syncErrorMessage = nil
                 self.saveProfile()
             } catch {
@@ -1495,12 +2566,52 @@ public final class AppStore {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.isSyncSignedIn else { return }
+                guard let self else { return }
+                self.checkInactivityLock(activelyPlaying: self.activePlayback != nil)
+                guard self.isSyncSignedIn else { return }
                 self.startSyncPollingIfNeeded()
                 await self.syncNow()
             }
         }
         #endif
+    }
+
+    // MARK: - Static Helpers
+
+    private static func releasedEpisodes(for meta: MediaMeta) -> [VideoEpisode] {
+        let regular = meta.videos.filter { $0.season > 0 }
+        let candidates = regular.isEmpty ? meta.videos : regular
+        let today = CalendarYMD.today()
+        return candidates.filter { episode in
+            guard let raw = episode.released, let date = CalendarYMD.parse(raw) else {
+                return true
+            }
+            return date <= today
+        }
+    }
+
+    private static func replacingVideos(on meta: MediaMeta, with videos: [VideoEpisode]) -> MediaMeta {
+        MediaMeta(
+            id: meta.id,
+            kind: meta.kind,
+            name: meta.name,
+            poster: meta.poster,
+            background: meta.background,
+            logo: meta.logo,
+            description: meta.description,
+            year: meta.year,
+            rating: meta.rating,
+            genres: meta.genres,
+            videos: videos,
+            defaultVideo: meta.defaultVideo,
+            runtime: meta.runtime,
+            cast: meta.cast,
+            directors: meta.directors,
+            posterShape: meta.posterShape,
+            writers: meta.writers,
+            awards: meta.awards,
+            trailer: meta.trailer
+        )
     }
 
     private static func libraryKey(kind: String, id: String) -> String {
@@ -1515,20 +2626,7 @@ public final class AppStore {
     private static func parseSyncBaseURL(_ raw: String) throws -> (url: URL, normalized: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let candidate = trimmed.isEmpty ? defaultSyncServerURL : trimmed
-        guard var components = URLComponents(string: candidate),
-              let scheme = components.scheme?.lowercased(),
-              scheme == "https" || scheme == "http",
-              let host = components.host,
-              !host.isEmpty
-        else {
-            throw SyncError.invalidBaseURL
-        }
-        while components.path.hasSuffix("/") {
-            components.path.removeLast()
-        }
-        guard let url = components.url else {
-            throw SyncError.invalidBaseURL
-        }
+        let url = try LumenfinSyncClient.normalizeServerURL(candidate)
         return (url, url.absoluteString)
     }
 
@@ -1564,7 +2662,11 @@ public final class AppStore {
             defaultVideo: existing.defaultVideo,
             runtime: existing.runtime,
             cast: existing.cast,
-            directors: existing.directors
+            directors: existing.directors,
+            posterShape: existing.posterShape,
+            writers: existing.writers,
+            awards: existing.awards,
+            trailer: existing.trailer
         )
     }
 
@@ -1619,7 +2721,17 @@ public final class AppStore {
         return Int64(min(ms, Double(Int64.max)))
     }
 
-    // MARK: - Persistence & Helpers
+    private static func sanitizeHistory(_ entries: [WatchHistoryEntry]) -> [WatchHistoryEntry] {
+        entries.map { entry in
+            var copy = entry
+            copy.positionSeconds = entry.positionSeconds.isFinite ? max(0, entry.positionSeconds) : 0
+            copy.durationSeconds = entry.durationSeconds.isFinite ? max(0, entry.durationSeconds) : 0
+            copy.timesWatched = max(0, entry.timesWatched)
+            return copy
+        }
+    }
+
+    // MARK: - Persistence & Profile Switching Helpers
 
     private func openExternalURL(_ url: URL) {
         #if canImport(UIKit)
@@ -1635,49 +2747,40 @@ public final class AppStore {
             .appendingPathComponent("profile.json", isDirectory: false)
     }
 
-    private func loadProfile() {
-        guard let data = try? Data(contentsOf: profileURL) else { return }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        guard let profile = try? decoder.decode(ProfileData.self, from: data) else { return }
-        addons = profile.addons
-        library = profile.library
-        history = profile.history.sorted { $0.updatedAt > $1.updatedAt }
-        preferredPlayer = profile.preferredPlayer
-        internalPlayerEngine = profile.internalPlayerEngine
-        stremioAuthKey = profile.stremioAuthKey
-        stremioEmail = profile.stremioEmail
-        seekIntervalSeconds = profile.seekIntervalSeconds
-        audioLeveler = profile.audioLeveler
-        hdrMode = profile.hdrMode
-        videoFillMode = profile.videoFillMode
-        subtitleScale = profile.subtitleScale
-        subtitleOffset = profile.subtitleOffset
-        subtitleAppearance = profile.subtitleAppearance
-        var sanitizedSeasons: [String: Int] = [:]
-        for (rawKey, season) in profile.rememberedSeasons {
-            let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !key.isEmpty, season >= 0 else { continue }
-            sanitizedSeasons[key] = season
-        }
-        rememberedSeasons = sanitizedSeasons
-        let trimmedServer = profile.syncServerURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        syncServerURL = trimmedServer.isEmpty ? Self.defaultSyncServerURL : trimmedServer
-        syncToken = Self.normalizedOptionalString(profile.syncToken)
-        syncEmail = Self.normalizedOptionalString(profile.syncEmail)
-        syncAccountId = Self.normalizedOptionalString(profile.syncAccountId)
-        syncCursor = max(0, profile.syncCursor)
+    private func resetTransientProfileState() {
+        syncGeneration &+= 1
+        syncPollTask?.cancel()
+        syncPollTask = nil
+        isSyncing = false
+        syncStatusMessage = nil
+        syncErrorMessage = nil
+        lastProgressPushTimes = [:]
+        pendingRemovedProgress = [:]
+        cachedSyncClient = nil
+        cachedSyncClientURL = nil
+        activePlayback = nil
+        searchQuery = ""
+        searchResults = []
+        isSearching = false
+        searchError = nil
+        calendarLoading = false
+        calendarError = nil
+        calendarLastUpdated = nil
     }
 
-    private func saveProfile() {
+    private func scheduleSave() {
+        saveProfile()
+    }
+
+    private func currentProfileData() -> ProfileData {
         let normalizedServer = (try? Self.parseSyncBaseURL(syncServerURL).normalized)
             ?? (syncServerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? Self.defaultSyncServerURL
                 : syncServerURL.trimmingCharacters(in: .whitespacesAndNewlines))
-        let profile = ProfileData(
+        return ProfileData(
             addons: addons,
             library: library,
-            history: history,
+            history: Self.sanitizeHistory(history),
             preferredPlayer: preferredPlayer,
             stremioAuthKey: stremioAuthKey,
             stremioEmail: stremioEmail,
@@ -1694,12 +2797,234 @@ public final class AppStore {
             syncCursor: syncCursor,
             internalPlayerEngine: internalPlayerEngine,
             subtitleAppearance: subtitleAppearance,
-            rememberedSeasons: rememberedSeasons
+            rememberedSeasons: rememberedSeasons,
+            themeId: themeId,
+            spotlightAutoplay: spotlightAutoplay,
+            showSpotlight: showSpotlight,
+            blurUnwatched: blurUnwatched,
+            showPlayerClock: showPlayerClock,
+            showPlayerStats: showPlayerStats,
+            autoplayNextEpisode: autoplayNextEpisode,
+            nextVideoCountdownSecs: nextVideoCountdownSecs,
+            defaultPlaybackSpeed: defaultPlaybackSpeed,
+            primaryAudioLanguage: primaryAudioLanguage,
+            secondaryAudioLanguage: secondaryAudioLanguage,
+            primarySubLanguage: primarySubLanguage,
+            secondarySubLanguage: secondarySubLanguage,
+            assStyling: assStyling,
+            audioChannels: audioChannels,
+            subtitleBackgroundColor: subtitleBackgroundColor,
+            subtitleOutlineColor: subtitleOutlineColor,
+            searchHistory: Array(searchHistory.prefix(Self.maxSearchHistoryCount)),
+            libraryUpdatedAtMs: libraryUpdatedAtMs,
+            libraryRemovedAtMs: libraryRemovedAtMs,
+            lastSyncedAtMs: lastSyncedAtMs
         )
+    }
+
+    private func syncActiveProfileIntoStore() {
+        let snapshot = currentProfileData()
+        if let index = profiles.firstIndex(where: { $0.id == activeProfileId }) {
+            profiles[index].data = snapshot
+        } else {
+            let fallbackMeta = ProfileMeta.mainDefault()
+            activeProfileId = fallbackMeta.id
+            profiles.insert(StoredProfile(meta: fallbackMeta, data: snapshot), at: 0)
+        }
+    }
+
+    private func applyProfileData(_ profile: ProfileData, preserveGlobalTheme: Bool = false) {
+        let previousLoaded = hasLoadedProfile
+        hasLoadedProfile = false
+        defer { hasLoadedProfile = previousLoaded }
+
+        addons = profile.addons
+        library = profile.library
+        history = Self.sanitizeHistory(profile.history).sorted { $0.updatedAt > $1.updatedAt }
+        preferredPlayer = profile.preferredPlayer
+        internalPlayerEngine = profile.internalPlayerEngine
+        stremioAuthKey = profile.stremioAuthKey
+        stremioEmail = profile.stremioEmail
+        seekIntervalSeconds = profile.seekIntervalSeconds
+        audioLeveler = profile.audioLeveler
+        hdrMode = profile.hdrMode
+        videoFillMode = profile.videoFillMode
+        subtitleScale = profile.subtitleScale
+        subtitleOffset = profile.subtitleOffset
+        subtitleAppearance = profile.subtitleAppearance
+
+        var sanitizedSeasons: [String: Int] = [:]
+        for (rawKey, season) in profile.rememberedSeasons {
+            let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty, season >= 0 else { continue }
+            sanitizedSeasons[key] = season
+        }
+        rememberedSeasons = sanitizedSeasons
+
+        let trimmedServer = profile.syncServerURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        syncServerURL = trimmedServer.isEmpty ? Self.defaultSyncServerURL : trimmedServer
+        syncToken = Self.normalizedOptionalString(profile.syncToken)
+        syncEmail = Self.normalizedOptionalString(profile.syncEmail)
+        syncAccountId = Self.normalizedOptionalString(profile.syncAccountId)
+        syncCursor = max(0, profile.syncCursor)
+
+        if !preserveGlobalTheme {
+            themeId = profile.themeId
+            spotlightAutoplay = profile.spotlightAutoplay
+        }
+        showSpotlight = profile.showSpotlight
+        blurUnwatched = profile.blurUnwatched
+        showPlayerClock = profile.showPlayerClock
+        showPlayerStats = profile.showPlayerStats
+        autoplayNextEpisode = profile.autoplayNextEpisode
+        nextVideoCountdownSecs = profile.nextVideoCountdownSecs
+        defaultPlaybackSpeed = profile.defaultPlaybackSpeed.isFinite && profile.defaultPlaybackSpeed > 0
+            ? profile.defaultPlaybackSpeed
+            : 1.0
+        primaryAudioLanguage = profile.primaryAudioLanguage
+        secondaryAudioLanguage = profile.secondaryAudioLanguage
+        primarySubLanguage = profile.primarySubLanguage
+        secondarySubLanguage = profile.secondarySubLanguage
+        assStyling = profile.assStyling
+        audioChannels = profile.audioChannels
+        subtitleBackgroundColor = profile.subtitleBackgroundColor
+        subtitleOutlineColor = profile.subtitleOutlineColor
+
+        var dedupedSearch: [String] = []
+        for raw in profile.searchHistory {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if !dedupedSearch.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                dedupedSearch.append(trimmed)
+                if dedupedSearch.count >= Self.maxSearchHistoryCount { break }
+            }
+        }
+        searchHistory = dedupedSearch
+
+        libraryUpdatedAtMs = profile.libraryUpdatedAtMs
+        libraryRemovedAtMs = profile.libraryRemovedAtMs
+        lastSyncedAtMs = profile.lastSyncedAtMs
+        if let ms = profile.lastSyncedAtMs, ms > 0 {
+            lastSyncDate = Date(timeIntervalSince1970: Double(ms) / 1000.0)
+        } else {
+            lastSyncDate = nil
+        }
+    }
+
+    private func loadProfile() {
+        let defaultStored = StoredProfile(meta: .mainDefault(), data: ProfileData())
+
+        guard let data = try? Data(contentsOf: profileURL) else {
+            profiles = [defaultStored]
+            activeProfileId = .main
+            lockState = ProfileLockState.initial(for: defaultStored.meta)
+            return
+        }
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+
+        if let multi = try? decoder.decode(MultiProfileStoreData.self, from: data) {
+            var loadedProfiles: [StoredProfile] = []
+            var seenIds = Set<ProfileId>()
+            for var stored in multi.profiles {
+                guard seenIds.insert(stored.meta.id).inserted else { continue }
+                if let hash = stored.meta.pinHash, (try? hash.validateFormat()) == nil {
+                    stored.meta.pinHash = nil
+                }
+                stored.data.history = Self.sanitizeHistory(stored.data.history)
+                loadedProfiles.append(stored)
+            }
+            if loadedProfiles.isEmpty {
+                loadedProfiles = [defaultStored]
+            }
+            if !loadedProfiles.contains(where: { $0.meta.isAdmin }) {
+                loadedProfiles[0].meta.isAdmin = true
+            }
+
+            let resolvedActiveId = loadedProfiles.contains(where: { $0.id == multi.activeProfileId })
+                ? multi.activeProfileId
+                : loadedProfiles[0].id
+
+            profiles = loadedProfiles
+            activeProfileId = resolvedActiveId
+
+            let activeStored = loadedProfiles.first(where: { $0.id == resolvedActiveId }) ?? loadedProfiles[0]
+            applyProfileData(activeStored.data)
+            themeId = multi.themeId
+            spotlightAutoplay = multi.spotlightAutoplay
+            lockState = ProfileLockState.initial(for: activeStored.meta)
+            return
+        }
+
+        if let legacy = try? decoder.decode(ProfileData.self, from: data) {
+            let migrated = StoredProfile(meta: .mainDefault(), data: legacy)
+            profiles = [migrated]
+            activeProfileId = .main
+            applyProfileData(legacy)
+            lockState = ProfileLockState.initial(for: migrated.meta)
+            return
+        }
+
+        profiles = [defaultStored]
+        activeProfileId = .main
+        lockState = ProfileLockState.initial(for: defaultStored.meta)
+    }
+
+    private static func validateStoreData(_ storeData: MultiProfileStoreData) throws {
+        guard !storeData.profiles.isEmpty else {
+            throw AppStoreProfileError.invalidPersistenceData("Profiles list cannot be empty.")
+        }
+        var seenIds = Set<ProfileId>()
+        var hasAdmin = false
+        for stored in storeData.profiles {
+            _ = try ProfileId.parse(stored.meta.id.rawValue)
+            guard seenIds.insert(stored.meta.id).inserted else {
+                throw AppStoreProfileError.invalidPersistenceData("Duplicate profile ID: \(stored.meta.id.rawValue)")
+            }
+            if stored.meta.isAdmin {
+                hasAdmin = true
+            }
+            if let pinHash = stored.meta.pinHash {
+                try pinHash.validateFormat()
+            }
+            for entry in stored.data.history {
+                guard entry.positionSeconds.isFinite, entry.positionSeconds >= 0,
+                      entry.durationSeconds.isFinite, entry.durationSeconds >= 0
+                else {
+                    throw AppStoreProfileError.invalidPersistenceData("History entry contains invalid position or duration.")
+                }
+            }
+        }
+        guard hasAdmin else {
+            throw AppStoreProfileError.invalidPersistenceData("At least one admin profile is required.")
+        }
+        guard seenIds.contains(storeData.activeProfileId) else {
+            throw AppStoreProfileError.invalidPersistenceData("Active profile ID is missing from profiles list.")
+        }
+    }
+
+    private func saveProfile() {
+        syncActiveProfileIntoStore()
+
+        let sanitizedProfiles = profiles.map { stored -> StoredProfile in
+            var copy = stored
+            copy.data.history = Self.sanitizeHistory(stored.data.history)
+            return copy
+        }
+        let storeData = MultiProfileStoreData(
+            activeProfileId: activeProfileId,
+            profiles: sanitizedProfiles,
+            themeId: themeId,
+            spotlightAutoplay: spotlightAutoplay
+        )
+
+        guard (try? Self.validateStoreData(storeData)) != nil else { return }
+
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        guard let data = try? encoder.encode(profile) else { return }
+        guard let data = try? encoder.encode(storeData) else { return }
         let directory = profileURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try? data.write(to: profileURL, options: .atomic)

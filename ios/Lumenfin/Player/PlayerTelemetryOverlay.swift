@@ -1,19 +1,69 @@
 import SwiftUI
+import UIKit
+
+public struct PlayerTelemetrySnapshot: Equatable, Sendable {
+    public var videoBitrateKbps: Double?
+    public var audioBitrateKbps: Double?
+    public var avSyncMs: Double?
+    public var frameTimeMs: Double?
+    public var isPaused: Bool
+    public var playbackElapsedSeconds: Double
+    public var recentDropRatePerSecond: Double
+
+    public init(
+        videoBitrateKbps: Double? = nil,
+        audioBitrateKbps: Double? = nil,
+        avSyncMs: Double? = nil,
+        frameTimeMs: Double? = nil,
+        isPaused: Bool = false,
+        playbackElapsedSeconds: Double = 0,
+        recentDropRatePerSecond: Double = 0
+    ) {
+        self.videoBitrateKbps = videoBitrateKbps
+        self.audioBitrateKbps = audioBitrateKbps
+        self.avSyncMs = avSyncMs
+        self.frameTimeMs = frameTimeMs
+        self.isPaused = isPaused
+        self.playbackElapsedSeconds = playbackElapsedSeconds
+        self.recentDropRatePerSecond = recentDropRatePerSecond
+    }
+}
 
 public struct PlayerTelemetryOverlay: View {
     private let telemetry: PlayerTelemetry
+    private let snapshot: PlayerTelemetrySnapshot
+    private let engineTitle: String
+    private let streamLabel: String?
+    private let allowCopyButton: Bool
 
-    public init(telemetry: PlayerTelemetry) {
+    @State private var copiedReport = false
+    @State private var resetCopyTask: Task<Void, Never>?
+
+    public init(
+        telemetry: PlayerTelemetry,
+        snapshot: PlayerTelemetrySnapshot = PlayerTelemetrySnapshot(),
+        engineTitle: String = "KSPlayer",
+        streamLabel: String? = nil,
+        allowCopyButton: Bool = true
+    ) {
         self.telemetry = telemetry
+        self.snapshot = snapshot
+        self.engineTitle = engineTitle
+        self.streamLabel = streamLabel
+        self.allowCopyButton = allowCopyButton
     }
 
     private enum HealthStatus {
+        case paused
+        case measuring
         case smooth
         case dropping
         case stuttering
 
         var label: String {
             switch self {
+            case .paused: return "PAUSED"
+            case .measuring: return "MEASURING"
             case .smooth: return "SMOOTH"
             case .dropping: return "DROPPING"
             case .stuttering: return "STUTTERING"
@@ -22,6 +72,8 @@ public struct PlayerTelemetryOverlay: View {
 
         var color: Color {
             switch self {
+            case .paused: return LumenfinTheme.fgSecondary
+            case .measuring: return LumenfinTheme.accent
             case .smooth: return LumenfinTheme.action
             case .dropping: return LumenfinTheme.warning
             case .stuttering: return LumenfinTheme.danger
@@ -30,6 +82,8 @@ public struct PlayerTelemetryOverlay: View {
 
         var background: Color {
             switch self {
+            case .paused: return LumenfinTheme.surfaceStrong
+            case .measuring: return LumenfinTheme.accentSoft
             case .smooth: return LumenfinTheme.actionSoft
             case .dropping: return LumenfinTheme.warning.opacity(0.16)
             case .stuttering: return LumenfinTheme.dangerSoft
@@ -38,35 +92,68 @@ public struct PlayerTelemetryOverlay: View {
     }
 
     private var healthStatus: HealthStatus {
-        if telemetry.droppedFrames >= 15 {
+        if snapshot.isPaused {
+            return .paused
+        }
+        if snapshot.playbackElapsedSeconds < 2.0 {
+            return .measuring
+        }
+        if snapshot.recentDropRatePerSecond >= 2.0 {
             return .stuttering
         }
-        if telemetry.droppedFrames > 0 {
+        if snapshot.recentDropRatePerSecond >= 0.2 {
             return .dropping
         }
         return .smooth
     }
 
     private var dropsColor: Color {
-        switch telemetry.droppedFrames {
-        case ...0:
-            return LumenfinTheme.action
-        case 1...14:
-            return LumenfinTheme.warning
-        default:
+        if snapshot.recentDropRatePerSecond >= 2.0 {
             return LumenfinTheme.danger
         }
+        if snapshot.recentDropRatePerSecond >= 0.2 || telemetry.droppedFrames > 0 {
+            return LumenfinTheme.warning
+        }
+        return LumenfinTheme.action
     }
 
     private var dropsBackground: Color {
-        switch telemetry.droppedFrames {
-        case ...0:
-            return LumenfinTheme.surface
-        case 1...14:
-            return LumenfinTheme.warning.opacity(0.16)
-        default:
+        if snapshot.recentDropRatePerSecond >= 2.0 {
             return LumenfinTheme.dangerSoft
         }
+        if snapshot.recentDropRatePerSecond >= 0.2 {
+            return LumenfinTheme.warning.opacity(0.16)
+        }
+        return LumenfinTheme.surface
+    }
+
+    private var bitrateSummaryText: String? {
+        var parts: [String] = []
+        if let v = snapshot.videoBitrateKbps, v.isFinite, v > 0 {
+            parts.append("V \(formatBitrate(v))")
+        }
+        if let a = snapshot.audioBitrateKbps, a.isFinite, a > 0 {
+            parts.append("A \(formatBitrate(a))")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private var timingSummaryText: String? {
+        var parts: [String] = []
+        if let frameTime = snapshot.frameTimeMs, frameTime.isFinite, frameTime > 0 {
+            parts.append(String(format: "%.1fms", frameTime))
+        }
+        if let avSync = snapshot.avSyncMs, avSync.isFinite {
+            parts.append(String(format: "A/V %+.1fms", avSync))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func formatBitrate(_ kbps: Double) -> String {
+        if kbps >= 1000 {
+            return String(format: "%.1f Mbps", kbps / 1000.0)
+        }
+        return String(format: "%.0f kbps", kbps)
     }
 
     private var videoPipelineLabel: String {
@@ -170,10 +257,55 @@ public struct PlayerTelemetryOverlay: View {
                         valueColor: LumenfinTheme.fgSecondary
                     )
                 }
+
+                if let bitrateSummaryText {
+                    kvRow(
+                        label: "Bitrate",
+                        value: bitrateSummaryText,
+                        valueColor: LumenfinTheme.fgSecondary
+                    )
+                }
+
+                if let timingSummaryText {
+                    kvRow(
+                        label: "Timing",
+                        value: timingSummaryText,
+                        valueColor: LumenfinTheme.fgSecondary
+                    )
+                }
+            }
+
+            if allowCopyButton {
+                Button {
+                    copyDebugReport()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: copiedReport ? "checkmark.circle.fill" : "doc.on.doc")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(copiedReport ? "Copied" : "Copy Debug Report")
+                            .font(.system(size: 10, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(copiedReport ? LumenfinTheme.action : LumenfinTheme.fgPrimary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(copiedReport ? LumenfinTheme.actionSoft : LumenfinTheme.surface)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(
+                                        copiedReport ? LumenfinTheme.actionBorder : LumenfinTheme.borderSubtle,
+                                        lineWidth: 1
+                                    )
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
             }
         }
         .padding(10)
-        .frame(width: 230, alignment: .leading)
+        .frame(width: 244, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(.ultraThinMaterial)
@@ -187,8 +319,59 @@ public struct PlayerTelemetryOverlay: View {
                 )
                 .shadow(color: Color.black.opacity(0.5), radius: 14, y: 6)
         )
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        .allowsHitTesting(allowCopyButton)
+        .onDisappear {
+            resetCopyTask?.cancel()
+            resetCopyTask = nil
+        }
+    }
+
+    private func copyDebugReport() {
+        var lines: [String] = [
+            "Lumenfin iOS Player Debug Report",
+            "Engine: \(engineTitle)",
+            "Health: \(healthStatus.label)",
+            "Resolution: \(telemetry.resolutionLabel)",
+            "Decode: \(videoPipelineLabel)",
+            "Color: \(colorDetailText)",
+            "FPS: \(fpsText)",
+            "Dropped Frames: \(max(telemetry.droppedFrames, 0)) (\(String(format: "%.2f", snapshot.recentDropRatePerSecond))/s)",
+            "Buffer: \(cacheText)"
+        ]
+        if !telemetry.pixelFormat.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lines.append("Pixel Format: \(telemetry.pixelFormat)")
+        }
+        if !telemetry.audioCodec.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lines.append("Audio Codec: \(telemetry.audioCodec.uppercased())")
+        }
+        if let v = snapshot.videoBitrateKbps, v.isFinite, v > 0 {
+            lines.append("Video Bitrate: \(formatBitrate(v))")
+        }
+        if let a = snapshot.audioBitrateKbps, a.isFinite, a > 0 {
+            lines.append("Audio Bitrate: \(formatBitrate(a))")
+        }
+        if let frameTime = snapshot.frameTimeMs, frameTime.isFinite, frameTime > 0 {
+            lines.append(String(format: "Frame Time: %.2f ms", frameTime))
+        }
+        if let avSync = snapshot.avSyncMs, avSync.isFinite {
+            lines.append(String(format: "A/V Sync: %+.2f ms", avSync))
+        }
+        if let streamLabel, !streamLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lines.append("Stream: \(streamLabel)")
+        }
+
+        UIPasteboard.general.string = lines.joined(separator: "\n")
+        withAnimation(.easeInOut(duration: 0.16)) {
+            copiedReport = true
+        }
+        resetCopyTask?.cancel()
+        resetCopyTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.16)) {
+                copiedReport = false
+            }
+        }
     }
 
     private var headerRow: some View {

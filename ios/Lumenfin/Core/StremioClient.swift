@@ -12,6 +12,7 @@ public enum StremioClientError: LocalizedError, Sendable {
     case responseTooLarge
     case invalidResponse
     case missingPayload(String)
+    case noDirectStreams
 
     public var errorDescription: String? {
         switch self {
@@ -37,7 +38,117 @@ public enum StremioClientError: LocalizedError, Sendable {
             return "Invalid JSON response from add-on."
         case .missingPayload(let field):
             return "Add-on response is missing \(field)."
+        case .noDirectStreams:
+            return "No direct links. Check the add-on service settings."
         }
+    }
+}
+
+private final class StremioRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private static let maxRedirects = 5
+
+    private let lock = NSLock()
+    private var redirectCount = 0
+    private var sawHTTPS: Bool
+    private var sawRemote: Bool
+    private var _blockedReason: String?
+
+    init(initialURL: URL) {
+        self.sawHTTPS = initialURL.scheme?.lowercased() == "https"
+        self.sawRemote = !Self.isLoopbackURL(initialURL)
+        super.init()
+    }
+
+    var blockedReason: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return _blockedReason
+    }
+
+    static func isLoopbackURL(_ url: URL) -> Bool {
+        guard let rawHost = url.host?.lowercased(), !rawHost.isEmpty else {
+            return false
+        }
+        let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if host == "localhost" || host.hasSuffix(".localhost") {
+            return true
+        }
+        if host == "::1" || host == "::" || host == "0:0:0:0:0:0:0:1" || host == "0:0:0:0:0:0:0:0" {
+            return true
+        }
+        if host == "0.0.0.0" || host.hasPrefix("127.") {
+            return true
+        }
+        if host.hasPrefix("::ffff:") {
+            let mapped = String(host.dropFirst("::ffff:".count))
+            if mapped == "0.0.0.0" || mapped.hasPrefix("127.") {
+                return true
+            }
+        }
+        return false
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        guard let nextURL = request.url else {
+            lock.lock()
+            _blockedReason = "Invalid redirect target."
+            lock.unlock()
+            completionHandler(nil)
+            return
+        }
+
+        let nextScheme = nextURL.scheme?.lowercased()
+        lock.lock()
+        if let responseURL = response.url {
+            if responseURL.scheme?.lowercased() == "https" {
+                sawHTTPS = true
+            }
+            if !Self.isLoopbackURL(responseURL) {
+                sawRemote = true
+            }
+        }
+
+        if redirectCount >= Self.maxRedirects {
+            _blockedReason = "Too many redirects."
+            lock.unlock()
+            completionHandler(nil)
+            return
+        }
+        guard nextScheme == "http" || nextScheme == "https" else {
+            _blockedReason = "Unsupported redirect scheme."
+            lock.unlock()
+            completionHandler(nil)
+            return
+        }
+        if sawHTTPS && nextScheme != "https" {
+            _blockedReason = "Blocked HTTPS-to-HTTP redirect."
+            lock.unlock()
+            completionHandler(nil)
+            return
+        }
+        if sawRemote && Self.isLoopbackURL(nextURL) {
+            _blockedReason = "Blocked redirect to loopback host."
+            lock.unlock()
+            completionHandler(nil)
+            return
+        }
+
+        redirectCount += 1
+        if nextScheme == "https" {
+            sawHTTPS = true
+        }
+        if !Self.isLoopbackURL(nextURL) {
+            sawRemote = true
+        }
+        lock.unlock()
+
+        completionHandler(request)
     }
 }
 
@@ -290,7 +401,65 @@ public actor StremioClient {
         guard let entries = root["streams"]?.arrayValue else {
             throw StremioClientError.missingPayload("streams")
         }
-        return entries.compactMap { parseStream($0, addonName: addon.name) }
+        let streams = entries.compactMap { parseStream($0, addonName: addon.name, providerURL: addon.url) }
+        if !entries.isEmpty && streams.isEmpty {
+            throw StremioClientError.noDirectStreams
+        }
+        return streams
+    }
+
+    public func fetchAddonDirectory(official: Bool) async throws -> [AddonListing] {
+        let group = official ? "official" : "community"
+        guard let url = URL(string: "https://v3-cinemeta.strem.io/addon_catalog/all/\(group).json") else {
+            throw StremioClientError.invalidEndpointURL
+        }
+        let root = try await fetchJSON(from: url)
+        guard let entries = root["addons"]?.arrayValue else {
+            throw StremioClientError.missingPayload("addons")
+        }
+        return entries.compactMap { entry in
+            guard let transport = entry["transportUrl"]?.nonEmptyString,
+                  let manifestURL = try? Self.normalizeManifestURL(transport),
+                  manifestURL.scheme?.lowercased() == "https",
+                  let manifest = entry["manifest"],
+                  let name = manifest["name"]?.nonEmptyString
+            else {
+                return nil
+            }
+            let hints = manifest["behaviorHints"]
+            let required = hints?["configurationRequired"]?.boolValue ?? false
+            let configurable = hints?["configurable"]?.boolValue ?? false
+            let configureURL: URL?
+            if required || configurable {
+                configureURL = Self.buildConfigureURL(from: manifestURL)
+            } else {
+                configureURL = nil
+            }
+            return AddonListing(
+                id: manifestURL.absoluteString,
+                name: name,
+                version: manifest["version"]?.nonEmptyString,
+                description: manifest["description"]?.nonEmptyString ?? "",
+                logo: manifest["logo"]?.httpURL,
+                types: manifest["types"]?.stringArray ?? [],
+                manifestURL: manifestURL,
+                configureURL: configureURL,
+                required: required
+            )
+        }
+    }
+
+    private static func buildConfigureURL(from manifestURL: URL) -> URL? {
+        guard var components = URLComponents(url: manifestURL, resolvingAgainstBaseURL: false) else {
+            return nil
+        }
+        let suffix = "/manifest.json"
+        var path = components.percentEncodedPath
+        guard path.hasSuffix(suffix) else { return nil }
+        path.removeLast(suffix.count)
+        components.percentEncodedPath = "\(path)/configure"
+        components.fragment = nil
+        return components.url
     }
 
     public func fetchSubtitles(addon: Addon, kind: String, videoId: String) async throws -> [SubtitleTrack] {
@@ -315,14 +484,22 @@ public actor StremioClient {
         request.httpMethod = "GET"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
+        let redirectGuard = StremioRedirectGuard(initialURL: url)
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await session.data(for: request, delegate: redirectGuard)
         } catch let error as URLError where error.code == .timedOut {
             throw StremioClientError.networkFailure("Add-on timed out.")
         } catch {
+            if let blocked = redirectGuard.blockedReason {
+                throw StremioClientError.networkFailure(blocked)
+            }
             throw StremioClientError.networkFailure("Cannot reach add-on: \(error.localizedDescription)")
+        }
+
+        if let blocked = redirectGuard.blockedReason {
+            throw StremioClientError.networkFailure(blocked)
         }
 
         guard let http = response as? HTTPURLResponse else {
@@ -514,6 +691,19 @@ public actor StremioClient {
             }
         }
 
+        var writers = value["writer"]?.stringArray ?? []
+        if writers.isEmpty {
+            writers = value["writers"]?.stringArray ?? []
+        }
+
+        let trailerFromStreams = (value["trailerStreams"]?.arrayValue ?? []).compactMap { entry in
+            entry["ytId"]?.youtubeURL ?? entry["url"]?.httpURL
+        }.first
+        let trailerFromLegacy = (value["trailers"]?.arrayValue ?? []).compactMap { entry in
+            entry["source"]?.youtubeURL
+        }.first
+        let trailer = trailerFromStreams ?? trailerFromLegacy
+
         return MediaMeta(
             id: id,
             kind: resolvedKind,
@@ -529,7 +719,11 @@ public actor StremioClient {
             defaultVideo: value["behaviorHints"]?["defaultVideoId"]?.nonEmptyString,
             runtime: value["runtime"]?.nonEmptyString,
             cast: value["cast"]?.stringArray ?? [],
-            directors: directors
+            directors: directors,
+            posterShape: value["posterShape"]?.nonEmptyString,
+            writers: writers,
+            awards: value["awards"]?.nonEmptyString,
+            trailer: trailer
         )
     }
 
@@ -563,7 +757,7 @@ public actor StremioClient {
         return SubtitleTrack(lang: lang, url: url)
     }
 
-    private func parseStream(_ value: JSONValue, addonName: String) -> StreamSource? {
+    private func parseStream(_ value: JSONValue, addonName: String, providerURL: URL?) -> StreamSource? {
         let resolvedURL: URL
         let isExternal: Bool
 
@@ -607,7 +801,8 @@ public actor StremioClient {
             url: resolvedURL,
             external: isExternal,
             headers: headers,
-            subtitles: subtitles
+            subtitles: subtitles,
+            providerURL: providerURL
         )
     }
 }

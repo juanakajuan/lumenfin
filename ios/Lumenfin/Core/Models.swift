@@ -133,6 +133,7 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
     public let poster: URL?
     public let background: URL?
     public let logo: URL?
+    public let posterShape: String?
     public let description: String?
     public let year: String?
     public let rating: String?
@@ -142,6 +143,9 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
     public let runtime: String?
     public let cast: [String]
     public let directors: [String]
+    public let writers: [String]
+    public let awards: String?
+    public let trailer: URL?
 
     public var primaryVideoId: String {
         defaultVideo ?? id
@@ -181,7 +185,11 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
         defaultVideo: String? = nil,
         runtime: String? = nil,
         cast: [String] = [],
-        directors: [String] = []
+        directors: [String] = [],
+        posterShape: String? = nil,
+        writers: [String] = [],
+        awards: String? = nil,
+        trailer: URL? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -189,6 +197,7 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
         self.poster = poster
         self.background = background
         self.logo = logo
+        self.posterShape = posterShape
         self.description = description
         self.year = year
         self.rating = rating
@@ -198,6 +207,72 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
         self.runtime = runtime
         self.cast = cast
         self.directors = directors
+        self.writers = writers
+        self.awards = awards
+        self.trailer = trailer
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, name, poster, background, logo, posterShape
+        case description, year, rating, genres, videos, defaultVideo
+        case runtime, cast, directors, writers, awards, trailer
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.kind = try c.decode(String.self, forKey: .kind)
+        self.name = try c.decode(String.self, forKey: .name)
+        self.poster = try c.decodeIfPresent(URL.self, forKey: .poster)
+        self.background = try c.decodeIfPresent(URL.self, forKey: .background)
+        self.logo = try c.decodeIfPresent(URL.self, forKey: .logo)
+        self.posterShape = try c.decodeIfPresent(String.self, forKey: .posterShape)
+        self.description = try c.decodeIfPresent(String.self, forKey: .description)
+        self.year = try c.decodeIfPresent(String.self, forKey: .year)
+        self.rating = try c.decodeIfPresent(String.self, forKey: .rating)
+        self.genres = try c.decodeIfPresent([String].self, forKey: .genres) ?? []
+        self.videos = try c.decodeIfPresent([VideoEpisode].self, forKey: .videos) ?? []
+        self.defaultVideo = try c.decodeIfPresent(String.self, forKey: .defaultVideo)
+        self.runtime = try c.decodeIfPresent(String.self, forKey: .runtime)
+        self.cast = try c.decodeIfPresent([String].self, forKey: .cast) ?? []
+        self.directors = try c.decodeIfPresent([String].self, forKey: .directors) ?? []
+        self.writers = try c.decodeIfPresent([String].self, forKey: .writers) ?? []
+        self.awards = try c.decodeIfPresent(String.self, forKey: .awards)
+        self.trailer = try c.decodeIfPresent(URL.self, forKey: .trailer)
+    }
+}
+
+public struct AddonListing: Identifiable, Codable, Hashable, Sendable {
+    public let id: String
+    public let name: String
+    public let version: String?
+    public let description: String
+    public let logo: URL?
+    public let types: [String]
+    public let manifestURL: URL
+    public let configureURL: URL?
+    public let required: Bool
+
+    public init(
+        id: String? = nil,
+        name: String,
+        version: String? = nil,
+        description: String = "",
+        logo: URL? = nil,
+        types: [String] = [],
+        manifestURL: URL,
+        configureURL: URL? = nil,
+        required: Bool = false
+    ) {
+        self.id = id ?? manifestURL.absoluteString
+        self.name = name
+        self.version = version
+        self.description = description
+        self.logo = logo
+        self.types = types
+        self.manifestURL = manifestURL
+        self.configureURL = configureURL
+        self.required = required
     }
 }
 
@@ -212,6 +287,59 @@ public struct SubtitleTrack: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
+public struct SavedStream: Codable, Hashable, Sendable {
+    public let url: URL?
+    public let name: String
+    public let description: String
+    public let label: String
+    public let bingeGroup: String?
+    public let headers: [String: String]
+    public let providerURL: URL?
+
+    public init(
+        url: URL? = nil,
+        name: String = "",
+        description: String = "",
+        label: String = "",
+        bingeGroup: String? = nil,
+        headers: [String: String] = [:],
+        providerURL: URL? = nil
+    ) {
+        self.url = url
+        self.name = name
+        self.description = description
+        self.label = label
+        self.bingeGroup = bingeGroup
+        self.headers = headers
+        self.providerURL = providerURL
+    }
+
+    public init(from stream: StreamSource) {
+        self.url = stream.url
+        self.name = stream.name
+        self.description = stream.description
+        self.label = stream.label
+        self.bingeGroup = stream.bingeGroup
+        self.headers = stream.headers
+        self.providerURL = stream.providerURL
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case url, name, description, label, bingeGroup, headers, providerURL
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.url = try c.decodeIfPresent(URL.self, forKey: .url)
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        self.label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        self.bingeGroup = try c.decodeIfPresent(String.self, forKey: .bingeGroup)
+        self.headers = try c.decodeIfPresent([String: String].self, forKey: .headers) ?? [:]
+        self.providerURL = try c.decodeIfPresent(URL.self, forKey: .providerURL)
+    }
+}
+
 public struct StreamSource: Identifiable, Hashable, Sendable {
     public let id: String
     public let addonName: String
@@ -223,6 +351,47 @@ public struct StreamSource: Identifiable, Hashable, Sendable {
     public let external: Bool
     public let headers: [String: String]
     public let subtitles: [SubtitleTrack]
+    public let providerURL: URL?
+
+    public func canContinue(group: String?) -> Bool {
+        guard !external, let group, !group.isEmpty else {
+            return false
+        }
+        return bingeGroup == group
+    }
+
+    public static func findMatchIndex(in streams: [StreamSource], saved: SavedStream) -> Int? {
+        if let savedURL = saved.url,
+           let idx = streams.firstIndex(where: { !$0.external && $0.url == savedURL })
+        {
+            return idx
+        }
+        let sameProvider: (StreamSource) -> Bool = { source in
+            guard let savedProvider = saved.providerURL else { return false }
+            return source.providerURL == savedProvider
+        }
+        if !saved.label.isEmpty {
+            if let idx = streams.firstIndex(where: { !$0.external && sameProvider($0) && $0.label == saved.label }) {
+                return idx
+            }
+            if let idx = streams.firstIndex(where: { !$0.external && $0.label == saved.label }) {
+                return idx
+            }
+        }
+        if !saved.name.isEmpty {
+            if let idx = streams.firstIndex(where: {
+                !$0.external && sameProvider($0) && $0.name == saved.name && $0.description == saved.description
+            }) {
+                return idx
+            }
+            if let idx = streams.firstIndex(where: {
+                !$0.external && $0.name == saved.name && $0.description == saved.description
+            }) {
+                return idx
+            }
+        }
+        return nil
+    }
 
     public var isTorBox: Bool {
         let lower = label.lowercased()
@@ -271,7 +440,8 @@ public struct StreamSource: Identifiable, Hashable, Sendable {
         url: URL,
         external: Bool = false,
         headers: [String: String] = [:],
-        subtitles: [SubtitleTrack] = []
+        subtitles: [SubtitleTrack] = [],
+        providerURL: URL? = nil
     ) {
         self.id = id
         self.addonName = addonName
@@ -283,6 +453,7 @@ public struct StreamSource: Identifiable, Hashable, Sendable {
         self.external = external
         self.headers = headers
         self.subtitles = subtitles
+        self.providerURL = providerURL
     }
 }
 
@@ -299,6 +470,7 @@ public struct WatchHistoryEntry: Codable, Hashable, Identifiable, Sendable {
     public var timesWatched: Int
     public var updatedAt: Date
     public var bingeGroup: String?
+    public var lastStream: SavedStream?
 
     public var progress: Double {
         guard durationSeconds > 1 else { return 0 }
@@ -332,7 +504,8 @@ public struct WatchHistoryEntry: Codable, Hashable, Identifiable, Sendable {
         watched: Bool = false,
         timesWatched: Int = 0,
         updatedAt: Date = Date(),
-        bingeGroup: String? = nil
+        bingeGroup: String? = nil,
+        lastStream: SavedStream? = nil
     ) {
         self.meta = meta
         self.videoId = videoId
@@ -345,10 +518,11 @@ public struct WatchHistoryEntry: Codable, Hashable, Identifiable, Sendable {
         self.timesWatched = timesWatched
         self.updatedAt = updatedAt
         self.bingeGroup = bingeGroup
+        self.lastStream = lastStream
     }
 
     private enum CodingKeys: String, CodingKey {
-        case meta, videoId, episodeTitle, season, episode, positionSeconds, durationSeconds, watched, timesWatched, updatedAt, bingeGroup
+        case meta, videoId, episodeTitle, season, episode, positionSeconds, durationSeconds, watched, timesWatched, updatedAt, bingeGroup, lastStream
     }
 
     public init(from decoder: Decoder) throws {
@@ -364,6 +538,7 @@ public struct WatchHistoryEntry: Codable, Hashable, Identifiable, Sendable {
         self.timesWatched = try c.decodeIfPresent(Int.self, forKey: .timesWatched) ?? 0
         self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
         self.bingeGroup = try c.decodeIfPresent(String.self, forKey: .bingeGroup)
+        self.lastStream = try c.decodeIfPresent(SavedStream.self, forKey: .lastStream)
     }
 }
 
@@ -442,6 +617,7 @@ public enum SubtitleColorPreset: String, Codable, CaseIterable, Identifiable, Ha
     case yellow
     case cyan
     case green
+    case silver
 
     public var id: String { rawValue }
 
@@ -451,6 +627,7 @@ public enum SubtitleColorPreset: String, Codable, CaseIterable, Identifiable, Ha
         case .yellow: return "Yellow"
         case .cyan: return "Cyan"
         case .green: return "Green"
+        case .silver: return "Silver"
         }
     }
 
@@ -460,6 +637,121 @@ public enum SubtitleColorPreset: String, Codable, CaseIterable, Identifiable, Ha
         case .yellow: return 0xF6D32D
         case .cyan: return 0x5CE1E6
         case .green: return 0x57E389
+        case .silver: return 0xE0E0E0
+        }
+    }
+
+    public var hexString: String {
+        switch self {
+        case .white: return "#FFFFFF"
+        case .yellow: return "#F6D32D"
+        case .cyan: return "#5CE1E6"
+        case .green: return "#57E389"
+        case .silver: return "#E0E0E0"
+        }
+    }
+}
+
+public typealias SubtitleTextColor = SubtitleColorPreset
+
+public enum SubtitleBackgroundColor: String, CaseIterable, Codable, Identifiable, Hashable, Sendable {
+    case translucentBlack = "#000000B3"
+    case none = "#00000000"
+    case solidBlack = "#000000FF"
+    case charcoal = "#151515CC"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .translucentBlack: return "Semi-Black"
+        case .none: return "None"
+        case .solidBlack: return "Solid Black"
+        case .charcoal: return "Charcoal"
+        }
+    }
+
+    public var hexRGBA: UInt32 {
+        switch self {
+        case .translucentBlack: return 0x000000B3
+        case .none: return 0x00000000
+        case .solidBlack: return 0x000000FF
+        case .charcoal: return 0x151515CC
+        }
+    }
+}
+
+public enum SubtitleOutlineColor: String, CaseIterable, Codable, Identifiable, Hashable, Sendable {
+    case black = "#000000"
+    case darkGray = "#222222"
+    case none = "#00000000"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .black: return "Black"
+        case .darkGray: return "Dark Gray"
+        case .none: return "None"
+        }
+    }
+
+    public var hexRGBA: UInt32 {
+        switch self {
+        case .black: return 0x000000FF
+        case .darkGray: return 0x222222FF
+        case .none: return 0x00000000
+        }
+    }
+}
+
+public enum AudioChannels: String, CaseIterable, Codable, Identifiable, Hashable, Sendable {
+    case auto = "auto"
+    case stereo = "stereo"
+    case surround51 = "5.1"
+    case surround71 = "7.1"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .auto: return "Auto"
+        case .stereo: return "Stereo"
+        case .surround51: return "5.1"
+        case .surround71: return "7.1"
+        }
+    }
+
+    public var summary: String {
+        switch self {
+        case .auto: return "Match system audio layout"
+        case .stereo: return "Downmix multichannel tracks to 2.0 stereo"
+        case .surround51: return "Output 5.1 surround channels"
+        case .surround71: return "Output 7.1 surround channels"
+        }
+    }
+}
+
+public enum LibrarySort: String, CaseIterable, Codable, Identifiable, Hashable, Sendable {
+    case lastWatched
+    case name
+    case nameReverse
+    case timesWatched
+    case notWatched
+    case watched
+    case lastAdded
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .lastWatched: return "Last Watched"
+        case .name: return "Name"
+        case .nameReverse: return "Name Z–A"
+        case .timesWatched: return "Times Watched"
+        case .notWatched: return "Not Watched"
+        case .watched: return "Watched"
+        case .lastAdded: return "Last Added"
         }
     }
 }
@@ -738,7 +1030,7 @@ public struct PlayerTelemetry: Equatable, Sendable {
     public init() {}
 }
 
-public struct ProfileData: Codable, Sendable {
+public struct ProfileData: Codable, Equatable, Sendable {
     public var addons: [Addon]
     public var library: [MediaMeta]
     public var history: [WatchHistoryEntry]
@@ -759,6 +1051,27 @@ public struct ProfileData: Codable, Sendable {
     public var syncEmail: String?
     public var syncAccountId: String?
     public var syncCursor: Int64
+    public var themeId: String
+    public var spotlightAutoplay: Bool
+    public var showSpotlight: Bool
+    public var blurUnwatched: Bool
+    public var showPlayerClock: Bool
+    public var showPlayerStats: Bool
+    public var autoplayNextEpisode: Bool
+    public var nextVideoCountdownSecs: Int
+    public var defaultPlaybackSpeed: Double
+    public var primaryAudioLanguage: String
+    public var secondaryAudioLanguage: String
+    public var primarySubLanguage: String
+    public var secondarySubLanguage: String
+    public var assStyling: Bool
+    public var audioChannels: AudioChannels
+    public var subtitleBackgroundColor: SubtitleBackgroundColor
+    public var subtitleOutlineColor: SubtitleOutlineColor
+    public var searchHistory: [String]
+    public var libraryUpdatedAtMs: [String: Int64]
+    public var libraryRemovedAtMs: [String: Int64]
+    public var lastSyncedAtMs: Int64?
 
     public init(
         addons: [Addon] = [],
@@ -780,7 +1093,28 @@ public struct ProfileData: Codable, Sendable {
         syncCursor: Int64 = 0,
         internalPlayerEngine: InternalPlayerEngine = .ksPlayer,
         subtitleAppearance: SubtitleAppearance = SubtitleAppearance(),
-        rememberedSeasons: [String: Int] = [:]
+        rememberedSeasons: [String: Int] = [:],
+        themeId: String = "monochrome",
+        spotlightAutoplay: Bool = true,
+        showSpotlight: Bool = true,
+        blurUnwatched: Bool = false,
+        showPlayerClock: Bool = false,
+        showPlayerStats: Bool = false,
+        autoplayNextEpisode: Bool = true,
+        nextVideoCountdownSecs: Int = 10,
+        defaultPlaybackSpeed: Double = 1.0,
+        primaryAudioLanguage: String = "eng",
+        secondaryAudioLanguage: String = "",
+        primarySubLanguage: String = "eng",
+        secondarySubLanguage: String = "",
+        assStyling: Bool = true,
+        audioChannels: AudioChannels = .auto,
+        subtitleBackgroundColor: SubtitleBackgroundColor = .translucentBlack,
+        subtitleOutlineColor: SubtitleOutlineColor = .black,
+        searchHistory: [String] = [],
+        libraryUpdatedAtMs: [String: Int64] = [:],
+        libraryRemovedAtMs: [String: Int64] = [:],
+        lastSyncedAtMs: Int64? = nil
     ) {
         self.addons = addons
         self.library = library
@@ -802,6 +1136,27 @@ public struct ProfileData: Codable, Sendable {
         self.syncEmail = syncEmail
         self.syncAccountId = syncAccountId
         self.syncCursor = syncCursor
+        self.themeId = themeId
+        self.spotlightAutoplay = spotlightAutoplay
+        self.showSpotlight = showSpotlight
+        self.blurUnwatched = blurUnwatched
+        self.showPlayerClock = showPlayerClock
+        self.showPlayerStats = showPlayerStats
+        self.autoplayNextEpisode = autoplayNextEpisode
+        self.nextVideoCountdownSecs = nextVideoCountdownSecs
+        self.defaultPlaybackSpeed = defaultPlaybackSpeed
+        self.primaryAudioLanguage = primaryAudioLanguage
+        self.secondaryAudioLanguage = secondaryAudioLanguage
+        self.primarySubLanguage = primarySubLanguage
+        self.secondarySubLanguage = secondarySubLanguage
+        self.assStyling = assStyling
+        self.audioChannels = audioChannels
+        self.subtitleBackgroundColor = subtitleBackgroundColor
+        self.subtitleOutlineColor = subtitleOutlineColor
+        self.searchHistory = searchHistory
+        self.libraryUpdatedAtMs = libraryUpdatedAtMs
+        self.libraryRemovedAtMs = libraryRemovedAtMs
+        self.lastSyncedAtMs = lastSyncedAtMs
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -809,6 +1164,12 @@ public struct ProfileData: Codable, Sendable {
         case seekIntervalSeconds, audioLeveler, hdrMode, videoFillMode, subtitleScale, subtitleOffset
         case subtitleAppearance, rememberedSeasons
         case syncServerURL, syncToken, syncEmail, syncAccountId, syncCursor
+        case themeId, spotlightAutoplay, showSpotlight, blurUnwatched
+        case showPlayerClock, showPlayerStats, autoplayNextEpisode, nextVideoCountdownSecs
+        case defaultPlaybackSpeed, primaryAudioLanguage, secondaryAudioLanguage
+        case primarySubLanguage, secondarySubLanguage, assStyling, audioChannels
+        case subtitleBackgroundColor, subtitleOutlineColor, searchHistory
+        case libraryUpdatedAtMs, libraryRemovedAtMs, lastSyncedAtMs
     }
 
     public init(from decoder: Decoder) throws {
@@ -833,6 +1194,69 @@ public struct ProfileData: Codable, Sendable {
         self.syncEmail = try c.decodeIfPresent(String.self, forKey: .syncEmail)
         self.syncAccountId = try c.decodeIfPresent(String.self, forKey: .syncAccountId)
         self.syncCursor = try c.decodeIfPresent(Int64.self, forKey: .syncCursor) ?? 0
+        self.themeId = try c.decodeIfPresent(String.self, forKey: .themeId) ?? "monochrome"
+        self.spotlightAutoplay = try c.decodeIfPresent(Bool.self, forKey: .spotlightAutoplay) ?? true
+        self.showSpotlight = try c.decodeIfPresent(Bool.self, forKey: .showSpotlight) ?? true
+        self.blurUnwatched = try c.decodeIfPresent(Bool.self, forKey: .blurUnwatched) ?? false
+        self.showPlayerClock = try c.decodeIfPresent(Bool.self, forKey: .showPlayerClock) ?? false
+        self.showPlayerStats = try c.decodeIfPresent(Bool.self, forKey: .showPlayerStats) ?? false
+        self.autoplayNextEpisode = try c.decodeIfPresent(Bool.self, forKey: .autoplayNextEpisode) ?? true
+        self.nextVideoCountdownSecs = try c.decodeIfPresent(Int.self, forKey: .nextVideoCountdownSecs) ?? 10
+        self.defaultPlaybackSpeed = try c.decodeIfPresent(Double.self, forKey: .defaultPlaybackSpeed) ?? 1.0
+        self.primaryAudioLanguage = try c.decodeIfPresent(String.self, forKey: .primaryAudioLanguage) ?? "eng"
+        self.secondaryAudioLanguage = try c.decodeIfPresent(String.self, forKey: .secondaryAudioLanguage) ?? ""
+        self.primarySubLanguage = try c.decodeIfPresent(String.self, forKey: .primarySubLanguage) ?? "eng"
+        self.secondarySubLanguage = try c.decodeIfPresent(String.self, forKey: .secondarySubLanguage) ?? ""
+        self.assStyling = try c.decodeIfPresent(Bool.self, forKey: .assStyling) ?? true
+        self.audioChannels = try c.decodeIfPresent(AudioChannels.self, forKey: .audioChannels) ?? .auto
+        self.subtitleBackgroundColor = try c.decodeIfPresent(SubtitleBackgroundColor.self, forKey: .subtitleBackgroundColor) ?? .translucentBlack
+        self.subtitleOutlineColor = try c.decodeIfPresent(SubtitleOutlineColor.self, forKey: .subtitleOutlineColor) ?? .black
+        self.searchHistory = try c.decodeIfPresent([String].self, forKey: .searchHistory) ?? []
+        self.libraryUpdatedAtMs = try c.decodeIfPresent([String: Int64].self, forKey: .libraryUpdatedAtMs) ?? [:]
+        self.libraryRemovedAtMs = try c.decodeIfPresent([String: Int64].self, forKey: .libraryRemovedAtMs) ?? [:]
+        self.lastSyncedAtMs = try c.decodeIfPresent(Int64.self, forKey: .lastSyncedAtMs)
+    }
+}
+
+public struct StoredProfile: Codable, Sendable, Identifiable, Equatable {
+    public var id: ProfileId { meta.id }
+    public var meta: ProfileMeta
+    public var data: ProfileData
+
+    public init(meta: ProfileMeta, data: ProfileData = ProfileData()) {
+        self.meta = meta
+        self.data = data
+    }
+}
+
+public struct MultiProfileStoreData: Codable, Sendable, Equatable {
+    public var activeProfileId: ProfileId
+    public var profiles: [StoredProfile]
+    public var themeId: String
+    public var spotlightAutoplay: Bool
+
+    public init(
+        activeProfileId: ProfileId = .main,
+        profiles: [StoredProfile] = [StoredProfile(meta: .mainDefault())],
+        themeId: String = "monochrome",
+        spotlightAutoplay: Bool = true
+    ) {
+        self.activeProfileId = activeProfileId
+        self.profiles = profiles
+        self.themeId = themeId
+        self.spotlightAutoplay = spotlightAutoplay
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case activeProfileId, profiles, themeId, spotlightAutoplay
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.activeProfileId = try c.decode(ProfileId.self, forKey: .activeProfileId)
+        self.profiles = try c.decode([StoredProfile].self, forKey: .profiles)
+        self.themeId = try c.decodeIfPresent(String.self, forKey: .themeId) ?? "monochrome"
+        self.spotlightAutoplay = try c.decodeIfPresent(Bool.self, forKey: .spotlightAutoplay) ?? true
     }
 }
 
@@ -925,9 +1349,12 @@ public struct PlaybackSession: Identifiable, Hashable, Sendable {
 public enum AppTab: String, CaseIterable, Identifiable, Sendable {
     case home
     case discover
-    case search
     case library
+    case calendar
+    case search
     case addons
+
+    public static let primaryTabs: [AppTab] = [.home, .discover, .library, .calendar]
 
     public var id: String { rawValue }
 
@@ -935,19 +1362,32 @@ public enum AppTab: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .home: return "Board"
         case .discover: return "Discover"
-        case .search: return "Search"
         case .library: return "Library"
+        case .calendar: return "Calendar"
+        case .search: return "Search"
         case .addons: return "Settings"
         }
     }
 
     public var systemImage: String {
         switch self {
-        case .home: return "sparkles.tv.fill"
+        case .home: return "house.fill"
         case .discover: return "safari.fill"
+        case .library: return "play.square.stack.fill"
+        case .calendar: return "calendar"
         case .search: return "magnifyingglass"
-        case .library: return "bookmark.fill"
         case .addons: return "gearshape.fill"
+        }
+    }
+
+    public var outlineSystemImage: String {
+        switch self {
+        case .home: return "house"
+        case .discover: return "safari"
+        case .library: return "play.square.stack"
+        case .calendar: return "calendar"
+        case .search: return "magnifyingglass"
+        case .addons: return "gearshape"
         }
     }
 }

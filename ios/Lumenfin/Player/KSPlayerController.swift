@@ -33,12 +33,16 @@ public final class KSPlayerController {
     public private(set) var subtitleOffset: Int = 95
     public private(set) var fillMode: VideoFillMode = .fit
     public private(set) var audioLeveler: AudioLeveler = .off
+    public private(set) var audioChannels: AudioChannels = .auto
+    public private(set) var assStyling: Bool = true
     public private(set) var engine: InternalPlayerEngine = .ksPlayer
     public private(set) var hdrMode: HDRMode = .auto
     public private(set) var telemetry: PlayerTelemetry = PlayerTelemetry()
+    public private(set) var telemetrySnapshot: PlayerTelemetrySnapshot = PlayerTelemetrySnapshot()
     public private(set) var isPipSupported: Bool = false
     public private(set) var isPipActive: Bool = false
     public private(set) var activeSubtitleLines: [String] = []
+    public private(set) var activeSubtitleAttributedLines: [AttributedString] = []
     public private(set) var activeSubtitleImage: UIImage? = nil
 
     @ObservationIgnored private weak var hostView: UIView?
@@ -69,6 +73,12 @@ public final class KSPlayerController {
     @ObservationIgnored private var delayedSubtitleRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var externalSubtitlePollTask: Task<Void, Never>?
     @ObservationIgnored private var pendingPreferredAudioTrackId: Int?
+    @ObservationIgnored private var preferredAudioLanguages: [String] = []
+    @ObservationIgnored private var preferredSubtitleLanguages: [String] = []
+    @ObservationIgnored private var initialPlaybackRate: Float = 1.0
+    @ObservationIgnored private var didAutoSelectAudio: Bool = false
+    @ObservationIgnored private var playbackStartDate: Date?
+    @ObservationIgnored private var dropHistory: [(date: Date, drops: Int)] = []
     @ObservationIgnored private var routeObserverToken = KSSystemHooksToken()
 
     @ObservationIgnored private static var didConfigureGlobalDefaults: Bool = false
@@ -78,6 +88,38 @@ public final class KSPlayerController {
     private static let boostRate: Float = 2.0
 
     public init() {}
+
+    public func configurePreferences(
+        audioChannels: AudioChannels,
+        playbackRate: Float,
+        preferredAudioLanguages: [String],
+        preferredSubtitleLanguages: [String],
+        assStyling: Bool
+    ) {
+        self.audioChannels = audioChannels
+        self.initialPlaybackRate = Self.clampRate(playbackRate)
+        self.preferredAudioLanguages = Self.normalizedLanguagePreferences(preferredAudioLanguages)
+        self.preferredSubtitleLanguages = Self.normalizedLanguagePreferences(preferredSubtitleLanguages)
+        self.assStyling = assStyling
+    }
+
+    public func setAssStyling(_ enabled: Bool) {
+        guard assStyling != enabled else { return }
+        assStyling = enabled
+        evaluateSubtitles(at: currentTime, forceRefresh: true)
+    }
+
+    public func setAudioChannels(_ channels: AudioChannels) {
+        let previous = audioChannels
+        audioChannels = channels
+
+        guard let options = currentOptions else { return }
+        options.audioFilters = Self.combinedAudioFilters(leveler: audioLeveler, channels: channels)
+
+        if previous != channels, isReadyToPlay, activeSession != nil {
+            reloadCurrentSessionPreservingPosition()
+        }
+    }
 
     public func attachHostView(_ view: UIView) {
         view.backgroundColor = .black
@@ -152,6 +194,7 @@ public final class KSPlayerController {
         isPlaying = isReadyToPlay || layer.state.isPlaying
         isBuffering = !isReadyToPlay || layer.state == .buffering
         isPausedForCache = layer.state == .buffering && isReadyToPlay
+        telemetrySnapshot.isPaused = false
         UIApplication.shared.isIdleTimerDisabled = true
     }
 
@@ -162,6 +205,7 @@ public final class KSPlayerController {
         isPlaying = false
         isBuffering = false
         isPausedForCache = false
+        telemetrySnapshot.isPaused = true
         UIApplication.shared.isIdleTimerDisabled = false
 
         if !didEndPlayback {
@@ -224,7 +268,8 @@ public final class KSPlayerController {
     }
 
     public func setRate(_ rate: Float) {
-        let clamped = rate.isFinite ? min(max(rate, 0.25), 4.0) : 1.0
+        let clamped = Self.clampRate(rate)
+        initialPlaybackRate = clamped
         baseRate = clamped
         isBoostedSpeed = false
         playbackRate = clamped
@@ -272,6 +317,7 @@ public final class KSPlayerController {
             selectedSubtitleTrackId = nil
             subtitleTracks = Self.markSelected(subtitleTracks, id: nil)
             activeSubtitleLines = []
+            activeSubtitleAttributedLines = []
             activeSubtitleImage = nil
             return
         }
@@ -373,18 +419,13 @@ public final class KSPlayerController {
         audioLeveler = leveler
 
         guard let options = currentOptions else { return }
-        let hadActiveFilter = Self.ffmpegAudioFilter(from: previous.mpvAudioFilter) != nil
-        let nextFilter = Self.ffmpegAudioFilter(from: leveler.mpvAudioFilter)
-
-        options.audioFilters = Self.updatedAudioFilters(
-            existing: options.audioFilters,
-            replacingFilter: Self.ffmpegAudioFilter(from: previous.mpvAudioFilter),
-            with: nextFilter
-        )
+        let hadActiveFilter = !Self.combinedAudioFilters(leveler: previous, channels: audioChannels).isEmpty
+        let nextFilters = Self.combinedAudioFilters(leveler: leveler, channels: audioChannels)
+        options.audioFilters = nextFilters
 
         // KSPlayer 2.3.4's MEFilter reuses one AVFilterGraph per decoder instance;
         // reload at the current position when switching between two non-empty filter chains.
-        if hadActiveFilter, nextFilter != nil, previous != leveler, isReadyToPlay, activeSession != nil {
+        if hadActiveFilter, !nextFilters.isEmpty, previous != leveler, isReadyToPlay, activeSession != nil {
             reloadCurrentSessionPreservingPosition()
         }
     }
@@ -472,9 +513,7 @@ public final class KSPlayerController {
             }
         }
 
-        if let filter = Self.ffmpegAudioFilter(from: audioLeveler.mpvAudioFilter) {
-            options.audioFilters.append(filter)
-        }
+        options.audioFilters = Self.combinedAudioFilters(leveler: audioLeveler, channels: audioChannels)
 
         return options
     }
@@ -648,8 +687,9 @@ public final class KSPlayerController {
         currentTime = 0
         duration = 0
         bufferedTime = 0
-        playbackRate = 1.0
-        baseRate = 1.0
+        let startingRate = Self.clampRate(initialPlaybackRate)
+        playbackRate = startingRate
+        baseRate = startingRate
         isBoostedSpeed = false
         audioTracks = []
         subtitleTracks = []
@@ -657,16 +697,21 @@ public final class KSPlayerController {
         selectedSubtitleTrackId = nil
         subtitleDelay = 0
         telemetry = PlayerTelemetry()
+        telemetrySnapshot = PlayerTelemetrySnapshot()
         isPipSupported = false
         isPipActive = false
         activeSubtitleLines = []
+        activeSubtitleAttributedLines = []
         activeSubtitleImage = nil
 
         isReadyToPlay = false
         userPaused = false
         didReportCompletion = false
         userClearedSubtitles = false
+        didAutoSelectAudio = false
         pendingPreferredAudioTrackId = nil
+        playbackStartDate = nil
+        dropHistory.removeAll()
         lastProgressReportDate = .distantPast
         lastTelemetrySyncDate = .distantPast
         audioTrackMap.removeAll()
@@ -683,6 +728,7 @@ public final class KSPlayerController {
         subtitleMetadataById.removeAll()
         nextSubtitleTrackId = 1
         activeSubtitleLines = []
+        activeSubtitleAttributedLines = []
         activeSubtitleImage = nil
     }
 
@@ -748,6 +794,10 @@ public final class KSPlayerController {
             isBuffering = false
             isPausedForCache = false
             didEndPlayback = false
+            if isPlaying && playbackStartDate == nil {
+                playbackStartDate = Date()
+            }
+            telemetrySnapshot.isPaused = !isPlaying
             UIApplication.shared.isIdleTimerDisabled = isPlaying
 
             if audioTracks.isEmpty {
@@ -759,6 +809,7 @@ public final class KSPlayerController {
             isPlaying = false
             isBuffering = false
             isPausedForCache = false
+            telemetrySnapshot.isPaused = true
             UIApplication.shared.isIdleTimerDisabled = false
 
             if !didEndPlayback, duration > 1, currentTime > 0 {
@@ -770,6 +821,7 @@ public final class KSPlayerController {
             isPlaying = false
             isBuffering = false
             isPausedForCache = false
+            telemetrySnapshot.isPaused = true
             UIApplication.shared.isIdleTimerDisabled = false
             if duration > 0 {
                 currentTime = duration
@@ -885,8 +937,21 @@ public final class KSPlayerController {
             }
             selectedAudioTrackId = preferredId
             audioTracks = Self.markSelected(mapped, id: preferredId)
+        } else if !didAutoSelectAudio,
+                  let matchedTrack = Self.firstMatchingTrack(in: mapped, preferredLanguages: preferredAudioLanguages),
+                  let targetTrack = newMap[matchedTrack.id] {
+            pendingPreferredAudioTrackId = nil
+            didAutoSelectAudio = true
+            if !targetTrack.isEnabled {
+                Self.selectTrack(targetTrack, on: layer.player)
+            }
+            selectedAudioTrackId = matchedTrack.id
+            audioTracks = Self.markSelected(mapped, id: matchedTrack.id)
         } else {
             pendingPreferredAudioTrackId = nil
+            if !mapped.isEmpty {
+                didAutoSelectAudio = true
+            }
             selectedAudioTrackId = mapped.first(where: \.isSelected)?.id ?? mapped.first?.id
         }
     }
@@ -910,12 +975,24 @@ public final class KSPlayerController {
             registerStreamExternalSubtitles(streamSubs, userAgent: currentOptions?.userAgent)
         }
 
+        rebuildSubtitleTracksList()
+
         if allowAutoSelect,
            !userClearedSubtitles,
-           selectedSubtitleTrackId == nil,
-           currentOptions?.autoSelectEmbedSubtitle == true {
-            if let defaultEmbedded = embeddedInfos.first(where: { $0.isEnabled }),
-               let defaultId = subtitleIdByKey[defaultEmbedded.subtitleID] {
+           selectedSubtitleTrackId == nil {
+            if let matchedTrack = Self.firstMatchingTrack(in: subtitleTracks, preferredLanguages: preferredSubtitleLanguages),
+               let matchedInfo = subtitleInfoById[matchedTrack.id] {
+                selectedSubtitleTrackId = matchedTrack.id
+                if let ffTrack = matchedInfo as? FFmpegAssetTrack {
+                    Self.selectTrack(ffTrack, on: layer.player)
+                }
+                subtitleModel.selectedSubtitleInfo = matchedInfo
+                if let urlInfo = matchedInfo as? URLSubtitleInfo, urlInfo.parts.isEmpty {
+                    scheduleExternalSubtitleRefresh(trackId: matchedTrack.id)
+                }
+            } else if currentOptions?.autoSelectEmbedSubtitle == true,
+                      let defaultEmbedded = embeddedInfos.first(where: { $0.isEnabled }),
+                      let defaultId = subtitleIdByKey[defaultEmbedded.subtitleID] {
                 selectedSubtitleTrackId = defaultId
                 subtitleModel.selectedSubtitleInfo = defaultEmbedded
             }
@@ -1026,6 +1103,9 @@ public final class KSPlayerController {
             if !activeSubtitleLines.isEmpty {
                 activeSubtitleLines = []
             }
+            if !activeSubtitleAttributedLines.isEmpty {
+                activeSubtitleAttributedLines = []
+            }
             if activeSubtitleImage != nil {
                 activeSubtitleImage = nil
             }
@@ -1043,15 +1123,34 @@ public final class KSPlayerController {
             parts = subtitleModel.parts
         }
 
-        let lines = parts.compactMap { part -> String? in
-            guard let raw = part.text?.string else { return nil }
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
+        var plainLines: [String] = []
+        var styledLines: [AttributedString] = []
+
+        for part in parts {
+            guard let attrText = part.text else { continue }
+            let rawString = attrText.string
+            let cleanedPlain = assStyling
+                ? rawString.trimmingCharacters(in: .whitespacesAndNewlines)
+                : Self.stripASSTags(from: rawString).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanedPlain.isEmpty else { continue }
+            plainLines.append(cleanedPlain)
+
+            if assStyling {
+                if let converted = try? AttributedString(attrText, including: \.uiKit) {
+                    styledLines.append(converted)
+                } else {
+                    styledLines.append(AttributedString(cleanedPlain))
+                }
+            }
         }
+
         let image = parts.compactMap(\.image).first
 
-        if activeSubtitleLines != lines {
-            activeSubtitleLines = lines
+        if activeSubtitleLines != plainLines {
+            activeSubtitleLines = plainLines
+        }
+        if activeSubtitleAttributedLines != styledLines {
+            activeSubtitleAttributedLines = styledLines
         }
         if activeSubtitleImage !== image {
             activeSubtitleImage = image
@@ -1130,6 +1229,10 @@ public final class KSPlayerController {
             updated.hwdec = "software"
         }
 
+        var videoBitrateKbps: Double?
+        var audioBitrateKbps: Double?
+        var avSyncMs: Double?
+
         if let dynamicInfo = player.dynamicInfo {
             if dynamicInfo.displayFPS.isFinite && dynamicInfo.displayFPS > 0.5 {
                 updated.fps = dynamicInfo.displayFPS
@@ -1137,6 +1240,16 @@ public final class KSPlayerController {
                 updated.fps = Double(nominal)
             }
             updated.droppedFrames = Int(dynamicInfo.droppedVideoFrameCount)
+
+            if dynamicInfo.videoBitrate > 0 {
+                videoBitrateKbps = Double(dynamicInfo.videoBitrate) / 1000.0
+            }
+            if dynamicInfo.audioBitrate > 0 {
+                audioBitrateKbps = Double(dynamicInfo.audioBitrate) / 1000.0
+            }
+            if dynamicInfo.audioVideoSyncDiff.isFinite {
+                avSyncMs = dynamicInfo.audioVideoSyncDiff * 1000.0
+            }
         } else if let nominal = activeVideo?.nominalFrameRate, nominal.isFinite && nominal > 0 {
             updated.fps = Double(nominal)
         }
@@ -1149,8 +1262,48 @@ public final class KSPlayerController {
         let supportsHDRDisplay = edrHeadroom > 1.05 || AVPlayer.availableHDRModes != AVPlayer.HDRMode(rawValue: 0)
         updated.hdrActive = updated.isHDRSource && hdrMode != .toneMapSDR && supportsHDRDisplay
 
+        let now = Date()
+        if isPlaying && playbackStartDate == nil {
+            playbackStartDate = now
+        }
+        let elapsedSeconds = playbackStartDate.map { max(0, now.timeIntervalSince($0)) } ?? 0
+
+        if isPlaying {
+            dropHistory.append((date: now, drops: updated.droppedFrames))
+            let cutoff = now.addingTimeInterval(-5.0)
+            dropHistory.removeAll { $0.date < cutoff }
+        }
+        let recentDropRate: Double
+        if let oldest = dropHistory.first, let newest = dropHistory.last {
+            let dt = newest.date.timeIntervalSince(oldest.date)
+            if dt >= 0.4 {
+                recentDropRate = Double(max(0, newest.drops - oldest.drops)) / dt
+            } else {
+                recentDropRate = 0
+            }
+        } else {
+            recentDropRate = 0
+        }
+
+        let frameTimeMs: Double? = (updated.fps.isFinite && updated.fps > 0.5)
+            ? (1000.0 / updated.fps)
+            : nil
+
+        let updatedSnapshot = PlayerTelemetrySnapshot(
+            videoBitrateKbps: videoBitrateKbps,
+            audioBitrateKbps: audioBitrateKbps,
+            avSyncMs: avSyncMs,
+            frameTimeMs: frameTimeMs,
+            isPaused: userPaused || (!isPlaying && !isBuffering),
+            playbackElapsedSeconds: elapsedSeconds,
+            recentDropRatePerSecond: recentDropRate
+        )
+
         if updated != telemetry {
             telemetry = updated
+        }
+        if updatedSnapshot != telemetrySnapshot {
+            telemetrySnapshot = updatedSnapshot
         }
     }
 
@@ -1246,12 +1399,137 @@ public final class KSPlayerController {
         }
     }
 
+    private static func clampRate(_ rate: Float) -> Float {
+        rate.isFinite ? min(max(rate, 0.25), 4.0) : 1.0
+    }
+
     private static func clampSubtitleScale(_ scale: Double) -> Double {
         scale.isFinite ? min(max(scale, 0.5), 2.5) : 1.0
     }
 
     private static func clampSubtitleOffset(_ offset: Int) -> Int {
         min(max(offset, 0), 100)
+    }
+
+    public static func normalizeLanguageCode(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return "" }
+        let base = trimmed
+            .split(whereSeparator: { $0 == "-" || $0 == "_" || $0 == " " })
+            .first
+            .map(String.init) ?? trimmed
+
+        switch base {
+        case "en", "eng", "english":
+            return "eng"
+        case "es", "spa", "spanish", "español", "espanol":
+            return "spa"
+        case "fr", "fre", "fra", "french", "français", "francais":
+            return "fra"
+        case "de", "ger", "deu", "german", "deutsch":
+            return "deu"
+        case "ja", "jpn", "japanese":
+            return "jpn"
+        case "ko", "kor", "korean":
+            return "kor"
+        case "pt", "por", "portuguese", "português", "portugues":
+            return "por"
+        case "it", "ita", "italian", "italiano":
+            return "ita"
+        case "zh", "zho", "chi", "chinese":
+            return "zho"
+        case "ru", "rus", "russian":
+            return "rus"
+        case "ar", "ara", "arabic":
+            return "ara"
+        case "hi", "hin", "hindi":
+            return "hin"
+        case "nl", "nld", "dut", "dutch":
+            return "nld"
+        case "pl", "pol", "polish":
+            return "pol"
+        case "tr", "tur", "turkish":
+            return "tur"
+        case "sv", "swe", "swedish":
+            return "swe"
+        default:
+            return base
+        }
+    }
+
+    private static func normalizedLanguagePreferences(_ languages: [String]) -> [String] {
+        var result: [String] = []
+        for lang in languages {
+            let normalized = normalizeLanguageCode(lang)
+            guard !normalized.isEmpty, normalized != "none", normalized != "off" else { continue }
+            if !result.contains(normalized) {
+                result.append(normalized)
+            }
+        }
+        return result
+    }
+
+    private static func firstMatchingTrack(in tracks: [PlayerTrack], preferredLanguages: [String]) -> PlayerTrack? {
+        guard !preferredLanguages.isEmpty, !tracks.isEmpty else { return nil }
+        for preferred in preferredLanguages {
+            if let match = tracks.first(where: { track in
+                let trackLang = normalizeLanguageCode(track.language)
+                if !trackLang.isEmpty && trackLang == preferred {
+                    return true
+                }
+                if trackLang.isEmpty {
+                    let titleTokens = track.title
+                        .lowercased()
+                        .split(whereSeparator: { !$0.isLetter })
+                        .map { normalizeLanguageCode(String($0)) }
+                    return titleTokens.contains(preferred)
+                }
+                return false
+            }) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    private static func stripASSTags(from text: String) -> String {
+        var result = ""
+        var inTag = false
+        for char in text {
+            if char == "{" {
+                inTag = true
+            } else if char == "}" {
+                inTag = false
+            } else if !inTag {
+                result.append(char)
+            }
+        }
+        return result.replacingOccurrences(of: "\\N", with: "\n")
+            .replacingOccurrences(of: "\\n", with: "\n")
+    }
+
+    private static func ffmpegChannelFilter(for channels: AudioChannels) -> String? {
+        switch channels {
+        case .auto:
+            return nil
+        case .stereo:
+            return "aformat=channel_layouts=stereo"
+        case .surround51:
+            return "aformat=channel_layouts=5.1"
+        case .surround71:
+            return "aformat=channel_layouts=7.1"
+        }
+    }
+
+    private static func combinedAudioFilters(leveler: AudioLeveler, channels: AudioChannels) -> [String] {
+        var filters: [String] = []
+        if let channelFilter = ffmpegChannelFilter(for: channels) {
+            filters.append(channelFilter)
+        }
+        if let levelerFilter = ffmpegAudioFilter(from: leveler.mpvAudioFilter) {
+            filters.append(levelerFilter)
+        }
+        return filters
     }
 
     private static func markSelected(_ tracks: [PlayerTrack], id: Int?) -> [PlayerTrack] {
@@ -1293,23 +1571,6 @@ public final class KSPlayerController {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return trimmed.isEmpty ? nil : trimmed
-    }
-
-    private static func updatedAudioFilters(
-        existing: [String],
-        replacingFilter oldFilter: String?,
-        with newFilter: String?
-    ) -> [String] {
-        var filters = existing.filter { entry in
-            if let oldFilter, entry == oldFilter {
-                return false
-            }
-            return !entry.hasPrefix("acompressor=")
-        }
-        if let newFilter {
-            filters.append(newFilter)
-        }
-        return filters
     }
 
     private static func codecName(for track: any MediaPlayerTrack) -> String {

@@ -43,11 +43,13 @@ public struct PlayerView: View {
     @State private var isLoadingNextEpisode = false
     @State private var nextEpisodeError: String?
     @State private var dismissedNextEpisodePopup = false
+    @State private var didTriggerAutoplayNext = false
+    @State private var showTotalDuration = false
     @State private var copiedURL = false
     @State private var didStopController = false
     @State private var viewportMetrics = ViewportMetrics.initial
 
-    private let quickSpeedPresets: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
+    private let quickSpeedPresets: [Float] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
 
     public init(session: PlaybackSession) {
         self.session = session
@@ -73,6 +75,17 @@ public struct PlayerView: View {
         !controller.hasError && !isLocked && showControls && activeSheet == nil
     }
 
+    private var upNextWindowSeconds: Double {
+        Double(max(15, store.nextVideoCountdownSecs))
+    }
+
+    private var upNextCountdownSeconds: Int {
+        guard !controller.didEndPlayback, controller.duration.isFinite, controller.currentTime.isFinite else {
+            return 0
+        }
+        return max(0, Int(ceil(controller.duration - controller.currentTime)))
+    }
+
     private var isNextEpisodePopupVisible: Bool {
         guard nextEpisode != nil,
               !dismissedNextEpisodePopup,
@@ -84,9 +97,10 @@ public struct PlayerView: View {
         if controller.didEndPlayback {
             return true
         }
-        return controller.duration > 90
+        let window = upNextWindowSeconds
+        return controller.duration > max(window, 20)
             && controller.currentTime > 0
-            && (controller.duration - controller.currentTime) <= 45
+            && (controller.duration - controller.currentTime) <= window
     }
 
     private var alternateEngine: InternalPlayerEngine {
@@ -220,10 +234,14 @@ public struct PlayerView: View {
             // Layer 1.5: Native styled subtitle overlay
             PlayerSubtitleOverlay(
                 lines: controller.activeSubtitleLines,
+                attributedLines: controller.ksController.activeSubtitleAttributedLines,
                 image: controller.activeSubtitleImage,
                 appearance: store.subtitleAppearance,
-                subtitleScale: controller.subtitleScale,
-                subtitleOffset: controller.subtitleOffset,
+                backgroundColor: store.subtitleBackgroundColor,
+                outlineColor: store.subtitleOutlineColor,
+                assStyling: store.assStyling,
+                subtitleScale: 1.0,
+                subtitleOffset: 95,
                 isHUDVisible: isHUDVisible
             )
             .allowsHitTesting(false)
@@ -256,10 +274,10 @@ public struct PlayerView: View {
             )
             .ignoresSafeArea()
 
-            // Layer 3: Quality telemetry inspector card (non-interactive, aligned to hInset)
+            // Layer 3: Quality telemetry inspector card (interactive copy button when HUD visible)
             if isTelemetryVisible {
                 telemetryOverlay
-                    .allowsHitTesting(false)
+                    .allowsHitTesting(isHUDVisible)
                     .transition(.opacity)
             }
 
@@ -363,6 +381,19 @@ public struct PlayerView: View {
                 withAnimation(.easeInOut(duration: 0.22)) {
                     showControls = true
                 }
+                if store.autoplayNextEpisode,
+                   let next = nextEpisode,
+                   !dismissedNextEpisodePopup,
+                   !didTriggerAutoplayNext,
+                   !isLoadingNextEpisode {
+                    didTriggerAutoplayNext = true
+                    Task {
+                        let error = await switchToEpisode(next)
+                        if let error {
+                            nextEpisodeError = error
+                        }
+                    }
+                }
             }
         }
         .onChange(of: activeSheet) { _, sheet in
@@ -397,8 +428,15 @@ public struct PlayerView: View {
             VStack {
                 HStack {
                     VStack(alignment: .leading, spacing: 5) {
-                        PlayerTelemetryOverlay(telemetry: controller.telemetry)
+                        PlayerTelemetryOverlay(
+                            telemetry: controller.telemetry,
+                            snapshot: controller.ksController.telemetrySnapshot,
+                            engineTitle: controller.activeEngine.title,
+                            streamLabel: session.stream.label,
+                            allowCopyButton: isHUDVisible
+                        )
                         engineTelemetryBadge
+                            .allowsHitTesting(false)
                     }
                     .padding(.leading, leadingPad)
                     .padding(.top, isHUDVisible ? 64 : 16)
@@ -638,6 +676,10 @@ public struct PlayerView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 7) {
+                if store.showPlayerClock {
+                    wallClockPill
+                }
+
                 if controller.isPipSupported {
                     hudIconButton(
                         systemImage: controller.isPipActive ? "pip.exit" : "pip.enter",
@@ -688,6 +730,24 @@ public struct PlayerView: View {
                 }
             }
         }
+    }
+
+    private var wallClockPill: some View {
+        TimelineView(.periodic(from: .now, by: 15)) { context in
+            Text(context.date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)))
+                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(LumenfinTheme.fgPrimary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay(Capsule(style: .continuous).fill(LumenfinTheme.overlayPanel))
+                        .overlay(Capsule(style: .continuous).strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1))
+                )
+        }
+        .accessibilityLabel("Current Time")
     }
 
     private var airPlayGlassButton: some View {
@@ -841,10 +901,22 @@ public struct PlayerView: View {
                     Spacer()
 
                     let remaining = max(controller.duration - displayedTime, 0)
-                    Text("-\(PlayerTimeFormatter.clock(remaining))")
+                    Button {
+                        showTotalDuration.toggle()
+                        scheduleControlsHide()
+                    } label: {
+                        Text(
+                            showTotalDuration
+                                ? PlayerTimeFormatter.clock(controller.duration)
+                                : "-\(PlayerTimeFormatter.clock(remaining))"
+                        )
                         .font(.system(size: 12, weight: .semibold, design: .monospaced))
                         .monospacedDigit()
                         .foregroundStyle(LumenfinTheme.fgSecondary)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(showTotalDuration ? "Total Duration" : "Time Remaining")
                 }
             }
 
@@ -875,6 +947,7 @@ public struct PlayerView: View {
                     Menu {
                         ForEach(quickSpeedPresets, id: \.self) { rate in
                             Button {
+                                store.defaultPlaybackSpeed = Double(rate)
                                 controller.setRate(rate)
                                 scheduleControlsHide()
                             } label: {
@@ -997,13 +1070,24 @@ public struct PlayerView: View {
             return episode.episode > 0 ? "Episode \(episode.episode)" : "Next Episode"
         }()
 
+        let countdownBadgeText: String = {
+            if store.autoplayNextEpisode {
+                if controller.didEndPlayback || upNextCountdownSeconds == 0 {
+                    return isLoadingNextEpisode ? "Starting..." : "Playing next"
+                }
+                return "Playing in \(upNextCountdownSeconds)s"
+            }
+            return "Next Episode"
+        }()
+
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 HStack(spacing: 5) {
-                    Text("UP NEXT")
-                        .font(.system(size: 10, weight: .bold))
-                        .tracking(0.8)
+                    Text(countdownBadgeText)
+                        .font(.system(size: 10, weight: .bold).monospacedDigit())
+                        .tracking(0.3)
                         .foregroundStyle(LumenfinTheme.accent)
+                        .lineLimit(1)
 
                     if !code.isEmpty {
                         Text(code)
@@ -1318,11 +1402,37 @@ public struct PlayerView: View {
         copiedURL = false
         nextEpisodeError = nil
         dismissedNextEpisodePopup = false
+        didTriggerAutoplayNext = false
         isScrubbing = false
         scrubTime = session.resumeSeconds
         showControls = true
 
         let appStore = store
+        showTelemetry = appStore.showPlayerStats
+
+        let savedStream = SavedStream(from: session.stream)
+        if !session.stream.external {
+            let existingDuration = appStore.historyEntry(for: session.meta, videoId: session.videoId)?.durationSeconds ?? 0
+            appStore.recordProgress(
+                meta: session.meta,
+                episode: session.episode,
+                stream: session.stream,
+                positionSeconds: session.resumeSeconds,
+                durationSeconds: existingDuration,
+                watched: nil,
+                immediateSync: false,
+                lastStream: savedStream
+            )
+        }
+
+        controller.ksController.configurePreferences(
+            audioChannels: appStore.audioChannels,
+            playbackRate: Float(appStore.defaultPlaybackSpeed),
+            preferredAudioLanguages: [appStore.primaryAudioLanguage, appStore.secondaryAudioLanguage],
+            preferredSubtitleLanguages: [appStore.primarySubLanguage, appStore.secondarySubLanguage],
+            assStyling: appStore.assStyling
+        )
+
         controller.load(
             session: session,
             engine: appStore.effectivePlayerEngine,
@@ -1339,7 +1449,8 @@ public struct PlayerView: View {
                 positionSeconds: position,
                 durationSeconds: duration,
                 watched: ended ? true : nil,
-                immediateSync: ended
+                immediateSync: ended,
+                lastStream: savedStream
             )
         }
         scheduleControlsHide()
@@ -1357,7 +1468,8 @@ public struct PlayerView: View {
             positionSeconds: position,
             durationSeconds: duration,
             watched: nil,
-            immediateSync: immediateSync
+            immediateSync: immediateSync,
+            lastStream: SavedStream(from: session.stream)
         )
     }
 
@@ -1460,7 +1572,8 @@ public struct PlayerView: View {
                 positionSeconds: resumePosition,
                 durationSeconds: capturedDuration,
                 watched: nil,
-                immediateSync: true
+                immediateSync: true,
+                lastStream: SavedStream(from: chosenStream)
             )
         }
 
