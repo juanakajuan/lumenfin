@@ -3,6 +3,8 @@ const PBKDF2_ITERATIONS = 100_000;
 const SALT_BYTE_LENGTH = 16;
 const DERIVED_KEY_BYTE_LENGTH = 32;
 const SESSION_TOKEN_BYTE_LENGTH = 32;
+const PUBLIC_SESSION_ID_PREFIX = "lumenfin-session-id:";
+const PUBLIC_SESSION_ID_HEX_LENGTH = 24;
 
 export const SESSION_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
@@ -132,4 +134,15 @@ export async function hashSessionToken(token: string): Promise<string> {
     textEncoder.encode(token),
   );
   return bytesToHex(new Uint8Array(digest));
+}
+
+export async function publicSessionId(tokenHash: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    textEncoder.encode(`${PUBLIC_SESSION_ID_PREFIX}${tokenHash}`),
+  );
+  return bytesToHex(new Uint8Array(digest)).slice(
+    0,
+    PUBLIC_SESSION_ID_HEX_LENGTH,
+  );
 }

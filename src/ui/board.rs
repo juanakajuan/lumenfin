@@ -2,7 +2,7 @@ use crate::{
     CINEMA, Page, Session, SettingsSection, Shelf,
     addon::Meta,
     store::Entry,
-    ui::{components::*, icons, theme::*},
+    ui::{components::*, icons, spotlight::SPOTLIGHT_MAX_ITEMS, theme::*},
 };
 use gpui::{prelude::*, *};
 use std::collections::HashSet;
@@ -151,6 +151,7 @@ impl Session {
         card_width: f32,
         cw_cols: usize,
         cw_width: f32,
+        hero_width: f32,
         cx: &Context<Self>,
     ) -> Div {
         let mut scroll = div()
@@ -164,7 +165,7 @@ impl Session {
             self.screen
                 .shelves
                 .first()
-                .map(|s| s.items.iter().take(6).cloned().collect())
+                .map(|s| s.items.iter().take(SPOTLIGHT_MAX_ITEMS).cloned().collect())
                 .unwrap_or_default()
         } else {
             vec![]
@@ -175,7 +176,7 @@ impl Session {
                 || (self.screen.shelves.is_empty() && self.installing));
 
         let has_spotlight = if !spotlight_items.is_empty() {
-            scroll = scroll.child(self.render_spotlight_hero(&spotlight_items, cx));
+            scroll = scroll.child(self.render_spotlight_hero(&spotlight_items, hero_width, cx));
             true
         } else if first_loading {
             scroll = scroll.child(self.render_spotlight_skeleton());
@@ -193,7 +194,7 @@ impl Session {
             .gap(sp(28.));
 
         rows_body = if has_spotlight {
-            rows_body.mt(sp(-20.))
+            rows_body.mt(sp(-24.))
         } else if self.data.show_spotlight {
             rows_body.pt(sp(88.))
         } else {
@@ -291,314 +292,6 @@ impl Session {
         }
 
         div().size_full().child(scroll.child(rows_body))
-    }
-
-    fn render_spotlight_hero(&mut self, items: &[Meta], cx: &Context<Self>) -> Div {
-        let count = items.len();
-        let active_idx = self.screen.spotlight_index % count;
-        let item = items[active_idx].clone();
-
-        let backdrop = self.art_cover(item.background.as_ref().or(item.poster.as_ref()));
-
-        let logo_el = item
-            .logo
-            .as_ref()
-            .map(|_| self.art_contain(item.logo.as_ref()));
-        let logo_loaded = item
-            .logo
-            .as_ref()
-            .and_then(|u| self.loaded_art(u))
-            .is_some();
-
-        let title_item = item.clone();
-        let title_tip = format!("View details for {}", item.name);
-        let title_block = if logo_loaded && let Some(logo) = logo_el {
-            div()
-                .id("spotlight-title")
-                .h(sp(88.))
-                .max_w(sp(360.))
-                .cursor_pointer()
-                .child(logo)
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    s.details(title_item.clone());
-                    cx.notify();
-                }))
-                .tip(title_tip)
-        } else {
-            div()
-                .id("spotlight-title")
-                .text_3xl()
-                .font_weight(FontWeight::BOLD)
-                .text_color(ca(FG_PRIMARY))
-                .cursor_pointer()
-                .child(item.name.clone())
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    s.details(title_item.clone());
-                    cx.notify();
-                }))
-                .tip(title_tip)
-        };
-
-        let mut facts = row().gap(sp(18.)).flex_wrap();
-        if let Some(year) = &item.year {
-            facts = facts.child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(ca(FG_PRIMARY))
-                    .child(year.clone()),
-            );
-        }
-        if let Some(runtime) = &item.runtime {
-            facts = facts.child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(ca(FG_PRIMARY))
-                    .child(runtime.clone()),
-            );
-        }
-        if let Some(rating) = &item.rating {
-            facts = facts.child(imdb_badge(rating));
-        }
-        if !item.genres.is_empty() {
-            let genres = item
-                .genres
-                .iter()
-                .take(3)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ");
-            facts = facts.child(div().text_sm().text_color(ca(FG_SECONDARY)).child(genres));
-        }
-
-        let watch_item = item.clone();
-        let lib_item = item.clone();
-        let in_library = self.is_in_library(&item);
-
-        let lib_btn = div()
-            .relative()
-            .child(circle_icon_btn(
-                "spotlight-library",
-                CircleIconButton {
-                    diameter: 44.,
-                    icon: if in_library {
-                        icons::LIBRARY
-                    } else {
-                        icons::LIBRARY_OUTLINE
-                    },
-                    icon_size: 18.,
-                    active: in_library,
-                    tooltip: if in_library {
-                        "Remove from Library"
-                    } else {
-                        "Add to Library"
-                    }
-                    .into(),
-                },
-                cx,
-                move |s, _| s.toggle_library(lib_item.clone()),
-            ))
-            .when(in_library, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .bottom(sp(-2.))
-                        .right(sp(-2.))
-                        .size(sp(18.))
-                        .rounded_full()
-                        .bg(c(ACCENT))
-                        .border_1()
-                        .border_color(c(BG_PRIMARY))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icons::icon(icons::CHECK, 10., cha(FG_PRIMARY))),
-                )
-            });
-
-        let watch_tip = format!("Open {} details and streams", item.name);
-        let mut actions = row()
-            .mt(sp(6.))
-            .gap(sp(12.))
-            .child(
-                accent_pill_btn(
-                    "spotlight-watch",
-                    Some(icons::PLAY),
-                    "Watch",
-                    cx,
-                    move |s, _| s.details(watch_item.clone()),
-                )
-                .tip(watch_tip),
-            )
-            .child(lib_btn);
-
-        if let Some(trailer) = &item.trailer {
-            let url = trailer.to_string();
-            actions = actions.child(circle_icon_btn(
-                "spotlight-trailer",
-                CircleIconButton {
-                    diameter: 44.,
-                    icon: icons::TRAILER,
-                    icon_size: 18.,
-                    active: false,
-                    tooltip: "Watch Trailer in Browser".into(),
-                },
-                cx,
-                move |_, cx| cx.open_url(&url),
-            ));
-        }
-
-        let mut content = div()
-            .flex_1()
-            .min_w_0()
-            .max_w(sp(560.))
-            .flex()
-            .flex_col()
-            .gap(sp(14.))
-            .child(title_block)
-            .child(facts);
-
-        if let Some(desc) = &item.description {
-            content = content.child(
-                div()
-                    .text_sm()
-                    .text_color(ca(FG_SECONDARY))
-                    .line_clamp(3)
-                    .child(desc.clone()),
-            );
-        }
-        content = content.child(actions);
-
-        let mut bars = row().gap(sp(6.)).px(sp(4.));
-        for (idx, item) in items.iter().enumerate().take(count) {
-            let active = idx == active_idx;
-            bars = bars.child(
-                div()
-                    .id(("spotlight-dot", idx))
-                    .h(sp(5.))
-                    .w(sp(if active { 36. } else { 18. }))
-                    .rounded_full()
-                    .bg(if active {
-                        c(ACCENT)
-                    } else {
-                        ca(PROGRESS_TRACK)
-                    })
-                    .cursor_pointer()
-                    .hover(move |s| {
-                        if active {
-                            s.bg(c(ACCENT_HOVER))
-                        } else {
-                            s.bg(ca(FG_SECONDARY))
-                        }
-                    })
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.screen.spotlight_index = idx;
-                        cx.notify();
-                    }))
-                    .tip(format!("Show spotlight: {}", item.name)),
-            );
-        }
-
-        let pager = div()
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap(sp(8.))
-            .child(circle_icon_btn(
-                "spotlight-prev",
-                CircleIconButton {
-                    diameter: 38.,
-                    icon: icons::CHEVRON_BACK,
-                    icon_size: 16.,
-                    active: false,
-                    tooltip: "Previous Spotlight".into(),
-                },
-                cx,
-                move |s, _| {
-                    s.screen.spotlight_index =
-                        (s.screen.spotlight_index % count + count - 1) % count;
-                },
-            ))
-            .child(bars)
-            .child(circle_icon_btn(
-                "spotlight-next",
-                CircleIconButton {
-                    diameter: 38.,
-                    icon: icons::CHEVRON_FORWARD,
-                    icon_size: 16.,
-                    active: false,
-                    tooltip: "Next Spotlight".into(),
-                },
-                cx,
-                move |s, _| {
-                    s.screen.spotlight_index = (s.screen.spotlight_index % count + 1) % count;
-                },
-            ));
-
-        let bottom_bar = div()
-            .absolute()
-            .left(sp(44.))
-            .right(sp(36.))
-            .bottom(sp(56.))
-            .flex()
-            .items_end()
-            .justify_between()
-            .gap(sp(24.))
-            .child(content)
-            .child(pager);
-
-        div()
-            .w_full()
-            .h(sp(470.))
-            .relative()
-            .overflow_hidden()
-            .flex_shrink_0()
-            .bg(c(CARD_BG))
-            .child(div().absolute().inset_0().child(backdrop))
-            .child(div().absolute().inset_0().bg(scrim_left()))
-            .child(div().absolute().inset_0().bg(scrim_bottom()))
-            .child(div().absolute().inset_0().bg(scrim_top()))
-            .child(bottom_bar)
-    }
-
-    fn render_spotlight_skeleton(&self) -> Div {
-        div()
-            .w_full()
-            .h(sp(470.))
-            .relative()
-            .overflow_hidden()
-            .flex_shrink_0()
-            .bg(c(CARD_BG))
-            .child(div().absolute().inset_0().bg(scrim_left()))
-            .child(div().absolute().inset_0().bg(scrim_bottom()))
-            .child(div().absolute().inset_0().bg(scrim_top()))
-            .child(
-                div()
-                    .absolute()
-                    .left(sp(44.))
-                    .bottom(sp(56.))
-                    .w(sp(520.))
-                    .flex()
-                    .flex_col()
-                    .gap(sp(14.))
-                    .child(
-                        div()
-                            .w(sp(280.))
-                            .h(sp(44.))
-                            .rounded(sp(10.))
-                            .bg(ca(SURFACE)),
-                    )
-                    .child(div().w(sp(220.)).h(sp(16.)).rounded(sp(6.)).bg(ca(SURFACE)))
-                    .child(div().w(sp(460.)).h(sp(44.)).rounded(sp(8.)).bg(ca(SURFACE)))
-                    .child(
-                        row()
-                            .mt(sp(6.))
-                            .gap(sp(12.))
-                            .child(div().w(sp(124.)).h(sp(44.)).rounded_full().bg(ca(SURFACE)))
-                            .child(div().size(sp(44.)).rounded_full().bg(ca(SURFACE))),
-                    ),
-            )
     }
 
     fn render_server_warning(&self, cx: &Context<Self>) -> Div {

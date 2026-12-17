@@ -1,6 +1,6 @@
 # Save to Library and track Calendar
 
-Library and Calendar let a user save movies and series for quick access, toggle watched state, review partially watched items in Continue Watching, browse current-month release dates for saved series, and export a valid `.ics` schedule file.
+Library and Calendar let a user save movies and series for quick access, toggle watched state, review partially watched items in Continue Watching, and browse current-month release dates for saved series.
 
 ## Sub-features
 
@@ -8,7 +8,6 @@ Library and Calendar let a user save movies and series for quick access, toggle 
 - `library-watched-toggle` toggles watched status from Details and persists the history record.
 - `library-view` displays saved titles on the Library page (`3`) with type filters and sort chips.
 - `calendar-episodes` displays saved series episodes on the Calendar page (`4`) for the current month.
-- `calendar-export-ics` writes `lumenfin-calendar.ics` into the isolated downloads directory.
 
 ## How to get to it (user POV)
 
@@ -45,14 +44,9 @@ Preconditions:
   - `.agents/skills/verify/scripts/control-lumenfin key --run-id <run-id> --wait 1.0 4`
   - `.agents/skills/verify/scripts/control-lumenfin screenshot --run-id <run-id> library/calendar-populated.png`
   - Today's cell highlights an episode entry (`Pilot`) instead of the empty `No series in your Library` state.
-- **Export `.ics` schedule and verify side effect.** Click `Export .ics` at `(788, 102)` and check the isolated downloads directory reported by `control-lumenfin info --run-id <run-id>`:
-  - `.agents/skills/verify/scripts/control-lumenfin click --run-id <run-id> --wait 0.6 788 102`
-  - `.agents/skills/verify/scripts/control-lumenfin screenshot --run-id <run-id> library/calendar-exported.png`
-  - Verify `<downloads_dir>/lumenfin-calendar.ics` exists, begins with `BEGIN:VCALENDAR`, and contains `SUMMARY:` for `Breaking Bad`, and copy it into `.audit/verify-evidence/<run-id>/library/lumenfin-calendar.ics` before cleanup.
 
 ## Gotchas
 
 - The horizontal position of the Library and Watched icon buttons on Details shifts left when `Trailer` is absent (fixture `Breaking Bad` has no trailer, while online Cinemeta metadata may include one) and shifts right when a `Resume` pill is visible. Always inspect `library/series-details.png` before clicking those icon buttons.
 - When online Cinemeta is installed, searching `breaking bad` puts Cinemeta's `Popular - Movie` shelf above `Popular - Series`. Inspect `library/search-series.png` to click the `Breaking Bad` series card rather than a movie match.
 - `Add local files` on Library opens the native XDG portal file picker, which is not scripted by `control-lumenfin`; report that entry point as skipped if a run requires local file import.
-- Calendar `.ics` export writes into `XDG_DOWNLOAD_DIR` (isolated by `launch` to `/tmp/lumenfin-verify-<run-id>/downloads`). Copy the exported `.ics` into the evidence directory before running `cleanup`, because `cleanup` deletes the scratch directory.

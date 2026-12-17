@@ -1,8 +1,10 @@
 mod account;
 mod addon;
 mod calendar;
+mod discord;
 mod engine;
 mod player;
+mod profiles;
 mod server;
 mod store;
 mod sync;
@@ -112,7 +114,6 @@ pub enum SettingsSection {
     #[default]
     Interface,
     Player,
-    Integrations,
     Device,
     Streaming,
     ManageProfiles,
@@ -126,7 +127,6 @@ impl SettingsSection {
             Self::Account => "Account",
             Self::Interface => "Interface",
             Self::Player => "Player",
-            Self::Integrations => "Integrations",
             Self::Device => "Playback & App",
             Self::Streaming => "Streaming",
             Self::ManageProfiles => "Manage Profiles",
@@ -213,6 +213,96 @@ pub struct AddonDetailInfo {
     pub required: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProfileFormState {
+    pub name: String,
+    pub avatar_color: profiles::ProfileAvatarColor,
+    pub copy_addons: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PinFormState {
+    pub current_pin: String,
+    pub new_pin: String,
+    pub confirm_pin: String,
+    pub error: Option<String>,
+}
+
+impl PinFormState {
+    pub fn clear(&mut self) {
+        self.current_pin.clear();
+        self.new_pin.clear();
+        self.confirm_pin.clear();
+        self.error = None;
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CloneAddonsFormState {
+    pub target_id: Option<profiles::ProfileId>,
+    pub mode: profiles::CloneAddonsMode,
+    pub error: Option<String>,
+}
+
+impl Default for CloneAddonsFormState {
+    fn default() -> Self {
+        Self {
+            target_id: None,
+            mode: profiles::CloneAddonsMode::Merge,
+            error: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountSecurityFormState {
+    pub current_password: String,
+    pub new_password: String,
+    pub confirm_password: String,
+    pub revoke_other_sessions: bool,
+    pub delete_password: String,
+    pub sessions: Vec<sync::SessionInfo>,
+    pub sessions_loading: bool,
+    pub sessions_loaded: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+impl Default for AccountSecurityFormState {
+    fn default() -> Self {
+        Self {
+            current_password: String::new(),
+            new_password: String::new(),
+            confirm_password: String::new(),
+            revoke_other_sessions: true,
+            delete_password: String::new(),
+            sessions: vec![],
+            sessions_loading: false,
+            sessions_loaded: false,
+            busy: false,
+            error: None,
+        }
+    }
+}
+
+impl AccountSecurityFormState {
+    pub fn clear_secrets(&mut self) {
+        self.current_password.clear();
+        self.new_password.clear();
+        self.confirm_password.clear();
+        self.delete_password.clear();
+        self.error = None;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PinSetupMode {
+    Set,
+    Change,
+    Remove,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub enum Modal {
     #[default]
@@ -228,6 +318,26 @@ pub enum Modal {
         feature: String,
         detail: String,
     },
+    CreateProfile,
+    EditProfile {
+        profile_id: profiles::ProfileId,
+    },
+    DeleteProfile {
+        profile_id: profiles::ProfileId,
+    },
+    PinSetup {
+        profile_id: profiles::ProfileId,
+        mode: PinSetupMode,
+    },
+    PinChallenge {
+        target_profile_id: profiles::ProfileId,
+        stay_in_settings: bool,
+    },
+    CloneAddons,
+    ChangePassword,
+    ActiveSessions,
+    ConfirmClearCloudHistory,
+    DeleteAccount,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -243,6 +353,16 @@ pub enum ActiveInput {
     SyncEmail,
     SyncPassword,
     SyncConfirmPassword,
+    DiscordClientId,
+    ProfileName,
+    PinCurrent,
+    PinNew,
+    PinConfirm,
+    PinChallenge,
+    AccountCurrentPassword,
+    AccountNewPassword,
+    AccountConfirmPassword,
+    AccountDeletePassword,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -321,6 +441,25 @@ impl PlayerOverlayIdle {
             return false;
         }
         self.hidden = true;
+        true
+    }
+
+    pub fn hide_immediately(
+        &mut self,
+        playing: bool,
+        external_player: bool,
+        keep_visible: bool,
+    ) -> bool {
+        if self.hidden || !playing || external_player {
+            return false;
+        }
+        if keep_visible {
+            self.armed_seq = self.seq.wrapping_sub(1);
+            return false;
+        }
+        self.hidden = true;
+        self.seq = self.seq.wrapping_add(1);
+        self.armed_seq = self.seq;
         true
     }
 
@@ -473,8 +612,6 @@ pub struct Screen {
     pub genre: String,
     pub discover_type: String,
     pub discover_selected: usize,
-    pub spotlight_index: usize,
-    pub spotlight_paused: bool,
     pub title: Option<Arc<Meta>>,
     pub season: u32,
     pub video: String,
@@ -517,8 +654,6 @@ impl Screen {
             genre: String::new(),
             discover_type: "movie".into(),
             discover_selected: 0,
-            spotlight_index: 0,
-            spotlight_paused: false,
             title: None,
             season: 1,
             video: String::new(),
@@ -566,6 +701,13 @@ pub enum Message {
     SyncPull(u64, Result<sync::SyncPullResponse, String>),
     SyncProgressPushed(u64, Result<sync::ProgressPutResponse, String>),
     SyncLoggedOut(u64),
+    SyncPasswordChanged(u64, Result<sync::ChangePasswordResponse, String>),
+    SyncSessionsLoaded(u64, Result<Vec<sync::SessionInfo>, String>),
+    SyncOtherSessionsRevoked(u64, Result<sync::RevokeSessionsResponse, String>),
+    SyncSessionRevoked(u64, String, Result<sync::RevokeSessionResponse, String>),
+    SyncHistoryCleared(u64, Result<sync::ClearHistoryResponse, String>),
+    SyncAccountExported(u64, Result<(std::path::PathBuf, bool), String>),
+    SyncAccountDeleted(u64, Result<(), String>),
     Devices(u64, Result<Vec<server::Device>, String>),
     EngineReady(Result<Arc<engine::StreamingEngine>, String>),
     EngineStats(engine::EngineStats),
@@ -579,7 +721,9 @@ pub enum Message {
     Sources(u64, usize, Result<Vec<Stream>, String>),
     Subs(u64, Result<Vec<Subtitle>, String>),
     Playback(u64, player::Event),
+    DiscordStatus(discord::Status),
     Art(String, Option<Arc<Image>>),
+    SpotlightBackdrop(String, u32, Option<Arc<ui::spotlight::PreparedBackdrop>>),
 }
 
 pub struct Session {
@@ -594,6 +738,9 @@ pub struct Session {
     pub sync_register_mode: bool,
     pub sync_busy: bool,
     pub sync_status_text: Option<String>,
+    pub discord_client_id_input: String,
+    pub discord_status: discord::Status,
+    discord: discord::DiscordPresence,
     sync_generation: u64,
     last_sync_push_at: Option<Instant>,
     pub calendar_loading: bool,
@@ -643,10 +790,18 @@ pub struct Session {
     dev_launch: bool,
     pub input: String,
     search_state: ui::search::SearchState,
+    spotlight: ui::spotlight::SpotlightState,
     pub addon_url_input: String,
     pub active_input: ActiveInput,
     pub dropdown: Dropdown,
     pub modal: Modal,
+    pub profile_lock: profiles::ProfileLockState,
+    pub lock_pin_input: String,
+    pub lock_pin_error: Option<String>,
+    pub profile_form: ProfileFormState,
+    pub pin_form: PinFormState,
+    pub clone_addons_form: CloneAddonsFormState,
+    pub account_security_form: AccountSecurityFormState,
     pub server_online: Option<bool>,
     pub engine: Option<Arc<engine::StreamingEngine>>,
     pub engine_starting: bool,
@@ -739,19 +894,28 @@ impl Session {
         data.ui_scale = store::clamp_ui_scale(data.ui_scale);
         data.window = data.window.sanitized();
         data.player_prefs = data.player_prefs.sanitized();
+        data.discord_client_id = data.discord_client_id.trim().to_owned();
         if data.seek_seconds <= 0 {
             data.seek_seconds = 10;
         }
         let awaiting_initial_maximize = data.window.maximized;
         window.set_rem_size(px(ui::theme::BASE_REM_PX * f32::from(data.ui_scale) / 100.0));
         let show_stats_default = data.show_player_stats;
+        let spotlight_autoplay = data.spotlight_autoplay;
         let initial_volume = data.player_prefs.volume;
+        let initial_discord_client_id = data.discord_client_id.clone();
+        let discord_tx = tx.clone();
+        let discord = discord::DiscordPresence::new(move |status| {
+            let _ = discord_tx.send_blocking(Message::DiscordStatus(status));
+        });
         let initial_sync_url = data
             .sync_account
             .as_ref()
             .map(|a| a.server_url.clone())
             .unwrap_or_else(|| sync::DEFAULT_SYNC_URL.to_owned());
         let has_sync_account = data.sync_account.is_some();
+        let initial_profile_lock =
+            profiles::ProfileLockState::initial_for(data.active_profile(), Instant::now());
         let mut s = Self {
             data,
             link: None,
@@ -764,6 +928,9 @@ impl Session {
             sync_register_mode: false,
             sync_busy: false,
             sync_status_text: None,
+            discord_client_id_input: initial_discord_client_id,
+            discord_status: discord::Status::Disabled,
+            discord,
             sync_generation: 0,
             last_sync_push_at: None,
             calendar_loading: false,
@@ -816,10 +983,18 @@ impl Session {
             dev_launch,
             input: String::new(),
             search_state: Default::default(),
+            spotlight: ui::spotlight::SpotlightState::new(spotlight_autoplay),
             addon_url_input: String::new(),
             active_input: ActiveInput::None,
             dropdown: Dropdown::None,
             modal: Modal::None,
+            profile_lock: initial_profile_lock,
+            lock_pin_input: String::new(),
+            lock_pin_error: None,
+            profile_form: ProfileFormState::default(),
+            pin_form: PinFormState::default(),
+            clone_addons_form: CloneAddonsFormState::default(),
+            account_security_form: AccountSecurityFormState::default(),
             server_online: None,
             engine: None,
             engine_starting: false,
@@ -837,6 +1012,22 @@ impl Session {
         if has_sync_account {
             s.sync_now(true);
         }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                if this
+                    .update(cx, |s, cx| {
+                        if s.check_profile_inactivity() {
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -922,6 +1113,13 @@ impl Session {
             }
         })
         .detach();
+        cx.observe_window_activation(window, |s, window, cx| {
+            if !window.is_window_active() {
+                s.hide_player_overlay_on_focus_loss(cx);
+            }
+        })
+        .detach();
+        s.reconfigure_discord();
         s.start_engine();
         if !s.read_only && s.data.addons.is_empty() {
             s.install(CINEMA.into(), true)
@@ -994,6 +1192,126 @@ impl Session {
         if let Some(eng) = self.engine.take() {
             eng.shutdown();
         }
+    }
+
+    pub fn reconfigure_discord(&mut self) {
+        if !self.data.discord_rich_presence {
+            self.discord_status = discord::Status::Disabled;
+        } else {
+            match discord::current_client_id_source(&self.data.discord_client_id) {
+                discord::ClientIdSource::Missing => {
+                    self.discord_status = discord::Status::NeedsClientId;
+                }
+                discord::ClientIdSource::InvalidConfigured
+                | discord::ClientIdSource::InvalidEnvOverride => {
+                    self.discord_status = discord::Status::InvalidClientId;
+                }
+                discord::ClientIdSource::Configured(_)
+                | discord::ClientIdSource::EnvOverride(_) => {
+                    if matches!(
+                        self.discord_status,
+                        discord::Status::Disabled
+                            | discord::Status::NeedsClientId
+                            | discord::Status::InvalidClientId
+                    ) {
+                        self.discord_status = discord::Status::WaitingForDiscord;
+                    }
+                }
+            }
+        }
+        self.discord.configure(
+            self.data.discord_rich_presence,
+            self.data.discord_client_id.clone(),
+        );
+        self.sync_discord_presence();
+    }
+
+    pub fn sync_discord_presence(&self) {
+        let snapshot = discord::PresenceSnapshot::from_session(
+            self.playing.as_ref(),
+            self.playback_state.paused,
+        );
+        self.discord.update(snapshot);
+    }
+
+    pub fn toggle_discord_rich_presence(&mut self) {
+        let enabling = !self.data.discord_rich_presence;
+        if enabling {
+            let trimmed = self.discord_client_id_input.trim();
+            if let Ok(parsed) = discord::ClientId::parse(trimmed)
+                && parsed.as_str() != self.data.discord_client_id
+            {
+                self.data.discord_client_id = parsed.as_str().to_owned();
+                self.discord_client_id_input = self.data.discord_client_id.clone();
+            }
+        }
+        self.data.discord_rich_presence = enabling;
+        self.save();
+        self.reconfigure_discord();
+        let toast = if !enabling {
+            "Discord Rich Presence disabled."
+        } else {
+            match discord::current_client_id_source(&self.data.discord_client_id) {
+                discord::ClientIdSource::Missing => {
+                    "Discord Rich Presence enabled. Enter your Discord Application ID below."
+                }
+                discord::ClientIdSource::InvalidConfigured => {
+                    "Discord Rich Presence enabled, but the saved Application ID is invalid."
+                }
+                discord::ClientIdSource::InvalidEnvOverride => {
+                    "Discord Rich Presence enabled, but LUMENFIN_DISCORD_CLIENT_ID is invalid."
+                }
+                discord::ClientIdSource::Configured(_)
+                | discord::ClientIdSource::EnvOverride(_) => "Discord Rich Presence enabled.",
+            }
+        };
+        self.show_toast(toast);
+    }
+
+    pub fn save_discord_client_id(&mut self) {
+        let trimmed = self.discord_client_id_input.trim().to_owned();
+        match discord::ClientId::parse(&trimmed) {
+            Err(discord::ClientIdError::Empty) => {
+                self.data.discord_client_id.clear();
+                self.discord_client_id_input.clear();
+                if self.active_input == ActiveInput::DiscordClientId {
+                    self.active_input = ActiveInput::None;
+                }
+                self.save();
+                self.reconfigure_discord();
+                self.show_toast("Discord Application ID cleared.");
+            }
+            Ok(id) => {
+                self.data.discord_client_id = id.as_str().to_owned();
+                self.discord_client_id_input = self.data.discord_client_id.clone();
+                if self.active_input == ActiveInput::DiscordClientId {
+                    self.active_input = ActiveInput::None;
+                }
+                self.save();
+                self.reconfigure_discord();
+                self.show_toast("Discord Application ID saved.");
+            }
+            Err(discord::ClientIdError::InvalidFormat) => {
+                self.show_toast("Enter a valid numeric Discord Application ID (17-22 digits).");
+            }
+        }
+    }
+
+    pub fn clear_discord_client_id(&mut self) {
+        self.discord_client_id_input.clear();
+        if !self.data.discord_client_id.is_empty() {
+            self.data.discord_client_id.clear();
+            self.save();
+            self.reconfigure_discord();
+        }
+        if self.active_input == ActiveInput::DiscordClientId {
+            self.active_input = ActiveInput::None;
+        }
+        self.show_toast("Discord Application ID cleared.");
+    }
+
+    pub fn shutdown_discord(&mut self) {
+        self.discord.shutdown();
     }
 
     pub fn sync_window_state(&mut self, window: &Window) -> bool {
@@ -1110,10 +1428,32 @@ impl Session {
 
     pub fn open_modal(&mut self, modal: Modal) {
         self.dropdown = Dropdown::None;
-        self.active_input = if matches!(modal, Modal::AddAddon) {
-            ActiveInput::AddAddonUrl
-        } else {
-            ActiveInput::None
+        self.profile_form.error = None;
+        self.pin_form.error = None;
+        self.clone_addons_form.error = None;
+        self.account_security_form.error = None;
+        self.active_input = match &modal {
+            Modal::AddAddon => ActiveInput::AddAddonUrl,
+            Modal::CreateProfile | Modal::EditProfile { .. } => ActiveInput::ProfileName,
+            Modal::DeleteProfile { profile_id } => {
+                if self
+                    .data
+                    .profile_meta(profile_id)
+                    .is_some_and(profiles::ProfileMeta::has_pin)
+                {
+                    ActiveInput::PinCurrent
+                } else {
+                    ActiveInput::None
+                }
+            }
+            Modal::PinSetup { mode, .. } => match mode {
+                PinSetupMode::Set => ActiveInput::PinNew,
+                PinSetupMode::Change | PinSetupMode::Remove => ActiveInput::PinCurrent,
+            },
+            Modal::PinChallenge { .. } => ActiveInput::PinChallenge,
+            Modal::ChangePassword => ActiveInput::AccountCurrentPassword,
+            Modal::DeleteAccount => ActiveInput::AccountDeletePassword,
+            _ => ActiveInput::None,
         };
         self.modal = modal;
     }
@@ -1127,9 +1467,733 @@ impl Session {
 
     pub fn close_modal(&mut self) {
         self.modal = Modal::None;
-        if self.active_input == ActiveInput::AddAddonUrl {
+        self.pin_form.clear();
+        self.profile_form.error = None;
+        self.clone_addons_form.error = None;
+        self.account_security_form.clear_secrets();
+        if matches!(
+            self.active_input,
+            ActiveInput::AddAddonUrl
+                | ActiveInput::ProfileName
+                | ActiveInput::PinCurrent
+                | ActiveInput::PinNew
+                | ActiveInput::PinConfirm
+                | ActiveInput::PinChallenge
+                | ActiveInput::AccountCurrentPassword
+                | ActiveInput::AccountNewPassword
+                | ActiveInput::AccountConfirmPassword
+                | ActiveInput::AccountDeletePassword
+        ) {
             self.active_input = ActiveInput::None;
         }
+    }
+
+    pub fn record_profile_activity(&mut self) {
+        self.profile_lock.record_activity(Instant::now());
+    }
+
+    pub fn check_profile_inactivity(&mut self) -> bool {
+        let actively_playing = self.playing.is_some() && !self.playback_state.paused;
+        let locked_now = self.profile_lock.check_inactivity(
+            self.data.active_profile(),
+            actively_playing,
+            Instant::now(),
+        );
+        if locked_now {
+            self.stop_playback();
+            self.close_modal();
+            self.dropdown = Dropdown::None;
+            self.active_input = ActiveInput::None;
+            self.lock_pin_input.clear();
+            self.lock_pin_error = None;
+        }
+        locked_now
+    }
+
+    fn sync_runtime_from_active_profile(&mut self) {
+        self.stop_playback();
+        self.sync_generation = self.sync_generation.wrapping_add(1);
+        self.account_generation = self.account_generation.wrapping_add(1);
+        self.calendar_generation = self.calendar_generation.wrapping_add(1);
+        self.generation = self.generation.wrapping_add(1);
+        self.streams_generation = self.streams_generation.wrapping_add(1);
+        self.sync_busy = false;
+        self.syncing = false;
+        self.sync_op = SyncOp::None;
+        self.link = None;
+        self.sync_status_text = None;
+        self.calendar_loading = false;
+        self.calendar_fetched = false;
+        self.calendar_fetched_series.clear();
+        self.back.clear();
+        self.account_security_form = AccountSecurityFormState::default();
+        self.sync_server_input = self
+            .data
+            .sync_account
+            .as_ref()
+            .map(|a| a.server_url.clone())
+            .unwrap_or_else(|| sync::DEFAULT_SYNC_URL.to_owned());
+        self.sync_email_input.clear();
+        self.sync_password_input.clear();
+        self.sync_confirm_password_input.clear();
+        self.sync_register_mode = false;
+        self.playback_state.volume = self.data.player_prefs.volume;
+        self.player_stats_open = self.data.show_player_stats;
+    }
+
+    pub fn request_switch_profile(
+        &mut self,
+        target_id: profiles::ProfileId,
+        stay_in_settings: bool,
+    ) {
+        if target_id == self.data.active_profile_id {
+            if !self.profile_lock.is_locked() && self.screen.page == Page::UserProfiles {
+                self.navigate(Page::Board);
+            }
+            return;
+        }
+        if self
+            .data
+            .profile_meta(&target_id)
+            .is_some_and(profiles::ProfileMeta::has_pin)
+        {
+            self.pin_form.clear();
+            self.open_modal(Modal::PinChallenge {
+                target_profile_id: target_id,
+                stay_in_settings,
+            });
+        } else {
+            self.apply_profile_switch(target_id, stay_in_settings);
+        }
+    }
+
+    pub fn apply_profile_switch(&mut self, target_id: profiles::ProfileId, stay_in_settings: bool) {
+        if self.data.profile_meta(&target_id).is_none() {
+            self.show_toast("Profile not found.");
+            return;
+        }
+        self.stop_playback();
+        if let Err(err) = self.data.switch_profile(&target_id) {
+            self.show_toast(err);
+            return;
+        }
+        self.sync_runtime_from_active_profile();
+        self.profile_lock.unlock(Instant::now());
+        self.lock_pin_input.clear();
+        self.lock_pin_error = None;
+        self.close_modal();
+        self.save();
+        if stay_in_settings {
+            self.navigate(Page::Settings);
+            self.screen.settings_section = SettingsSection::ManageProfiles;
+        } else {
+            self.navigate(Page::Board);
+        }
+        if self.data.addons.is_empty() && !self.read_only {
+            self.install(CINEMA.into(), true);
+        }
+        if self.data.sync_account.is_some() {
+            self.sync_now(true);
+        }
+        let name = self.data.active_profile().name.clone();
+        self.show_toast(format!("Switched to {name}."));
+    }
+
+    pub fn push_lock_pin_digit(&mut self, digit: char) {
+        if !digit.is_ascii_digit() || self.lock_pin_input.len() >= 4 {
+            return;
+        }
+        self.lock_pin_error = None;
+        self.lock_pin_input.push(digit);
+        if self.lock_pin_input.len() == 4 {
+            self.submit_lock_pin();
+        }
+    }
+
+    pub fn pop_lock_pin_digit(&mut self) {
+        self.lock_pin_input.pop();
+        self.lock_pin_error = None;
+    }
+
+    pub fn clear_lock_pin(&mut self) {
+        self.lock_pin_input.clear();
+        self.lock_pin_error = None;
+    }
+
+    pub fn submit_lock_pin(&mut self) {
+        let profiles::ProfileLockState::Locked { profile_id, .. } = self.profile_lock.clone()
+        else {
+            return;
+        };
+        let pin = match profiles::PinCode::parse(&self.lock_pin_input) {
+            Ok(pin) => pin,
+            Err(err) => {
+                self.lock_pin_error = Some(err);
+                return;
+            }
+        };
+        if self.data.verify_profile_pin(&profile_id, &pin) {
+            if profile_id != self.data.active_profile_id {
+                self.apply_profile_switch(profile_id, false);
+            } else {
+                self.profile_lock.unlock(Instant::now());
+                self.lock_pin_input.clear();
+                self.lock_pin_error = None;
+                self.show_toast("Profile unlocked.");
+            }
+        } else {
+            self.lock_pin_input.clear();
+            self.lock_pin_error = Some("Incorrect PIN. Try again.".into());
+        }
+    }
+
+    pub fn select_profile_from_lock_screen(&mut self, target_id: profiles::ProfileId) {
+        if !self
+            .data
+            .profile_meta(&target_id)
+            .is_some_and(profiles::ProfileMeta::has_pin)
+        {
+            self.apply_profile_switch(target_id, false);
+            return;
+        }
+        let reason = match &self.profile_lock {
+            profiles::ProfileLockState::Locked { profile_id, reason }
+                if *profile_id == target_id =>
+            {
+                *reason
+            }
+            _ => profiles::LockReason::ManualLock,
+        };
+        self.profile_lock = profiles::ProfileLockState::Locked {
+            profile_id: target_id,
+            reason,
+        };
+        self.lock_pin_input.clear();
+        self.lock_pin_error = None;
+    }
+
+    pub fn open_create_profile_modal(&mut self) {
+        let color_idx = self.data.profiles.len() % profiles::ProfileAvatarColor::ALL.len();
+        self.profile_form = ProfileFormState {
+            name: String::new(),
+            avatar_color: profiles::ProfileAvatarColor::ALL[color_idx],
+            copy_addons: true,
+            error: None,
+        };
+        self.open_modal(Modal::CreateProfile);
+    }
+
+    pub fn submit_create_profile(&mut self) {
+        match self.data.create_profile(
+            &self.profile_form.name,
+            self.profile_form.avatar_color,
+            self.profile_form.copy_addons,
+        ) {
+            Ok(meta) => {
+                self.save();
+                self.close_modal();
+                self.show_toast(format!("Created profile \"{}\".", meta.name));
+            }
+            Err(err) => {
+                self.profile_form.error = Some(err);
+            }
+        }
+    }
+
+    pub fn open_edit_profile_modal(&mut self, profile_id: profiles::ProfileId) {
+        let Some(meta) = self.data.profile_meta(&profile_id).cloned() else {
+            return;
+        };
+        self.profile_form = ProfileFormState {
+            name: meta.name,
+            avatar_color: meta.avatar_color,
+            copy_addons: false,
+            error: None,
+        };
+        self.open_modal(Modal::EditProfile { profile_id });
+    }
+
+    pub fn submit_edit_profile(&mut self) {
+        let Modal::EditProfile { profile_id } = self.modal.clone() else {
+            return;
+        };
+        match self.data.update_profile(
+            &profile_id,
+            &self.profile_form.name,
+            self.profile_form.avatar_color,
+        ) {
+            Ok(()) => {
+                let updated_name = self
+                    .data
+                    .profile_meta(&profile_id)
+                    .map(|m| m.name.clone())
+                    .unwrap_or_default();
+                self.save();
+                self.close_modal();
+                self.show_toast(format!("Updated profile \"{updated_name}\"."));
+            }
+            Err(err) => {
+                self.profile_form.error = Some(err);
+            }
+        }
+    }
+
+    pub fn open_delete_profile_modal(&mut self, profile_id: profiles::ProfileId) {
+        if self.data.profiles.len() <= 1 {
+            self.show_toast("Cannot delete the last remaining profile.");
+            return;
+        }
+        self.pin_form.clear();
+        self.open_modal(Modal::DeleteProfile { profile_id });
+    }
+
+    pub fn submit_delete_profile(&mut self) {
+        let Modal::DeleteProfile { profile_id } = self.modal.clone() else {
+            return;
+        };
+        let Some(meta) = self.data.profile_meta(&profile_id).cloned() else {
+            self.close_modal();
+            return;
+        };
+        if meta.has_pin() {
+            let pin = match profiles::PinCode::parse(&self.pin_form.current_pin) {
+                Ok(pin) => pin,
+                Err(err) => {
+                    self.pin_form.error = Some(err);
+                    return;
+                }
+            };
+            if !self.data.verify_profile_pin(&profile_id, &pin) {
+                self.pin_form.current_pin.clear();
+                self.pin_form.error = Some("Incorrect PIN. Try again.".into());
+                return;
+            }
+        }
+        let deleted_name = meta.name;
+        if profile_id == self.data.active_profile_id {
+            self.stop_playback();
+        }
+        match self.data.delete_profile(&profile_id) {
+            Ok(deleted_active) => {
+                self.close_modal();
+                if deleted_active {
+                    self.sync_runtime_from_active_profile();
+                    if self.data.active_profile().has_pin() {
+                        self.profile_lock
+                            .lock_manual(self.data.active_profile_id.clone());
+                        self.lock_pin_input.clear();
+                        self.lock_pin_error = None;
+                    } else {
+                        self.profile_lock.unlock(Instant::now());
+                    }
+                    self.save();
+                    if self.data.addons.is_empty() && !self.read_only {
+                        self.install(CINEMA.into(), true);
+                    }
+                    if self.data.sync_account.is_some() {
+                        self.sync_now(true);
+                    }
+                    let fallback = self.data.active_profile().name.clone();
+                    self.show_toast(format!(
+                        "Deleted \"{deleted_name}\". Switched to {fallback}."
+                    ));
+                } else {
+                    self.save();
+                    self.show_toast(format!("Deleted profile \"{deleted_name}\"."));
+                }
+            }
+            Err(err) => {
+                self.pin_form.error = Some(err);
+            }
+        }
+    }
+
+    pub fn open_pin_setup_modal(&mut self, profile_id: profiles::ProfileId, mode: PinSetupMode) {
+        self.pin_form.clear();
+        self.open_modal(Modal::PinSetup { profile_id, mode });
+    }
+
+    pub fn submit_pin_setup(&mut self) {
+        let Modal::PinSetup { profile_id, mode } = self.modal.clone() else {
+            return;
+        };
+        match mode {
+            PinSetupMode::Set => {
+                let next_pin = match profiles::PinCode::parse(&self.pin_form.new_pin) {
+                    Ok(pin) => pin,
+                    Err(err) => {
+                        self.pin_form.error = Some(err);
+                        return;
+                    }
+                };
+                if self.pin_form.new_pin != self.pin_form.confirm_pin {
+                    self.pin_form.confirm_pin.clear();
+                    self.pin_form.error = Some("PINs do not match.".into());
+                    return;
+                }
+                match self.data.set_profile_pin(&profile_id, &next_pin) {
+                    Ok(()) => {
+                        self.save();
+                        self.close_modal();
+                        self.show_toast("Profile PIN enabled.");
+                    }
+                    Err(err) => {
+                        self.pin_form.error = Some(err);
+                    }
+                }
+            }
+            PinSetupMode::Change => {
+                let current_pin = match profiles::PinCode::parse(&self.pin_form.current_pin) {
+                    Ok(pin) => pin,
+                    Err(_) => {
+                        self.pin_form.error = Some("Enter your current 4-digit PIN.".into());
+                        return;
+                    }
+                };
+                let next_pin = match profiles::PinCode::parse(&self.pin_form.new_pin) {
+                    Ok(pin) => pin,
+                    Err(_) => {
+                        self.pin_form.error = Some("New PIN must be exactly 4 digits.".into());
+                        return;
+                    }
+                };
+                if self.pin_form.new_pin != self.pin_form.confirm_pin {
+                    self.pin_form.confirm_pin.clear();
+                    self.pin_form.error = Some("New PINs do not match.".into());
+                    return;
+                }
+                match self
+                    .data
+                    .change_profile_pin(&profile_id, &current_pin, &next_pin)
+                {
+                    Ok(()) => {
+                        self.save();
+                        self.close_modal();
+                        self.show_toast("Profile PIN updated.");
+                    }
+                    Err(err) => {
+                        self.pin_form.current_pin.clear();
+                        self.pin_form.error = Some(err);
+                    }
+                }
+            }
+            PinSetupMode::Remove => {
+                let current_pin = match profiles::PinCode::parse(&self.pin_form.current_pin) {
+                    Ok(pin) => pin,
+                    Err(_) => {
+                        self.pin_form.error = Some("Enter your current 4-digit PIN.".into());
+                        return;
+                    }
+                };
+                match self.data.remove_profile_pin(&profile_id, &current_pin) {
+                    Ok(()) => {
+                        self.save();
+                        self.close_modal();
+                        self.show_toast("Profile PIN removed.");
+                    }
+                    Err(err) => {
+                        self.pin_form.current_pin.clear();
+                        self.pin_form.error = Some(err);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn push_pin_challenge_digit(&mut self, digit: char) {
+        if !digit.is_ascii_digit() || self.pin_form.current_pin.len() >= 4 {
+            return;
+        }
+        self.pin_form.error = None;
+        self.pin_form.current_pin.push(digit);
+        if self.pin_form.current_pin.len() == 4 {
+            self.submit_pin_challenge();
+        }
+    }
+
+    pub fn submit_pin_challenge(&mut self) {
+        let Modal::PinChallenge {
+            target_profile_id,
+            stay_in_settings,
+        } = self.modal.clone()
+        else {
+            return;
+        };
+        let pin = match profiles::PinCode::parse(&self.pin_form.current_pin) {
+            Ok(pin) => pin,
+            Err(err) => {
+                self.pin_form.error = Some(err);
+                return;
+            }
+        };
+        if self.data.verify_profile_pin(&target_profile_id, &pin) {
+            self.apply_profile_switch(target_profile_id, stay_in_settings);
+        } else {
+            self.pin_form.current_pin.clear();
+            self.pin_form.error = Some("Incorrect PIN. Try again.".into());
+        }
+    }
+
+    pub fn lock_active_profile_now(&mut self) {
+        if !self.data.active_profile().has_pin() {
+            self.show_toast("Set a PIN before locking this profile.");
+            return;
+        }
+        let active_id = self.data.active_profile_id.clone();
+        self.stop_playback();
+        self.close_modal();
+        self.dropdown = Dropdown::None;
+        self.active_input = ActiveInput::None;
+        self.lock_pin_input.clear();
+        self.lock_pin_error = None;
+        self.profile_lock.lock_manual(active_id);
+    }
+
+    pub fn set_active_profile_lock_timeout(&mut self, timeout: profiles::ProfileLockTimeout) {
+        let active_id = self.data.active_profile_id.clone();
+        if self.data.active_profile().lock_timeout == timeout {
+            return;
+        }
+        if let Err(err) = self.data.set_profile_lock_timeout(&active_id, timeout) {
+            self.show_toast(err);
+            return;
+        }
+        self.record_profile_activity();
+        self.save();
+        self.show_toast(format!("Profile lock timeout: {}", timeout.label()));
+    }
+
+    pub fn open_clone_addons_modal(&mut self) {
+        let first_other = self
+            .data
+            .profiles
+            .iter()
+            .find(|p| p.meta.id != self.data.active_profile_id)
+            .map(|p| p.meta.id.clone());
+        let Some(target_id) = first_other else {
+            self.show_toast("Create another profile before cloning add-ons.");
+            return;
+        };
+        self.clone_addons_form = CloneAddonsFormState {
+            target_id: Some(target_id),
+            mode: profiles::CloneAddonsMode::Merge,
+            error: None,
+        };
+        self.open_modal(Modal::CloneAddons);
+    }
+
+    pub fn submit_clone_addons(&mut self) {
+        let Some(target_id) = self.clone_addons_form.target_id.clone() else {
+            self.clone_addons_form.error = Some("Select a target profile.".into());
+            return;
+        };
+        let active_id = self.data.active_profile_id.clone();
+        let mode = self.clone_addons_form.mode;
+        let target_name = self
+            .data
+            .profile_meta(&target_id)
+            .map(|m| m.name.clone())
+            .unwrap_or_else(|| "profile".into());
+        match self.data.clone_addons(&active_id, &target_id, mode) {
+            Ok(result) => {
+                self.save();
+                self.close_modal();
+                let msg = match mode {
+                    profiles::CloneAddonsMode::Merge => format!(
+                        "Cloned add-ons to {target_name}: {} added, {} updated ({} total).",
+                        result.copied, result.updated, result.total
+                    ),
+                    profiles::CloneAddonsMode::Replace => format!(
+                        "Replaced add-ons on {target_name} ({} copied, {} total).",
+                        result.copied, result.total
+                    ),
+                };
+                self.show_toast(msg);
+            }
+            Err(err) => {
+                self.clone_addons_form.error = Some(err);
+            }
+        }
+    }
+
+    pub fn open_change_password_modal(&mut self) {
+        if self.data.sync_account.is_none() {
+            self.show_toast("Sign in to Lumenfin Sync first.");
+            return;
+        }
+        self.account_security_form.clear_secrets();
+        self.account_security_form.revoke_other_sessions = true;
+        self.open_modal(Modal::ChangePassword);
+    }
+
+    pub fn submit_change_password(&mut self) {
+        if self.account_security_form.busy {
+            return;
+        }
+        let Some(account) = self.data.sync_account.clone() else {
+            self.account_security_form.error = Some("Sign in to Lumenfin Sync first.".into());
+            return;
+        };
+        let current = self.account_security_form.current_password.clone();
+        let next = self.account_security_form.new_password.clone();
+        let confirm = self.account_security_form.confirm_password.clone();
+        let revoke_others = self.account_security_form.revoke_other_sessions;
+        if current.is_empty() {
+            self.account_security_form.error = Some("Enter your current password.".into());
+            return;
+        }
+        if next.len() < 8 {
+            self.account_security_form.error =
+                Some("New password must be at least 8 characters.".into());
+            return;
+        }
+        if next != confirm {
+            self.account_security_form.error = Some("New passwords do not match.".into());
+            return;
+        }
+        if next == current {
+            self.account_security_form.error =
+                Some("New password must be different from your current password.".into());
+            return;
+        }
+        self.account_security_form.busy = true;
+        self.account_security_form.error = None;
+        let g = self.sync_generation;
+        self.task(move || {
+            Message::SyncPasswordChanged(
+                g,
+                sync::change_password(&account, &current, &next, &confirm, revoke_others),
+            )
+        });
+    }
+
+    pub fn open_active_sessions_modal(&mut self) {
+        if self.data.sync_account.is_none() {
+            self.show_toast("Sign in to Lumenfin Sync first.");
+            return;
+        }
+        self.account_security_form.error = None;
+        self.open_modal(Modal::ActiveSessions);
+        self.refresh_active_sessions();
+    }
+
+    pub fn refresh_active_sessions(&mut self) {
+        if self.account_security_form.sessions_loading {
+            return;
+        }
+        let Some(account) = self.data.sync_account.clone() else {
+            return;
+        };
+        self.account_security_form.sessions_loading = true;
+        self.account_security_form.error = None;
+        let g = self.sync_generation;
+        self.task(move || Message::SyncSessionsLoaded(g, sync::list_sessions(&account)));
+    }
+
+    pub fn revoke_other_sync_sessions(&mut self) {
+        if self.account_security_form.busy {
+            return;
+        }
+        let Some(account) = self.data.sync_account.clone() else {
+            return;
+        };
+        self.account_security_form.busy = true;
+        self.account_security_form.error = None;
+        let g = self.sync_generation;
+        self.task(move || {
+            Message::SyncOtherSessionsRevoked(g, sync::revoke_other_sessions(&account))
+        });
+    }
+
+    pub fn revoke_single_sync_session(&mut self, session_id: String) {
+        if self.account_security_form.busy {
+            return;
+        }
+        let Some(account) = self.data.sync_account.clone() else {
+            return;
+        };
+        self.account_security_form.busy = true;
+        self.account_security_form.error = None;
+        let g = self.sync_generation;
+        self.task(move || {
+            let res = sync::revoke_session(&account, &session_id);
+            Message::SyncSessionRevoked(g, session_id, res)
+        });
+    }
+
+    pub fn export_account_data(&mut self) {
+        let Some(dir) = dirs::download_dir().or_else(dirs::home_dir) else {
+            self.show_toast("Could not locate your Downloads or Home directory.");
+            return;
+        };
+        let snapshot = self.data.clone();
+        let account = self.data.sync_account.clone();
+        let g = self.sync_generation;
+        self.show_toast("Exporting account data…");
+        self.task(move || {
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            let cloud = account
+                .as_ref()
+                .and_then(|acc| sync::export_cloud_account(acc).ok());
+            let included_cloud = cloud.is_some();
+            let export = profiles::build_account_export(&snapshot, cloud, now_ms);
+            let res =
+                profiles::write_account_export(&dir, &export).map(|path| (path, included_cloud));
+            Message::SyncAccountExported(g, res)
+        });
+    }
+
+    pub fn open_clear_cloud_history_modal(&mut self) {
+        if self.data.sync_account.is_none() {
+            self.show_toast("Sign in to Lumenfin Sync first.");
+            return;
+        }
+        self.account_security_form.error = None;
+        self.open_modal(Modal::ConfirmClearCloudHistory);
+    }
+
+    pub fn confirm_clear_cloud_history(&mut self) {
+        if self.account_security_form.busy {
+            return;
+        }
+        let Some(account) = self.data.sync_account.clone() else {
+            return;
+        };
+        self.account_security_form.busy = true;
+        self.account_security_form.error = None;
+        let g = self.sync_generation;
+        self.task(move || Message::SyncHistoryCleared(g, sync::clear_cloud_history(&account)));
+    }
+
+    pub fn open_delete_account_modal(&mut self) {
+        if self.data.sync_account.is_none() {
+            self.show_toast("Sign in to Lumenfin Sync first.");
+            return;
+        }
+        self.account_security_form.delete_password.clear();
+        self.account_security_form.error = None;
+        self.open_modal(Modal::DeleteAccount);
+    }
+
+    pub fn submit_delete_account(&mut self) {
+        if self.account_security_form.busy {
+            return;
+        }
+        let Some(account) = self.data.sync_account.clone() else {
+            return;
+        };
+        let password = self.account_security_form.delete_password.clone();
+        if password.is_empty() {
+            self.account_security_form.error =
+                Some("Enter your password to confirm account deletion.".into());
+            return;
+        }
+        self.account_security_form.busy = true;
+        self.account_security_form.error = None;
+        let g = self.sync_generation;
+        self.task(move || {
+            Message::SyncAccountDeleted(g, sync::delete_account(&account, &password))
+        });
     }
 
     fn clear_frame(&mut self) {
@@ -1138,6 +2202,10 @@ impl Session {
         if let Some(old) = self.frame.take() {
             self.stale_frames.push(old);
         }
+    }
+
+    pub(crate) fn queue_stale_image(&mut self, image: Arc<RenderImage>) {
+        self.stale_frames.push(image);
     }
 
     pub fn flush_stale_frames(&mut self, cx: &mut Context<Self>) {
@@ -1375,6 +2443,7 @@ impl Session {
         self.sync_status_text = None;
         self.sync_password_input.clear();
         self.sync_confirm_password_input.clear();
+        self.account_security_form = AccountSecurityFormState::default();
         self.save();
         self.show_toast("Signed out of Lumenfin Sync.");
         if let Some(acc) = old {
@@ -1444,6 +2513,7 @@ impl Session {
         self.toast_seq = self.toast_seq.wrapping_add(1);
         self.toast = None;
         self.toast_timer = None;
+        self.sync_discord_presence();
     }
 
     pub fn shutdown_player(&mut self) {
@@ -1479,10 +2549,26 @@ impl Session {
             .player_overlay
             .on_mouse_move((f32::from(pos.x), f32::from(pos.y)))
         {
+            self.record_profile_activity();
             self.arm_player_overlay_timer(cx);
             if was_hidden {
                 cx.notify();
             }
+        }
+    }
+
+    pub fn hide_player_overlay_on_focus_loss(&mut self, cx: &mut Context<Self>) {
+        self.player_hud_hovered = false;
+        let keep_visible = self.keep_player_overlay_visible();
+        if self.player_overlay.hide_immediately(
+            self.playing.is_some(),
+            self.data.external_player,
+            keep_visible,
+        ) {
+            self.player_overlay_timer = None;
+            cx.notify();
+        } else if keep_visible {
+            self.player_overlay_timer = None;
         }
     }
 
@@ -1882,43 +2968,6 @@ impl Session {
         cx.notify();
     }
 
-    pub fn export_calendar_ics(&mut self, cx: &mut Context<Self>) {
-        let today = chrono::Local::now().date_naive();
-        let episodes = calendar::collect_export_episodes(
-            &self.data.library,
-            &self.data.history,
-            self.screen.calendar_year,
-            self.screen.calendar_month.clamp(1, 12),
-            today,
-        );
-        if episodes.is_empty() {
-            self.show_toast("No episodes to export yet. Refresh your series first.");
-            cx.notify();
-            return;
-        }
-        let Some(dir) = dirs::download_dir().or_else(dirs::home_dir) else {
-            self.show_toast("Could not locate your Downloads or Home directory.");
-            cx.notify();
-            return;
-        };
-        let path = dir.join("lumenfin-calendar.ics");
-        let ics = calendar::build_ics(&episodes);
-        match std::fs::write(&path, ics) {
-            Ok(()) => {
-                let count = episodes.len();
-                self.show_toast(format!(
-                    "Exported {count} episode{} to {}",
-                    if count == 1 { "" } else { "s" },
-                    path.display()
-                ));
-            }
-            Err(err) => {
-                self.show_toast(format!("Failed to export calendar: {err}"));
-            }
-        }
-        cx.notify();
-    }
-
     pub fn play_direct_url(&mut self, raw: &str) {
         if self.playing.is_some() {
             self.show_toast("Close the current player first.");
@@ -2124,6 +3173,7 @@ impl Session {
                         self.sync_server_input = account.server_url.clone();
                         self.sync_password_input.clear();
                         self.sync_confirm_password_input.clear();
+                        self.account_security_form = AccountSecurityFormState::default();
                         self.active_input = ActiveInput::None;
                         self.data.sync_account = Some(account);
                         self.sync_status_text = Some("Signed in — syncing…".into());
@@ -2185,6 +3235,150 @@ impl Session {
                 self.sync_status_text = Some(handle_progress_push(&mut self.data, result));
             }
             Message::SyncLoggedOut(_) => {}
+            Message::SyncPasswordChanged(g, result) if g == self.sync_generation => {
+                self.account_security_form.busy = false;
+                match result {
+                    Ok(resp) => {
+                        self.close_modal();
+                        if resp.revoked_sessions > 0 {
+                            self.account_security_form.sessions_loaded = false;
+                            self.show_toast(format!(
+                                "Password updated. Signed out {} other session{}.",
+                                resp.revoked_sessions,
+                                if resp.revoked_sessions == 1 { "" } else { "s" }
+                            ));
+                        } else {
+                            self.show_toast("Password updated.");
+                        }
+                    }
+                    Err(err) => {
+                        self.account_security_form.error = Some(err.clone());
+                        self.show_toast(err);
+                    }
+                }
+            }
+            Message::SyncSessionsLoaded(g, result) if g == self.sync_generation => {
+                self.account_security_form.sessions_loading = false;
+                match result {
+                    Ok(sessions) => {
+                        self.account_security_form.sessions = sessions;
+                        self.account_security_form.sessions_loaded = true;
+                        self.account_security_form.error = None;
+                    }
+                    Err(err) => {
+                        self.account_security_form.error = Some(err.clone());
+                        self.show_toast(err);
+                    }
+                }
+            }
+            Message::SyncOtherSessionsRevoked(g, result) if g == self.sync_generation => {
+                self.account_security_form.busy = false;
+                match result {
+                    Ok(resp) => {
+                        let n = resp.revoked_sessions;
+                        self.show_toast(if n == 0 {
+                            "No other active sessions found.".to_owned()
+                        } else {
+                            format!(
+                                "Signed out {n} other session{}.",
+                                if n == 1 { "" } else { "s" }
+                            )
+                        });
+                        self.refresh_active_sessions();
+                    }
+                    Err(err) => {
+                        self.account_security_form.error = Some(err.clone());
+                        self.show_toast(err);
+                    }
+                }
+            }
+            Message::SyncSessionRevoked(g, session_id, result) if g == self.sync_generation => {
+                self.account_security_form.busy = false;
+                match result {
+                    Ok(resp) => {
+                        if resp.revoked_current {
+                            self.close_modal();
+                            self.sign_out_sync();
+                        } else {
+                            self.account_security_form
+                                .sessions
+                                .retain(|s| s.id != session_id);
+                            self.show_toast("Session revoked.");
+                        }
+                    }
+                    Err(err) => {
+                        self.account_security_form.error = Some(err.clone());
+                        self.show_toast(err);
+                    }
+                }
+            }
+            Message::SyncHistoryCleared(g, result) if g == self.sync_generation => {
+                self.account_security_form.busy = false;
+                match result {
+                    Ok(resp) => {
+                        self.data.history.clear();
+                        if let Some(acc) = &mut self.data.sync_account {
+                            acc.cursor = resp.cursor.max(acc.cursor);
+                            acc.last_synced_at_ms = chrono::Utc::now().timestamp_millis();
+                        }
+                        self.save();
+                        self.close_modal();
+                        self.show_toast(if resp.cleared == 0 {
+                            "Watch history cleared.".to_owned()
+                        } else {
+                            format!(
+                                "Cleared {} synced watch history {}.",
+                                resp.cleared,
+                                if resp.cleared == 1 {
+                                    "entry"
+                                } else {
+                                    "entries"
+                                }
+                            )
+                        });
+                    }
+                    Err(err) => {
+                        self.account_security_form.error = Some(err.clone());
+                        self.show_toast(err);
+                    }
+                }
+            }
+            Message::SyncAccountExported(g, result) if g == self.sync_generation => match result {
+                Ok((path, included_cloud)) => {
+                    let scope = if included_cloud {
+                        "local + cloud"
+                    } else {
+                        "local"
+                    };
+                    self.show_toast(format!(
+                        "Exported {scope} account data to {}",
+                        path.display()
+                    ));
+                }
+                Err(err) => self.show_toast(err),
+            },
+            Message::SyncAccountDeleted(g, result) if g == self.sync_generation => {
+                self.account_security_form.busy = false;
+                match result {
+                    Ok(()) => {
+                        self.sync_generation = self.sync_generation.wrapping_add(1);
+                        self.data.sync_account = None;
+                        self.sync_busy = false;
+                        self.sync_status_text = None;
+                        self.sync_email_input.clear();
+                        self.sync_password_input.clear();
+                        self.sync_confirm_password_input.clear();
+                        self.account_security_form = AccountSecurityFormState::default();
+                        self.save();
+                        self.close_modal();
+                        self.show_toast("Lumenfin account deleted.");
+                    }
+                    Err(err) => {
+                        self.account_security_form.error = Some(err.clone());
+                        self.show_toast(err);
+                    }
+                }
+            }
             Message::Devices(g, result) if g == self.devices_generation => match result {
                 Ok(devices) => {
                     let msg = if devices.is_empty() {
@@ -2245,6 +3439,9 @@ impl Session {
                     self.art_order.push_back(url.clone());
                 }
                 self.art.insert(url, entry);
+            }
+            Message::SpotlightBackdrop(url, aspect_bucket, backdrop) => {
+                self.receive_spotlight_backdrop(url, aspect_bucket, backdrop);
             }
             Message::Suggestions(revision, items) => self.receive_suggestions(revision, items),
             Message::Shelf(g, i, res) if g == self.generation => {
@@ -2362,6 +3559,7 @@ impl Session {
                 self.start_selected();
             }
             Message::Playback(g, event) if g == self.playback_generation => self.playback(event),
+            Message::DiscordStatus(status) => self.discord_status = status,
             _ => {}
         }
     }
@@ -2377,7 +3575,7 @@ impl Session {
         self.input.clear();
         self.search_state.reset(0);
         self.dropdown = Dropdown::None;
-        self.modal = Modal::None;
+        self.close_modal();
         self.active_input = ActiveInput::None;
     }
 
@@ -2445,6 +3643,7 @@ impl Session {
         self.reset(page);
         match page {
             Page::Board => {
+                self.spotlight.reset_board(self.data.spotlight_autoplay);
                 let choices: Vec<_> = self
                     .catalogs()
                     .filter(|(_, c)| c.required.is_empty())
@@ -2851,6 +4050,7 @@ impl Session {
         ) {
             self.send_control(player::Control::SetPause(true));
         }
+        self.sync_discord_presence();
     }
 
     pub fn play_next_episode(&mut self) {
@@ -2890,6 +4090,7 @@ impl Session {
                     if now_paused && self.player_overlay.is_hidden() {
                         self.player_overlay.wake();
                     }
+                    self.sync_discord_presence();
                 }
                 return;
             }
@@ -2922,6 +4123,7 @@ impl Session {
                 if dur <= 0.0 {
                     e.position = pos;
                     self.playing = Some(e);
+                    self.sync_discord_presence();
                     return;
                 }
                 let save = self
@@ -2936,6 +4138,7 @@ impl Session {
                 e.position = pos;
                 e.duration = dur;
                 self.playing = Some(e.clone());
+                self.sync_discord_presence();
                 if !save {
                     return;
                 }
@@ -2943,13 +4146,16 @@ impl Session {
             Ended => {
                 e.watched = true;
                 e.position = e.duration;
+                self.sync_discord_presence();
             }
             Stopped => {
+                self.sync_discord_presence();
                 if e.duration == 0. {
                     return;
                 }
             }
             Error(err) => {
+                self.sync_discord_presence();
                 self.show_toast(err);
                 return;
             }
@@ -3195,6 +4401,7 @@ fn main() {
                 w.on_window_should_close(cx, move |w, cx| {
                     let _ = close_entity.update(cx, |s, _| {
                         s.shutdown_player();
+                        s.shutdown_discord();
                         s.flush_window_state(w);
                         s.shutdown_engine();
                     });
@@ -3497,6 +4704,47 @@ mod tests {
     }
 
     #[test]
+    fn hide_immediately_hides_active_overlay_and_invalidates_pending_timer() {
+        let mut idle = PlayerOverlayIdle::default();
+        assert!(idle.on_mouse_move((200.0, 200.0)));
+        let pending_seq = idle.take_timer_to_arm(false).unwrap();
+
+        assert!(idle.hide_immediately(true, false, false));
+        assert!(idle.is_hidden());
+        assert!(!idle.hide_immediately(true, false, false));
+        assert_eq!(idle.take_timer_to_arm(false), None);
+        assert!(!idle.try_hide(pending_seq, true, false, false));
+
+        assert!(idle.on_mouse_move((220.0, 200.0)));
+        assert!(!idle.is_hidden());
+        let next_seq = idle.take_timer_to_arm(false).unwrap();
+        assert_ne!(next_seq, pending_seq);
+        assert!(!idle.try_hide(pending_seq, true, false, false));
+        assert!(idle.try_hide(next_seq, true, false, false));
+        assert!(idle.is_hidden());
+    }
+
+    #[test]
+    fn hide_immediately_respects_playback_mode_and_keep_visible() {
+        let mut idle = PlayerOverlayIdle::default();
+        idle.wake();
+        let seq = idle.take_timer_to_arm(false).unwrap();
+
+        assert!(!idle.hide_immediately(false, false, false));
+        assert!(!idle.is_hidden());
+
+        assert!(!idle.hide_immediately(true, true, false));
+        assert!(!idle.is_hidden());
+
+        assert!(!idle.hide_immediately(true, false, true));
+        assert!(!idle.is_hidden());
+        assert_eq!(idle.take_timer_to_arm(false), Some(seq));
+
+        assert!(idle.hide_immediately(true, false, false));
+        assert!(idle.is_hidden());
+    }
+
+    #[test]
     fn frame_metrics_count_new_draws_and_expire_old_drops() {
         let mut metrics = FrameMetrics::default();
         let stats = player::PlayerStats::default();
@@ -3648,5 +4896,41 @@ mod tests {
             true,
             &paused,
         ));
+    }
+
+    #[test]
+    fn form_secret_clearing_wipes_pins_passwords_and_errors() {
+        let mut pin_form = super::PinFormState {
+            current_pin: "1234".into(),
+            new_pin: "5678".into(),
+            confirm_pin: "5678".into(),
+            error: Some("Incorrect PIN".into()),
+        };
+        pin_form.clear();
+        assert!(pin_form.current_pin.is_empty());
+        assert!(pin_form.new_pin.is_empty());
+        assert!(pin_form.confirm_pin.is_empty());
+        assert!(pin_form.error.is_none());
+
+        let mut sec_form = super::AccountSecurityFormState {
+            current_password: "old-password".into(),
+            new_password: "new-password".into(),
+            confirm_password: "new-password".into(),
+            revoke_other_sessions: false,
+            delete_password: "delete-secret".into(),
+            sessions: vec![],
+            sessions_loading: false,
+            sessions_loaded: true,
+            busy: false,
+            error: Some("Invalid password".into()),
+        };
+        sec_form.clear_secrets();
+        assert!(sec_form.current_password.is_empty());
+        assert!(sec_form.new_password.is_empty());
+        assert!(sec_form.confirm_password.is_empty());
+        assert!(sec_form.delete_password.is_empty());
+        assert!(sec_form.error.is_none());
+        assert!(sec_form.sessions_loaded);
+        assert!(!sec_form.revoke_other_sessions);
     }
 }

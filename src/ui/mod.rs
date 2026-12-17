@@ -8,11 +8,14 @@ pub mod modals;
 pub mod nav;
 pub mod player;
 pub(crate) mod search;
+pub(crate) mod spotlight;
 pub mod theme;
 
 use crate::{
-    ActiveInput, Dropdown, Modal, Page, PlayerMenu, SearchAction, Session, classify_search_input,
+    ActiveInput, Dropdown, Modal, Page, PinSetupMode, PlayerMenu, SearchAction, Session,
+    classify_search_input,
     player::Control,
+    profiles::PROFILE_NAME_MAX_CHARS,
     store::{NavStyle, PLAYBACK_SPEED_MAX, PLAYBACK_SPEED_MIN, SUB_SIZE_STEP},
 };
 use components::TooltipExt;
@@ -34,9 +37,213 @@ fn normalize_pasted_text(raw: &str) -> String {
         .to_owned()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum InputKind {
+    Text {
+        allow_space: bool,
+        max_chars: Option<usize>,
+    },
+    Digits {
+        max_len: usize,
+    },
+}
+
+pub(crate) fn apply_input_chars(target: &mut String, text: &str, kind: InputKind) -> bool {
+    let mut changed = false;
+    match kind {
+        InputKind::Text {
+            allow_space,
+            max_chars,
+        } => {
+            let mut count = target.chars().count();
+            for ch in text.chars() {
+                if ch.is_control() || (!allow_space && ch.is_whitespace()) {
+                    continue;
+                }
+                if max_chars.is_some_and(|limit| count >= limit) {
+                    break;
+                }
+                target.push(ch);
+                count += 1;
+                changed = true;
+            }
+        }
+        InputKind::Digits { max_len } => {
+            for ch in text.chars() {
+                if ch.is_ascii_digit() && target.len() < max_len {
+                    target.push(ch);
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
+}
+
+fn digit_from_keystroke(k: &Keystroke) -> Option<char> {
+    if let Some(ch) = k
+        .key_char
+        .as_deref()
+        .and_then(|s| s.chars().next())
+        .filter(char::is_ascii_digit)
+    {
+        return Some(ch);
+    }
+    if k.key.len() == 1 {
+        return k.key.chars().next().filter(char::is_ascii_digit);
+    }
+    None
+}
+
+fn printable_from_keystroke(k: &Keystroke) -> Option<&str> {
+    if let Some(t) = k.key_char.as_deref()
+        && !t.is_empty()
+        && !t.chars().any(char::is_control)
+    {
+        return Some(t);
+    }
+    if k.key.len() == 1 && k.key.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(k.key.as_str());
+    }
+    None
+}
+
 impl Session {
+    fn active_input_mut(&mut self) -> Option<(&mut String, InputKind)> {
+        match self.active_input {
+            ActiveInput::AddAddonUrl => Some((
+                &mut self.addon_url_input,
+                InputKind::Text {
+                    allow_space: true,
+                    max_chars: None,
+                },
+            )),
+            ActiveInput::EpisodeSearch => Some((
+                &mut self.screen.episode_search,
+                InputKind::Text {
+                    allow_space: true,
+                    max_chars: None,
+                },
+            )),
+            ActiveInput::AddonsSearch => Some((
+                &mut self.screen.addons_filter,
+                InputKind::Text {
+                    allow_space: true,
+                    max_chars: None,
+                },
+            )),
+            ActiveInput::SettingsSearch => Some((
+                &mut self.screen.settings_search,
+                InputKind::Text {
+                    allow_space: true,
+                    max_chars: None,
+                },
+            )),
+            ActiveInput::SyncServerUrl => Some((
+                &mut self.sync_server_input,
+                InputKind::Text {
+                    allow_space: false,
+                    max_chars: None,
+                },
+            )),
+            ActiveInput::SyncEmail => Some((
+                &mut self.sync_email_input,
+                InputKind::Text {
+                    allow_space: false,
+                    max_chars: None,
+                },
+            )),
+            ActiveInput::SyncPassword => Some((
+                &mut self.sync_password_input,
+                InputKind::Text {
+                    allow_space: true,
+                    max_chars: Some(128),
+                },
+            )),
+            ActiveInput::SyncConfirmPassword => Some((
+                &mut self.sync_confirm_password_input,
+                InputKind::Text {
+                    allow_space: true,
+                    max_chars: Some(128),
+                },
+            )),
+            ActiveInput::DiscordClientId => Some((
+                &mut self.discord_client_id_input,
+                InputKind::Text {
+                    allow_space: false,
+                    max_chars: None,
+                },
+            )),
+            ActiveInput::ProfileName => Some((
+                &mut self.profile_form.name,
+                InputKind::Text {
+                    allow_space: true,
+                    max_chars: Some(PROFILE_NAME_MAX_CHARS),
+                },
+            )),
+            ActiveInput::PinCurrent | ActiveInput::PinChallenge => Some((
+                &mut self.pin_form.current_pin,
+                InputKind::Digits { max_len: 4 },
+            )),
+            ActiveInput::PinNew => {
+                Some((&mut self.pin_form.new_pin, InputKind::Digits { max_len: 4 }))
+            }
+            ActiveInput::PinConfirm => Some((
+                &mut self.pin_form.confirm_pin,
+                InputKind::Digits { max_len: 4 },
+            )),
+            ActiveInput::AccountCurrentPassword => Some((
+                &mut self.account_security_form.current_password,
+                InputKind::Text {
+                    allow_space: true,
+                    max_chars: Some(128),
+                },
+            )),
+            ActiveInput::AccountNewPassword => Some((
+                &mut self.account_security_form.new_password,
+                InputKind::Text {
+                    allow_space: true,
+                    max_chars: Some(128),
+                },
+            )),
+            ActiveInput::AccountConfirmPassword => Some((
+                &mut self.account_security_form.confirm_password,
+                InputKind::Text {
+                    allow_space: true,
+                    max_chars: Some(128),
+                },
+            )),
+            ActiveInput::AccountDeletePassword => Some((
+                &mut self.account_security_form.delete_password,
+                InputKind::Text {
+                    allow_space: true,
+                    max_chars: Some(128),
+                },
+            )),
+            ActiveInput::Search | ActiveInput::None => None,
+        }
+    }
+
+    fn clear_active_input_error(&mut self) {
+        match self.active_input {
+            ActiveInput::ProfileName => self.profile_form.error = None,
+            ActiveInput::PinCurrent
+            | ActiveInput::PinNew
+            | ActiveInput::PinConfirm
+            | ActiveInput::PinChallenge => self.pin_form.error = None,
+            ActiveInput::AccountCurrentPassword
+            | ActiveInput::AccountNewPassword
+            | ActiveInput::AccountConfirmPassword
+            | ActiveInput::AccountDeletePassword => self.account_security_form.error = None,
+            _ => {}
+        }
+    }
+
     pub fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
+        if !self.profile_lock.is_locked() {
+            self.record_profile_activity();
+        }
 
         if k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform {
             match k.key.as_str() {
@@ -60,6 +267,32 @@ impl Session {
                 }
                 _ => {}
             }
+        }
+
+        if self.profile_lock.is_locked() {
+            if !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform {
+                match k.key.as_str() {
+                    "backspace" => {
+                        self.pop_lock_pin_digit();
+                        cx.notify();
+                    }
+                    "enter" => {
+                        self.submit_lock_pin();
+                        cx.notify();
+                    }
+                    "escape" => {
+                        self.clear_lock_pin();
+                        cx.notify();
+                    }
+                    _ => {
+                        if let Some(digit) = digit_from_keystroke(k) {
+                            self.push_lock_pin_digit(digit);
+                            cx.notify();
+                        }
+                    }
+                }
+            }
+            return;
         }
 
         if self.playing.is_some() && !self.data.external_player {
@@ -232,31 +465,19 @@ impl Session {
                 "v" => {
                     if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) {
                         let pasted = normalize_pasted_text(&t);
-                        match self.active_input {
-                            ActiveInput::Search => match classify_search_input(&pasted) {
+                        if self.active_input == ActiveInput::Search {
+                            match classify_search_input(&pasted) {
                                 SearchAction::Empty => {}
                                 SearchAction::InstallAddon(url) => self.install(url, false),
                                 SearchAction::PlayDirectUrl(url) => self.play_direct_url(&url),
                                 SearchAction::SearchQuery => self.edit_search(&pasted, cx),
-                            },
-                            ActiveInput::EpisodeSearch => {
-                                self.screen.episode_search.push_str(&pasted)
                             }
-                            ActiveInput::AddonsSearch => {
-                                self.screen.addons_filter.push_str(&pasted)
-                            }
-                            ActiveInput::SettingsSearch => {
-                                self.screen.settings_search.push_str(&pasted)
-                            }
-                            ActiveInput::SyncServerUrl => self.sync_server_input.push_str(&pasted),
-                            ActiveInput::SyncEmail => self.sync_email_input.push_str(&pasted),
-                            ActiveInput::SyncPassword => self.sync_password_input.push_str(&pasted),
-                            ActiveInput::SyncConfirmPassword => {
-                                self.sync_confirm_password_input.push_str(&pasted)
-                            }
-                            ActiveInput::AddAddonUrl | ActiveInput::None => {}
+                            cx.notify();
+                        } else if let Some((buf, kind)) = self.active_input_mut()
+                            && apply_input_chars(buf, &pasted, kind)
+                        {
+                            cx.notify();
                         }
-                        cx.notify();
                     }
                     return;
                 }
@@ -278,6 +499,7 @@ impl Session {
                         | ActiveInput::SyncEmail
                         | ActiveInput::SyncPassword
                         | ActiveInput::SyncConfirmPassword => self.submit_sync_auth(),
+                        ActiveInput::DiscordClientId => self.save_discord_client_id(),
                         _ => {}
                     }
                     cx.notify();
@@ -299,65 +521,23 @@ impl Session {
                     cx.notify();
                 }
                 "backspace" => {
-                    match self.active_input {
-                        ActiveInput::EpisodeSearch => {
-                            self.screen.episode_search.pop();
-                        }
-                        ActiveInput::AddonsSearch => {
-                            self.screen.addons_filter.pop();
-                        }
-                        ActiveInput::SettingsSearch => {
-                            self.screen.settings_search.pop();
-                        }
-                        ActiveInput::SyncServerUrl => {
-                            self.sync_server_input.pop();
-                        }
-                        ActiveInput::SyncEmail => {
-                            self.sync_email_input.pop();
-                        }
-                        ActiveInput::SyncPassword => {
-                            self.sync_password_input.pop();
-                        }
-                        ActiveInput::SyncConfirmPassword => {
-                            self.sync_confirm_password_input.pop();
-                        }
-                        ActiveInput::Search | ActiveInput::AddAddonUrl | ActiveInput::None => {}
+                    if let Some((buf, _)) = self.active_input_mut() {
+                        buf.pop();
+                        cx.notify();
                     }
-                    cx.notify();
                 }
                 "space" => {
-                    match self.active_input {
-                        ActiveInput::EpisodeSearch => self.screen.episode_search.push(' '),
-                        ActiveInput::AddonsSearch => self.screen.addons_filter.push(' '),
-                        ActiveInput::SettingsSearch => self.screen.settings_search.push(' '),
-                        ActiveInput::SyncPassword => self.sync_password_input.push(' '),
-                        ActiveInput::SyncConfirmPassword => {
-                            self.sync_confirm_password_input.push(' ')
-                        }
-                        ActiveInput::SyncServerUrl
-                        | ActiveInput::SyncEmail
-                        | ActiveInput::Search
-                        | ActiveInput::AddAddonUrl
-                        | ActiveInput::None => {}
+                    if let Some((buf, kind)) = self.active_input_mut()
+                        && apply_input_chars(buf, " ", kind)
+                    {
+                        cx.notify();
                     }
-                    cx.notify();
                 }
                 _ if !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform => {
-                    if let Some(t) = &k.key_char
-                        && !t.chars().any(char::is_control)
+                    if let Some(text) = printable_from_keystroke(k)
+                        && let Some((buf, kind)) = self.active_input_mut()
+                        && apply_input_chars(buf, text, kind)
                     {
-                        match self.active_input {
-                            ActiveInput::EpisodeSearch => self.screen.episode_search.push_str(t),
-                            ActiveInput::AddonsSearch => self.screen.addons_filter.push_str(t),
-                            ActiveInput::SettingsSearch => self.screen.settings_search.push_str(t),
-                            ActiveInput::SyncServerUrl => self.sync_server_input.push_str(t),
-                            ActiveInput::SyncEmail => self.sync_email_input.push_str(t),
-                            ActiveInput::SyncPassword => self.sync_password_input.push_str(t),
-                            ActiveInput::SyncConfirmPassword => {
-                                self.sync_confirm_password_input.push_str(t)
-                            }
-                            ActiveInput::Search | ActiveInput::AddAddonUrl | ActiveInput::None => {}
-                        }
                         cx.notify();
                     }
                 }
@@ -394,43 +574,128 @@ impl Session {
                 self.close_modal();
                 cx.notify();
             } else if k.key.as_str() == "v"
-                && self.modal == Modal::AddAddon
-                && self.active_input == ActiveInput::AddAddonUrl
                 && let Some(t) = cx.read_from_clipboard().and_then(|c| c.text())
             {
                 let pasted = normalize_pasted_text(&t);
-                self.addon_url_input.push_str(&pasted);
-                cx.notify();
+                self.clear_active_input_error();
+                let is_pin_challenge = self.active_input == ActiveInput::PinChallenge;
+                if let Some((buf, kind)) = self.active_input_mut()
+                    && apply_input_chars(buf, &pasted, kind)
+                {
+                    if is_pin_challenge && self.pin_form.current_pin.len() == 4 {
+                        self.submit_pin_challenge();
+                    }
+                    cx.notify();
+                }
             }
             return;
         }
-        if self.modal == Modal::AddAddon && self.active_input == ActiveInput::AddAddonUrl {
-            match k.key.as_str() {
-                "enter" => {
-                    if !self.installing && !self.addon_url_input.trim().is_empty() {
-                        let url = self.addon_url_input.clone();
-                        self.install(url, false);
-                        self.close_modal();
-                        cx.notify();
+        if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
+            return;
+        }
+        match k.key.as_str() {
+            "tab" => {
+                let next = match (&self.modal, self.active_input) {
+                    (
+                        Modal::PinSetup {
+                            mode: PinSetupMode::Set,
+                            ..
+                        },
+                        ActiveInput::PinNew,
+                    ) => Some(ActiveInput::PinConfirm),
+                    (
+                        Modal::PinSetup {
+                            mode: PinSetupMode::Set,
+                            ..
+                        },
+                        _,
+                    ) => Some(ActiveInput::PinNew),
+                    (
+                        Modal::PinSetup {
+                            mode: PinSetupMode::Change,
+                            ..
+                        },
+                        ActiveInput::PinCurrent,
+                    ) => Some(ActiveInput::PinNew),
+                    (
+                        Modal::PinSetup {
+                            mode: PinSetupMode::Change,
+                            ..
+                        },
+                        ActiveInput::PinNew,
+                    ) => Some(ActiveInput::PinConfirm),
+                    (
+                        Modal::PinSetup {
+                            mode: PinSetupMode::Change,
+                            ..
+                        },
+                        _,
+                    ) => Some(ActiveInput::PinCurrent),
+                    (Modal::ChangePassword, ActiveInput::AccountCurrentPassword) => {
+                        Some(ActiveInput::AccountNewPassword)
                     }
-                }
-                "backspace" => {
-                    self.addon_url_input.pop();
+                    (Modal::ChangePassword, ActiveInput::AccountNewPassword) => {
+                        Some(ActiveInput::AccountConfirmPassword)
+                    }
+                    (Modal::ChangePassword, _) => Some(ActiveInput::AccountCurrentPassword),
+                    _ => None,
+                };
+                if let Some(target) = next {
+                    self.active_input = target;
                     cx.notify();
                 }
-                "space" => {
-                    self.addon_url_input.push(' ');
+            }
+            "enter" => {
+                match self.modal.clone() {
+                    Modal::AddAddon => {
+                        if !self.installing && !self.addon_url_input.trim().is_empty() {
+                            let url = self.addon_url_input.clone();
+                            self.install(url, false);
+                            self.close_modal();
+                        }
+                    }
+                    Modal::CreateProfile => self.submit_create_profile(),
+                    Modal::EditProfile { .. } => self.submit_edit_profile(),
+                    Modal::DeleteProfile { .. } => self.submit_delete_profile(),
+                    Modal::PinSetup { .. } => self.submit_pin_setup(),
+                    Modal::PinChallenge { .. } => self.submit_pin_challenge(),
+                    Modal::CloneAddons => self.submit_clone_addons(),
+                    Modal::ChangePassword => self.submit_change_password(),
+                    Modal::ConfirmClearCloudHistory => self.confirm_clear_cloud_history(),
+                    Modal::DeleteAccount => self.submit_delete_account(),
+                    _ => {}
+                }
+                cx.notify();
+            }
+            "backspace" => {
+                self.clear_active_input_error();
+                if let Some((buf, _)) = self.active_input_mut() {
+                    buf.pop();
                     cx.notify();
                 }
-                _ if !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform => {
-                    if let Some(t) = &k.key_char
-                        && !t.chars().any(char::is_control)
+            }
+            "space" => {
+                self.clear_active_input_error();
+                if let Some((buf, kind)) = self.active_input_mut()
+                    && apply_input_chars(buf, " ", kind)
+                {
+                    cx.notify();
+                }
+            }
+            _ => {
+                if let Some(text) = printable_from_keystroke(k) {
+                    let text = text.to_owned();
+                    let is_pin_challenge = self.active_input == ActiveInput::PinChallenge;
+                    self.clear_active_input_error();
+                    if let Some((buf, kind)) = self.active_input_mut()
+                        && apply_input_chars(buf, &text, kind)
                     {
-                        self.addon_url_input.push_str(t);
+                        if is_pin_challenge && self.pin_form.current_pin.len() == 4 {
+                            self.submit_pin_challenge();
+                        }
                         cx.notify();
                     }
                 }
-                _ => {}
             }
         }
     }
@@ -440,8 +705,44 @@ impl Render for Session {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.flush_stale_frames(cx);
         self.arm_toast_timer(cx);
+        self.sync_spotlight_autoplay(cx);
         let scale = self.ui_scale_factor();
         window.set_rem_size(px(BASE_REM_PX * scale));
+
+        if self.profile_lock.is_locked() {
+            let toast_text = self
+                .toast
+                .as_ref()
+                .filter(|s| !s.is_empty())
+                .or_else(|| (!self.status.is_empty()).then_some(&self.status))
+                .cloned();
+            let toast = toast_text.map(|msg| {
+                div()
+                    .id("toast-banner")
+                    .absolute()
+                    .bottom(sp(22.))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(components::toast_banner_pill(
+                        "toast-pill",
+                        msg,
+                        cx,
+                        |s, _| s.dismiss_toast(),
+                    ))
+            });
+            return div()
+                .id("lock-gate-root")
+                .relative()
+                .size_full()
+                .bg(page_bg())
+                .text_color(ca(FG_PRIMARY))
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(Self::key))
+                .child(self.render_profile_lock_gate(cx))
+                .children(toast);
+        }
 
         if self.playing.is_some() && !self.data.external_player {
             return div()
@@ -459,6 +760,7 @@ impl Render for Session {
         let standard = self.data.nav_style == NavStyle::Standard;
         let full_bleed = matches!(page, Page::Details | Page::UserProfiles | Page::Intro);
         let side_offset = if standard && !full_bleed { 84.0 } else { 0.0 };
+        let hero_width = (f32::from(vw) / scale - side_offset).max(320.0);
         let avail = (f32::from(vw) / scale - side_offset - 64.0).max(0.0);
         let cols = (((avail + 16.0) / 178.0).round() as usize).clamp(2, 24);
         let cw_cols = (((avail + 14.0) / 302.0).round() as usize).clamp(1, 16);
@@ -469,7 +771,7 @@ impl Render for Session {
             ((row_avail - (cw_cols.saturating_sub(1) as f32) * 14.0) / (cw_cols as f32)).max(200.0);
 
         let body = match page {
-            Page::Board => self.render_board(cols, card_width, cw_cols, cw_width, cx),
+            Page::Board => self.render_board(cols, card_width, cw_cols, cw_width, hero_width, cx),
             Page::Discover => self.render_discover(cols, cx),
             Page::Library => self.render_library(false, cx),
             Page::ContinueWatching => self.render_library(true, cx),
@@ -620,6 +922,7 @@ impl Render for Session {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_click(cx.listener(|s, _, _, cx| {
+                s.record_profile_activity();
                 let mut changed = false;
                 if s.dropdown != Dropdown::None {
                     s.dropdown = Dropdown::None;
@@ -665,5 +968,53 @@ impl Render for Session {
             })
             .children(toast)
             .children(modal)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{InputKind, apply_input_chars};
+
+    #[test]
+    fn apply_input_chars_filters_digits_and_caps_pin_length() {
+        let mut pin = String::new();
+        assert!(apply_input_chars(
+            &mut pin,
+            "1a2b 3!4567",
+            InputKind::Digits { max_len: 4 }
+        ));
+        assert_eq!(pin, "1234");
+        assert!(!apply_input_chars(
+            &mut pin,
+            "9",
+            InputKind::Digits { max_len: 4 }
+        ));
+        assert_eq!(pin, "1234");
+    }
+
+    #[test]
+    fn apply_input_chars_enforces_whitespace_control_and_unicode_char_limits() {
+        let mut email = String::new();
+        assert!(apply_input_chars(
+            &mut email,
+            " user@example.com\n\t ",
+            InputKind::Text {
+                allow_space: false,
+                max_chars: None,
+            }
+        ));
+        assert_eq!(email, "user@example.com");
+
+        let mut name = String::new();
+        assert!(apply_input_chars(
+            &mut name,
+            "Café \x07Room Extra",
+            InputKind::Text {
+                allow_space: true,
+                max_chars: Some(9),
+            }
+        ));
+        assert_eq!(name, "Café Room");
+        assert_eq!(name.chars().count(), 9);
     }
 }

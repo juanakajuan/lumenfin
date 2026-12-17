@@ -14,7 +14,6 @@ use std::{
 
 const MAX_SERIES_FETCH: usize = 40;
 const FETCH_WORKERS: usize = 4;
-const EXPORT_UPCOMING_DAYS: i64 = 90;
 
 #[derive(Clone, Default)]
 pub struct CalendarFetchReport {
@@ -175,36 +174,6 @@ pub fn collect_upcoming_and_recent(
     (upcoming, recent)
 }
 
-pub fn collect_export_episodes(
-    library: &[Meta],
-    history: &[Entry],
-    year: i32,
-    month: u32,
-    today: NaiveDate,
-) -> Vec<CalendarEpisode> {
-    let mut seen = HashSet::new();
-    let mut combined = Vec::new();
-
-    let month_map = collect_month_episodes(library, history, year, month);
-    for episodes in month_map.into_values() {
-        for ep in episodes {
-            if seen.insert((ep.meta.id.clone(), ep.video_id.clone())) {
-                combined.push(ep);
-            }
-        }
-    }
-
-    let (upcoming, _) = collect_upcoming_and_recent(library, history, today, EXPORT_UPCOMING_DAYS);
-    for ep in upcoming {
-        if seen.insert((ep.meta.id.clone(), ep.video_id.clone())) {
-            combined.push(ep);
-        }
-    }
-
-    combined.sort_by(compare_episode_asc);
-    combined
-}
-
 fn fetch_series_meta(addons: &[Addon], kind: &str, id: &str) -> Option<Meta> {
     addons
         .iter()
@@ -277,132 +246,6 @@ pub fn fetch_library_series_metas_report(
         attempted,
         failed: failed.load(Ordering::Relaxed),
     }
-}
-
-fn escape_ics_text(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            ';' => out.push_str("\\;"),
-            ',' => out.push_str("\\,"),
-            '\r' => {
-                if chars.peek() == Some(&'\n') {
-                    chars.next();
-                }
-                out.push_str("\\n");
-            }
-            '\n' => out.push_str("\\n"),
-            other => out.push(other),
-        }
-    }
-    out
-}
-
-fn sanitize_ics_uid(raw: &str) -> String {
-    raw.chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':') {
-                ch
-            } else {
-                '-'
-            }
-        })
-        .collect()
-}
-
-fn push_folded_ics_line(out: &mut String, line: &str) {
-    const MAX_OCTETS: usize = 75;
-    if line.len() <= MAX_OCTETS {
-        out.push_str(line);
-        out.push_str("\r\n");
-        return;
-    }
-
-    let mut remaining = line;
-    let mut first = true;
-    while !remaining.is_empty() {
-        let limit = if first { MAX_OCTETS } else { MAX_OCTETS - 1 };
-        let split = if remaining.len() <= limit {
-            remaining.len()
-        } else {
-            let mut idx = limit;
-            while idx > 0 && !remaining.is_char_boundary(idx) {
-                idx -= 1;
-            }
-            idx
-        };
-        if !first {
-            out.push(' ');
-        }
-        out.push_str(&remaining[..split]);
-        out.push_str("\r\n");
-        remaining = &remaining[split..];
-        first = false;
-    }
-}
-
-pub fn build_ics(episodes: &[CalendarEpisode]) -> String {
-    let dtstamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
-    let mut out = String::new();
-    for header in [
-        "BEGIN:VCALENDAR",
-        "VERSION:2.0",
-        "PRODID:-//Lumenfin//Calendar//EN",
-        "CALSCALE:GREGORIAN",
-        "METHOD:PUBLISH",
-        "X-WR-CALNAME:Lumenfin Series Calendar",
-    ] {
-        out.push_str(header);
-        out.push_str("\r\n");
-    }
-
-    for ep in episodes {
-        let start = ep.released.format("%Y%m%d");
-        let end = ep
-            .released
-            .succ_opt()
-            .unwrap_or(ep.released)
-            .format("%Y%m%d");
-        let uid_key = if ep.video_id.is_empty() {
-            format!("{}-s{:02}e{:02}", ep.meta.id, ep.season, ep.episode)
-        } else {
-            ep.video_id.clone()
-        };
-        let uid = format!("{}@lumenfin", sanitize_ics_uid(&uid_key));
-        let summary_raw = if ep.title.trim().is_empty() {
-            format!("{} - S{:02}E{:02}", ep.meta.name, ep.season, ep.episode)
-        } else {
-            format!(
-                "{} - S{:02}E{:02}: {}",
-                ep.meta.name, ep.season, ep.episode, ep.title
-            )
-        };
-        let description_raw = format!(
-            "Season {}, Episode {} of {}",
-            ep.season, ep.episode, ep.meta.name
-        );
-
-        out.push_str("BEGIN:VEVENT\r\n");
-        push_folded_ics_line(&mut out, &format!("UID:{uid}"));
-        push_folded_ics_line(&mut out, &format!("DTSTAMP:{dtstamp}"));
-        push_folded_ics_line(&mut out, &format!("DTSTART;VALUE=DATE:{start}"));
-        push_folded_ics_line(&mut out, &format!("DTEND;VALUE=DATE:{end}"));
-        push_folded_ics_line(
-            &mut out,
-            &format!("SUMMARY:{}", escape_ics_text(&summary_raw)),
-        );
-        push_folded_ics_line(
-            &mut out,
-            &format!("DESCRIPTION:{}", escape_ics_text(&description_raw)),
-        );
-        out.push_str("STATUS:CONFIRMED\r\n");
-        out.push_str("END:VEVENT\r\n");
-    }
-
-    out.push_str("END:VCALENDAR\r\n");
-    out
 }
 
 #[cfg(test)]
@@ -560,54 +403,6 @@ mod tests {
     }
 
     #[test]
-    fn builds_valid_rfc5545_ics_with_crlf_and_escaping() {
-        let meta = sample_series("tt0903747", "Breaking, Bad; Show", vec![]);
-        let episodes = vec![CalendarEpisode {
-            meta,
-            video_id: "tt0903747:1:2".into(),
-            season: 1,
-            episode: 2,
-            title: "Cat's in the Bag, Part 1; \\ Finale\nExtra".into(),
-            released: NaiveDate::from_ymd_opt(2026, 3, 15).unwrap(),
-            watched: false,
-        }];
-
-        let ics = build_ics(&episodes);
-        assert!(ics.starts_with("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"));
-        assert!(ics.ends_with("END:VCALENDAR\r\n"));
-        assert!(!ics.replace("\r\n", "").contains('\n'));
-        assert!(!ics.replace("\r\n", "").contains('\r'));
-
-        let unfolded = ics.replace("\r\n ", "");
-        assert!(unfolded.contains("UID:tt0903747:1:2@lumenfin\r\n"));
-        assert!(unfolded.contains("DTSTART;VALUE=DATE:20260315\r\n"));
-        assert!(unfolded.contains("DTEND;VALUE=DATE:20260316\r\n"));
-        assert!(unfolded.contains(
-            "SUMMARY:Breaking\\, Bad\\; Show - S01E02: Cat's in the Bag\\, Part 1\\; \\\\ Finale\\nExtra\r\n"
-        ));
-        assert!(unfolded.contains("END:VEVENT\r\n"));
-    }
-
-    #[test]
-    fn collects_export_episodes_deduplicated_and_sorted() {
-        let today = NaiveDate::from_ymd_opt(2026, 3, 15).unwrap();
-        let show = sample_series(
-            "tt3000",
-            "Andor",
-            vec![
-                sample_video("tt3000:2:1", 2, 1, "March Early", Some("2026-03-02")),
-                sample_video("tt3000:2:2", 2, 2, "Overlap Day", Some("2026-03-20")),
-                sample_video("tt3000:2:3", 2, 3, "April Upcoming", Some("2026-04-12")),
-                sample_video("tt3000:2:4", 2, 4, "Far Future", Some("2026-09-01")),
-            ],
-        );
-
-        let exported = collect_export_episodes(&[show], &[], 2026, 3, today);
-        let ids: Vec<&str> = exported.iter().map(|e| e.video_id.as_str()).collect();
-        assert_eq!(ids, vec!["tt3000:2:1", "tt3000:2:2", "tt3000:2:3"]);
-    }
-
-    #[test]
     fn fetches_series_metas_in_bounded_parallel_workers() {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = server.local_addr().unwrap();
@@ -683,43 +478,6 @@ mod tests {
         assert_eq!(fetched[1].1, "tt222");
         assert_eq!(fetched[1].2.len(), 1);
         assert_eq!(fetched[1].2[0].id, "tt222:1:2");
-    }
-
-    #[test]
-    fn ics_uses_single_utc_export_dtstamp_instead_of_air_date() {
-        let meta = sample_series("tt0903747", "Show", vec![]);
-        let episodes = vec![
-            CalendarEpisode {
-                meta: meta.clone(),
-                video_id: "tt0903747:1:1".into(),
-                season: 1,
-                episode: 1,
-                title: "One".into(),
-                released: NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
-                watched: false,
-            },
-            CalendarEpisode {
-                meta,
-                video_id: "tt0903747:1:2".into(),
-                season: 1,
-                episode: 2,
-                title: "Two".into(),
-                released: NaiveDate::from_ymd_opt(2030, 6, 15).unwrap(),
-                watched: false,
-            },
-        ];
-
-        let ics = build_ics(&episodes);
-        let stamps: Vec<&str> = ics
-            .split("\r\n")
-            .filter_map(|line| line.strip_prefix("DTSTAMP:"))
-            .collect();
-        assert_eq!(stamps.len(), 2);
-        assert_eq!(stamps[0], stamps[1]);
-        assert_eq!(stamps[0].len(), 16);
-        assert!(stamps[0].ends_with('Z'));
-        assert_ne!(stamps[0], "20200101T000000Z");
-        assert_ne!(stamps[0], "20300615T000000Z");
     }
 
     #[test]

@@ -155,10 +155,10 @@ impl Session {
             div()
                 .w_full()
                 .max_w(sp(420.))
-                .h(sp(96.))
                 .pt(sp(4.))
-                .overflow_hidden()
-                .child(img(image).size_full().object_fit(ObjectFit::Contain))
+                .flex()
+                .items_center()
+                .child(components::contained_logo(image, Some(sp(420.)), sp(92.)))
         } else {
             div()
                 .pt(sp(8.))

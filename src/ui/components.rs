@@ -1,6 +1,7 @@
 use crate::{
     ActiveInput, Dropdown, Session,
     addon::{Meta, Video},
+    profiles::ProfileAvatarColor,
     store::Entry,
     ui::{icons, theme::*},
 };
@@ -434,6 +435,265 @@ pub fn danger_pill_btn(
             action(s, cx);
             cx.notify();
         }))
+}
+
+pub fn disabled_pill_btn(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h(sp(42.))
+        .px(sp(18.))
+        .rounded_full()
+        .bg(ca(SURFACE))
+        .border_1()
+        .border_color(ca(BORDER_SUBTLE))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(ca(FG_MUTED))
+        .whitespace_nowrap()
+        .flex_shrink_0()
+        .cursor_default()
+        .child(label.into())
+}
+
+pub struct InputFieldProps<'a> {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub placeholder: &'static str,
+    pub value: &'a str,
+    pub masked: bool,
+    pub target: ActiveInput,
+}
+
+pub fn form_input_field(props: InputFieldProps<'_>, focused: bool, cx: &Context<Session>) -> Div {
+    let display = if props.value.is_empty() {
+        if focused {
+            "│".to_owned()
+        } else {
+            props.placeholder.to_owned()
+        }
+    } else {
+        let shown = if props.masked {
+            "•".repeat(props.value.chars().count())
+        } else {
+            props.value.to_owned()
+        };
+        if focused {
+            format!("{shown}│")
+        } else {
+            shown
+        }
+    };
+    let target = props.target;
+    column()
+        .w_full()
+        .gap(sp(6.))
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ca(FG_SECONDARY))
+                .child(props.label),
+        )
+        .child(
+            div()
+                .id(props.id)
+                .w_full()
+                .h(sp(40.))
+                .px(sp(14.))
+                .rounded(sp(10.))
+                .bg(ca(SURFACE_HOVER))
+                .border_1()
+                .border_color(if focused {
+                    c(ACCENT)
+                } else {
+                    ca(BORDER_SUBTLE)
+                })
+                .flex()
+                .items_center()
+                .cursor_text()
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.active_input = target;
+                    s.dropdown = Dropdown::None;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .text_color(if props.value.is_empty() {
+                            ca(FG_TERTIARY)
+                        } else {
+                            ca(FG_PRIMARY)
+                        })
+                        .child(display),
+                ),
+        )
+}
+
+pub fn inline_error_banner(message: &str) -> Div {
+    row()
+        .w_full()
+        .px(sp(12.))
+        .py(sp(10.))
+        .rounded(sp(10.))
+        .bg(ca(DANGER_SOFT))
+        .border_1()
+        .border_color(ca(DANGER_BORDER))
+        .gap(sp(8.))
+        .child(icons::icon(icons::WARNING, 15., ch(DANGER)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_xs()
+                .text_color(ca(FG_PRIMARY))
+                .child(message.to_owned()),
+        )
+}
+
+pub fn profile_avatar_circle(
+    color: ProfileAvatarColor,
+    diameter: f32,
+    icon_size: f32,
+    has_pin: bool,
+    active_ring: bool,
+) -> Div {
+    let badge_size = (diameter * 0.34).clamp(16., 28.);
+    let lock_icon_size = (badge_size * 0.56).clamp(10., 15.);
+    div()
+        .relative()
+        .size(sp(diameter))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(c(color.hex()))
+        .border_2()
+        .border_color(if active_ring {
+            ca(FG_PRIMARY)
+        } else {
+            ca(BORDER_GLASS)
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icons::icon(icons::PERSON, icon_size, cha(FG_PRIMARY)))
+        .when(has_pin, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .bottom(sp(-2.))
+                    .right(sp(-2.))
+                    .size(sp(badge_size))
+                    .rounded_full()
+                    .bg(c(BG_PRIMARY))
+                    .border_1()
+                    .border_color(ca(BORDER_MEDIUM))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icons::icon(icons::LOCK, lock_icon_size, cha(FG_PRIMARY))),
+            )
+        })
+}
+
+pub fn pin_dots_display(entered_len: usize, focused: bool, has_error: bool) -> Div {
+    let mut dots = row().justify_center().gap(sp(10.));
+    for idx in 0..4usize {
+        let filled = idx < entered_len;
+        let active_slot = focused && idx == entered_len;
+        dots = dots.child(
+            div()
+                .size(sp(44.))
+                .rounded(sp(12.))
+                .bg(if filled {
+                    ca(SURFACE_HOVER)
+                } else {
+                    ca(SURFACE)
+                })
+                .border_1()
+                .border_color(if has_error {
+                    c(DANGER)
+                } else if active_slot {
+                    c(ACCENT)
+                } else if filled {
+                    ca(BORDER_MEDIUM)
+                } else {
+                    ca(BORDER_SUBTLE)
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(filled, |d| {
+                    d.child(div().size(sp(12.)).rounded_full().bg(ca(FG_PRIMARY)))
+                }),
+        );
+    }
+    dots
+}
+
+pub fn pin_keypad(
+    id_prefix: &'static str,
+    cx: &Context<Session>,
+    on_digit: fn(&mut Session, char),
+    on_clear: fn(&mut Session),
+    on_backspace: fn(&mut Session),
+) -> Div {
+    let make_key =
+        |suffix: &'static str, label: &'static str, action: SessionAction| -> Stateful<Div> {
+            div()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "{id_prefix}-{suffix}"
+                ))))
+                .h(sp(46.))
+                .rounded(sp(12.))
+                .bg(ca(SURFACE))
+                .border_1()
+                .border_color(ca(BORDER_SUBTLE))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_base()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ca(FG_PRIMARY))
+                .cursor_pointer()
+                .hover(|s| s.bg(ca(SURFACE_HOVER)).border_color(ca(BORDER_MEDIUM)))
+                .child(label)
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    action(s, cx);
+                    cx.notify();
+                }))
+        };
+
+    let mut grid = div().w(sp(234.)).grid().grid_cols(3).gap(sp(8.));
+    for (suffix, digit) in [
+        ("1", '1'),
+        ("2", '2'),
+        ("3", '3'),
+        ("4", '4'),
+        ("5", '5'),
+        ("6", '6'),
+        ("7", '7'),
+        ("8", '8'),
+        ("9", '9'),
+    ] {
+        grid = grid.child(make_key(
+            suffix,
+            suffix,
+            Box::new(move |s, _| on_digit(s, digit)),
+        ));
+    }
+    grid.child(make_key("clear", "Clear", Box::new(move |s, _| on_clear(s))).text_xs())
+        .child(make_key("0", "0", Box::new(move |s, _| on_digit(s, '0'))))
+        .child(make_key("back", "⌫", Box::new(move |s, _| on_backspace(s))))
 }
 
 pub fn skeleton_card(width: f32) -> Div {
@@ -976,6 +1236,14 @@ fn released_episodes(videos: &[Video], today: chrono::NaiveDate) -> Vec<&Video> 
         .collect()
 }
 
+pub fn contained_logo(image: std::sync::Arc<Image>, max_width: Option<Rems>, height: Rems) -> Img {
+    let node = img(image).h(height).object_fit(ObjectFit::Contain);
+    match max_width {
+        Some(width) => node.max_w(width),
+        None => node.max_w_full(),
+    }
+}
+
 impl Session {
     pub fn art_cover(&mut self, url: Option<&String>) -> Div {
         let mut node = div().size_full().bg(c(CARD_BG)).overflow_hidden();
@@ -983,17 +1251,6 @@ impl Session {
             self.request_art(url);
             if let Some(image) = self.loaded_art(url).cloned() {
                 node = node.child(img(image).size_full().object_fit(ObjectFit::Cover));
-            }
-        }
-        node
-    }
-
-    pub fn art_contain(&mut self, url: Option<&String>) -> Div {
-        let mut node = div().size_full().overflow_hidden();
-        if let Some(url) = url {
-            self.request_art(url);
-            if let Some(image) = self.loaded_art(url).cloned() {
-                node = node.child(img(image).size_full().object_fit(ObjectFit::Contain));
             }
         }
         node

@@ -1,13 +1,16 @@
 import {
   isRecord,
+  type AccountExportResponse,
   type AccountPublic,
   type AccountWithHash,
+  type ClearHistoryResponse,
   type D1DatabaseLike,
   type LibraryRecord,
   type ProgressRecord,
   type ProgressUpsertResponse,
   type PullResponse,
   type PushResponse,
+  type StoredSession,
 } from "./types.ts";
 
 export type CreateAccountResult =
@@ -22,6 +25,8 @@ export interface SyncDatabase {
     readonly createdAtMs: number;
   }): Promise<CreateAccountResult>;
   findAccountByEmail(email: string): Promise<AccountWithHash | null>;
+  findAccountById(accountId: string): Promise<AccountWithHash | null>;
+  updateAccountPassword(accountId: string, passwordHash: string): Promise<void>;
   createSession(input: {
     readonly tokenHash: string;
     readonly accountId: string;
@@ -32,7 +37,20 @@ export interface SyncDatabase {
     tokenHash: string,
     nowMs: number,
   ): Promise<AccountPublic | null>;
+  listActiveSessions(
+    accountId: string,
+    nowMs: number,
+  ): Promise<readonly StoredSession[]>;
   deleteSession(tokenHash: string): Promise<void>;
+  deleteOtherSessions(
+    accountId: string,
+    keepTokenHash: string,
+    nowMs: number,
+  ): Promise<number>;
+  deleteSessionForAccount(
+    accountId: string,
+    tokenHash: string,
+  ): Promise<boolean>;
   upsertProgress(
     accountId: string,
     record: ProgressRecord,
@@ -43,6 +61,15 @@ export interface SyncDatabase {
     library: readonly LibraryRecord[],
   ): Promise<PushResponse>;
   pullSince(accountId: string, since: number): Promise<PullResponse>;
+  clearProgressHistory(
+    accountId: string,
+    nowMs: number,
+  ): Promise<ClearHistoryResponse>;
+  exportAccountData(
+    accountId: string,
+    nowMs: number,
+  ): Promise<AccountExportResponse>;
+  deleteAccount(accountId: string): Promise<void>;
 }
 
 function readString(row: Record<string, unknown>, key: string): string {
@@ -142,6 +169,17 @@ function decodeLibraryRow(raw: unknown): LibraryRecord {
   };
 }
 
+function decodeStoredSession(raw: unknown): StoredSession {
+  if (!isRecord(raw)) {
+    throw new Error("Expected session row object");
+  }
+  return {
+    token_hash: readString(raw, "token_hash"),
+    created_at_ms: readNumber(raw, "created_at_ms"),
+    expires_at_ms: readNumber(raw, "expires_at_ms"),
+  };
+}
+
 function isUniqueConstraintError(error: unknown): boolean {
   if (!(error instanceof Error)) {
     return false;
@@ -203,6 +241,32 @@ export class D1SyncDatabase implements SyncDatabase {
     return row === null ? null : decodeAccountWithHash(row);
   }
 
+  async findAccountById(accountId: string): Promise<AccountWithHash | null> {
+    const row = await this.#db
+      .prepare(
+        `SELECT id, email, password_hash, created_at_ms
+         FROM accounts
+         WHERE id = ?`,
+      )
+      .bind(accountId)
+      .first();
+    return row === null ? null : decodeAccountWithHash(row);
+  }
+
+  async updateAccountPassword(
+    accountId: string,
+    passwordHash: string,
+  ): Promise<void> {
+    await this.#db
+      .prepare(
+        `UPDATE accounts
+         SET password_hash = ?
+         WHERE id = ?`,
+      )
+      .bind(passwordHash, accountId)
+      .run();
+  }
+
   async createSession(input: {
     readonly tokenHash: string;
     readonly accountId: string;
@@ -244,6 +308,60 @@ export class D1SyncDatabase implements SyncDatabase {
       .prepare(`DELETE FROM sessions WHERE token_hash = ?`)
       .bind(tokenHash)
       .run();
+  }
+
+  async listActiveSessions(
+    accountId: string,
+    nowMs: number,
+  ): Promise<readonly StoredSession[]> {
+    const result = await this.#db
+      .prepare(
+        `SELECT token_hash, created_at_ms, expires_at_ms
+         FROM sessions
+         WHERE account_id = ? AND expires_at_ms > ?
+         ORDER BY created_at_ms DESC, token_hash ASC`,
+      )
+      .bind(accountId, nowMs)
+      .all();
+    return result.results.map(decodeStoredSession);
+  }
+
+  async deleteOtherSessions(
+    accountId: string,
+    keepTokenHash: string,
+    nowMs: number,
+  ): Promise<number> {
+    await this.#db
+      .prepare(
+        `DELETE FROM sessions
+         WHERE account_id = ? AND expires_at_ms <= ?`,
+      )
+      .bind(accountId, nowMs)
+      .run();
+    const deleted = await this.#db
+      .prepare(
+        `DELETE FROM sessions
+         WHERE account_id = ? AND token_hash != ? AND expires_at_ms > ?
+         RETURNING token_hash`,
+      )
+      .bind(accountId, keepTokenHash, nowMs)
+      .all();
+    return deleted.results.length;
+  }
+
+  async deleteSessionForAccount(
+    accountId: string,
+    tokenHash: string,
+  ): Promise<boolean> {
+    const deleted = await this.#db
+      .prepare(
+        `DELETE FROM sessions
+         WHERE account_id = ? AND token_hash = ?
+         RETURNING token_hash`,
+      )
+      .bind(accountId, tokenHash)
+      .first();
+    return deleted !== null;
   }
 
   async #currentCursor(accountId: string): Promise<number> {
@@ -457,5 +575,141 @@ export class D1SyncDatabase implements SyncDatabase {
       progress: progressResult.results.map(decodeProgressRow),
       library: libraryResult.results.map(decodeLibraryRow),
     };
+  }
+
+  async clearProgressHistory(
+    accountId: string,
+    nowMs: number,
+  ): Promise<ClearHistoryResponse> {
+    const activeRows = await this.#db
+      .prepare(
+        `SELECT kind, video_id, updated_at_ms
+         FROM progress
+         WHERE account_id = ? AND removed = 0
+         ORDER BY server_seq ASC`,
+      )
+      .bind(accountId)
+      .all();
+
+    if (activeRows.results.length === 0) {
+      const cursor = await this.#currentCursor(accountId);
+      return { ok: true, cleared: 0, cursor };
+    }
+
+    let latestCursor = 0;
+    for (const rawRow of activeRows.results) {
+      if (!isRecord(rawRow)) {
+        throw new Error("Expected progress row object");
+      }
+      const kind = readString(rawRow, "kind");
+      const videoId = readString(rawRow, "video_id");
+      const prevUpdatedAtMs = readNumber(rawRow, "updated_at_ms");
+      const nextUpdatedAtMs = Math.max(prevUpdatedAtMs + 1, nowMs);
+      const cursor = await this.#nextCursor(accountId);
+
+      await this.#db
+        .prepare(
+          `UPDATE progress
+           SET removed = 1,
+               position_ms = 0,
+               duration_ms = 0,
+               watched = 0,
+               times_watched = 0,
+               updated_at_ms = ?,
+               server_seq = ?
+           WHERE account_id = ? AND kind = ? AND video_id = ?`,
+        )
+        .bind(nextUpdatedAtMs, cursor, accountId, kind, videoId)
+        .run();
+
+      latestCursor = cursor;
+    }
+
+    return {
+      ok: true,
+      cleared: activeRows.results.length,
+      cursor: latestCursor,
+    };
+  }
+
+  async exportAccountData(
+    accountId: string,
+    nowMs: number,
+  ): Promise<AccountExportResponse> {
+    const accountRow = await this.#db
+      .prepare(
+        `SELECT id, email, created_at_ms, sync_cursor
+         FROM accounts
+         WHERE id = ?`,
+      )
+      .bind(accountId)
+      .first();
+    if (accountRow === null || !isRecord(accountRow)) {
+      throw new Error("Account not found");
+    }
+    const account = decodeAccountPublic(accountRow);
+    const cursor = readNumber(accountRow, "sync_cursor");
+
+    const sessionCountRow = await this.#db
+      .prepare(
+        `SELECT COUNT(*) AS active_sessions
+         FROM sessions
+         WHERE account_id = ? AND expires_at_ms > ?`,
+      )
+      .bind(accountId, nowMs)
+      .first();
+    if (sessionCountRow === null || !isRecord(sessionCountRow)) {
+      throw new Error("Failed to count active sessions");
+    }
+    const activeSessions = readNumber(sessionCountRow, "active_sessions");
+
+    const progressResult = await this.#db
+      .prepare(
+        `SELECT kind, meta_id, video_id, title, poster, position_ms, duration_ms,
+                watched, times_watched, updated_at_ms, removed
+         FROM progress
+         WHERE account_id = ?
+         ORDER BY server_seq ASC`,
+      )
+      .bind(accountId)
+      .all();
+
+    const libraryResult = await this.#db
+      .prepare(
+        `SELECT kind, meta_id, title, poster, removed, updated_at_ms
+         FROM library
+         WHERE account_id = ?
+         ORDER BY server_seq ASC`,
+      )
+      .bind(accountId)
+      .all();
+
+    return {
+      exported_at_ms: nowMs,
+      account,
+      cursor,
+      active_sessions: activeSessions,
+      progress: progressResult.results.map(decodeProgressRow),
+      library: libraryResult.results.map(decodeLibraryRow),
+    };
+  }
+
+  async deleteAccount(accountId: string): Promise<void> {
+    await this.#db
+      .prepare(`DELETE FROM sessions WHERE account_id = ?`)
+      .bind(accountId)
+      .run();
+    await this.#db
+      .prepare(`DELETE FROM progress WHERE account_id = ?`)
+      .bind(accountId)
+      .run();
+    await this.#db
+      .prepare(`DELETE FROM library WHERE account_id = ?`)
+      .bind(accountId)
+      .run();
+    await this.#db
+      .prepare(`DELETE FROM accounts WHERE id = ?`)
+      .bind(accountId)
+      .run();
   }
 }

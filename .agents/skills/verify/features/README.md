@@ -46,5 +46,5 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Manage add-ons](./addons.md) covers opening Add-ons, installing via modal or Search bar, uninstalling non-core add-ons, core Cinemeta protection, and the `--import-addon` CLI.
 - [Search and inspect titles](./search-and-details.md) covers keyboard search, query results and history persistence, clearing search, opening Details, and filtering streams with `All` / `TorBox`.
 - [Play, seek, control, and resume video](./playback-and-resume.md) covers embedded libmpv playback, pause stillness, SeekBar and keyboard seeking, headerless subtitles, debug telemetry, volume persistence, and resume to watched completion.
-- [Save to Library and track Calendar](./library-and-calendar.md) covers toggling Library and Watched status, viewing Library and Continue Watching, browsing Calendar episodes, and exporting `.ics` schedules.
+- [Save to Library and track Calendar](./library-and-calendar.md) covers toggling Library and Watched status, viewing Library and Continue Watching, and browsing Calendar episodes.
 - [Configure Settings and UI zoom](./settings-and-zoom.md) covers Settings navigation and search, switching Minimalistic/Standard navigation styles, UI zoom shortcuts and presets, Keyboard Shortcuts modal, and persistence across relaunch.

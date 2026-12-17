@@ -539,6 +539,22 @@ impl Session {
                     }))
             });
 
+        let mouse_exit_entity = cx.entity().downgrade();
+        let mouse_exit_watcher = canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let entity = mouse_exit_entity.clone();
+                window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        let _ = entity.update(cx, |s, cx| {
+                            s.hide_player_overlay_on_focus_loss(cx);
+                        });
+                    }
+                });
+            },
+        )
+        .size_0();
+
         div()
             .id("player-stage")
             .size_full()
@@ -548,6 +564,7 @@ impl Session {
             .on_mouse_move(cx.listener(|s, ev: &MouseMoveEvent, _, cx| {
                 s.on_player_mouse_move(ev.position, cx);
             }))
+            .child(mouse_exit_watcher)
             .child(video_layer)
             .children(top_bar)
             .children(side_tab)
@@ -719,7 +736,7 @@ impl Session {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(img(image).size_full().object_fit(ObjectFit::Contain))
+                    .child(contained_logo(image, Some(sp(340.)), sp(120.)))
             } else {
                 div()
                     .flex()
