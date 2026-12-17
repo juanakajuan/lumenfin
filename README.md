@@ -2,11 +2,20 @@
 
 Lumenfin is a Linux media browser built with Rust and GPUI. It uses libmpv to play video in the GPUI window. The embedded renderer fits each frame to the physical pixels in the window. It keeps the aspect ratio and limits the output to the source display size, 8192 pixels per side and 8192 × 4320 pixels in total. To use a separate mpv player, select **Settings → Use a separate mpv window**.
 
-## Start Lumenfin
-
-Run `dist/Lumenfin/lumenfin` from the project folder after packaging. Keep `lumenfin-video` beside it. To rebuild the Linux package, run `scripts/package.sh`.
+## Install or update Lumenfin on Linux
 
 Install a C17 compiler, mpv, the libmpv development files and Rust with rustup. The project selects Rust 1.100.1. GPUI needs a graphics driver and the Linux development libraries for Wayland, X11, XKB and fonts.
+
+1. Install Python 3 and `desktop-file-utils`.
+2. Run `./scripts/deploy.sh` from the project folder as your usual user.
+3. If Lumenfin is open, close it.
+4. Open **Lumenfin** from the application menu.
+
+The script builds the release and installs `lumenfin` and `lumenfin-video` in `~/.local/bin`. It updates the menu entry and icon for your user account.
+
+To build only the Linux package, run `./scripts/package.sh`. This updates `dist/` and leaves the installed app unchanged. Keep `lumenfin-video` beside `dist/Lumenfin/lumenfin` when you run the packaged app.
+
+## Run from source
 
 ```sh
 cargo run --release --locked

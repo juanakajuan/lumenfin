@@ -2,6 +2,7 @@ use crate::{
     Dropdown, LibrarySort, Page, Session, SettingsSection,
     addon::{Catalog, Meta},
     calendar::{self, CalendarEpisode},
+    profiles::{LockReason, ProfileLockState},
     ui::{
         board::{art_cover_rounded, open_genre_in_discover},
         components::*,
@@ -1404,18 +1405,7 @@ impl Session {
                 .tip("Jump to today's date"),
             )
             .child(month_selector)
-            .child(
-                row().flex_shrink_0().gap(sp(8.)).child(refresh_btn).child(
-                    surface_pill_btn(
-                        "cal-export-ics",
-                        Some(icons::DOWNLOAD),
-                        "Export .ics",
-                        cx,
-                        |s, cx| s.export_calendar_ics(cx),
-                    )
-                    .tip("Export episode schedule as an .ics calendar file"),
-                ),
-            );
+            .child(refresh_btn);
 
         let mut weekday_header = div().w_full().grid().grid_cols(7).gap(sp(2.));
         for label in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] {
@@ -1657,7 +1647,7 @@ impl Session {
                             .text_color(ca(FG_SECONDARY))
                             .text_center()
                             .child(
-                                "Save TV series to your Library to populate your release calendar and export .ics schedules.",
+                                "Save TV series to your Library to populate your release calendar.",
                             ),
                     )
                     .child(
@@ -2193,81 +2183,258 @@ impl Session {
             .child(placeholder_card)
     }
 
-    pub fn render_user_profiles(&self, cx: &Context<Self>) -> Div {
-        let has_account = self.data.sync_account.is_some() || self.data.account.is_some();
-        let active_name = self
+    pub fn render_profile_lock_gate(&self, cx: &Context<Self>) -> Div {
+        let locked_id = match &self.profile_lock {
+            ProfileLockState::Locked { profile_id, .. } => profile_id.clone(),
+            ProfileLockState::Unlocked { .. } => self.data.active_profile_id.clone(),
+        };
+        let meta = self
             .data
-            .sync_account
-            .as_ref()
-            .map(|a| a.email.clone())
-            .unwrap_or_else(|| {
-                if self.data.account.is_some() {
-                    "Stremio Account".to_owned()
-                } else {
-                    "Guest".to_owned()
-                }
-            });
+            .profile_meta(&locked_id)
+            .unwrap_or_else(|| self.data.active_profile());
+        let name = meta.name.clone();
+        let color = meta.avatar_color;
+        let reason_text = match self.profile_lock.locked_reason() {
+            Some(LockReason::AppLaunch) => "Enter your 4-digit PIN to open this profile",
+            Some(LockReason::InactivityTimeout) => {
+                "Locked after inactivity · Enter your 4-digit PIN"
+            }
+            Some(LockReason::ManualLock) | None => "Profile locked · Enter your 4-digit PIN",
+        };
+        let has_error = self.lock_pin_error.is_some();
 
-        let active_profile_card = div()
-            .id("profile-card-active")
-            .w(sp(176.))
-            .p(sp(18.))
-            .rounded(sp(20.))
-            .flex()
-            .flex_col()
+        let card = column()
+            .w(sp(420.))
+            .max_w(relative(0.9))
+            .p(sp(32.))
+            .rounded(sp(24.))
+            .bg(glass_modal_bg())
+            .border_1()
+            .border_color(ca(BORDER_GLASS))
+            .shadow(glass_shadow_lg())
             .items_center()
-            .gap(sp(12.))
-            .cursor_pointer()
-            .hover(|s| s.bg(ca(SURFACE)))
+            .gap(sp(18.))
+            .child(profile_avatar_circle(color, 84., 38., true, true))
             .child(
-                div()
-                    .size(sp(112.))
-                    .rounded_full()
-                    .bg(ca(SURFACE_HOVER))
-                    .border_2()
-                    .border_color(c(ACCENT))
-                    .flex()
+                column()
                     .items_center()
-                    .justify_center()
-                    .child(icons::icon(icons::PERSON, 48., cha(FG_PRIMARY))),
+                    .gap(sp(4.))
+                    .child(
+                        div()
+                            .text_2xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ca(FG_PRIMARY))
+                            .child(name),
+                    )
+                    .child(div().text_center().child(caption(reason_text))),
             )
-            .child(
-                div()
-                    .text_base()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ca(FG_PRIMARY))
-                    .child(active_name.clone()),
-            )
-            .when(has_account, |d| {
-                d.child(
-                    div()
-                        .px(sp(10.))
-                        .py(sp(3.))
-                        .rounded_full()
-                        .bg(ca(ACCENT_SOFT))
-                        .border_1()
-                        .border_color(c(ACCENT))
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c(ACCENT))
-                        .child("Admin"),
-                )
+            .child(pin_dots_display(self.lock_pin_input.len(), true, has_error))
+            .when_some(self.lock_pin_error.as_deref(), |d, err| {
+                d.child(inline_error_banner(err))
             })
-            .on_click(cx.listener(|s, _, _, cx| {
-                s.navigate(Page::Board);
-                cx.notify();
-            }))
-            .tip(format!("Continue as {active_name}"));
+            .child(pin_keypad(
+                "lock-key",
+                cx,
+                Session::push_lock_pin_digit,
+                Session::clear_lock_pin,
+                Session::pop_lock_pin_digit,
+            ))
+            .child(
+                accent_pill_btn(
+                    "lock-gate-unlock",
+                    Some(icons::LOCK),
+                    "Unlock",
+                    cx,
+                    |s, _| s.submit_lock_pin(),
+                )
+                .w(sp(234.))
+                .h(sp(42.))
+                .tip("Verify PIN and unlock profile"),
+            );
+
+        let switcher = (self.data.profiles.len() > 1).then(|| {
+            let mut pills = row().flex_wrap().justify_center().gap(sp(10.));
+            for (idx, stored) in self
+                .data
+                .profiles
+                .iter()
+                .filter(|p| p.meta.id != locked_id)
+                .enumerate()
+            {
+                let other_id = stored.meta.id.clone();
+                let other_name = stored.meta.name.clone();
+                let other_color = stored.meta.avatar_color;
+                let other_has_pin = stored.meta.has_pin();
+                pills = pills.child(
+                    div()
+                        .id(("lock-switch-profile", idx))
+                        .h(sp(38.))
+                        .px(sp(14.))
+                        .rounded_full()
+                        .bg(ca(SURFACE))
+                        .border_1()
+                        .border_color(ca(BORDER_SUBTLE))
+                        .flex()
+                        .items_center()
+                        .gap(sp(8.))
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ca(FG_PRIMARY))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(ca(SURFACE_HOVER)).border_color(ca(BORDER_MEDIUM)))
+                        .child(
+                            div()
+                                .size(sp(12.))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(c(other_color.hex())),
+                        )
+                        .child(other_name.clone())
+                        .when(other_has_pin, |d| {
+                            d.child(icons::icon(icons::LOCK, 13., cha(FG_TERTIARY)))
+                        })
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.select_profile_from_lock_screen(other_id.clone());
+                            cx.notify();
+                        }))
+                        .tip(format!("Switch to {other_name}")),
+                );
+            }
+            column()
+                .items_center()
+                .gap(sp(10.))
+                .child(muted("Or switch profile"))
+                .child(pills)
+        });
+
+        div().size_full().child(
+            div()
+                .id("profile-lock-gate-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .child(
+                    div()
+                        .min_h_full()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(sp(24.))
+                        .p(sp(32.))
+                        .child(card)
+                        .children(switcher),
+                ),
+        )
+    }
+
+    pub fn render_user_profiles(&self, cx: &Context<Self>) -> Div {
+        let mut cards_row = row()
+            .flex_wrap()
+            .justify_center()
+            .gap(sp(24.))
+            .items_start();
+
+        for (idx, stored) in self.data.profiles.iter().enumerate() {
+            let meta = &stored.meta;
+            let profile_id = meta.id.clone();
+            let is_active = meta.id == self.data.active_profile_id;
+            let (lib, _, addons) = self.data.profile_counts(&meta.id);
+            let counts_line = format!(
+                "{lib} {} · {addons} {}",
+                if lib == 1 { "title" } else { "titles" },
+                if addons == 1 { "add-on" } else { "add-ons" },
+            );
+            let name = meta.name.clone();
+            let tip_text = if is_active {
+                format!("Continue as {name}")
+            } else if meta.has_pin() {
+                format!("Switch to {name} (PIN required)")
+            } else {
+                format!("Switch to {name}")
+            };
+
+            let mut badges = row().flex_wrap().justify_center().gap(sp(6.));
+            let mut has_badges = false;
+            if is_active {
+                has_badges = true;
+                badges = badges.child(status_badge(
+                    "Active",
+                    ACTION_SOFT,
+                    ACTION_BORDER,
+                    ch(ACTION),
+                ));
+            }
+            if meta.is_admin {
+                has_badges = true;
+                badges = badges.child(status_badge(
+                    "Admin",
+                    ACCENT_SOFT,
+                    ACCENT_BORDER,
+                    ch(ACCENT),
+                ));
+            }
+
+            cards_row = cards_row.child(
+                div()
+                    .id(("profile-card", idx))
+                    .w(sp(184.))
+                    .p(sp(18.))
+                    .rounded(sp(20.))
+                    .bg(if is_active {
+                        ca(SURFACE)
+                    } else {
+                        ca(TRANSPARENT)
+                    })
+                    .border_1()
+                    .border_color(if is_active {
+                        ca(BORDER_SUBTLE)
+                    } else {
+                        ca(TRANSPARENT)
+                    })
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(sp(10.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                    .child(profile_avatar_circle(
+                        meta.avatar_color,
+                        112.,
+                        48.,
+                        meta.has_pin(),
+                        is_active,
+                    ))
+                    .child(
+                        div()
+                            .w_full()
+                            .truncate()
+                            .text_center()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ca(FG_PRIMARY))
+                            .child(name),
+                    )
+                    .when(has_badges, |d| d.child(badges))
+                    .child(muted(counts_line))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.request_switch_profile(profile_id.clone(), false);
+                        cx.notify();
+                    }))
+                    .tip(tip_text),
+            );
+        }
 
         let add_profile_card = div()
             .id("profile-card-add")
-            .w(sp(176.))
+            .w(sp(184.))
             .p(sp(18.))
             .rounded(sp(20.))
             .flex()
             .flex_col()
             .items_center()
-            .gap(sp(12.))
+            .gap(sp(10.))
             .cursor_pointer()
             .hover(|s| s.bg(ca(SURFACE)))
             .child(
@@ -2289,27 +2456,31 @@ impl Session {
                     .text_color(ca(FG_SECONDARY))
                     .child("Add Profile"),
             )
-            .child(not_implemented_badge())
+            .child(muted("New local profile"))
             .on_click(cx.listener(|s, _, _, cx| {
-                s.show_not_implemented(
-                    "Multi-User Profiles & PIN Locks",
-                    "Multiple profiles with separate watchlists, addon permissions, and 4-digit PIN locks are not yet implemented.",
-                );
+                s.open_create_profile_modal();
                 cx.notify();
             }))
-            .tip("Add a new user profile (not yet implemented)");
+            .tip("Create a new user profile");
+
+        cards_row = cards_row.child(add_profile_card);
 
         let bottom_actions = row()
+            .flex_wrap()
+            .justify_center()
             .gap(sp(12.))
             .child(
                 surface_pill_btn(
-                    "profiles-downloads",
-                    Some(icons::DOWNLOAD),
-                    "Downloads",
+                    "profiles-manage",
+                    Some(icons::PERSON),
+                    "Manage Profiles",
                     cx,
-                    |s, _| s.navigate(Page::Downloads),
+                    |s, _| {
+                        s.navigate(Page::Settings);
+                        s.screen.settings_section = SettingsSection::ManageProfiles;
+                    },
                 )
-                .tip("Open Downloads"),
+                .tip("Manage profiles, PIN locks, and add-on cloning"),
             )
             .child(
                 surface_pill_btn(
@@ -2323,6 +2494,16 @@ impl Session {
                     },
                 )
                 .tip("Open Account Settings"),
+            )
+            .child(
+                surface_pill_btn(
+                    "profiles-downloads",
+                    Some(icons::DOWNLOAD),
+                    "Downloads",
+                    cx,
+                    |s, _| s.navigate(Page::Downloads),
+                )
+                .tip("Open Downloads"),
             );
 
         div().size_full().child(
@@ -2347,15 +2528,7 @@ impl Session {
                                 .text_color(ca(FG_PRIMARY))
                                 .child("Who's watching?"),
                         )
-                        .child(
-                            row()
-                                .flex_wrap()
-                                .justify_center()
-                                .gap(sp(24.))
-                                .items_start()
-                                .child(active_profile_card)
-                                .child(add_profile_card),
-                        )
+                        .child(cards_row)
                         .child(bottom_actions),
                 ),
         )

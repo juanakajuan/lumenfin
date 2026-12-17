@@ -1,11 +1,19 @@
-use crate::addon::{Addon, Meta, Stream};
+use crate::{
+    addon::{Addon, Meta, Stream},
+    profiles::{
+        CloneAddonsMode, CloneAddonsResult, MAIN_PROFILE_ID, PROFILE_NAME_MAX_CHARS, PinCode,
+        PinHash, ProfileAvatarColor, ProfileId, ProfileLockTimeout, ProfileMeta,
+        validate_profile_name,
+    },
+};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fs::{self, File},
     io::{BufReader, BufWriter, ErrorKind, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 use tempfile::NamedTempFile;
 use url::Url;
@@ -422,8 +430,90 @@ impl PlayerPrefs {
     }
 }
 
+fn default_active_profile_id() -> ProfileId {
+    ProfileId::main()
+}
+
+fn default_profiles() -> Vec<StoredProfile> {
+    vec![StoredProfile {
+        meta: ProfileMeta::main_default(),
+        payload: None,
+    }]
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ProfilePayload {
+    #[serde(default)]
+    pub account: Option<crate::account::Account>,
+    #[serde(default)]
+    pub sync_account: Option<crate::sync::SyncAccount>,
+    #[serde(default)]
+    pub addons: Vec<Addon>,
+    #[serde(default)]
+    pub library: Vec<Meta>,
+    #[serde(default)]
+    pub library_updated_at: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub library_removed: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub history: Vec<Entry>,
+    #[serde(default)]
+    pub language: String,
+    #[serde(default)]
+    pub autoplay: bool,
+    #[serde(default = "default_true")]
+    pub show_spotlight: bool,
+    #[serde(default)]
+    pub blur_unwatched: bool,
+    #[serde(default)]
+    pub show_player_clock: bool,
+    #[serde(default)]
+    pub show_player_stats: bool,
+    #[serde(default = "default_seek")]
+    pub seek_seconds: i64,
+    #[serde(default)]
+    pub search_history: Vec<String>,
+    #[serde(default)]
+    pub player_prefs: PlayerPrefs,
+}
+
+impl Default for ProfilePayload {
+    fn default() -> Self {
+        Self {
+            account: None,
+            sync_account: None,
+            addons: vec![],
+            library: vec![],
+            library_updated_at: BTreeMap::new(),
+            library_removed: BTreeMap::new(),
+            history: vec![],
+            language: String::new(),
+            autoplay: false,
+            show_spotlight: true,
+            blur_unwatched: false,
+            show_player_clock: false,
+            show_player_stats: false,
+            seek_seconds: default_seek(),
+            search_history: vec![],
+            player_prefs: PlayerPrefs::default(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct StoredProfile {
+    #[serde(flatten)]
+    pub meta: ProfileMeta,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<ProfilePayload>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Data {
+    #[serde(default = "default_active_profile_id")]
+    pub active_profile_id: ProfileId,
+    #[serde(default = "default_profiles")]
+    pub profiles: Vec<StoredProfile>,
     #[serde(default)]
     pub account: Option<crate::account::Account>,
     #[serde(default)]
@@ -469,11 +559,17 @@ pub struct Data {
     pub cache_size_gb: Option<u32>,
     #[serde(default)]
     pub player_prefs: PlayerPrefs,
+    #[serde(default)]
+    pub discord_rich_presence: bool,
+    #[serde(default)]
+    pub discord_client_id: String,
 }
 
 impl Default for Data {
     fn default() -> Self {
-        Self {
+        let mut data = Self {
+            active_profile_id: default_active_profile_id(),
+            profiles: default_profiles(),
             account: None,
             sync_account: None,
             addons: vec![],
@@ -499,7 +595,11 @@ impl Default for Data {
             torrent_profile: TorrentProfile::Default,
             cache_size_gb: default_cache_size_gb(),
             player_prefs: PlayerPrefs::default(),
-        }
+            discord_rich_presence: false,
+            discord_client_id: String::new(),
+        };
+        data.normalize_profiles();
+        data
     }
 }
 
@@ -639,7 +739,147 @@ fn directory() -> Result<PathBuf, String> {
 
 const FILE: &str = "profile.json";
 
+fn sanitize_stored_profile_name(raw: &str, id: &ProfileId, ordinal: usize) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(PROFILE_NAME_MAX_CHARS)
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        if id.as_str() == MAIN_PROFILE_ID {
+            "Main Profile".to_owned()
+        } else {
+            format!("Profile {ordinal}")
+        }
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn validate_history_entries(entries: &[Entry]) -> Result<(), String> {
+    for entry in entries {
+        if entry.video_id.is_empty()
+            || [entry.position, entry.duration]
+                .iter()
+                .any(|value| !value.is_finite() || *value < 0.0)
+        {
+            return Err("The profile contains invalid playback data.".into());
+        }
+    }
+    Ok(())
+}
+
 impl Data {
+    pub fn normalize_profiles(&mut self) {
+        let mut seen = HashSet::new();
+        let mut normalized = Vec::new();
+        let previous = std::mem::take(&mut self.profiles);
+
+        for mut profile in previous {
+            if ProfileId::parse(profile.meta.id.as_str()).is_err() {
+                let candidate = if !seen.contains(&ProfileId::main()) {
+                    ProfileId::main()
+                } else {
+                    let mut generated = ProfileId::generate();
+                    while seen.contains(&generated) {
+                        generated = ProfileId::generate();
+                    }
+                    generated
+                };
+                profile.meta.id = candidate;
+            }
+            if !seen.insert(profile.meta.id.clone()) {
+                continue;
+            }
+            profile.meta.name = sanitize_stored_profile_name(
+                &profile.meta.name,
+                &profile.meta.id,
+                normalized.len() + 1,
+            );
+            normalized.push(profile);
+        }
+
+        if normalized.is_empty() {
+            normalized.push(StoredProfile {
+                meta: ProfileMeta::main_default(),
+                payload: None,
+            });
+            self.active_profile_id = ProfileId::main();
+        } else if !normalized
+            .iter()
+            .any(|p| p.meta.id == self.active_profile_id)
+        {
+            let fallback_idx = normalized
+                .iter()
+                .position(|p| p.meta.id.as_str() == MAIN_PROFILE_ID)
+                .unwrap_or(0);
+            self.active_profile_id = normalized[fallback_idx].meta.id.clone();
+            let top_level_empty = self.account.is_none()
+                && self.sync_account.is_none()
+                && self.addons.is_empty()
+                && self.library.is_empty()
+                && self.history.is_empty();
+            if top_level_empty && let Some(payload) = normalized[fallback_idx].payload.take() {
+                self.apply_active_payload(payload);
+            }
+        }
+
+        self.player_prefs = self.player_prefs.sanitized();
+        if self.seek_seconds <= 0 {
+            self.seek_seconds = default_seek();
+        }
+
+        for profile in &mut normalized {
+            if profile.meta.id == self.active_profile_id {
+                profile.payload = None;
+            } else {
+                let payload = profile.payload.get_or_insert_with(ProfilePayload::default);
+                payload.player_prefs = payload.player_prefs.sanitized();
+                if payload.seek_seconds <= 0 {
+                    payload.seek_seconds = default_seek();
+                }
+            }
+        }
+
+        if !normalized.iter().any(|p| p.meta.is_admin) {
+            if let Some(active) = normalized
+                .iter_mut()
+                .find(|p| p.meta.id == self.active_profile_id)
+            {
+                active.meta.is_admin = true;
+            } else if let Some(first) = normalized.first_mut() {
+                first.meta.is_admin = true;
+            }
+        }
+
+        self.profiles = normalized;
+    }
+
+    fn apply_active_payload(&mut self, payload: ProfilePayload) {
+        self.account = payload.account;
+        self.sync_account = payload.sync_account;
+        self.addons = payload.addons;
+        self.library = payload.library;
+        self.library_updated_at = payload.library_updated_at;
+        self.library_removed = payload.library_removed;
+        self.history = payload.history;
+        self.language = payload.language;
+        self.autoplay = payload.autoplay;
+        self.show_spotlight = payload.show_spotlight;
+        self.blur_unwatched = payload.blur_unwatched;
+        self.show_player_clock = payload.show_player_clock;
+        self.show_player_stats = payload.show_player_stats;
+        self.seek_seconds = if payload.seek_seconds > 0 {
+            payload.seek_seconds
+        } else {
+            default_seek()
+        };
+        self.search_history = payload.search_history;
+        self.player_prefs = payload.player_prefs.sanitized();
+    }
+
     pub fn install(&mut self, addon: Addon) {
         if let Some(old) = self.addons.iter_mut().find(|a| a.url == addon.url) {
             *old = addon
@@ -694,14 +934,32 @@ impl Data {
     }
 
     fn validate(&self) -> Result<(), String> {
-        for entry in &self.history {
-            if entry.video_id.is_empty()
-                || [entry.position, entry.duration]
-                    .iter()
-                    .any(|value| !value.is_finite() || *value < 0.0)
-            {
-                return Err("The profile contains invalid playback data.".into());
+        validate_history_entries(&self.history)?;
+        if self.profiles.is_empty() {
+            return Err("The profile list cannot be empty.".into());
+        }
+        let mut seen = HashSet::new();
+        let mut has_active = false;
+        for profile in &self.profiles {
+            ProfileId::parse(profile.meta.id.as_str())
+                .map_err(|_| "The profile contains an invalid profile ID.")?;
+            if !seen.insert(&profile.meta.id) {
+                return Err("The profile contains duplicate profile IDs.".into());
             }
+            if profile.meta.id == self.active_profile_id {
+                has_active = true;
+            }
+            if let Some(pin_hash) = &profile.meta.pin_hash {
+                pin_hash
+                    .validate_format()
+                    .map_err(|_| "The profile contains an invalid PIN hash.")?;
+            }
+            if let Some(payload) = &profile.payload {
+                validate_history_entries(&payload.history)?;
+            }
+        }
+        if !has_active {
+            return Err("The active profile does not exist.".into());
         }
         Ok(())
     }
@@ -714,8 +972,9 @@ impl Data {
             _ => return Err("Cannot access your Lumenfin profile.".into()),
         }
         let file = File::open(path).map_err(|_| "Cannot open your Lumenfin profile.")?;
-        let data: Self = serde_json::from_reader(BufReader::new(file))
+        let mut data: Self = serde_json::from_reader(BufReader::new(file))
             .map_err(|_| "Cannot read your profile. Check profile.json.")?;
+        data.normalize_profiles();
         data.validate()?;
         Ok(data)
     }
@@ -747,6 +1006,372 @@ impl Data {
         File::open(dir)
             .and_then(|folder| folder.sync_all())
             .map_err(|_| failure.to_owned())
+    }
+}
+
+impl Data {
+    fn take_active_payload(&mut self) -> ProfilePayload {
+        ProfilePayload {
+            account: self.account.take(),
+            sync_account: self.sync_account.take(),
+            addons: std::mem::take(&mut self.addons),
+            library: std::mem::take(&mut self.library),
+            library_updated_at: std::mem::take(&mut self.library_updated_at),
+            library_removed: std::mem::take(&mut self.library_removed),
+            history: std::mem::take(&mut self.history),
+            language: std::mem::take(&mut self.language),
+            autoplay: std::mem::take(&mut self.autoplay),
+            show_spotlight: std::mem::replace(&mut self.show_spotlight, true),
+            blur_unwatched: std::mem::take(&mut self.blur_unwatched),
+            show_player_clock: std::mem::take(&mut self.show_player_clock),
+            show_player_stats: std::mem::take(&mut self.show_player_stats),
+            seek_seconds: std::mem::replace(&mut self.seek_seconds, default_seek()),
+            search_history: std::mem::take(&mut self.search_history),
+            player_prefs: std::mem::take(&mut self.player_prefs),
+        }
+    }
+
+    pub fn active_profile(&self) -> &ProfileMeta {
+        static FALLBACK: OnceLock<ProfileMeta> = OnceLock::new();
+        self.profiles
+            .iter()
+            .find(|p| p.meta.id == self.active_profile_id)
+            .or_else(|| self.profiles.first())
+            .map(|p| &p.meta)
+            .unwrap_or_else(|| FALLBACK.get_or_init(ProfileMeta::main_default))
+    }
+
+    pub fn active_profile_mut(&mut self) -> &mut ProfileMeta {
+        if self.profiles.is_empty()
+            || !self
+                .profiles
+                .iter()
+                .any(|p| p.meta.id == self.active_profile_id)
+        {
+            self.normalize_profiles();
+        }
+        let idx = self
+            .profiles
+            .iter()
+            .position(|p| p.meta.id == self.active_profile_id)
+            .unwrap_or(0);
+        &mut self.profiles[idx].meta
+    }
+
+    pub fn profile_meta(&self, id: &ProfileId) -> Option<&ProfileMeta> {
+        self.profiles
+            .iter()
+            .find(|p| &p.meta.id == id)
+            .map(|p| &p.meta)
+    }
+
+    pub fn profile_counts(&self, id: &ProfileId) -> (usize, usize, usize) {
+        let Some(stored) = self.profiles.iter().find(|p| &p.meta.id == id) else {
+            return (0, 0, 0);
+        };
+        if stored.meta.id == self.active_profile_id {
+            (self.library.len(), self.history.len(), self.addons.len())
+        } else {
+            stored.payload.as_ref().map_or((0, 0, 0), |payload| {
+                (
+                    payload.library.len(),
+                    payload.history.len(),
+                    payload.addons.len(),
+                )
+            })
+        }
+    }
+
+    pub fn create_profile(
+        &mut self,
+        name: &str,
+        color: ProfileAvatarColor,
+        copy_addons_from_active: bool,
+    ) -> Result<ProfileMeta, String> {
+        if self.profiles.is_empty() {
+            self.normalize_profiles();
+        }
+        let clean_name = validate_profile_name(name)?;
+        let normalized_name = clean_name.to_lowercase();
+        if self
+            .profiles
+            .iter()
+            .any(|p| p.meta.name.to_lowercase() == normalized_name)
+        {
+            return Err("A profile with that name already exists.".to_owned());
+        }
+
+        let mut id = ProfileId::generate();
+        while self.profiles.iter().any(|p| p.meta.id == id) {
+            id = ProfileId::generate();
+        }
+
+        let addons = if copy_addons_from_active {
+            self.addons.clone()
+        } else {
+            self.addons
+                .iter()
+                .filter(|addon| addon.url.as_str() == crate::CINEMA)
+                .cloned()
+                .collect()
+        };
+
+        let meta = ProfileMeta {
+            id,
+            name: clean_name,
+            avatar_color: color,
+            is_admin: false,
+            pin_hash: None,
+            lock_timeout: ProfileLockTimeout::default(),
+        };
+        let payload = ProfilePayload {
+            addons,
+            ..ProfilePayload::default()
+        };
+        self.profiles.push(StoredProfile {
+            meta: meta.clone(),
+            payload: Some(payload),
+        });
+        Ok(meta)
+    }
+
+    pub fn update_profile(
+        &mut self,
+        id: &ProfileId,
+        name: &str,
+        color: ProfileAvatarColor,
+    ) -> Result<(), String> {
+        let clean_name = validate_profile_name(name)?;
+        let idx = self
+            .profiles
+            .iter()
+            .position(|p| &p.meta.id == id)
+            .ok_or_else(|| "Profile not found.".to_owned())?;
+        let normalized_name = clean_name.to_lowercase();
+        if self
+            .profiles
+            .iter()
+            .enumerate()
+            .any(|(i, p)| i != idx && p.meta.name.to_lowercase() == normalized_name)
+        {
+            return Err("A profile with that name already exists.".to_owned());
+        }
+        self.profiles[idx].meta.name = clean_name;
+        self.profiles[idx].meta.avatar_color = color;
+        Ok(())
+    }
+
+    pub fn set_profile_pin(&mut self, id: &ProfileId, pin: &PinCode) -> Result<(), String> {
+        let profile = self
+            .profiles
+            .iter_mut()
+            .find(|p| &p.meta.id == id)
+            .ok_or_else(|| "Profile not found.".to_owned())?;
+        if profile.meta.pin_hash.is_some() {
+            return Err("A PIN is already set for this profile.".to_owned());
+        }
+        profile.meta.pin_hash = Some(PinHash::from_pin(pin)?);
+        Ok(())
+    }
+
+    pub fn change_profile_pin(
+        &mut self,
+        id: &ProfileId,
+        current: &PinCode,
+        next: &PinCode,
+    ) -> Result<(), String> {
+        let profile = self
+            .profiles
+            .iter_mut()
+            .find(|p| &p.meta.id == id)
+            .ok_or_else(|| "Profile not found.".to_owned())?;
+        let Some(existing) = &profile.meta.pin_hash else {
+            return Err("This profile does not have a PIN set.".to_owned());
+        };
+        if !existing.verify(current) {
+            return Err("Current PIN is incorrect.".to_owned());
+        }
+        profile.meta.pin_hash = Some(PinHash::from_pin(next)?);
+        Ok(())
+    }
+
+    pub fn remove_profile_pin(&mut self, id: &ProfileId, current: &PinCode) -> Result<(), String> {
+        let profile = self
+            .profiles
+            .iter_mut()
+            .find(|p| &p.meta.id == id)
+            .ok_or_else(|| "Profile not found.".to_owned())?;
+        let Some(existing) = &profile.meta.pin_hash else {
+            return Err("This profile does not have a PIN set.".to_owned());
+        };
+        if !existing.verify(current) {
+            return Err("Current PIN is incorrect.".to_owned());
+        }
+        profile.meta.pin_hash = None;
+        Ok(())
+    }
+
+    pub fn verify_profile_pin(&self, id: &ProfileId, pin: &PinCode) -> bool {
+        self.profile_meta(id)
+            .and_then(|meta| meta.pin_hash.as_ref())
+            .is_some_and(|hash| hash.verify(pin))
+    }
+
+    pub fn set_profile_lock_timeout(
+        &mut self,
+        id: &ProfileId,
+        timeout: ProfileLockTimeout,
+    ) -> Result<(), String> {
+        let profile = self
+            .profiles
+            .iter_mut()
+            .find(|p| &p.meta.id == id)
+            .ok_or_else(|| "Profile not found.".to_owned())?;
+        profile.meta.lock_timeout = timeout;
+        Ok(())
+    }
+
+    pub fn switch_profile(&mut self, target_id: &ProfileId) -> Result<bool, String> {
+        if self.profiles.is_empty() {
+            self.normalize_profiles();
+        }
+        let target_idx = self
+            .profiles
+            .iter()
+            .position(|p| &p.meta.id == target_id)
+            .ok_or_else(|| "Profile not found.".to_owned())?;
+        if self.active_profile_id == *target_id {
+            return Ok(false);
+        }
+        let current_idx = self
+            .profiles
+            .iter()
+            .position(|p| p.meta.id == self.active_profile_id);
+        let outgoing = self.take_active_payload();
+        if let Some(idx) = current_idx {
+            self.profiles[idx].payload = Some(outgoing);
+        }
+        let incoming = self.profiles[target_idx].payload.take().unwrap_or_default();
+        self.apply_active_payload(incoming);
+        self.active_profile_id = target_id.clone();
+        Ok(true)
+    }
+
+    pub fn delete_profile(&mut self, id: &ProfileId) -> Result<bool, String> {
+        if self.profiles.is_empty() {
+            self.normalize_profiles();
+        }
+        let idx = self
+            .profiles
+            .iter()
+            .position(|p| &p.meta.id == id)
+            .ok_or_else(|| "Profile not found.".to_owned())?;
+        if self.profiles.len() <= 1 {
+            return Err("Cannot delete the last remaining profile.".to_owned());
+        }
+        let deleting_active = self.active_profile_id == *id;
+        let removed = self.profiles.remove(idx);
+
+        if deleting_active {
+            let next_idx = self
+                .profiles
+                .iter()
+                .position(|p| p.meta.id.as_str() == MAIN_PROFILE_ID)
+                .or_else(|| self.profiles.iter().position(|p| p.meta.is_admin))
+                .unwrap_or(0);
+            let incoming = self.profiles[next_idx].payload.take().unwrap_or_default();
+            self.apply_active_payload(incoming);
+            self.active_profile_id = self.profiles[next_idx].meta.id.clone();
+        }
+
+        if removed.meta.is_admin && !self.profiles.iter().any(|p| p.meta.is_admin) {
+            if let Some(active) = self
+                .profiles
+                .iter_mut()
+                .find(|p| p.meta.id == self.active_profile_id)
+            {
+                active.meta.is_admin = true;
+            } else if let Some(first) = self.profiles.first_mut() {
+                first.meta.is_admin = true;
+            }
+        }
+
+        Ok(deleting_active)
+    }
+
+    pub fn clone_addons(
+        &mut self,
+        source_id: &ProfileId,
+        target_id: &ProfileId,
+        mode: CloneAddonsMode,
+    ) -> Result<CloneAddonsResult, String> {
+        if self.profiles.is_empty() {
+            self.normalize_profiles();
+        }
+        if source_id == target_id {
+            return Err("Source and target profiles must be different.".to_owned());
+        }
+        let source_idx = self
+            .profiles
+            .iter()
+            .position(|p| &p.meta.id == source_id)
+            .ok_or_else(|| "Source profile not found.".to_owned())?;
+        let target_idx = self
+            .profiles
+            .iter()
+            .position(|p| &p.meta.id == target_id)
+            .ok_or_else(|| "Target profile not found.".to_owned())?;
+
+        let source_addons = if *source_id == self.active_profile_id {
+            self.addons.clone()
+        } else {
+            self.profiles[source_idx]
+                .payload
+                .as_ref()
+                .map(|payload| payload.addons.clone())
+                .unwrap_or_default()
+        };
+
+        let target_addons = if *target_id == self.active_profile_id {
+            &mut self.addons
+        } else {
+            &mut self.profiles[target_idx]
+                .payload
+                .get_or_insert_with(ProfilePayload::default)
+                .addons
+        };
+
+        let (mut copied, mut updated) = (0usize, 0usize);
+        match mode {
+            CloneAddonsMode::Merge => {
+                for addon in source_addons {
+                    if let Some(existing) = target_addons.iter_mut().find(|a| a.url == addon.url) {
+                        *existing = addon;
+                        updated += 1;
+                    } else {
+                        target_addons.push(addon);
+                        copied += 1;
+                    }
+                }
+            }
+            CloneAddonsMode::Replace => {
+                target_addons.clear();
+                for addon in source_addons {
+                    if let Some(existing) = target_addons.iter_mut().find(|a| a.url == addon.url) {
+                        *existing = addon;
+                    } else {
+                        target_addons.push(addon);
+                    }
+                }
+                copied = target_addons.len();
+            }
+        }
+
+        Ok(CloneAddonsResult {
+            copied,
+            updated,
+            total: target_addons.len(),
+        })
     }
 }
 
@@ -1187,5 +1812,417 @@ mod tests {
         data.write(&dir).unwrap();
         let reloaded = Data::read(&dir).unwrap();
         assert!(!reloaded.spotlight_autoplay);
+    }
+
+    #[test]
+    fn discord_settings_default_on_legacy_json_and_round_trip() {
+        let legacy = r#"{"addons":[],"library":[],"history":[],"language":"eng","autoplay":false}"#;
+        let parsed: Data = serde_json::from_str(legacy).unwrap();
+        assert!(!parsed.discord_rich_presence);
+        assert!(parsed.discord_client_id.is_empty());
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("profile");
+        let mut data = Data {
+            discord_rich_presence: true,
+            discord_client_id: "1234567890123456789".into(),
+            ..Data::default()
+        };
+        data.write(&dir).unwrap();
+
+        let reloaded = Data::read(&dir).unwrap();
+        assert!(reloaded.discord_rich_presence);
+        assert_eq!(reloaded.discord_client_id, "1234567890123456789");
+
+        data.discord_rich_presence = false;
+        data.discord_client_id.clear();
+        data.write(&dir).unwrap();
+
+        let cleared = Data::read(&dir).unwrap();
+        assert!(!cleared.discord_rich_presence);
+        assert!(cleared.discord_client_id.is_empty());
+    }
+
+    fn sample_addon(name: &str, url: &str) -> Addon {
+        Addon {
+            name: name.into(),
+            url: Url::parse(url).unwrap(),
+            version: Some("1.0.0".into()),
+            description: None,
+            logo: None,
+            types: vec!["movie".into()],
+            configurable: false,
+            catalogs: vec![],
+            resources: vec![],
+        }
+    }
+
+    #[test]
+    fn legacy_profile_json_migrates_and_normalizes_invariants() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("legacy");
+        fs::create_dir_all(&dir).unwrap();
+        let legacy_json = r#"{
+            "addons": [],
+            "library": [{"id":"tt100","kind":"movie","name":"Legacy Film","poster":null,"background":null,"description":null,"year":null,"rating":null,"genres":[],"videos":[],"runtime":null,"cast":[],"trailer":null}],
+            "history": [],
+            "language": "eng",
+            "autoplay": true,
+            "seek_seconds": 0,
+            "ui_scale": 130,
+            "nav_style": "Standard"
+        }"#;
+        fs::write(dir.join(FILE), legacy_json).unwrap();
+
+        let loaded = Data::read(&dir).unwrap();
+        assert_eq!(loaded.active_profile_id, ProfileId::main());
+        assert_eq!(loaded.profiles.len(), 1);
+        assert_eq!(loaded.active_profile().name, "Main Profile");
+        assert!(loaded.active_profile().is_admin);
+        assert!(loaded.profiles[0].payload.is_none());
+        assert_eq!(loaded.library.len(), 1);
+        assert_eq!(loaded.library[0].id, "tt100");
+        assert!(loaded.autoplay);
+        assert_eq!(loaded.seek_seconds, 10);
+        assert_eq!(loaded.ui_scale, 130);
+        assert_eq!(loaded.nav_style, NavStyle::Standard);
+
+        let mut dirty = Data {
+            active_profile_id: ProfileId::parse("missing").unwrap(),
+            profiles: vec![
+                StoredProfile {
+                    meta: ProfileMeta {
+                        id: ProfileId::parse("p1").unwrap(),
+                        name: "   ".into(),
+                        avatar_color: ProfileAvatarColor::Ocean,
+                        is_admin: false,
+                        pin_hash: None,
+                        lock_timeout: ProfileLockTimeout::Never,
+                    },
+                    payload: Some(ProfilePayload {
+                        seek_seconds: -5,
+                        player_prefs: PlayerPrefs {
+                            volume: 999.0,
+                            ..PlayerPrefs::default()
+                        },
+                        ..ProfilePayload::default()
+                    }),
+                },
+                StoredProfile {
+                    meta: ProfileMeta {
+                        id: ProfileId::parse("p1").unwrap(),
+                        name: "Duplicate".into(),
+                        avatar_color: ProfileAvatarColor::Rose,
+                        is_admin: false,
+                        pin_hash: None,
+                        lock_timeout: ProfileLockTimeout::Never,
+                    },
+                    payload: None,
+                },
+                StoredProfile {
+                    meta: ProfileMeta {
+                        id: ProfileId::parse("p2").unwrap(),
+                        name: "Guest".into(),
+                        avatar_color: ProfileAvatarColor::Emerald,
+                        is_admin: false,
+                        pin_hash: None,
+                        lock_timeout: ProfileLockTimeout::Never,
+                    },
+                    payload: Some(ProfilePayload {
+                        seek_seconds: 0,
+                        player_prefs: PlayerPrefs {
+                            volume: 250.0,
+                            ..PlayerPrefs::default()
+                        },
+                        ..ProfilePayload::default()
+                    }),
+                },
+            ],
+            ..Data::default()
+        };
+        dirty.normalize_profiles();
+
+        assert_eq!(dirty.profiles.len(), 2);
+        assert_eq!(dirty.active_profile_id.as_str(), "p1");
+        assert_eq!(dirty.profiles[0].meta.name, "Profile 1");
+        assert!(dirty.profiles[0].meta.is_admin);
+        assert!(dirty.profiles[0].payload.is_none());
+        assert_eq!(dirty.seek_seconds, 10);
+        assert_eq!(dirty.player_prefs.volume, VOLUME_MAX);
+        let inactive = dirty.profiles[1].payload.as_ref().unwrap();
+        assert_eq!(inactive.seek_seconds, 10);
+        assert_eq!(inactive.player_prefs.volume, VOLUME_MAX);
+    }
+
+    #[test]
+    fn multi_profile_lifecycle_isolates_per_profile_data_and_preserves_device_settings() {
+        let mut data = Data::default();
+        let cinemeta = sample_addon("Cinemeta", crate::CINEMA);
+        let extra = sample_addon("Custom Addon", "https://addons.example/manifest.json");
+        data.install(cinemeta.clone());
+        data.install(extra.clone());
+        data.library.push(Meta {
+            id: "tt1".into(),
+            kind: "movie".into(),
+            name: "Main Movie".into(),
+            ..Default::default()
+        });
+        data.record(entry("tt1", 120.0));
+        data.language = "eng".into();
+        data.autoplay = true;
+        data.player_prefs.volume = 75.0;
+        data.sync_account = Some(crate::sync::SyncAccount {
+            server_url: "https://sync.example".into(),
+            account_id: "acc_main".into(),
+            email: "main@example.com".into(),
+            token: "tok_main".into(),
+            cursor: 5,
+            last_synced_at_ms: 1000,
+        });
+        data.ui_scale = 120;
+        data.nav_style = NavStyle::Standard;
+        data.window = WindowState {
+            width: 1400.0,
+            height: 900.0,
+            maximized: true,
+        };
+
+        let kids = data
+            .create_profile("Kids", ProfileAvatarColor::Emerald, false)
+            .unwrap();
+        let partner = data
+            .create_profile("Partner", ProfileAvatarColor::Rose, true)
+            .unwrap();
+        assert!(
+            data.create_profile("kids", ProfileAvatarColor::Amber, false)
+                .is_err()
+        );
+        assert_eq!(data.profile_counts(&ProfileId::main()), (1, 1, 2));
+        assert_eq!(data.profile_counts(&kids.id), (0, 0, 1));
+        assert_eq!(data.profile_counts(&partner.id), (0, 0, 2));
+
+        data.update_profile(&kids.id, "KIDS Room", ProfileAvatarColor::Cyan)
+            .unwrap();
+        assert_eq!(data.profile_meta(&kids.id).unwrap().name, "KIDS Room");
+        assert_eq!(
+            data.profile_meta(&kids.id).unwrap().avatar_color,
+            ProfileAvatarColor::Cyan
+        );
+        assert!(
+            data.update_profile(&kids.id, "partner", ProfileAvatarColor::Cyan)
+                .is_err()
+        );
+
+        assert!(!data.switch_profile(&ProfileId::main()).unwrap());
+        assert!(data.switch_profile(&kids.id).unwrap());
+        assert_eq!(data.active_profile_id, kids.id);
+        assert_eq!(data.addons.len(), 1);
+        assert_eq!(data.addons[0].url.as_str(), crate::CINEMA);
+        assert!(data.library.is_empty());
+        assert!(data.history.is_empty());
+        assert!(data.sync_account.is_none());
+        assert_eq!(data.player_prefs.volume, VOLUME_DEFAULT);
+        assert_eq!(data.ui_scale, 120);
+        assert_eq!(data.nav_style, NavStyle::Standard);
+        assert!(data.window.maximized);
+
+        data.library.push(Meta {
+            id: "tt_kids".into(),
+            kind: "movie".into(),
+            name: "Cartoon".into(),
+            ..Default::default()
+        });
+        data.language = "spa".into();
+        data.player_prefs.volume = 50.0;
+        data.ui_scale = 140;
+
+        let dir = tempfile::tempdir().unwrap();
+        data.write(dir.path()).unwrap();
+        let mut reloaded = Data::read(dir.path()).unwrap();
+        assert_eq!(reloaded.active_profile_id, kids.id);
+        assert_eq!(reloaded.library.len(), 1);
+        assert_eq!(reloaded.library[0].id, "tt_kids");
+        assert_eq!(reloaded.language, "spa");
+        assert_eq!(reloaded.player_prefs.volume, 50.0);
+        assert_eq!(reloaded.ui_scale, 140);
+
+        assert!(reloaded.switch_profile(&ProfileId::main()).unwrap());
+        assert_eq!(reloaded.library.len(), 1);
+        assert_eq!(reloaded.library[0].id, "tt1");
+        assert_eq!(reloaded.history.len(), 1);
+        assert_eq!(reloaded.addons.len(), 2);
+        assert_eq!(reloaded.language, "eng");
+        assert_eq!(reloaded.player_prefs.volume, 75.0);
+        assert_eq!(
+            reloaded.sync_account.as_ref().unwrap().email,
+            "main@example.com"
+        );
+        assert_eq!(reloaded.ui_scale, 140);
+        assert_eq!(reloaded.nav_style, NavStyle::Standard);
+    }
+
+    #[test]
+    fn profile_pin_operations_and_validation_across_inactive_profiles() {
+        let mut data = Data::default();
+        let main_id = ProfileId::main();
+        let pin1 = PinCode::parse("1234").unwrap();
+        let pin2 = PinCode::parse("5678").unwrap();
+        let wrong = PinCode::parse("0000").unwrap();
+
+        assert!(!data.verify_profile_pin(&main_id, &pin1));
+        assert!(data.change_profile_pin(&main_id, &pin1, &pin2).is_err());
+        assert!(data.remove_profile_pin(&main_id, &pin1).is_err());
+
+        data.set_profile_pin(&main_id, &pin1).unwrap();
+        assert!(data.set_profile_pin(&main_id, &pin2).is_err());
+        assert!(data.verify_profile_pin(&main_id, &pin1));
+        assert!(!data.verify_profile_pin(&main_id, &wrong));
+
+        data.set_profile_lock_timeout(&main_id, ProfileLockTimeout::Minutes15)
+            .unwrap();
+        assert_eq!(
+            data.active_profile().lock_timeout,
+            ProfileLockTimeout::Minutes15
+        );
+
+        assert!(data.change_profile_pin(&main_id, &wrong, &pin2).is_err());
+        data.change_profile_pin(&main_id, &pin1, &pin2).unwrap();
+        assert!(!data.verify_profile_pin(&main_id, &pin1));
+        assert!(data.verify_profile_pin(&main_id, &pin2));
+
+        assert!(data.remove_profile_pin(&main_id, &wrong).is_err());
+        data.remove_profile_pin(&main_id, &pin2).unwrap();
+        assert!(!data.active_profile().has_pin());
+
+        let guest = data
+            .create_profile("Guest", ProfileAvatarColor::Amber, false)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        data.profiles
+            .iter_mut()
+            .find(|p| p.meta.id == guest.id)
+            .unwrap()
+            .meta
+            .pin_hash = Some(serde_json::from_value(serde_json::json!("bad$hash")).unwrap());
+        assert!(data.write(dir.path()).is_err());
+
+        data.profiles
+            .iter_mut()
+            .find(|p| p.meta.id == guest.id)
+            .unwrap()
+            .meta
+            .pin_hash = None;
+        data.profiles
+            .iter_mut()
+            .find(|p| p.meta.id == guest.id)
+            .unwrap()
+            .payload
+            .as_mut()
+            .unwrap()
+            .history
+            .push(entry("tt_bad", f64::NAN));
+        assert!(data.write(dir.path()).is_err());
+    }
+
+    #[test]
+    fn delete_profile_handles_last_inactive_and_active_profiles() {
+        let mut data = Data::default();
+        let main_id = ProfileId::main();
+        assert!(data.delete_profile(&main_id).is_err());
+
+        let guest = data
+            .create_profile("Guest", ProfileAvatarColor::Ocean, false)
+            .unwrap();
+        let kids = data
+            .create_profile("Kids", ProfileAvatarColor::Emerald, false)
+            .unwrap();
+
+        data.switch_profile(&guest.id).unwrap();
+        data.language = "fra".into();
+        data.switch_profile(&main_id).unwrap();
+
+        assert!(!data.delete_profile(&kids.id).unwrap());
+        assert_eq!(data.profiles.len(), 2);
+        assert_eq!(data.active_profile_id, main_id);
+
+        assert!(data.delete_profile(&main_id).unwrap());
+        assert_eq!(data.profiles.len(), 1);
+        assert_eq!(data.active_profile_id, guest.id);
+        assert_eq!(data.language, "fra");
+        assert!(data.active_profile().is_admin);
+        assert!(data.profiles[0].payload.is_none());
+        assert!(data.delete_profile(&guest.id).is_err());
+    }
+
+    #[test]
+    fn clone_addons_supports_merge_and_replace_across_active_and_inactive() {
+        let mut data = Data::default();
+        let main_id = ProfileId::main();
+        let addon_a_v1 = sample_addon("Addon A v1", "https://a.example/manifest.json");
+        let addon_a_v2 = sample_addon("Addon A v2", "https://a.example/manifest.json");
+        let addon_b = sample_addon("Addon B", "https://b.example/manifest.json");
+        let addon_c = sample_addon("Addon C", "https://c.example/manifest.json");
+
+        data.addons = vec![addon_a_v2.clone(), addon_b.clone()];
+        let target = data
+            .create_profile("Target", ProfileAvatarColor::Indigo, false)
+            .unwrap();
+        let third = data
+            .create_profile("Third", ProfileAvatarColor::Slate, false)
+            .unwrap();
+
+        data.switch_profile(&target.id).unwrap();
+        data.addons = vec![addon_a_v1.clone(), addon_c.clone()];
+        data.switch_profile(&main_id).unwrap();
+
+        assert!(
+            data.clone_addons(&main_id, &main_id, CloneAddonsMode::Merge)
+                .is_err()
+        );
+
+        let merged = data
+            .clone_addons(&main_id, &target.id, CloneAddonsMode::Merge)
+            .unwrap();
+        assert_eq!(
+            merged,
+            CloneAddonsResult {
+                copied: 1,
+                updated: 1,
+                total: 3,
+            }
+        );
+
+        data.switch_profile(&target.id).unwrap();
+        assert_eq!(data.addons.len(), 3);
+        assert_eq!(data.addons[0].name, "Addon A v2");
+        assert_eq!(data.addons[1].name, "Addon C");
+        assert_eq!(data.addons[2].name, "Addon B");
+        data.switch_profile(&main_id).unwrap();
+
+        let replaced = data
+            .clone_addons(&target.id, &third.id, CloneAddonsMode::Replace)
+            .unwrap();
+        assert_eq!(
+            replaced,
+            CloneAddonsResult {
+                copied: 3,
+                updated: 0,
+                total: 3,
+            }
+        );
+
+        let back = data
+            .clone_addons(&third.id, &main_id, CloneAddonsMode::Replace)
+            .unwrap();
+        assert_eq!(
+            back,
+            CloneAddonsResult {
+                copied: 3,
+                updated: 0,
+                total: 3,
+            }
+        );
+        assert_eq!(data.addons.len(), 3);
+        assert_eq!(data.addons[1].name, "Addon C");
     }
 }

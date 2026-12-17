@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createSqliteD1, startDevServer } from "../dev-server.mjs";
+import { hashSessionToken, publicSessionId } from "../src/auth.ts";
 import { D1SyncDatabase } from "../src/db.ts";
 import { createRouter } from "../src/index.ts";
 
@@ -51,6 +52,10 @@ test("health check and CORS preflight", async (t) => {
   const preflight = await harness.request("OPTIONS", "/v1/sync/progress");
   assert.equal(preflight.status, 204);
   assert.equal(preflight.headers.get("access-control-allow-origin"), "*");
+  assert.equal(
+    preflight.headers.get("access-control-allow-methods"),
+    "GET, POST, PUT, DELETE, OPTIONS",
+  );
 });
 
 test("auth lifecycle: register, duplicate, mismatch, login, wrong password, me, logout, expiry", async (t) => {
@@ -154,7 +159,6 @@ test("auth lifecycle: register, duplicate, mismatch, login, wrong password, me, 
   });
   assert.equal(meAfterLogout.status, 401);
 
-  // Original registration token still works until expiry
   const meStillValid = await harness.request("GET", "/v1/auth/me", {
     token: reg.json.token,
   });
@@ -250,7 +254,6 @@ test("LWW conflict resolution rejects stale writes and accepts newer writes", as
   assert.equal(first.json.applied, true);
   assert.equal(first.json.cursor, 1);
 
-  // Stale write must be rejected without incrementing cursor
   const stale = await harness.request("PUT", "/v1/sync/progress", {
     token,
     body: {
@@ -264,7 +267,6 @@ test("LWW conflict resolution rejects stale writes and accepts newer writes", as
   assert.equal(stale.json.cursor, 1);
   assert.equal(stale.json.record.position_ms, 500_000);
 
-  // Newer write must be accepted and increment cursor
   const newer = await harness.request("PUT", "/v1/sync/progress", {
     token,
     body: {
@@ -300,7 +302,6 @@ test("delta pull across two simulated devices (Desktop + iPhone) and account iso
   });
   const iphoneToken = loginIphone.json.token;
 
-  // Second account to verify strict data isolation
   const regB = await harness.request("POST", "/v1/auth/register", {
     body: {
       email: "other@example.com",
@@ -310,7 +311,6 @@ test("delta pull across two simulated devices (Desktop + iPhone) and account iso
   });
   const otherToken = regB.json.token;
 
-  // Desktop pushes initial progress + library batch
   const push1 = await harness.request("POST", "/v1/sync/push", {
     token: desktopToken,
     body: {
@@ -346,7 +346,6 @@ test("delta pull across two simulated devices (Desktop + iPhone) and account iso
   assert.equal(push1.json.applied_library, 1);
   assert.equal(push1.json.cursor, 2);
 
-  // iPhone pulls since=0
   const iphonePull1 = await harness.request("GET", "/v1/sync/pull", {
     token: iphoneToken,
   });
@@ -358,7 +357,6 @@ test("delta pull across two simulated devices (Desktop + iPhone) and account iso
   assert.equal(iphonePull1.json.library.length, 1);
   assert.equal(iphonePull1.json.library[0].meta_id, "tt111");
 
-  // iPhone pulls again since=2 -> empty delta
   const iphonePullEmpty = await harness.request(
     "GET",
     "/v1/sync/pull?since=2",
@@ -369,7 +367,6 @@ test("delta pull across two simulated devices (Desktop + iPhone) and account iso
   assert.deepEqual(iphonePullEmpty.json.progress, []);
   assert.deepEqual(iphonePullEmpty.json.library, []);
 
-  // iPhone watches 15s more and pushes stale library + newer progress
   const push2 = await harness.request("POST", "/v1/sync/push", {
     token: iphoneToken,
     body: {
@@ -405,7 +402,6 @@ test("delta pull across two simulated devices (Desktop + iPhone) and account iso
   assert.equal(push2.json.applied_library, 0);
   assert.equal(push2.json.cursor, 3);
 
-  // Desktop pulls delta since=2 -> only sees updated progress, not unchanged library
   const desktopDelta = await harness.request("GET", "/v1/sync/pull?since=2", {
     token: desktopToken,
   });
@@ -416,7 +412,6 @@ test("delta pull across two simulated devices (Desktop + iPhone) and account iso
   assert.equal(desktopDelta.json.progress[0].watched, false);
   assert.deepEqual(desktopDelta.json.library, []);
 
-  // Other account sees nothing
   const otherPull = await harness.request("GET", "/v1/sync/pull?since=0", {
     token: otherToken,
   });
@@ -527,4 +522,948 @@ test("live HTTP smoke test against dev-server.mjs", async (t) => {
   assert.equal(pullData.progress.length, 1);
   assert.equal(pullData.progress[0].position_ms, 1_770_000);
   assert.equal(pullData.progress[0].watched, false);
+});
+
+test("password change: validation, wrong password, and session revocation modes", async (t) => {
+  const harness = createTestHarness(1_700_000_000_000);
+  t.after(() => harness.close());
+
+  const reg = await harness.request("POST", "/v1/auth/register", {
+    body: {
+      email: "pw@example.com",
+      password: "initial-password",
+      confirm_password: "initial-password",
+    },
+  });
+  const token1 = reg.json.token;
+
+  const login2 = await harness.request("POST", "/v1/auth/login", {
+    body: { email: "pw@example.com", password: "initial-password" },
+  });
+  const token2 = login2.json.token;
+
+  const login3 = await harness.request("POST", "/v1/auth/login", {
+    body: { email: "pw@example.com", password: "initial-password" },
+  });
+  const token3 = login3.json.token;
+
+  const wrongMethod = await harness.request("PUT", "/v1/auth/password", {
+    token: token1,
+  });
+  assert.equal(wrongMethod.status, 405);
+
+  const unauth = await harness.request("POST", "/v1/auth/password", {
+    body: {
+      current_password: "initial-password",
+      new_password: "updated-password-1",
+      confirm_password: "updated-password-1",
+    },
+  });
+  assert.equal(unauth.status, 401);
+
+  const shortNew = await harness.request("POST", "/v1/auth/password", {
+    token: token1,
+    body: {
+      current_password: "initial-password",
+      new_password: "short",
+      confirm_password: "short",
+    },
+  });
+  assert.equal(shortNew.status, 400);
+
+  const longNew = await harness.request("POST", "/v1/auth/password", {
+    token: token1,
+    body: {
+      current_password: "initial-password",
+      new_password: "a".repeat(129),
+      confirm_password: "a".repeat(129),
+    },
+  });
+  assert.equal(longNew.status, 400);
+
+  const mismatch = await harness.request("POST", "/v1/auth/password", {
+    token: token1,
+    body: {
+      current_password: "initial-password",
+      new_password: "updated-password-1",
+      confirm_password: "different-password",
+    },
+  });
+  assert.equal(mismatch.status, 400);
+
+  const samePassword = await harness.request("POST", "/v1/auth/password", {
+    token: token1,
+    body: {
+      current_password: "initial-password",
+      new_password: "initial-password",
+      confirm_password: "initial-password",
+    },
+  });
+  assert.equal(samePassword.status, 400);
+
+  const badFlag = await harness.request("POST", "/v1/auth/password", {
+    token: token1,
+    body: {
+      current_password: "initial-password",
+      new_password: "updated-password-1",
+      confirm_password: "updated-password-1",
+      revoke_other_sessions: "false",
+    },
+  });
+  assert.equal(badFlag.status, 400);
+
+  const wrongCurrent = await harness.request("POST", "/v1/auth/password", {
+    token: token1,
+    body: {
+      current_password: "wrong-current-password",
+      new_password: "updated-password-1",
+      confirm_password: "updated-password-1",
+    },
+  });
+  assert.equal(wrongCurrent.status, 401);
+  assert.equal(wrongCurrent.json.error, "Current password is incorrect");
+
+  const keepOthers = await harness.request("POST", "/v1/auth/password", {
+    token: token1,
+    body: {
+      current_password: "initial-password",
+      new_password: "updated-password-1",
+      confirm_password: "updated-password-1",
+      revoke_other_sessions: false,
+    },
+  });
+  assert.equal(keepOthers.status, 200);
+  assert.deepEqual(keepOthers.json, { ok: true, revoked_sessions: 0 });
+
+  assert.equal(
+    (
+      await harness.request("POST", "/v1/auth/login", {
+        body: { email: "pw@example.com", password: "initial-password" },
+      })
+    ).status,
+    401,
+  );
+  assert.equal(
+    (await harness.request("GET", "/v1/auth/me", { token: token2 })).status,
+    200,
+  );
+  assert.equal(
+    (await harness.request("GET", "/v1/auth/me", { token: token3 })).status,
+    200,
+  );
+
+  const revokeOthers = await harness.request("POST", "/v1/auth/password", {
+    token: token1,
+    body: {
+      current_password: "updated-password-1",
+      new_password: "updated-password-2",
+      confirm_password: "updated-password-2",
+    },
+  });
+  assert.equal(revokeOthers.status, 200);
+  assert.deepEqual(revokeOthers.json, { ok: true, revoked_sessions: 2 });
+
+  assert.equal(
+    (await harness.request("GET", "/v1/auth/me", { token: token1 })).status,
+    200,
+  );
+  assert.equal(
+    (await harness.request("GET", "/v1/auth/me", { token: token2 })).status,
+    401,
+  );
+  assert.equal(
+    (await harness.request("GET", "/v1/auth/me", { token: token3 })).status,
+    401,
+  );
+
+  const loginNew = await harness.request("POST", "/v1/auth/login", {
+    body: { email: "pw@example.com", password: "updated-password-2" },
+  });
+  assert.equal(loginNew.status, 200);
+});
+
+test("sessions management: list, secret isolation, expiry filtering, single/current/bulk revoke", async (t) => {
+  const harness = createTestHarness(1_700_000_000_000);
+  t.after(() => harness.close());
+
+  const regA = await harness.request("POST", "/v1/auth/register", {
+    body: {
+      email: "sessions@example.com",
+      password: "password123",
+      confirm_password: "password123",
+    },
+  });
+  const token1 = regA.json.token;
+
+  harness.advanceTime(10_000);
+  const login2 = await harness.request("POST", "/v1/auth/login", {
+    body: { email: "sessions@example.com", password: "password123" },
+  });
+  const token2 = login2.json.token;
+
+  harness.advanceTime(10_000);
+  const login3 = await harness.request("POST", "/v1/auth/login", {
+    body: { email: "sessions@example.com", password: "password123" },
+  });
+  const token3 = login3.json.token;
+
+  const regB = await harness.request("POST", "/v1/auth/register", {
+    body: {
+      email: "other-sessions@example.com",
+      password: "password123",
+      confirm_password: "password123",
+    },
+  });
+  const tokenB = regB.json.token;
+
+  harness.advanceTime(90 * 24 * 60 * 60 * 1000 - 15_000);
+
+  const listRes = await harness.request("GET", "/v1/auth/sessions", {
+    token: token3,
+  });
+  assert.equal(listRes.status, 200);
+  assert.equal(listRes.json.sessions.length, 2);
+  assert.equal(listRes.json.sessions[0].current, true);
+  assert.equal(listRes.json.sessions[1].current, false);
+  assert.ok(
+    listRes.json.sessions[0].created_at_ms >
+      listRes.json.sessions[1].created_at_ms,
+  );
+
+  for (const session of listRes.json.sessions) {
+    assert.match(session.id, /^[0-9a-f]{24}$/);
+  }
+
+  const serialized = JSON.stringify(listRes.json);
+  const token1Hash = await hashSessionToken(token1);
+  const token2Hash = await hashSessionToken(token2);
+  const token3Hash = await hashSessionToken(token3);
+  for (const secret of [
+    token1,
+    token2,
+    token3,
+    token1Hash,
+    token2Hash,
+    token3Hash,
+  ]) {
+    assert.equal(serialized.includes(secret), false);
+  }
+  assert.equal(serialized.includes("token_hash"), false);
+
+  assert.equal(
+    (await harness.request("POST", "/v1/auth/sessions", { token: token3 }))
+      .status,
+    405,
+  );
+  assert.equal(
+    (
+      await harness.request(
+        "GET",
+        `/v1/auth/sessions/${listRes.json.sessions[0].id}`,
+        { token: token3 },
+      )
+    ).status,
+    405,
+  );
+  assert.equal(
+    (
+      await harness.request("DELETE", "/v1/auth/sessions/not-a-valid-id", {
+        token: token3,
+      })
+    ).status,
+    400,
+  );
+  assert.equal(
+    (
+      await harness.request(
+        "DELETE",
+        `/v1/auth/sessions/${listRes.json.sessions[0].id.toUpperCase()}`,
+        { token: token3 },
+      )
+    ).status,
+    400,
+  );
+
+  const listB = await harness.request("GET", "/v1/auth/sessions", {
+    token: tokenB,
+  });
+  const sessionBId = listB.json.sessions[0].id;
+  const crossRevoke = await harness.request(
+    "DELETE",
+    `/v1/auth/sessions/${sessionBId}`,
+    { token: token3 },
+  );
+  assert.equal(crossRevoke.status, 404);
+  assert.equal(crossRevoke.json.error, "Session not found");
+  assert.equal(
+    (await harness.request("GET", "/v1/auth/me", { token: tokenB })).status,
+    200,
+  );
+
+  const expiredSessionId = await publicSessionId(token1Hash);
+  const revokeExpired = await harness.request(
+    "DELETE",
+    `/v1/auth/sessions/${expiredSessionId}`,
+    { token: token3 },
+  );
+  assert.equal(revokeExpired.status, 404);
+
+  const session2Id = listRes.json.sessions[1].id;
+  const revokeOne = await harness.request(
+    "DELETE",
+    `/v1/auth/sessions/${session2Id}`,
+    { token: token3 },
+  );
+  assert.equal(revokeOne.status, 200);
+  assert.deepEqual(revokeOne.json, { ok: true, revoked_current: false });
+  assert.equal(
+    (await harness.request("GET", "/v1/auth/me", { token: token2 })).status,
+    401,
+  );
+  assert.equal(
+    (await harness.request("GET", "/v1/auth/me", { token: token3 })).status,
+    200,
+  );
+  assert.equal(
+    (
+      await harness.request("DELETE", `/v1/auth/sessions/${session2Id}`, {
+        token: token3,
+      })
+    ).status,
+    404,
+  );
+
+  const login4 = await harness.request("POST", "/v1/auth/login", {
+    body: { email: "sessions@example.com", password: "password123" },
+  });
+  const login5 = await harness.request("POST", "/v1/auth/login", {
+    body: { email: "sessions@example.com", password: "password123" },
+  });
+  const revokeBulk = await harness.request("DELETE", "/v1/auth/sessions", {
+    token: token3,
+  });
+  assert.equal(revokeBulk.status, 200);
+  assert.equal(revokeBulk.json.ok, true);
+  assert.equal(revokeBulk.json.revoked_sessions, 2);
+  assert.equal(
+    (await harness.request("GET", "/v1/auth/me", { token: login4.json.token }))
+      .status,
+    401,
+  );
+  assert.equal(
+    (await harness.request("GET", "/v1/auth/me", { token: login5.json.token }))
+      .status,
+    401,
+  );
+  assert.equal(
+    (await harness.request("GET", "/v1/auth/me", { token: token3 })).status,
+    200,
+  );
+
+  const session3Id = listRes.json.sessions[0].id;
+  const revokeCurrent = await harness.request(
+    "DELETE",
+    `/v1/auth/sessions/${session3Id}`,
+    { token: token3 },
+  );
+  assert.equal(revokeCurrent.status, 200);
+  assert.deepEqual(revokeCurrent.json, { ok: true, revoked_current: true });
+  assert.equal(
+    (await harness.request("GET", "/v1/auth/me", { token: token3 })).status,
+    401,
+  );
+});
+
+test("clear cloud history tombstones progress for delta pull, preserves library, and is idempotent", async (t) => {
+  const startMs = 1_700_000_000_000;
+  const harness = createTestHarness(startMs);
+  t.after(() => harness.close());
+
+  const regA = await harness.request("POST", "/v1/auth/register", {
+    body: {
+      email: "history@example.com",
+      password: "password123",
+      confirm_password: "password123",
+    },
+  });
+  const desktopToken = regA.json.token;
+
+  const loginIphone = await harness.request("POST", "/v1/auth/login", {
+    body: { email: "history@example.com", password: "password123" },
+  });
+  const iphoneToken = loginIphone.json.token;
+
+  const regB = await harness.request("POST", "/v1/auth/register", {
+    body: {
+      email: "other-history@example.com",
+      password: "password123",
+      confirm_password: "password123",
+    },
+  });
+  const otherToken = regB.json.token;
+
+  const futureSkewMs = startMs + 60_000;
+  const pushA = await harness.request("POST", "/v1/sync/push", {
+    token: desktopToken,
+    body: {
+      progress: [
+        {
+          kind: "movie",
+          meta_id: "tt100",
+          video_id: "tt100",
+          title: "Movie A",
+          poster: null,
+          position_ms: 420_000,
+          duration_ms: 7_200_000,
+          watched: false,
+          times_watched: 1,
+          updated_at_ms: startMs - 5_000,
+          removed: false,
+        },
+        {
+          kind: "series",
+          meta_id: "tt200",
+          video_id: "tt200:1:1",
+          title: "Skewed Episode",
+          poster: "https://img/200.jpg",
+          position_ms: 1_200_000,
+          duration_ms: 1_800_000,
+          watched: true,
+          times_watched: 2,
+          updated_at_ms: futureSkewMs,
+          removed: false,
+        },
+      ],
+      library: [
+        {
+          kind: "movie",
+          meta_id: "tt100",
+          title: "Movie A",
+          poster: null,
+          removed: false,
+          updated_at_ms: startMs,
+        },
+      ],
+    },
+  });
+  assert.equal(pushA.status, 200);
+  const prevCursor = pushA.json.cursor;
+  assert.equal(prevCursor, 3);
+
+  await harness.request("PUT", "/v1/sync/progress", {
+    token: otherToken,
+    body: {
+      kind: "movie",
+      meta_id: "tt999",
+      video_id: "tt999",
+      title: "Other Account Movie",
+      poster: null,
+      position_ms: 100_000,
+      duration_ms: 500_000,
+      watched: false,
+      times_watched: 0,
+      updated_at_ms: startMs,
+      removed: false,
+    },
+  });
+
+  assert.equal(
+    (
+      await harness.request("GET", "/v1/sync/history/clear", {
+        token: desktopToken,
+      })
+    ).status,
+    405,
+  );
+  assert.equal(
+    (await harness.request("POST", "/v1/sync/history/clear")).status,
+    401,
+  );
+
+  harness.advanceTime(5_000);
+  const clearTimeMs = startMs + 5_000;
+  const clearRes = await harness.request("POST", "/v1/sync/history/clear", {
+    token: desktopToken,
+  });
+  assert.equal(clearRes.status, 200);
+  assert.deepEqual(clearRes.json, { ok: true, cleared: 2, cursor: 5 });
+
+  const deltaPull = await harness.request(
+    "GET",
+    `/v1/sync/pull?since=${prevCursor}`,
+    { token: iphoneToken },
+  );
+  assert.equal(deltaPull.status, 200);
+  assert.equal(deltaPull.json.cursor, 5);
+  assert.equal(deltaPull.json.progress.length, 2);
+  assert.deepEqual(deltaPull.json.library, []);
+
+  const byVideoId = new Map(
+    deltaPull.json.progress.map((row) => [row.video_id, row]),
+  );
+  const movieTombstone = byVideoId.get("tt100");
+  const skewedTombstone = byVideoId.get("tt200:1:1");
+  assert.equal(movieTombstone.removed, true);
+  assert.equal(movieTombstone.position_ms, 0);
+  assert.equal(movieTombstone.duration_ms, 0);
+  assert.equal(movieTombstone.watched, false);
+  assert.equal(movieTombstone.times_watched, 0);
+  assert.equal(movieTombstone.updated_at_ms, clearTimeMs);
+
+  assert.equal(skewedTombstone.removed, true);
+  assert.equal(skewedTombstone.position_ms, 0);
+  assert.equal(skewedTombstone.duration_ms, 0);
+  assert.equal(skewedTombstone.watched, false);
+  assert.equal(skewedTombstone.times_watched, 0);
+  assert.equal(skewedTombstone.updated_at_ms, futureSkewMs + 1);
+
+  const fullPull = await harness.request("GET", "/v1/sync/pull?since=0", {
+    token: iphoneToken,
+  });
+  assert.equal(fullPull.json.library.length, 1);
+  assert.equal(fullPull.json.library[0].meta_id, "tt100");
+  assert.equal(fullPull.json.library[0].removed, false);
+
+  const secondClear = await harness.request("POST", "/v1/sync/history/clear", {
+    token: desktopToken,
+  });
+  assert.equal(secondClear.status, 200);
+  assert.deepEqual(secondClear.json, { ok: true, cleared: 0, cursor: 5 });
+
+  const otherPull = await harness.request("GET", "/v1/sync/pull?since=0", {
+    token: otherToken,
+  });
+  assert.equal(otherPull.json.progress.length, 1);
+  assert.equal(otherPull.json.progress[0].removed, false);
+});
+
+test("account export returns complete ordered account data without leaking hashes", async (t) => {
+  const startMs = 1_700_000_000_000;
+  const harness = createTestHarness(startMs);
+  t.after(() => harness.close());
+
+  const regA = await harness.request("POST", "/v1/auth/register", {
+    body: {
+      email: "export@example.com",
+      password: "password123",
+      confirm_password: "password123",
+    },
+  });
+  const token1 = regA.json.token;
+
+  harness.advanceTime(10_000);
+  const login2 = await harness.request("POST", "/v1/auth/login", {
+    body: { email: "export@example.com", password: "password123" },
+  });
+  const token2 = login2.json.token;
+
+  harness.advanceTime(10_000);
+  const login3 = await harness.request("POST", "/v1/auth/login", {
+    body: { email: "export@example.com", password: "password123" },
+  });
+  const token3 = login3.json.token;
+
+  await harness.request("POST", "/v1/sync/push", {
+    token: token2,
+    body: {
+      progress: [
+        {
+          kind: "movie",
+          meta_id: "tt001",
+          video_id: "tt001",
+          title: "First",
+          poster: null,
+          position_ms: 1000,
+          duration_ms: 2000,
+          watched: false,
+          times_watched: 0,
+          updated_at_ms: startMs + 1,
+          removed: false,
+        },
+        {
+          kind: "movie",
+          meta_id: "tt002",
+          video_id: "tt002",
+          title: "Second",
+          poster: "https://img/2.jpg",
+          position_ms: 3000,
+          duration_ms: 4000,
+          watched: true,
+          times_watched: 1,
+          updated_at_ms: startMs + 2,
+          removed: false,
+        },
+      ],
+      library: [
+        {
+          kind: "movie",
+          meta_id: "tt001",
+          title: "First",
+          poster: null,
+          removed: false,
+          updated_at_ms: startMs + 3,
+        },
+      ],
+    },
+  });
+
+  harness.advanceTime(90 * 24 * 60 * 60 * 1000 - 15_000);
+  const expectedExportMs = startMs + 20_000 + 90 * 24 * 60 * 60 * 1000 - 15_000;
+
+  assert.equal(
+    (await harness.request("POST", "/v1/account/export", { token: token2 }))
+      .status,
+    405,
+  );
+  assert.equal(
+    (await harness.request("GET", "/v1/account/export")).status,
+    401,
+  );
+
+  const exportRes = await harness.request("GET", "/v1/account/export", {
+    token: token2,
+  });
+  assert.equal(exportRes.status, 200);
+  assert.equal(exportRes.json.exported_at_ms, expectedExportMs);
+  assert.deepEqual(exportRes.json.account, regA.json.account);
+  assert.equal(exportRes.json.cursor, 3);
+  assert.equal(exportRes.json.active_sessions, 2);
+  assert.deepEqual(
+    exportRes.json.progress.map((r) => r.video_id),
+    ["tt001", "tt002"],
+  );
+  assert.deepEqual(
+    exportRes.json.library.map((r) => r.meta_id),
+    ["tt001"],
+  );
+
+  const rawExport = JSON.stringify(exportRes.json);
+  const tokenHashes = await Promise.all([
+    hashSessionToken(token1),
+    hashSessionToken(token2),
+    hashSessionToken(token3),
+  ]);
+  for (const forbidden of [
+    "password_hash",
+    "token_hash",
+    "pbkdf2_sha256",
+    token1,
+    token2,
+    token3,
+    ...tokenHashes,
+  ]) {
+    assert.equal(rawExport.includes(forbidden), false);
+  }
+});
+
+test("account deletion verifies password, purges sessions and data, and allows clean re-registration", async (t) => {
+  const harness = createTestHarness(1_700_000_000_000);
+  t.after(() => harness.close());
+
+  const regA = await harness.request("POST", "/v1/auth/register", {
+    body: {
+      email: "delete-me@example.com",
+      password: "delete-password-123",
+      confirm_password: "delete-password-123",
+    },
+  });
+  const tokenA1 = regA.json.token;
+  const originalAccountId = regA.json.account.id;
+
+  const loginA2 = await harness.request("POST", "/v1/auth/login", {
+    body: { email: "delete-me@example.com", password: "delete-password-123" },
+  });
+  const tokenA2 = loginA2.json.token;
+
+  const regB = await harness.request("POST", "/v1/auth/register", {
+    body: {
+      email: "keep-me@example.com",
+      password: "keep-password-123",
+      confirm_password: "keep-password-123",
+    },
+  });
+  const tokenB = regB.json.token;
+
+  await harness.request("POST", "/v1/sync/push", {
+    token: tokenA1,
+    body: {
+      progress: [
+        {
+          kind: "movie",
+          meta_id: "tt555",
+          video_id: "tt555",
+          title: "Ephemeral",
+          poster: null,
+          position_ms: 5000,
+          duration_ms: 10000,
+          watched: false,
+          times_watched: 0,
+          updated_at_ms: 1_700_000_000_001,
+          removed: false,
+        },
+      ],
+      library: [
+        {
+          kind: "movie",
+          meta_id: "tt555",
+          title: "Ephemeral",
+          poster: null,
+          removed: false,
+          updated_at_ms: 1_700_000_000_001,
+        },
+      ],
+    },
+  });
+
+  await harness.request("PUT", "/v1/sync/progress", {
+    token: tokenB,
+    body: {
+      kind: "movie",
+      meta_id: "tt777",
+      video_id: "tt777",
+      title: "Preserved",
+      poster: null,
+      position_ms: 1000,
+      duration_ms: 2000,
+      watched: false,
+      times_watched: 0,
+      updated_at_ms: 1_700_000_000_001,
+      removed: false,
+    },
+  });
+
+  assert.equal(
+    (await harness.request("POST", "/v1/account", { token: tokenA1 })).status,
+    405,
+  );
+  assert.equal(
+    (
+      await harness.request("DELETE", "/v1/account", {
+        body: { password: "delete-password-123" },
+      })
+    ).status,
+    401,
+  );
+  assert.equal(
+    (
+      await harness.request("DELETE", "/v1/account", {
+        token: tokenA1,
+        body: { password: "" },
+      })
+    ).status,
+    400,
+  );
+
+  const wrongPass = await harness.request("DELETE", "/v1/account", {
+    token: tokenA1,
+    body: { password: "wrong-password" },
+  });
+  assert.equal(wrongPass.status, 401);
+  assert.equal(wrongPass.json.error, "Invalid password");
+
+  const deleted = await harness.request("DELETE", "/v1/account", {
+    token: tokenA1,
+    body: { password: "delete-password-123" },
+  });
+  assert.equal(deleted.status, 200);
+  assert.deepEqual(deleted.json, { ok: true });
+
+  assert.equal(
+    (await harness.request("GET", "/v1/auth/me", { token: tokenA1 })).status,
+    401,
+  );
+  assert.equal(
+    (await harness.request("GET", "/v1/auth/me", { token: tokenA2 })).status,
+    401,
+  );
+  assert.equal(
+    (
+      await harness.request("POST", "/v1/auth/login", {
+        body: {
+          email: "delete-me@example.com",
+          password: "delete-password-123",
+        },
+      })
+    ).status,
+    401,
+  );
+
+  const pullB = await harness.request("GET", "/v1/sync/pull?since=0", {
+    token: tokenB,
+  });
+  assert.equal(pullB.status, 200);
+  assert.equal(pullB.json.progress.length, 1);
+  assert.equal(pullB.json.progress[0].video_id, "tt777");
+
+  const rereg = await harness.request("POST", "/v1/auth/register", {
+    body: {
+      email: "delete-me@example.com",
+      password: "brand-new-password",
+      confirm_password: "brand-new-password",
+    },
+  });
+  assert.equal(rereg.status, 201);
+  assert.notEqual(rereg.json.account.id, originalAccountId);
+
+  const freshPull = await harness.request("GET", "/v1/sync/pull?since=0", {
+    token: rereg.json.token,
+  });
+  assert.equal(freshPull.status, 200);
+  assert.deepEqual(freshPull.json, { cursor: 0, progress: [], library: [] });
+});
+
+test("live HTTP smoke test for account settings and DELETE endpoints against dev-server.mjs", async (t) => {
+  const server = await startDevServer({ port: 0, host: "127.0.0.1" });
+  t.after(() => server.close());
+
+  const regRes = await fetch(`${server.baseUrl}/v1/auth/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      email: "account-smoke@example.com",
+      password: "smoke-password-1",
+      confirm_password: "smoke-password-1",
+    }),
+  });
+  assert.equal(regRes.status, 201);
+  const { token: token1 } = await regRes.json();
+
+  const loginRes = await fetch(`${server.baseUrl}/v1/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      email: "account-smoke@example.com",
+      password: "smoke-password-1",
+    }),
+  });
+  assert.equal(loginRes.status, 200);
+  const { token: token2 } = await loginRes.json();
+
+  const pushRes = await fetch(`${server.baseUrl}/v1/sync/push`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token1}`,
+    },
+    body: JSON.stringify({
+      progress: [
+        {
+          kind: "movie",
+          meta_id: "tt888",
+          video_id: "tt888",
+          title: "HTTP Smoke Movie",
+          poster: null,
+          position_ms: 90_000,
+          duration_ms: 180_000,
+          watched: false,
+          times_watched: 0,
+          updated_at_ms: 1_700_000_000_000,
+          removed: false,
+        },
+      ],
+      library: [],
+    }),
+  });
+  assert.equal(pushRes.status, 200);
+
+  const sessionsRes = await fetch(`${server.baseUrl}/v1/auth/sessions`, {
+    headers: { Authorization: `Bearer ${token1}` },
+  });
+  assert.equal(sessionsRes.status, 200);
+  const { sessions } = await sessionsRes.json();
+  assert.equal(sessions.length, 2);
+  const otherSession = sessions.find((s) => !s.current);
+  assert.ok(otherSession);
+
+  const revokeOneRes = await fetch(
+    `${server.baseUrl}/v1/auth/sessions/${otherSession.id}`,
+    {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token1}` },
+    },
+  );
+  assert.equal(revokeOneRes.status, 200);
+  assert.deepEqual(await revokeOneRes.json(), {
+    ok: true,
+    revoked_current: false,
+  });
+
+  const revokedCheck = await fetch(`${server.baseUrl}/v1/auth/me`, {
+    headers: { Authorization: `Bearer ${token2}` },
+  });
+  assert.equal(revokedCheck.status, 401);
+
+  const loginRes3 = await fetch(`${server.baseUrl}/v1/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      email: "account-smoke@example.com",
+      password: "smoke-password-1",
+    }),
+  });
+  assert.equal(loginRes3.status, 200);
+  const { token: token3 } = await loginRes3.json();
+
+  const revokeOthersRes = await fetch(`${server.baseUrl}/v1/auth/sessions`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token1}` },
+  });
+  assert.equal(revokeOthersRes.status, 200);
+  assert.deepEqual(await revokeOthersRes.json(), {
+    ok: true,
+    revoked_sessions: 1,
+  });
+
+  const revokedBulkCheck = await fetch(`${server.baseUrl}/v1/auth/me`, {
+    headers: { Authorization: `Bearer ${token3}` },
+  });
+  assert.equal(revokedBulkCheck.status, 401);
+
+  const changePwRes = await fetch(`${server.baseUrl}/v1/auth/password`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token1}`,
+    },
+    body: JSON.stringify({
+      current_password: "smoke-password-1",
+      new_password: "smoke-password-2",
+      confirm_password: "smoke-password-2",
+    }),
+  });
+  assert.equal(changePwRes.status, 200);
+  assert.deepEqual(await changePwRes.json(), { ok: true, revoked_sessions: 0 });
+
+  const clearRes = await fetch(`${server.baseUrl}/v1/sync/history/clear`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token1}` },
+  });
+  assert.equal(clearRes.status, 200);
+  assert.deepEqual(await clearRes.json(), { ok: true, cleared: 1, cursor: 2 });
+
+  const exportRes = await fetch(`${server.baseUrl}/v1/account/export`, {
+    headers: { Authorization: `Bearer ${token1}` },
+  });
+  assert.equal(exportRes.status, 200);
+  const exported = await exportRes.json();
+  assert.equal(exported.account.email, "account-smoke@example.com");
+  assert.equal(exported.active_sessions, 1);
+  assert.equal(exported.progress.length, 1);
+  assert.equal(exported.progress[0].removed, true);
+
+  const deleteRes = await fetch(`${server.baseUrl}/v1/account`, {
+    method: "DELETE",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token1}`,
+    },
+    body: JSON.stringify({ password: "smoke-password-2" }),
+  });
+  assert.equal(deleteRes.status, 200);
+  assert.deepEqual(await deleteRes.json(), { ok: true });
+
+  const afterDelete = await fetch(`${server.baseUrl}/v1/auth/me`, {
+    headers: { Authorization: `Bearer ${token1}` },
+  });
+  assert.equal(afterDelete.status, 401);
 });

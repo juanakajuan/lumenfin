@@ -1,6 +1,8 @@
 use crate::{
-    ActiveInput, AddonDetailInfo, AddonsCatalog, CINEMA, Dropdown, Modal, Session,
+    ActiveInput, AddonDetailInfo, AddonsCatalog, CINEMA, Dropdown, Modal, PinSetupMode, Session,
     SettingsSection,
+    discord::{self, ClientIdSource, Status as DiscordStatus},
+    profiles::ProfileLockTimeout,
     store::{
         AudioLeveler, NEXT_VIDEO_COUNTDOWN_OPTIONS, NavStyle, PLAYBACK_SPEED_PRESETS,
         SUB_BG_COLORS, SUB_OFFSET_MAX, SUB_OFFSET_MIN, SUB_OFFSET_STEP, SUB_OUTLINE_COLORS,
@@ -54,8 +56,8 @@ struct SettingsSearchItem {
 const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
     SettingsSearchItem {
         title: "Lumenfin Account & Sync",
-        subtitle: "Sign in, sync watch progress, and manage your account",
-        keywords: "account login sign in link sync import export unlink",
+        subtitle: "Sign in, sync watch progress, change password, manage sessions, export or delete account",
+        keywords: "account login sign in link sync import export unlink password security sessions active devices delete clear history",
         section: SettingsSection::Account,
     },
     SettingsSearchItem {
@@ -179,18 +181,6 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
         section: SettingsSection::Player,
     },
     SettingsSearchItem {
-        title: "Trakt Scrobbling",
-        subtitle: "Connect Trakt.tv for automatic watch history sync",
-        keywords: "trakt scrobble integration sync",
-        section: SettingsSection::Integrations,
-    },
-    SettingsSearchItem {
-        title: "Subscribe to Calendar (iCal)",
-        subtitle: "External calendar feed and one-click .ics export on Calendar tab",
-        keywords: "calendar ical ics export subscribe integration",
-        section: SettingsSection::Integrations,
-    },
-    SettingsSearchItem {
         title: "Hardware-Accelerated Decoding & Audio Passthrough",
         subtitle: "Playback engine, surround sound, GPU processing, and custom mpv config",
         keywords: "device playback surround passthrough hardware decoding gpu minimize mpv config lumenfin-video",
@@ -198,8 +188,14 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
     },
     SettingsSearchItem {
         title: "Desktop App Behavior",
-        subtitle: "Minimize to system tray on close, Esc fullscreen behavior, Discord Rich Presence",
-        keywords: "desktop quit close tray minimize esc fullscreen discord rich presence",
+        subtitle: "Minimize to system tray on close and Esc fullscreen behavior",
+        keywords: "desktop quit close tray minimize esc fullscreen",
+        section: SettingsSection::Device,
+    },
+    SettingsSearchItem {
+        title: "Discord Rich Presence",
+        subtitle: "Show your current title, episode, and playback progress on Discord",
+        keywords: "discord rich presence rpc status activity watching client application id",
         section: SettingsSection::Device,
     },
     SettingsSearchItem {
@@ -210,8 +206,8 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
     },
     SettingsSearchItem {
         title: "Manage Profiles",
-        subtitle: "Create profiles, PIN lock, lock timeout, clone add-ons",
-        keywords: "profiles pin lock timeout clone addons add-ons household",
+        subtitle: "Create profiles, switch profiles, set PIN lock, lock timeout, clone add-ons",
+        keywords: "profiles pin lock timeout clone addons add-ons household switch edit delete",
         section: SettingsSection::ManageProfiles,
     },
     SettingsSearchItem {
@@ -1501,15 +1497,16 @@ impl Session {
         let search_focused = self.active_input == ActiveInput::SettingsSearch;
         let is_linked = self.data.account.is_some();
         let sync_email = self.data.sync_account.as_ref().map(|a| a.email.clone());
-        let sidebar_account_title = sync_email
-            .clone()
-            .unwrap_or_else(|| if is_linked { "Stremio Account".into() } else { "Guest".into() });
-        let sidebar_account_sub = if sync_email.is_some() {
-            "Lumenfin Sync active"
+        let active_profile = self.data.active_profile();
+        let sidebar_account_title = active_profile.name.clone();
+        let sidebar_account_color = active_profile.avatar_color;
+        let sidebar_account_has_pin = active_profile.has_pin();
+        let sidebar_account_sub = if let Some(email) = sync_email {
+            email
         } else if is_linked {
-            "Stremio linked"
+            "Stremio linked".to_owned()
         } else {
-            "Sign in / Create account"
+            "Local profile · Sign in".to_owned()
         };
 
         let account_selected = section == SettingsSection::Account && search_trimmed.is_empty();
@@ -1536,19 +1533,13 @@ impl Session {
                     s.bg(ca(SURFACE))
                 }
             })
-            .child(
-                div()
-                    .size(sp(38.))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .bg(ca(ACCENT_SOFT))
-                    .border_2()
-                    .border_color(c(ACCENT))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icons::icon(icons::PERSON, 18., cha(FG_PRIMARY))),
-            )
+            .child(profile_avatar_circle(
+                sidebar_account_color,
+                38.,
+                18.,
+                sidebar_account_has_pin,
+                true,
+            ))
             .child(
                 div()
                     .flex_1()
@@ -1663,7 +1654,6 @@ impl Session {
                 &[
                     (SettingsSection::Interface, icons::GRID),
                     (SettingsSection::Player, icons::TRAILER),
-                    (SettingsSection::Integrations, icons::LINK),
                 ],
             ),
             (
@@ -1779,10 +1769,9 @@ impl Session {
             match section {
                 SettingsSection::Interface => self.render_settings_interface(cx),
                 SettingsSection::Player => self.render_settings_player(cx),
-                SettingsSection::Integrations => self.render_settings_integrations(),
                 SettingsSection::Device => self.render_settings_device(cx),
                 SettingsSection::Streaming => self.render_settings_streaming(cx),
-                SettingsSection::ManageProfiles => self.render_settings_profiles(),
+                SettingsSection::ManageProfiles => self.render_settings_profiles(cx),
                 SettingsSection::Account => self.render_settings_account(cx),
                 SettingsSection::Shortcuts => self.render_settings_shortcuts(),
                 SettingsSection::Help => self.render_settings_help(cx),
@@ -3038,41 +3027,6 @@ impl Session {
             .child(advanced_group)
     }
 
-    fn render_settings_integrations(&self) -> Div {
-        let integrations_group = settings_group(
-            "Connected Services",
-            vec![
-                settings_row(
-                    "Trakt Scrobbling",
-                    Some("Automatically sync watched status and progress to Trakt.tv"),
-                    not_implemented_badge(),
-                )
-                .into_any_element(),
-                settings_row(
-                    "Subscribe to Calendar (iCal)",
-                    Some(
-                        "Live iCal feed URLs are not yet available. One-click .ics calendar export is available on the Calendar tab.",
-                    ),
-                    not_implemented_badge(),
-                )
-                .into_any_element(),
-            ],
-        );
-
-        column()
-            .w_full()
-            .gap(sp(22.))
-            .child(
-                column()
-                    .gap(sp(4.))
-                    .child(heading("Integrations"))
-                    .child(caption(
-                        "Connect external tracking and calendar services to Lumenfin.",
-                    )),
-            )
-            .child(integrations_group)
-    }
-
     fn render_settings_device(&self, cx: &Context<Self>) -> Div {
         let hw_note = row()
             .w_full()
@@ -3155,6 +3109,137 @@ impl Session {
         let esc_active_pill =
             status_badge("Active by default", ACTION_SOFT, ACTION_BORDER, ch(ACTION));
 
+        let discord_id_source = discord::current_client_id_source(&self.data.discord_client_id);
+        let discord_env_override = matches!(
+            discord_id_source,
+            ClientIdSource::EnvOverride(_) | ClientIdSource::InvalidEnvOverride
+        );
+        let discord_status_pill =
+            (self.data.discord_rich_presence || discord_env_override).then(|| {
+                match &self.discord_status {
+                    DiscordStatus::Connected => {
+                        status_badge("Connected", ACTION_SOFT, ACTION_BORDER, ch(ACTION))
+                    }
+                    DiscordStatus::WaitingForDiscord => status_badge(
+                        "Waiting for Discord",
+                        ACCENT_SOFT,
+                        ACCENT_BORDER,
+                        ch(ACCENT),
+                    ),
+                    DiscordStatus::NeedsClientId => {
+                        status_badge("App ID required", WARNING_SOFT, WARNING_BORDER, ch(WARNING))
+                    }
+                    DiscordStatus::InvalidClientId => {
+                        status_badge("Invalid App ID", DANGER_SOFT, DANGER_BORDER, ch(DANGER))
+                    }
+                    DiscordStatus::Error(_) => {
+                        status_badge("Connection error", DANGER_SOFT, DANGER_BORDER, ch(DANGER))
+                    }
+                    DiscordStatus::Disabled => match discord_id_source {
+                        ClientIdSource::InvalidEnvOverride => {
+                            status_badge("Invalid env ID", DANGER_SOFT, DANGER_BORDER, ch(DANGER))
+                        }
+                        _ => status_badge("Off", SURFACE_HOVER, BORDER_SUBTLE, cha(FG_SECONDARY)),
+                    },
+                }
+            });
+        let discord_row_subtitle = match &self.discord_status {
+            DiscordStatus::Error(err) => format!("Discord IPC error: {err}"),
+            _ => "Show your current title, episode, and playback progress on Discord".to_owned(),
+        };
+
+        let discord_id_focused = self.active_input == ActiveInput::DiscordClientId;
+        let discord_id_display = if self.discord_client_id_input.is_empty() {
+            if discord_id_focused {
+                "│".to_owned()
+            } else {
+                "e.g. 1234567890123456789".to_owned()
+            }
+        } else if discord_id_focused {
+            format!("{}│", self.discord_client_id_input)
+        } else {
+            self.discord_client_id_input.clone()
+        };
+        let discord_id_subtitle = match discord_id_source {
+            ClientIdSource::EnvOverride(_) => {
+                "Using LUMENFIN_DISCORD_CLIENT_ID from the environment; saved value applies when unset"
+            }
+            ClientIdSource::InvalidEnvOverride => {
+                "LUMENFIN_DISCORD_CLIENT_ID is invalid; fix or unset it to use a saved Application ID"
+            }
+            _ => {
+                "Paste your Discord Application ID from discord.com/developers/applications (or set LUMENFIN_DISCORD_CLIENT_ID)"
+            }
+        };
+        let discord_env_badge = discord_env_override.then(|| {
+            status_badge("Env override", ACCENT_SOFT, ACCENT_BORDER, ch(ACCENT)).into_any_element()
+        });
+        let show_discord_clear =
+            !self.discord_client_id_input.is_empty() || !self.data.discord_client_id.is_empty();
+        let discord_id_controls = row()
+            .w_full()
+            .flex_wrap()
+            .gap(sp(10.))
+            .child(
+                div()
+                    .id("set-discord-client-id")
+                    .flex_1()
+                    .min_w(sp(220.))
+                    .h(sp(40.))
+                    .px(sp(14.))
+                    .rounded(sp(10.))
+                    .bg(ca(SURFACE_HOVER))
+                    .border_1()
+                    .border_color(if discord_id_focused {
+                        c(ACCENT)
+                    } else {
+                        ca(BORDER_SUBTLE)
+                    })
+                    .flex()
+                    .items_center()
+                    .cursor_text()
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.active_input = ActiveInput::DiscordClientId;
+                        s.dropdown = Dropdown::None;
+                        cx.notify();
+                    }))
+                    .tip("Click to enter your Discord Application ID")
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .text_color(if self.discord_client_id_input.is_empty() {
+                                ca(FG_TERTIARY)
+                            } else {
+                                ca(FG_PRIMARY)
+                            })
+                            .child(discord_id_display),
+                    ),
+            )
+            .child(
+                accent_pill_btn("save-discord-client-id", None, "Save", cx, |s, _| {
+                    s.save_discord_client_id();
+                })
+                .h(sp(40.))
+                .tip("Save Discord Application ID"),
+            )
+            .when(show_discord_clear, |d| {
+                d.child(
+                    surface_pill_btn(
+                        "clear-discord-client-id",
+                        Some(icons::CLOSE),
+                        "Clear",
+                        cx,
+                        |s, _| s.clear_discord_client_id(),
+                    )
+                    .h(sp(40.))
+                    .tip("Clear saved Discord Application ID"),
+                )
+            });
+
         let desktop_group = settings_group(
             "Desktop App",
             vec![
@@ -3172,8 +3257,31 @@ impl Session {
                 .into_any_element(),
                 settings_row(
                     "Discord Rich Presence",
-                    Some("Show your current title and playback progress on Discord"),
-                    not_implemented_badge(),
+                    Some(&discord_row_subtitle),
+                    row()
+                        .gap(sp(10.))
+                        .children(discord_status_pill)
+                        .child(
+                            toggle_switch(
+                                "set-discord-rich-presence",
+                                self.data.discord_rich_presence,
+                                cx,
+                                |s, _| s.toggle_discord_rich_presence(),
+                            )
+                            .tip(if self.data.discord_rich_presence {
+                                "Disable Discord Rich Presence"
+                            } else {
+                                "Enable Discord Rich Presence"
+                            }),
+                        ),
+                )
+                .into_any_element(),
+                settings_stacked_row(
+                    "Discord Application ID",
+                    Some(discord_id_subtitle),
+                    false,
+                    discord_env_badge,
+                    discord_id_controls,
                 )
                 .into_any_element(),
             ],
@@ -3423,12 +3531,6 @@ impl Session {
                     profile_pills,
                 )
                 .into_any_element(),
-                settings_row(
-                    "Hardware-Accelerated Transcoding Profile",
-                    Some("GPU transcoding preset used when casting streams"),
-                    not_implemented_badge(),
-                )
-                .into_any_element(),
             ],
         );
 
@@ -3447,166 +3549,312 @@ impl Session {
             .child(options_group)
     }
 
-    fn render_settings_profiles(&self) -> Div {
-        let profile_strip = div()
-            .w_full()
-            .p(sp(18.))
-            .flex()
-            .items_center()
-            .gap(sp(16.))
-            .child(
-                div()
-                    .size(sp(56.))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .bg(ca(ACCENT_SOFT))
-                    .border_2()
-                    .border_color(c(ACCENT))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icons::icon(icons::PERSON, 24., cha(FG_PRIMARY))),
-            )
-            .child(
-                column()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(sp(2.))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ca(FG_PRIMARY))
-                            .child("Main Profile"),
-                    )
-                    .child(muted("Active local profile")),
-            )
-            .child(not_implemented_badge());
+    fn render_settings_profiles(&self, cx: &Context<Self>) -> Div {
+        let active_profile = self.data.active_profile().clone();
+        let active_id = active_profile.id.clone();
+        let profile_count = self.data.profiles.len();
+        let can_delete = profile_count > 1;
 
-        let profiles_group = settings_group("Profiles", vec![profile_strip.into_any_element()]);
+        let mut profile_rows: Vec<AnyElement> = Vec::with_capacity(profile_count);
+        for (idx, stored) in self.data.profiles.iter().enumerate() {
+            let meta = &stored.meta;
+            let is_active = meta.id == active_id;
+            let (lib, hist, addons) = self.data.profile_counts(&meta.id);
+            let email = if is_active {
+                self.data.sync_account.as_ref().map(|a| a.email.as_str())
+            } else {
+                stored
+                    .payload
+                    .as_ref()
+                    .and_then(|p| p.sync_account.as_ref())
+                    .map(|a| a.email.as_str())
+            };
+            let mut subtitle = format!(
+                "{lib} {} · {hist} history · {addons} {}",
+                if lib == 1 { "title" } else { "titles" },
+                if addons == 1 { "add-on" } else { "add-ons" },
+            );
+            if let Some(addr) = email {
+                subtitle.push_str(" · ");
+                subtitle.push_str(addr);
+            }
+
+            let mut title_row = row().flex_wrap().gap(sp(8.)).child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .child(meta.name.clone()),
+            );
+            if is_active {
+                title_row = title_row.child(status_badge(
+                    "Active",
+                    ACTION_SOFT,
+                    ACTION_BORDER,
+                    ch(ACTION),
+                ));
+            }
+            if meta.is_admin {
+                title_row = title_row.child(status_badge(
+                    "Admin",
+                    ACCENT_SOFT,
+                    ACCENT_BORDER,
+                    ch(ACCENT),
+                ));
+            }
+            if meta.has_pin() {
+                title_row = title_row.child(status_badge(
+                    "PIN",
+                    SURFACE_HOVER,
+                    BORDER_MEDIUM,
+                    cha(FG_SECONDARY),
+                ));
+            }
+
+            let mut actions = row().flex_wrap().gap(sp(8.));
+            if !is_active {
+                let switch_id = meta.id.clone();
+                let switch_name = meta.name.clone();
+                actions = actions.child(
+                    surface_pill_btn(("profile-switch", idx), None, "Switch", cx, move |s, _| {
+                        s.request_switch_profile(switch_id.clone(), true)
+                    })
+                    .h(sp(34.))
+                    .tip(format!("Switch to {switch_name}")),
+                );
+            }
+            let edit_id = meta.id.clone();
+            let edit_name = meta.name.clone();
+            actions = actions.child(
+                surface_pill_btn(("profile-edit", idx), None, "Edit", cx, move |s, _| {
+                    s.open_edit_profile_modal(edit_id.clone());
+                })
+                .h(sp(34.))
+                .tip(format!("Edit {edit_name}")),
+            );
+            if can_delete {
+                let delete_id = meta.id.clone();
+                let delete_name = meta.name.clone();
+                actions = actions.child(
+                    danger_pill_btn(("profile-delete", idx), None, "Delete", cx, move |s, _| {
+                        s.open_delete_profile_modal(delete_id.clone());
+                    })
+                    .h(sp(34.))
+                    .tip(format!("Delete {delete_name}")),
+                );
+            }
+
+            profile_rows.push(
+                div()
+                    .id(("settings-profile-row", idx))
+                    .w_full()
+                    .px(sp(18.))
+                    .py(sp(14.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(sp(14.))
+                    .child(
+                        row()
+                            .flex_1()
+                            .min_w(sp(220.))
+                            .gap(sp(14.))
+                            .child(profile_avatar_circle(
+                                meta.avatar_color,
+                                46.,
+                                22.,
+                                meta.has_pin(),
+                                is_active,
+                            ))
+                            .child(
+                                column()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(sp(3.))
+                                    .child(title_row)
+                                    .child(muted(subtitle)),
+                            ),
+                    )
+                    .child(actions)
+                    .into_any_element(),
+            );
+        }
+
+        let profiles_group = settings_group("Profiles", profile_rows);
+
+        let has_pin = active_profile.has_pin();
+        let pin_badge = if has_pin {
+            status_badge("Enabled", ACTION_SOFT, ACTION_BORDER, ch(ACTION))
+        } else {
+            status_badge("Off", SURFACE_HOVER, BORDER_SUBTLE, cha(FG_SECONDARY))
+        };
+
+        let pin_actions = if has_pin {
+            let change_id = active_id.clone();
+            let remove_id = active_id.clone();
+            row()
+                .flex_wrap()
+                .gap(sp(8.))
+                .child(pin_badge)
+                .child(
+                    surface_pill_btn(
+                        "profile-pin-lock-now",
+                        Some(icons::LOCK),
+                        "Lock Now",
+                        cx,
+                        |s, _| s.lock_active_profile_now(),
+                    )
+                    .h(sp(36.))
+                    .tip("Lock the active profile immediately"),
+                )
+                .child(
+                    surface_pill_btn("profile-pin-change", None, "Change PIN", cx, move |s, _| {
+                        s.open_pin_setup_modal(change_id.clone(), PinSetupMode::Change);
+                    })
+                    .h(sp(36.))
+                    .tip("Change the active profile's 4-digit PIN"),
+                )
+                .child(
+                    danger_pill_btn("profile-pin-remove", None, "Remove PIN", cx, move |s, _| {
+                        s.open_pin_setup_modal(remove_id.clone(), PinSetupMode::Remove);
+                    })
+                    .h(sp(36.))
+                    .tip("Remove PIN protection from the active profile"),
+                )
+        } else {
+            let set_id = active_id.clone();
+            row().flex_wrap().gap(sp(8.)).child(pin_badge).child(
+                surface_pill_btn(
+                    "profile-pin-set",
+                    Some(icons::LOCK),
+                    "Set PIN",
+                    cx,
+                    move |s, _| s.open_pin_setup_modal(set_id.clone(), PinSetupMode::Set),
+                )
+                .h(sp(36.))
+                .tip("Require a 4-digit PIN to open this profile"),
+            )
+        };
+
+        let mut timeout_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
+        for (idx, timeout) in ProfileLockTimeout::ALL.into_iter().enumerate() {
+            timeout_pills = timeout_pills.child(
+                settings_option_pill(
+                    ("profile-lock-timeout", idx),
+                    timeout.label(),
+                    active_profile.lock_timeout == timeout,
+                    !has_pin,
+                    cx,
+                    move |s, _| s.set_active_profile_lock_timeout(timeout),
+                )
+                .tip(format!(
+                    "Set inactivity lock timeout to {}",
+                    timeout.label()
+                )),
+            );
+        }
+        let timeout_subtitle = if has_pin {
+            "Automatically lock this profile after inactivity (paused during active playback)"
+        } else {
+            "Set a PIN to enable inactivity lock"
+        };
+        let timeout_row = settings_stacked_row(
+            "Profile Lock Timeout",
+            Some(timeout_subtitle),
+            !has_pin,
+            Some(
+                settings_readout_pill(active_profile.lock_timeout.label(), has_pin)
+                    .into_any_element(),
+            ),
+            timeout_pills,
+        );
+
+        let active_addon_count = self.data.addons.len();
+        let clone_subtitle = format!(
+            "Copy {active_addon_count} installed {} to another profile",
+            if active_addon_count == 1 {
+                "add-on"
+            } else {
+                "add-ons"
+            }
+        );
+        let clone_btn: AnyElement = if profile_count >= 2 {
+            surface_pill_btn(
+                "profile-clone-addons",
+                Some(icons::COPY),
+                "Clone Add-ons",
+                cx,
+                |s, _| s.open_clone_addons_modal(),
+            )
+            .h(sp(36.))
+            .tip("Copy installed add-ons to another profile")
+            .into_any_element()
+        } else {
+            disabled_surface_pill("profile-clone-addons", None, "Add a profile first")
+                .h(sp(36.))
+                .tip("Create a second profile to clone add-ons")
+                .into_any_element()
+        };
+
+        let controls_header = div()
+            .w_full()
+            .px(sp(18.))
+            .py(sp(10.))
+            .bg(ca(SURFACE_HOVER))
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(ca(FG_SECONDARY))
+            .child(format!("Controls for {}", active_profile.name));
 
         let controls_group = settings_group(
             "Profile Controls",
             vec![
+                controls_header.into_any_element(),
                 settings_row(
                     "PIN Lock",
                     Some("Require a 4-digit PIN before opening this profile"),
-                    row()
-                        .gap(sp(10.))
-                        .child(icons::icon(icons::LOCK, 16., cha(FG_TERTIARY)))
-                        .child(not_implemented_badge()),
+                    pin_actions,
                 )
                 .into_any_element(),
-                settings_row(
-                    "Profile Lock Timeout",
-                    Some("Automatically require PIN again after inactivity"),
-                    not_implemented_badge(),
-                )
-                .into_any_element(),
-                settings_row(
-                    "Clone Add-ons",
-                    Some("Copy your installed add-on collection to another profile"),
-                    not_implemented_badge(),
-                )
-                .into_any_element(),
+                timeout_row.into_any_element(),
+                settings_row("Clone Add-ons", Some(&clone_subtitle), clone_btn).into_any_element(),
             ],
         );
 
-        column()
+        let header = row()
             .w_full()
-            .gap(sp(22.))
+            .flex_wrap()
+            .justify_between()
+            .gap(sp(12.))
             .child(
                 column()
+                    .flex_1()
+                    .min_w(sp(220.))
                     .gap(sp(4.))
                     .child(heading("Manage Profiles"))
                     .child(caption(
                         "Create separate household profiles, set PIN locks, and share add-ons.",
                     )),
             )
-            .child(not_implemented_banner(
-                "Multi-Profile Support",
-                "Lumenfin currently runs a single local profile. Multi-profile switching, PIN locking, and add-on cloning are not yet implemented.",
-            ))
-            .child(profiles_group)
-            .child(controls_group)
-    }
+            .child(
+                accent_pill_btn(
+                    "profiles-add-btn",
+                    Some(icons::ADD),
+                    "Add Profile",
+                    cx,
+                    |s, _| s.open_create_profile_modal(),
+                )
+                .h(sp(40.))
+                .tip("Create a new household profile"),
+            );
 
-    fn render_sync_input_field(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        placeholder: &'static str,
-        value: &str,
-        masked: bool,
-        target: ActiveInput,
-        cx: &Context<Self>,
-    ) -> Div {
-        let focused = self.active_input == target;
-        let display = if value.is_empty() {
-            if focused {
-                "│".to_owned()
-            } else {
-                placeholder.to_owned()
-            }
-        } else {
-            let shown = if masked {
-                "•".repeat(value.chars().count())
-            } else {
-                value.to_owned()
-            };
-            if focused {
-                format!("{shown}│")
-            } else {
-                shown
-            }
-        };
         column()
             .w_full()
-            .gap(sp(6.))
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(ca(FG_SECONDARY))
-                    .child(label),
-            )
-            .child(
-                div()
-                    .id(id)
-                    .w_full()
-                    .h(sp(40.))
-                    .px(sp(14.))
-                    .rounded(sp(10.))
-                    .bg(ca(SURFACE_HOVER))
-                    .border_1()
-                    .border_color(if focused {
-                        c(ACCENT)
-                    } else {
-                        ca(BORDER_SUBTLE)
-                    })
-                    .flex()
-                    .items_center()
-                    .cursor_text()
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        cx.stop_propagation();
-                        s.active_input = target;
-                        s.dropdown = Dropdown::None;
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .text_color(if value.is_empty() {
-                                ca(FG_TERTIARY)
-                            } else {
-                                ca(FG_PRIMARY)
-                            })
-                            .child(display),
-                    ),
-            )
+            .gap(sp(22.))
+            .child(header)
+            .child(profiles_group)
+            .child(controls_group)
     }
 
     fn render_lumenfin_sync_card(&self, cx: &Context<Self>) -> Div {
@@ -3763,41 +4011,53 @@ impl Session {
                 .w_full()
                 .gap(sp(12.))
                 .child(mode_toggle)
-                .child(self.render_sync_input_field(
-                    "sync-input-server",
-                    "Sync server URL",
-                    "https://lumenfin-sync.juanix.workers.dev",
-                    &self.sync_server_input,
-                    false,
-                    ActiveInput::SyncServerUrl,
+                .child(form_input_field(
+                    InputFieldProps {
+                        id: "sync-input-server",
+                        label: "Sync server URL",
+                        placeholder: "https://lumenfin-sync.juanix.workers.dev",
+                        value: &self.sync_server_input,
+                        masked: false,
+                        target: ActiveInput::SyncServerUrl,
+                    },
+                    self.active_input == ActiveInput::SyncServerUrl,
                     cx,
                 ))
-                .child(self.render_sync_input_field(
-                    "sync-input-email",
-                    "Email",
-                    "you@example.com",
-                    &self.sync_email_input,
-                    false,
-                    ActiveInput::SyncEmail,
+                .child(form_input_field(
+                    InputFieldProps {
+                        id: "sync-input-email",
+                        label: "Email",
+                        placeholder: "you@example.com",
+                        value: &self.sync_email_input,
+                        masked: false,
+                        target: ActiveInput::SyncEmail,
+                    },
+                    self.active_input == ActiveInput::SyncEmail,
                     cx,
                 ))
-                .child(self.render_sync_input_field(
-                    "sync-input-password",
-                    "Password",
-                    "At least 8 characters",
-                    &self.sync_password_input,
-                    true,
-                    ActiveInput::SyncPassword,
+                .child(form_input_field(
+                    InputFieldProps {
+                        id: "sync-input-password",
+                        label: "Password",
+                        placeholder: "At least 8 characters",
+                        value: &self.sync_password_input,
+                        masked: true,
+                        target: ActiveInput::SyncPassword,
+                    },
+                    self.active_input == ActiveInput::SyncPassword,
                     cx,
                 ));
             if register_mode {
-                form = form.child(self.render_sync_input_field(
-                    "sync-input-confirm",
-                    "Confirm password",
-                    "Re-enter password",
-                    &self.sync_confirm_password_input,
-                    true,
-                    ActiveInput::SyncConfirmPassword,
+                form = form.child(form_input_field(
+                    InputFieldProps {
+                        id: "sync-input-confirm",
+                        label: "Confirm password",
+                        placeholder: "Re-enter password",
+                        value: &self.sync_confirm_password_input,
+                        masked: true,
+                        target: ActiveInput::SyncConfirmPassword,
+                    },
+                    self.active_input == ActiveInput::SyncConfirmPassword,
                     cx,
                 ));
             }
@@ -3819,23 +4079,105 @@ impl Session {
     }
 
     fn render_settings_account(&self, cx: &Context<Self>) -> Div {
-        let summary_line = format_account_summary(
-            self.data.library.len(),
-            self.data.history.len(),
-            self.data.addons.len(),
+        let signed_in = self.data.sync_account.is_some();
+        let profile_count = self.data.profiles.len();
+        let summary_line = format!(
+            "{} · {profile_count} {}",
+            format_account_summary(
+                self.data.library.len(),
+                self.data.history.len(),
+                self.data.addons.len(),
+            ),
+            if profile_count == 1 {
+                "profile"
+            } else {
+                "profiles"
+            },
         );
+
+        let change_pw_btn: AnyElement = if signed_in {
+            surface_pill_btn(
+                "account-change-password",
+                Some(icons::LOCK),
+                "Change Password",
+                cx,
+                |s, _| s.open_change_password_modal(),
+            )
+            .h(sp(36.))
+            .tip("Update your Lumenfin Sync account password")
+            .into_any_element()
+        } else {
+            disabled_surface_pill("account-change-password", None, "Sign in required")
+                .h(sp(36.))
+                .tip("Sign in to Lumenfin Sync to change your password")
+                .into_any_element()
+        };
+
+        let sessions_right: AnyElement = if signed_in {
+            let mut wrap = row().flex_wrap().gap(sp(8.));
+            if self.account_security_form.sessions_loaded {
+                let count = self.account_security_form.sessions.len();
+                wrap = wrap.child(status_badge(
+                    format!("{count} active"),
+                    SURFACE_HOVER,
+                    BORDER_SUBTLE,
+                    cha(FG_SECONDARY),
+                ));
+            }
+            wrap.child(
+                surface_pill_btn(
+                    "account-manage-sessions",
+                    Some(icons::SERVER),
+                    "Manage Sessions",
+                    cx,
+                    |s, _| s.open_active_sessions_modal(),
+                )
+                .h(sp(36.))
+                .tip("View and revoke active sign-in sessions"),
+            )
+            .into_any_element()
+        } else {
+            disabled_surface_pill("account-manage-sessions", None, "Sign in required")
+                .h(sp(36.))
+                .tip("Sign in to Lumenfin Sync to manage active sessions")
+                .into_any_element()
+        };
 
         let security_group = settings_group(
             "Security",
             vec![
                 settings_row(
-                    "Password & Security",
-                    Some("Update your Lumenfin account password and active sessions"),
-                    not_implemented_badge(),
+                    "Password",
+                    Some("Update your Lumenfin account password"),
+                    change_pw_btn,
+                )
+                .into_any_element(),
+                settings_row(
+                    "Active Sessions",
+                    Some("View and revoke active sign-in sessions across devices"),
+                    sessions_right,
                 )
                 .into_any_element(),
             ],
         );
+
+        let clear_history_btn: AnyElement = if signed_in {
+            danger_pill_btn(
+                "account-clear-cloud-history",
+                None,
+                "Clear History",
+                cx,
+                |s, _| s.open_clear_cloud_history_modal(),
+            )
+            .h(sp(36.))
+            .tip("Reset synced watch progress on Lumenfin Cloud")
+            .into_any_element()
+        } else {
+            disabled_surface_pill("account-clear-cloud-history", None, "Sign in required")
+                .h(sp(36.))
+                .tip("Sign in to Lumenfin Sync to clear cloud watch history")
+                .into_any_element()
+        };
 
         let data_group = settings_group(
             "Your Data",
@@ -3848,18 +4190,44 @@ impl Session {
                 .into_any_element(),
                 settings_row(
                     "Export Account Data",
-                    Some("Download a full copy of your library and history"),
-                    not_implemented_badge(),
+                    Some("Download a sanitized JSON copy of your library, history, add-ons, and profiles"),
+                    surface_pill_btn(
+                        "account-export-data",
+                        Some(icons::DOWNLOAD),
+                        "Export JSON",
+                        cx,
+                        |s, _| s.export_account_data(),
+                    )
+                    .h(sp(36.))
+                    .tip("Export sanitized local and cloud account data as JSON"),
                 )
                 .into_any_element(),
                 settings_row(
                     "Clear Cloud History",
                     Some("Reset synced watch progress on Lumenfin"),
-                    not_implemented_badge(),
+                    clear_history_btn,
                 )
                 .into_any_element(),
             ],
         );
+
+        let delete_account_btn: AnyElement = if signed_in {
+            danger_pill_btn(
+                "account-delete-account",
+                None,
+                "Delete Account",
+                cx,
+                |s, _| s.open_delete_account_modal(),
+            )
+            .h(sp(36.))
+            .tip("Permanently remove your Lumenfin Sync cloud account")
+            .into_any_element()
+        } else {
+            disabled_surface_pill("account-delete-account", None, "Sign in required")
+                .h(sp(36.))
+                .tip("Sign in to Lumenfin Sync to delete your cloud account")
+                .into_any_element()
+        };
 
         let deletion_group = settings_group(
             "Account Deletion",
@@ -3867,7 +4235,7 @@ impl Session {
                 settings_row(
                     "Delete Lumenfin Account",
                     Some("Permanently remove your Lumenfin account and cloud data"),
-                    not_implemented_badge(),
+                    delete_account_btn,
                 )
                 .into_any_element(),
             ],
@@ -4134,5 +4502,45 @@ mod tests {
         assert!(!settings_search_matches("secondary subtitle").is_empty());
         assert!(!settings_search_matches("clear cache").is_empty());
         assert!(!settings_search_matches("bittorrent p2p").is_empty());
+        assert!(settings_search_matches("trakt").is_empty());
+        assert!(settings_search_matches("scrobble").is_empty());
+        assert!(settings_search_matches("calendar").is_empty());
+        assert!(settings_search_matches("integration").is_empty());
+        let sync_matches = settings_search_matches("sync");
+        assert_eq!(sync_matches.len(), 1);
+        assert_eq!(sync_matches[0].section, crate::SettingsSection::Account);
+        assert!(
+            settings_search_matches("discord rich presence")
+                .iter()
+                .any(|item| item.title == "Discord Rich Presence")
+        );
+        assert!(
+            settings_search_matches("application id")
+                .iter()
+                .any(|item| item.title == "Discord Rich Presence")
+        );
+
+        for query in [
+            "password",
+            "sessions",
+            "delete account",
+            "clear history",
+            "export",
+        ] {
+            let hits = settings_search_matches(query);
+            assert!(
+                hits.iter()
+                    .any(|item| item.section == crate::SettingsSection::Account),
+                "expected Account match for {query}"
+            );
+        }
+        for query in ["clone", "pin", "lock timeout", "household", "switch"] {
+            let hits = settings_search_matches(query);
+            assert!(
+                hits.iter()
+                    .any(|item| item.section == crate::SettingsSection::ManageProfiles),
+                "expected ManageProfiles match for {query}"
+            );
+        }
     }
 }

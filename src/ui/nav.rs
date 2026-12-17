@@ -182,6 +182,9 @@ impl Session {
         };
 
         let menu_open = self.dropdown == Dropdown::ProfileMenu;
+        let active_profile = self.data.active_profile();
+        let active_color = active_profile.avatar_color;
+        let active_name = active_profile.name.clone();
         let has_account = self.data.sync_account.is_some() || self.data.account.is_some();
         let profile_active =
             menu_open || has_account || matches!(page, Page::Addons | Page::Settings);
@@ -234,7 +237,7 @@ impl Session {
                     .bg(glass_nav_bg())
                     .border_2()
                     .border_color(if profile_active {
-                        c(ACCENT)
+                        c(active_color.hex())
                     } else {
                         ca(BORDER_GLASS)
                     })
@@ -255,9 +258,9 @@ impl Session {
                         cx.notify();
                     }))
                     .tip(if menu_open {
-                        "Close Account Menu"
+                        "Close Account Menu".to_owned()
                     } else {
-                        "Account & Menu"
+                        format!("{active_name} · Account & Menu")
                     }),
             )
             .when(menu_open, |d| {
@@ -597,6 +600,10 @@ impl Session {
                 .when(show_dropdown, |d| d.child(self.render_search_dropdown(cx)))
         };
 
+        let active_profile = self.data.active_profile();
+        let active_color = active_profile.avatar_color;
+        let active_has_pin = active_profile.has_pin();
+        let active_name = active_profile.name.clone();
         let right = div()
             .relative()
             .flex()
@@ -650,28 +657,15 @@ impl Session {
                         ca(TRANSPARENT)
                     })
                     .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                    .child(
-                        div()
-                            .size(sp(32.))
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .bg(ca(SURFACE))
-                            .border_2()
-                            .border_color(
-                                if menu_open
-                                    || self.data.sync_account.is_some()
-                                    || self.data.account.is_some()
-                                {
-                                    c(ACCENT)
-                                } else {
-                                    ca(BORDER_MEDIUM)
-                                },
-                            )
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icons::icon(icons::PERSON, 17., cha(FG_PRIMARY))),
-                    )
+                    .child(profile_avatar_circle(
+                        active_color,
+                        32.,
+                        17.,
+                        active_has_pin,
+                        menu_open
+                            || self.data.sync_account.is_some()
+                            || self.data.account.is_some(),
+                    ))
                     .child(icons::icon(icons::CARET_DOWN, 14., cha(FG_SECONDARY)))
                     .on_click(cx.listener(|s, _, _, cx| {
                         cx.stop_propagation();
@@ -683,9 +677,9 @@ impl Session {
                         cx.notify();
                     }))
                     .tip(if menu_open {
-                        "Close Account Menu"
+                        "Close Account Menu".to_owned()
                     } else {
-                        "Account & Menu"
+                        format!("{active_name} · Account & Menu")
                     }),
             )
             .when(menu_open, |d| {
@@ -799,22 +793,17 @@ impl Session {
     }
 
     fn render_profile_menu(&self, max_h: Pixels, cx: &Context<Self>) -> Stateful<Div> {
+        let active_profile = self.data.active_profile();
+        let active_color = active_profile.avatar_color;
+        let active_has_pin = active_profile.has_pin();
         let sync_email = self.data.sync_account.as_ref().map(|a| a.email.clone());
         let stremio_linked = self.data.account.is_some();
         let signed_in = sync_email.is_some() || stremio_linked;
-        let profile_title = sync_email.clone().unwrap_or_else(|| {
-            if stremio_linked {
-                "Stremio Account".to_owned()
-            } else {
-                "Guest Profile".to_owned()
-            }
-        });
-        let profile_subtitle = if sync_email.is_some() {
-            self.sync_status_text
-                .clone()
-                .unwrap_or_else(|| "Lumenfin Cloud Sync active".to_owned())
+        let profile_title = active_profile.name.clone();
+        let profile_subtitle = if let Some(email) = sync_email.as_ref() {
+            email.clone()
         } else if stremio_linked {
-            "Linked via device code".to_owned()
+            "Stremio linked".to_owned()
         } else {
             "Local profile".to_owned()
         };
@@ -883,23 +872,13 @@ impl Session {
                     .child(
                         row()
                             .gap(sp(12.))
-                            .child(
-                                div()
-                                    .size(sp(44.))
-                                    .flex_shrink_0()
-                                    .rounded_full()
-                                    .bg(ca(SURFACE_HOVER))
-                                    .border_2()
-                                    .border_color(if signed_in {
-                                        c(ACCENT)
-                                    } else {
-                                        ca(BORDER_MEDIUM)
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(icons::icon(icons::PERSON, 22., cha(FG_PRIMARY))),
-                            )
+                            .child(profile_avatar_circle(
+                                active_color,
+                                44.,
+                                22.,
+                                active_has_pin,
+                                signed_in,
+                            ))
                             .child(
                                 column()
                                     .gap(sp(2.))
@@ -995,9 +974,8 @@ impl Session {
                                         } else if stremio_linked {
                                             s.unlink_account();
                                         } else {
-                                            s.screen.settings_section =
-                                                crate::SettingsSection::Account;
                                             s.navigate(Page::Settings);
+                                            s.screen.settings_section = SettingsSection::Account;
                                         }
                                         cx.notify();
                                     }))
@@ -1011,6 +989,17 @@ impl Session {
                             ),
                     ),
             )
+            .when(active_has_pin, |d| {
+                d.child(menu_row(
+                    "menu-lock-profile",
+                    icons::LOCK,
+                    "Lock Profile",
+                    None,
+                    "Lock this profile and require PIN",
+                    None,
+                    Box::new(|s, _| s.lock_active_profile_now()),
+                ))
+            })
             .child(menu_row(
                 "menu-addons",
                 icons::ADDONS_OUTLINE,
