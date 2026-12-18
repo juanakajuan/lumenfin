@@ -940,21 +940,12 @@ private struct CenterPlayPausePulse: View {
     let pulseID: Int
 
     var body: some View {
-        ZStack {
-            Circle()
-                .fill(LumenfinTheme.glassPanelGradient)
-                .frame(width: 76, height: 76)
-                .overlay(
-                    Circle()
-                        .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                )
-                .shadow(color: Color.black.opacity(0.45), radius: 16, y: 6)
-
-            Image(systemName: "playpause.fill")
-                .font(.system(size: 28, weight: .semibold))
-                .foregroundStyle(.white)
-                .symbolEffect(.bounce, value: pulseID)
-        }
+        Image(systemName: "playpause.fill")
+            .font(.system(size: 28, weight: .semibold))
+            .foregroundStyle(.white)
+            .symbolEffect(.bounce, value: pulseID)
+            .frame(width: 76, height: 76)
+            .nativeGlassSurface(in: Circle())
     }
 }
 
@@ -973,15 +964,7 @@ private struct SpeedBoostPill: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
-        .background(
-            Capsule()
-                .fill(LumenfinTheme.glassPanelGradient)
-                .overlay(
-                    Capsule()
-                        .strokeBorder(LumenfinTheme.accentBorder, lineWidth: 1)
-                )
-                .shadow(color: LumenfinTheme.accent.opacity(0.28), radius: 14, y: 4)
-        )
+        .nativeGlassSurface(in: Capsule())
     }
 }
 
@@ -997,27 +980,11 @@ private struct VerticalMeterPill: View {
                 .foregroundStyle(.white)
                 .frame(height: 18)
 
-            ZStack(alignment: .bottom) {
-                Capsule()
-                    .fill(LumenfinTheme.progressTrack)
-                    .frame(width: 6, height: trackHeight)
-
-                if meter.clampedValue > 0.005 {
-                    Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [.white, LumenfinTheme.accent],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .frame(
-                            width: 6,
-                            height: max(6, trackHeight * CGFloat(meter.clampedValue))
-                        )
-                }
-            }
-            .clipShape(Capsule())
+            ProgressView(value: meter.clampedValue)
+                .progressViewStyle(.linear)
+                .frame(width: trackHeight)
+                .rotationEffect(.degrees(-90))
+                .frame(width: 8, height: trackHeight)
 
             Text(meter.percentageText)
                 .font(.system(size: 11, weight: .semibold, design: .rounded))
@@ -1027,15 +994,7 @@ private struct VerticalMeterPill: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 14)
-        .background(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(LumenfinTheme.glassPanelGradient)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                )
-                .shadow(color: Color.black.opacity(0.45), radius: 14, y: 6)
-        )
+        .nativeGlassSurface(in: Capsule())
     }
 }
 
@@ -1054,14 +1013,6 @@ private struct CenterActionToast: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(
-            Capsule()
-                .fill(LumenfinTheme.glassPanelGradient)
-                .overlay(
-                    Capsule()
-                        .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                )
-                .shadow(color: Color.black.opacity(0.45), radius: 14, y: 6)
-        )
+        .nativeGlassSurface(in: Capsule())
     }
 }

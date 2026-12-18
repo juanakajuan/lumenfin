@@ -44,7 +44,7 @@ public enum PlayerEpisodesTab: String, CaseIterable, Identifiable, Hashable, Sen
     }
 }
 
-// MARK: - Tracks Drawer (Audio & Subtitles)
+// MARK: - Tracks Sheet (Audio & Subtitles)
 
 public struct PlayerTracksSheet: View {
     @Environment(AppStore.self) private var store
@@ -53,8 +53,6 @@ public struct PlayerTracksSheet: View {
     private let controller: KSPlayerController
     private let session: PlaybackSession
     private let initialTab: PlayerTracksTab
-    private let trailingSafeInset: CGFloat
-    private let bottomSafeInset: CGFloat
     private let onClose: (@MainActor () -> Void)?
 
     @State private var selectedTab: PlayerTracksTab
@@ -67,28 +65,16 @@ public struct PlayerTracksSheet: View {
         controller: KSPlayerController,
         session: PlaybackSession,
         initialTab: PlayerTracksTab = .audio,
-        trailingSafeInset: CGFloat = 0,
-        bottomSafeInset: CGFloat = 0,
         onClose: (@MainActor () -> Void)? = nil
     ) {
         self.controller = controller
         self.session = session
         self.initialTab = initialTab
-        self.trailingSafeInset = trailingSafeInset
-        self.bottomSafeInset = bottomSafeInset
         self.onClose = onClose
         self._selectedTab = State(initialValue: initialTab)
     }
 
-    private var trailingContentPadding: CGFloat {
-        drawerTrailingPadding(for: trailingSafeInset)
-    }
-
-    private var bottomContentPadding: CGFloat {
-        drawerBottomPadding(for: bottomSafeInset)
-    }
-
-    private func closeDrawer() {
+    private func closeSheet() {
         if let onClose {
             onClose()
         } else {
@@ -98,17 +84,8 @@ public struct PlayerTracksSheet: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            drawerHeader(title: "Audio & Subtitles", subtitle: session.displayTitle) {
-                closeDrawer()
-            }
-            .padding(.leading, 16)
-            .padding(.trailing, trailingContentPadding)
-            .padding(.top, 14)
-            .padding(.bottom, 10)
-
             segmentedTabBar
-                .padding(.leading, 16)
-                .padding(.trailing, trailingContentPadding)
+                .padding(.horizontal, 16)
                 .padding(.bottom, 10)
 
             Divider()
@@ -123,13 +100,12 @@ public struct PlayerTracksSheet: View {
                         subtitlesTabContent
                     }
                 }
-                .padding(.leading, 16)
-                .padding(.trailing, trailingContentPadding)
+                .padding(.horizontal, 16)
                 .padding(.top, 12)
-                .padding(.bottom, bottomContentPadding)
+                .padding(.bottom, 16)
             }
         }
-        .modifier(PlayerSideDrawerChrome())
+        .modifier(PlayerSheetNavigation(title: "Audio & Subtitles", subtitle: session.displayTitle, onClose: closeSheet))
         .onChange(of: initialTab) { _, newTab in
             selectedTab = newTab
         }
@@ -139,42 +115,12 @@ public struct PlayerTracksSheet: View {
     }
 
     private var segmentedTabBar: some View {
-        HStack(spacing: 4) {
+        Picker("Track Type", selection: $selectedTab) {
             ForEach(PlayerTracksTab.allCases) { tab in
-                let isSelected = selectedTab == tab
-                Button {
-                    withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
-                        selectedTab = tab
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: tab.systemImage)
-                            .font(.system(size: 12, weight: .semibold))
-                        Text(tab.title)
-                            .font(.system(size: 13, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(isSelected ? Color.white : LumenfinTheme.fgSecondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(isSelected ? LumenfinTheme.accent : Color.clear)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-                .buttonStyle(.plain)
+                Text(tab.title).tag(tab)
             }
         }
-        .padding(3)
-        .background(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(LumenfinTheme.surface)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                )
-        )
+        .pickerStyle(.segmented)
     }
 
     // MARK: Audio Tab
@@ -207,42 +153,25 @@ public struct PlayerTracksSheet: View {
             sectionTitle("AUDIO CHANNELS")
 
             VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 6) {
+                Picker("Audio Channels", selection: Binding(
+                    get: { store.audioChannels },
+                    set: {
+                        store.audioChannels = $0
+                        controller.setAudioChannels($0)
+                    }
+                )) {
                     ForEach(AudioChannels.allCases) { channel in
-                        let isSelected = store.audioChannels == channel
-                        Button {
-                            store.audioChannels = channel
-                            controller.setAudioChannels(channel)
-                        } label: {
-                            Text(channel.label)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                                .foregroundStyle(isSelected ? Color.white : LumenfinTheme.fgSecondary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(isSelected ? LumenfinTheme.accent : LumenfinTheme.surface)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                .strokeBorder(
-                                                    isSelected ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                                                    lineWidth: 1
-                                                )
-                                        )
-                                )
-                        }
-                        .buttonStyle(.plain)
+                        Text(channel.label).tag(channel)
                     }
                 }
+                .pickerStyle(.segmented)
 
                 Text(store.audioChannels.summary)
                     .font(.system(size: 11.5))
                     .foregroundStyle(LumenfinTheme.fgSecondary)
             }
             .padding(11)
-            .lumenfinGlassCard(cornerRadius: 12)
+            .groupedCard(cornerRadius: 12)
         }
     }
 
@@ -352,21 +281,15 @@ public struct PlayerTracksSheet: View {
                             }
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(LumenfinTheme.fgSecondary)
-                            .buttonStyle(.plain)
+                            .nativeGlassButton()
                         }
                     }
 
-                    HStack(spacing: 6) {
-                        stepperPill("A-", systemImage: nil) {
-                            updateSubtitleAppearance { $0.fontSize -= 2.0 }
-                        }
-                        stepperPill("Default", systemImage: nil) {
-                            updateSubtitleAppearance { $0.fontSize = 24.0 }
-                        }
-                        stepperPill("A+", systemImage: nil) {
-                            updateSubtitleAppearance { $0.fontSize += 2.0 }
-                        }
-                    }
+                    Stepper("Font Size", value: Binding(
+                        get: { store.subtitleAppearance.fontSize },
+                        set: { size in updateSubtitleAppearance { $0.fontSize = size } }
+                    ), in: SubtitleAppearance.fontSizeRange, step: 2)
+                    .labelsHidden()
 
                     Slider(
                         value: Binding(
@@ -385,80 +308,25 @@ public struct PlayerTracksSheet: View {
 
                 // Bold Toggle & Text Color Presets
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        Text("Weight & Color")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(LumenfinTheme.fgPrimary)
+                    Toggle("Bold", isOn: Binding(
+                        get: { store.subtitleAppearance.isBold },
+                        set: { bold in updateSubtitleAppearance { $0.isBold = bold } }
+                    ))
 
-                        Spacer()
-
-                        Button {
-                            updateSubtitleAppearance { $0.isBold.toggle() }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "bold")
-                                    .font(.system(size: 11, weight: .bold))
-                                Text("Bold")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                            }
-                            .foregroundStyle(appearance.isBold ? Color.white : LumenfinTheme.fgSecondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5.5)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(appearance.isBold ? LumenfinTheme.accent : LumenfinTheme.surface)
-                                    .overlay(
-                                        Capsule(style: .continuous)
-                                            .strokeBorder(
-                                                appearance.isBold ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                                                lineWidth: 1
-                                            )
-                                    )
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    LazyVGrid(
-                        columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3),
-                        spacing: 6
-                    ) {
+                    Picker("Text Color", selection: Binding(
+                        get: { store.subtitleAppearance.color },
+                        set: { value in updateSubtitleAppearance { $0.color = value } }
+                    )) {
                         ForEach(SubtitleColorPreset.allCases) { preset in
-                            let isSelected = appearance.color == preset
-                            Button {
-                                updateSubtitleAppearance { $0.color = preset }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Circle()
-                                        .fill(Color(hex: preset.hexRGB))
-                                        .frame(width: 10, height: 10)
-                                        .overlay(
-                                            Circle()
-                                                .strokeBorder(Color.black.opacity(0.45), lineWidth: 0.75)
-                                        )
-                                    Text(preset.title)
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.8)
-                                }
-                                .foregroundStyle(isSelected ? Color.white : LumenfinTheme.fgSecondary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 7.5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(isSelected ? LumenfinTheme.accentSoft : LumenfinTheme.surface)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                .strokeBorder(
-                                                    isSelected ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                                                    lineWidth: 1
-                                                )
-                                        )
-                                )
+                            Label {
+                                Text(preset.title)
+                            } icon: {
+                                Image(systemName: "circle.fill").foregroundStyle(Color(hex: preset.hexRGB))
                             }
-                            .buttonStyle(.plain)
+                            .tag(preset)
                         }
                     }
+                    .pickerStyle(.menu)
                 }
 
                 Divider().overlay(LumenfinTheme.borderSubtle)
@@ -469,75 +337,24 @@ public struct PlayerTracksSheet: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(LumenfinTheme.fgPrimary)
 
-                    HStack(spacing: 6) {
+                    Picker("Outline Color", selection: Binding(get: { store.subtitleOutlineColor }, set: { store.subtitleOutlineColor = $0 })) {
                         ForEach(SubtitleOutlineColor.allCases) { outline in
-                            let isSelected = store.subtitleOutlineColor == outline
-                            Button {
-                                store.subtitleOutlineColor = outline
-                            } label: {
-                                Text(outline.label)
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
-                                    .foregroundStyle(isSelected ? Color.white : LumenfinTheme.fgSecondary)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 7.5)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill(isSelected ? LumenfinTheme.accent : LumenfinTheme.surface)
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                    .strokeBorder(
-                                                        isSelected ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                                                        lineWidth: 1
-                                                    )
-                                            )
-                                    )
-                            }
-                            .buttonStyle(.plain)
+                            Text(outline.label).tag(outline)
                         }
                     }
+                    .pickerStyle(.segmented)
                 }
 
                 Divider().overlay(LumenfinTheme.borderSubtle)
 
                 // Background Color & Opacity (0% - 85%)
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Background Color")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-
-                    LazyVGrid(
-                        columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 2),
-                        spacing: 6
-                    ) {
+                    Picker("Background Color", selection: Binding(get: { store.subtitleBackgroundColor }, set: { store.subtitleBackgroundColor = $0 })) {
                         ForEach(SubtitleBackgroundColor.allCases) { bg in
-                            let isSelected = store.subtitleBackgroundColor == bg
-                            Button {
-                                store.subtitleBackgroundColor = bg
-                            } label: {
-                                Text(bg.label)
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
-                                    .foregroundStyle(isSelected ? Color.white : LumenfinTheme.fgSecondary)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 7.5)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill(isSelected ? LumenfinTheme.accent : LumenfinTheme.surface)
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                    .strokeBorder(
-                                                        isSelected ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                                                        lineWidth: 1
-                                                    )
-                                            )
-                                    )
-                            }
-                            .buttonStyle(.plain)
+                            Text(bg.label).tag(bg)
                         }
                     }
+                    .pickerStyle(.menu)
 
                     HStack(spacing: 6) {
                         Text("Background Opacity")
@@ -582,7 +399,7 @@ public struct PlayerTracksSheet: View {
                             }
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(LumenfinTheme.fgSecondary)
-                            .buttonStyle(.plain)
+                            .nativeGlassButton()
                         }
                     }
 
@@ -640,18 +457,15 @@ public struct PlayerTracksSheet: View {
                             )
                     }
 
-                    HStack(spacing: 6) {
-                        stepperPill("-0.25s", systemImage: nil) {
-                            let next = clampDelay(controller.subtitleDelay - 0.25)
-                            controller.setSubtitleDelay(next)
-                        }
-                        stepperPill("Reset", systemImage: nil) {
-                            controller.setSubtitleDelay(0)
-                        }
-                        stepperPill("+0.25s", systemImage: nil) {
-                            let next = clampDelay(controller.subtitleDelay + 0.25)
-                            controller.setSubtitleDelay(next)
-                        }
+                    HStack {
+                        Button("Reset") { controller.setSubtitleDelay(0) }
+                            .nativeGlassButton()
+                        Spacer()
+                        Stepper("Sync Delay", value: Binding(
+                            get: { clampDelay(controller.subtitleDelay) },
+                            set: { controller.setSubtitleDelay($0) }
+                        ), in: -60.0...60.0, step: 0.25)
+                        .labelsHidden()
                     }
 
                     Slider(
@@ -669,7 +483,7 @@ public struct PlayerTracksSheet: View {
                 }
             }
             .padding(11)
-            .lumenfinGlassCard(cornerRadius: 12)
+            .groupedCard(cornerRadius: 12)
         }
     }
 
@@ -722,37 +536,6 @@ public struct PlayerTracksSheet: View {
         store.subtitleAppearance = updated
     }
 
-    private func stepperPill(
-        _ title: String,
-        systemImage: String?,
-        action: @escaping @MainActor () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                if let systemImage {
-                    Image(systemName: systemImage)
-                        .font(.system(size: 10.5, weight: .semibold))
-                }
-                Text(title)
-                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-            }
-            .foregroundStyle(LumenfinTheme.fgPrimary)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(LumenfinTheme.surface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                    )
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
     private func trackRow(
         title: String,
         subtitle: String?,
@@ -770,7 +553,7 @@ public struct PlayerTracksSheet: View {
                             .foregroundStyle(LumenfinTheme.fgPrimary)
                             .lineLimit(1)
 
-                        if !badge.isEmpty {
+                        if !badge.isEmpty && !title.localizedCaseInsensitiveContains(badge) {
                             Text(badge)
                                 .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                                 .foregroundStyle(isSelected ? LumenfinTheme.accent : LumenfinTheme.fgSecondary)
@@ -810,22 +593,10 @@ public struct PlayerTracksSheet: View {
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(isSelected ? LumenfinTheme.accent : LumenfinTheme.fgMuted)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9.5)
-            .background(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(isSelected ? LumenfinTheme.accentSoft : LumenfinTheme.surface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .strokeBorder(
-                                isSelected ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                                lineWidth: 1
-                            )
-                    )
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .nativeGlassButton()
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .buttonBorderShape(.roundedRectangle(radius: 12))
     }
 
     private func secondarySubtitle(for track: PlayerTrack) -> String? {
@@ -870,7 +641,7 @@ public struct PlayerTracksSheet: View {
     }
 }
 
-// MARK: - Settings Drawer
+// MARK: - Settings Sheet
 
 public struct PlayerSettingsSheet: View {
     @Environment(AppStore.self) private var store
@@ -880,8 +651,6 @@ public struct PlayerSettingsSheet: View {
     private let session: PlaybackSession
     @Binding private var showTelemetry: Bool
     private let copiedURL: Bool
-    private let trailingSafeInset: CGFloat
-    private let bottomSafeInset: CGFloat
     private let onOpenExternalPlayer: @MainActor (PreferredPlayer) -> Void
     private let onCopyStreamURL: @MainActor () -> Void
     private let onClose: (@MainActor () -> Void)?
@@ -894,8 +663,6 @@ public struct PlayerSettingsSheet: View {
         session: PlaybackSession,
         showTelemetry: Binding<Bool>,
         copiedURL: Bool,
-        trailingSafeInset: CGFloat = 0,
-        bottomSafeInset: CGFloat = 0,
         onOpenExternalPlayer: @escaping @MainActor (PreferredPlayer) -> Void,
         onCopyStreamURL: @escaping @MainActor () -> Void,
         onClose: (@MainActor () -> Void)? = nil
@@ -904,22 +671,12 @@ public struct PlayerSettingsSheet: View {
         self.session = session
         self._showTelemetry = showTelemetry
         self.copiedURL = copiedURL
-        self.trailingSafeInset = trailingSafeInset
-        self.bottomSafeInset = bottomSafeInset
         self.onOpenExternalPlayer = onOpenExternalPlayer
         self.onCopyStreamURL = onCopyStreamURL
         self.onClose = onClose
     }
 
-    private var trailingContentPadding: CGFloat {
-        drawerTrailingPadding(for: trailingSafeInset)
-    }
-
-    private var bottomContentPadding: CGFloat {
-        drawerBottomPadding(for: bottomSafeInset)
-    }
-
-    private func closeDrawer() {
+    private func closeSheet() {
         if let onClose {
             onClose()
         } else {
@@ -929,17 +686,6 @@ public struct PlayerSettingsSheet: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            drawerHeader(title: "Playback Settings", subtitle: session.displayTitle) {
-                closeDrawer()
-            }
-            .padding(.leading, 16)
-            .padding(.trailing, trailingContentPadding)
-            .padding(.top, 14)
-            .padding(.bottom, 10)
-
-            Divider()
-                .overlay(LumenfinTheme.borderSubtle)
-
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 16) {
                     seekStepSection
@@ -947,82 +693,41 @@ public struct PlayerSettingsSheet: View {
                     videoAndColorSection
                     externalPlayersSection
                 }
-                .padding(.leading, 16)
-                .padding(.trailing, trailingContentPadding)
+                .padding(.horizontal, 16)
                 .padding(.top, 12)
-                .padding(.bottom, bottomContentPadding)
+                .padding(.bottom, 16)
             }
         }
-        .modifier(PlayerSideDrawerChrome())
+        .modifier(PlayerSheetNavigation(title: "Playback Settings", subtitle: session.displayTitle, onClose: closeSheet))
     }
 
     private var seekStepSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionTitle("SEEK STEP")
 
-            HStack(spacing: 6) {
+            Picker("Seek Step", selection: Binding(get: { store.seekIntervalSeconds }, set: { store.seekIntervalSeconds = $0 })) {
                 ForEach(seekSteps, id: \.self) { step in
-                    let isSelected = store.seekIntervalSeconds == step
-                    Button {
-                        store.seekIntervalSeconds = step
-                    } label: {
-                        Text("\(step)s")
-                            .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(isSelected ? Color.white : LumenfinTheme.fgSecondary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8.5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(isSelected ? LumenfinTheme.accent : LumenfinTheme.surface)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                            .strokeBorder(
-                                                isSelected ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                                                lineWidth: 1
-                                            )
-                                    )
-                            )
-                    }
-                    .buttonStyle(.plain)
+                    Text("\(step)s").tag(step)
                 }
             }
+            .pickerStyle(.segmented)
         }
     }
 
     private var playbackSpeedSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            sectionTitle("PLAYBACK SPEED")
-
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3),
-                spacing: 6
-            ) {
+            Picker("Playback Speed", selection: Binding(
+                get: { controller.playbackRate },
+                set: {
+                    store.defaultPlaybackSpeed = Double($0)
+                    controller.setRate($0)
+                }
+            )) {
                 ForEach(speedPresets, id: \.self) { rate in
-                    let isSelected = abs(controller.playbackRate - rate) < 0.01
-                    Button {
-                        store.defaultPlaybackSpeed = Double(rate)
-                        controller.setRate(rate)
-                    } label: {
-                        Text(formatRate(rate))
-                            .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(isSelected ? Color.white : LumenfinTheme.fgSecondary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8.5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(isSelected ? LumenfinTheme.accent : LumenfinTheme.surface)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                            .strokeBorder(
-                                                isSelected ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                                                lineWidth: 1
-                                            )
-                                    )
-                            )
-                    }
-                    .buttonStyle(.plain)
+                    Text(formatRate(rate)).tag(rate)
                 }
             }
+            .pickerStyle(.menu)
         }
     }
 
@@ -1044,74 +749,38 @@ public struct PlayerSettingsSheet: View {
 
                     Spacer(minLength: 6)
 
-                    HStack(spacing: 5) {
+                    Picker("Aspect Ratio", selection: Binding(
+                        get: { controller.fillMode },
+                        set: {
+                            store.videoFillMode = $0
+                            controller.setFillMode($0)
+                        }
+                    )) {
                         ForEach(VideoFillMode.allCases) { mode in
-                            let isSelected = controller.fillMode == mode
-                            Button {
-                                store.videoFillMode = mode
-                                controller.setFillMode(mode)
-                            } label: {
-                                Text(mode.label)
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(isSelected ? Color.white : LumenfinTheme.fgSecondary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6.5)
-                                    .background(
-                                        Capsule(style: .continuous)
-                                            .fill(isSelected ? LumenfinTheme.accent : LumenfinTheme.surface)
-                                    )
-                            }
-                            .buttonStyle(.plain)
+                            Text(mode.label).tag(mode)
                         }
                     }
+                    .pickerStyle(.segmented)
                 }
 
                 Divider().overlay(LumenfinTheme.borderSubtle)
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("HDR & Tone-Mapping")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-
-                    ForEach(HDRMode.allCases) { mode in
-                        let isSelected = controller.hdrMode == mode
-                        Button {
-                            store.hdrMode = mode
-                            controller.setHDRMode(mode)
-                        } label: {
-                            HStack(spacing: 10) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(mode.label)
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(LumenfinTheme.fgPrimary)
-                                    Text(mode.summary)
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(LumenfinTheme.fgSecondary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-
-                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(isSelected ? LumenfinTheme.accent : LumenfinTheme.fgMuted)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8.5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(isSelected ? LumenfinTheme.accentSoft : LumenfinTheme.surface)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .strokeBorder(
-                                                isSelected ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                                                lineWidth: 1
-                                            )
-                                    )
-                            )
-                            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    Picker("HDR & Tone-Mapping", selection: Binding(
+                        get: { controller.hdrMode },
+                        set: {
+                            store.hdrMode = $0
+                            controller.setHDRMode($0)
                         }
-                        .buttonStyle(.plain)
+                    )) {
+                        ForEach(HDRMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
                     }
+                    .pickerStyle(.menu)
+                    Text(controller.hdrMode.summary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 Divider().overlay(LumenfinTheme.borderSubtle)
@@ -1132,7 +801,7 @@ public struct PlayerSettingsSheet: View {
                 streamInfoSummaryRow
             }
             .padding(11)
-            .lumenfinGlassCard(cornerRadius: 12)
+            .groupedCard(cornerRadius: 12)
         }
     }
 
@@ -1167,19 +836,19 @@ public struct PlayerSettingsSheet: View {
                     spacing: 6
                 ) {
                     externalPlayerTile(title: "Infuse", icon: "play.rectangle.fill") {
-                        closeDrawer()
+                        closeSheet()
                         onOpenExternalPlayer(.infuse)
                     }
                     externalPlayerTile(title: "VLC", icon: "film.fill") {
-                        closeDrawer()
+                        closeSheet()
                         onOpenExternalPlayer(.vlc)
                     }
                     externalPlayerTile(title: "Outplayer", icon: "play.circle.fill") {
-                        closeDrawer()
+                        closeSheet()
                         onOpenExternalPlayer(.outplayer)
                     }
                     externalPlayerTile(title: "VidHub", icon: "tv.fill") {
-                        closeDrawer()
+                        closeSheet()
                         onOpenExternalPlayer(.vidhub)
                     }
                 }
@@ -1218,19 +887,8 @@ public struct PlayerSettingsSheet: View {
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(LumenfinTheme.fgTertiary)
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 9.5)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(LumenfinTheme.surface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                    )
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .nativeGlassButton()
     }
 
     private func externalPlayerRow(
@@ -1256,19 +914,8 @@ public struct PlayerSettingsSheet: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(LumenfinTheme.fgTertiary)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9.5)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(LumenfinTheme.surface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                    )
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .nativeGlassButton()
     }
 
     private func formatRate(_ rate: Float) -> String {
@@ -1279,7 +926,7 @@ public struct PlayerSettingsSheet: View {
     }
 }
 
-// MARK: - Episodes & Streams Side Drawer
+// MARK: - Episodes & Streams Side Sheet
 
 public struct PlayerEpisodesSheet: View {
     @Environment(AppStore.self) private var store
@@ -1299,8 +946,6 @@ public struct PlayerEpisodesSheet: View {
 
     private let session: PlaybackSession
     private let initialTab: PlayerEpisodesTab
-    private let trailingSafeInset: CGFloat
-    private let bottomSafeInset: CGFloat
     private let onClose: (@MainActor () -> Void)?
     private let onSelectEpisode: @MainActor (VideoEpisode) async -> String?
     private let onSelectStream: @MainActor (StreamSource) -> Void
@@ -1319,16 +964,12 @@ public struct PlayerEpisodesSheet: View {
     public init(
         session: PlaybackSession,
         initialTab: PlayerEpisodesTab = .episodes,
-        trailingSafeInset: CGFloat = 0,
-        bottomSafeInset: CGFloat = 0,
         onClose: (@MainActor () -> Void)? = nil,
         onSelectEpisode: @escaping @MainActor (VideoEpisode) async -> String?,
         onSelectStream: @escaping @MainActor (StreamSource) -> Void
     ) {
         self.session = session
         self.initialTab = initialTab
-        self.trailingSafeInset = trailingSafeInset
-        self.bottomSafeInset = bottomSafeInset
         self.onClose = onClose
         self.onSelectEpisode = onSelectEpisode
         self.onSelectStream = onSelectStream
@@ -1344,14 +985,6 @@ public struct PlayerEpisodesSheet: View {
 
     private var effectiveTab: PlayerEpisodesTab {
         isSeries ? selectedTab : .streams
-    }
-
-    private var trailingContentPadding: CGFloat {
-        drawerTrailingPadding(for: trailingSafeInset)
-    }
-
-    private var bottomContentPadding: CGFloat {
-        drawerBottomPadding(for: bottomSafeInset)
     }
 
     private var activeSeason: Int? {
@@ -1385,7 +1018,7 @@ public struct PlayerEpisodesSheet: View {
         "\(session.videoId)::\(effectiveTab.rawValue)::\(streamReloadToken.uuidString)"
     }
 
-    private func closeDrawer() {
+    private func closeSheet() {
         if let onClose {
             onClose()
         } else {
@@ -1395,29 +1028,16 @@ public struct PlayerEpisodesSheet: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            drawerHeader(
-                title: effectiveTab == .episodes ? "Episodes" : "Streams",
-                subtitle: session.displayTitle
-            ) {
-                closeDrawer()
-            }
-            .padding(.leading, 16)
-            .padding(.trailing, trailingContentPadding)
-            .padding(.top, 14)
-            .padding(.bottom, 10)
-
             if isSeries {
-                drawerTabBar
-                    .padding(.leading, 16)
-                    .padding(.trailing, trailingContentPadding)
+                browsePicker
+                    .padding(.horizontal, 16)
                     .padding(.bottom, 10)
             }
 
             if effectiveTab == .episodes {
                 if !fullMeta.seasons.isEmpty {
-                    seasonPills
-                        .padding(.leading, 16)
-                        .padding(.trailing, trailingContentPadding)
+                    seasonPicker
+                        .padding(.horizontal, 16)
                         .padding(.bottom, 10)
                 }
 
@@ -1432,15 +1052,13 @@ public struct PlayerEpisodesSheet: View {
                             .lineLimit(2)
                         Spacer()
                     }
-                    .padding(.leading, 16)
-                    .padding(.trailing, trailingContentPadding)
+                    .padding(.horizontal, 16)
                     .padding(.vertical, 8)
                     .background(LumenfinTheme.dangerSoft)
                 }
             } else if !torBoxStreams.isEmpty {
                 streamFilterBar
-                    .padding(.leading, 16)
-                    .padding(.trailing, trailingContentPadding)
+                    .padding(.horizontal, 16)
                     .padding(.bottom, 10)
             }
 
@@ -1454,7 +1072,7 @@ public struct PlayerEpisodesSheet: View {
                 streamsTabContent
             }
         }
-        .modifier(PlayerSideDrawerChrome())
+        .modifier(PlayerSheetNavigation(title: effectiveTab.title, subtitle: session.displayTitle, onClose: closeSheet))
         .onChange(of: initialTab) { _, newTab in
             selectedTab = isSeries ? newTab : .streams
         }
@@ -1476,43 +1094,13 @@ public struct PlayerEpisodesSheet: View {
         }
     }
 
-    private var drawerTabBar: some View {
-        HStack(spacing: 4) {
+    private var browsePicker: some View {
+        Picker("Browse", selection: $selectedTab) {
             ForEach(PlayerEpisodesTab.allCases) { tab in
-                let isSelected = effectiveTab == tab
-                Button {
-                    withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
-                        selectedTab = tab
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: tab.systemImage)
-                            .font(.system(size: 12, weight: .semibold))
-                        Text(tab.title)
-                            .font(.system(size: 13, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(isSelected ? Color.white : LumenfinTheme.fgSecondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(isSelected ? LumenfinTheme.accent : Color.clear)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-                .buttonStyle(.plain)
+                Text(tab.title).tag(tab)
             }
         }
-        .padding(3)
-        .background(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(LumenfinTheme.surface)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                )
-        )
+        .pickerStyle(.segmented)
     }
 
     @ViewBuilder
@@ -1525,10 +1113,9 @@ public struct PlayerEpisodesSheet: View {
                         episodeRow(episode)
                     }
                 }
-                .padding(.leading, 16)
-                .padding(.trailing, trailingContentPadding)
+                .padding(.horizontal, 16)
                 .padding(.top, 12)
-                .padding(.bottom, bottomContentPadding)
+                .padding(.bottom, 16)
             }
         } else {
             VStack(spacing: 8) {
@@ -1540,60 +1127,18 @@ public struct PlayerEpisodesSheet: View {
                     .foregroundStyle(LumenfinTheme.fgSecondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.leading, 16)
-            .padding(.trailing, trailingContentPadding)
+            .padding(.horizontal, 16)
         }
     }
 
     // MARK: Streams Tab
 
     private var streamFilterBar: some View {
-        HStack(spacing: 6) {
-            streamFilterPill(
-                title: "All (\(allStreams.count))",
-                isSelected: streamFilter == .all,
-                tint: LumenfinTheme.fgPrimary
-            ) {
-                streamFilter = .all
-            }
-
-            streamFilterPill(
-                title: "TorBox (\(torBoxStreams.count))",
-                isSelected: streamFilter == .torbox,
-                tint: LumenfinTheme.action
-            ) {
-                streamFilter = .torbox
-            }
-
-            Spacer(minLength: 0)
+        Picker("Stream Filter", selection: $streamFilter) {
+            Text("All (\(allStreams.count))").tag(StreamFilter.all)
+            Text("TorBox (\(torBoxStreams.count))").tag(StreamFilter.torbox)
         }
-    }
-
-    private func streamFilterPill(
-        title: String,
-        isSelected: Bool,
-        tint: Color,
-        action: @escaping @MainActor () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(isSelected ? tint : LumenfinTheme.fgSecondary)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(isSelected ? tint.opacity(0.16) : LumenfinTheme.surface)
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(
-                                    isSelected ? tint.opacity(0.55) : LumenfinTheme.borderSubtle,
-                                    lineWidth: 1
-                                )
-                        )
-                )
-        }
-        .buttonStyle(.plain)
+        .pickerStyle(.segmented)
     }
 
     @ViewBuilder
@@ -1609,8 +1154,7 @@ public struct PlayerEpisodesSheet: View {
                     .foregroundStyle(LumenfinTheme.fgSecondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.leading, 16)
-            .padding(.trailing, trailingContentPadding)
+            .padding(.horizontal, 16)
 
         case .failed(let message):
             VStack(spacing: 10) {
@@ -1628,8 +1172,7 @@ public struct PlayerEpisodesSheet: View {
                 retryStreamsButton
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.leading, 16)
-            .padding(.trailing, trailingContentPadding)
+            .padding(.horizontal, 16)
 
         case .loaded:
             if filteredStreams.isEmpty {
@@ -1647,8 +1190,7 @@ public struct PlayerEpisodesSheet: View {
                     retryStreamsButton
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.leading, 16)
-                .padding(.trailing, trailingContentPadding)
+                .padding(.horizontal, 16)
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
                     LazyVStack(spacing: 8) {
@@ -1656,10 +1198,9 @@ public struct PlayerEpisodesSheet: View {
                             streamRow(stream)
                         }
                     }
-                    .padding(.leading, 16)
-                    .padding(.trailing, trailingContentPadding)
+                    .padding(.horizontal, 16)
                     .padding(.top, 12)
-                    .padding(.bottom, bottomContentPadding)
+                    .padding(.bottom, 16)
                 }
             }
         }
@@ -1673,18 +1214,8 @@ public struct PlayerEpisodesSheet: View {
             Label("Retry", systemImage: "arrow.clockwise")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(LumenfinTheme.fgPrimary)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7.5)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(LumenfinTheme.surfaceStrong)
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                        )
-                )
         }
-        .buttonStyle(.plain)
+        .nativeGlassButton()
     }
 
     private func streamRow(_ stream: StreamSource) -> some View {
@@ -1694,11 +1225,11 @@ public struct PlayerEpisodesSheet: View {
 
         return Button {
             guard !isCurrent else {
-                closeDrawer()
+                closeSheet()
                 return
             }
             onSelectStream(stream)
-            closeDrawer()
+            closeSheet()
         } label: {
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 5) {
@@ -1748,21 +1279,10 @@ public struct PlayerEpisodesSheet: View {
                             )
                     )
             }
-            .padding(10)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(isCurrent ? LumenfinTheme.accentSoft : LumenfinTheme.surface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(
-                                isCurrent ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                                lineWidth: 1
-                            )
-                    )
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .nativeGlassButton()
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+        .buttonBorderShape(.roundedRectangle(radius: 12))
     }
 
     private func streamBadgeRow(for stream: StreamSource, isCurrent: Bool) -> some View {
@@ -1848,37 +1368,16 @@ public struct PlayerEpisodesSheet: View {
         }
     }
 
-    private var seasonPills: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(fullMeta.seasons, id: \.self) { season in
-                    let isSelected = season == activeSeason
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.15)) {
-                            selectedSeason = season
-                        }
-                    } label: {
-                        Text(season == 0 ? "Specials" : "Season \(season)")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(isSelected ? Color.white : LumenfinTheme.fgSecondary)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(isSelected ? LumenfinTheme.accent : LumenfinTheme.surface)
-                                    .overlay(
-                                        Capsule(style: .continuous)
-                                            .strokeBorder(
-                                                isSelected ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                                                lineWidth: 1
-                                            )
-                                    )
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
+    private var seasonPicker: some View {
+        Picker("Season", selection: Binding(
+            get: { activeSeason },
+            set: { selectedSeason = $0 }
+        )) {
+            ForEach(fullMeta.seasons, id: \.self) { season in
+                Text(season == 0 ? "Specials" : "Season \(season)").tag(Optional(season))
             }
         }
+        .pickerStyle(.menu)
     }
 
     private func episodeRow(_ episode: VideoEpisode) -> some View {
@@ -1896,7 +1395,7 @@ public struct PlayerEpisodesSheet: View {
                 if let failure {
                     errorMessage = failure
                 } else {
-                    closeDrawer()
+                    closeSheet()
                 }
             }
         } label: {
@@ -1951,21 +1450,10 @@ public struct PlayerEpisodesSheet: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(8.5)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(isCurrent ? LumenfinTheme.accentSoft : LumenfinTheme.surface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(
-                                isCurrent ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                                lineWidth: 1
-                            )
-                    )
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .nativeGlassButton()
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+        .buttonBorderShape(.roundedRectangle(radius: 12))
         .disabled(loadingEpisodeId != nil && !isLoading)
     }
 
@@ -2016,78 +1504,31 @@ public struct PlayerEpisodesSheet: View {
     }
 }
 
-// MARK: - Shared Side Drawer Chrome & Helpers
+private struct PlayerSheetNavigation: ViewModifier {
+    let title: String
+    let subtitle: String
+    let onClose: @MainActor () -> Void
 
-private struct PlayerSideDrawerChrome: ViewModifier {
     func body(content: Content) -> some View {
-        content
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(
-                ZStack {
-                    Rectangle().fill(.ultraThinMaterial)
-                    LumenfinTheme.glassPanelGradient
+        NavigationStack {
+            Group {
+                if #available(iOS 26, *) {
+                    content.navigationSubtitle(subtitle)
+                } else {
+                    VStack {
+                        Text(subtitle).font(.caption).lineLimit(1)
+                        content
+                    }
                 }
-                .ignoresSafeArea(edges: [.vertical, .trailing])
-            )
-            .overlay(alignment: .leading) {
-                Rectangle()
-                    .fill(LumenfinTheme.borderGlass)
-                    .frame(width: 1)
-                    .ignoresSafeArea(edges: .vertical)
             }
-            .shadow(color: Color.black.opacity(0.55), radius: 24, x: -8, y: 0)
-            .preferredColorScheme(.dark)
-    }
-}
-
-private func drawerTrailingPadding(for trailingSafeInset: CGFloat) -> CGFloat {
-    trailingSafeInset > 0 ? trailingSafeInset + 4 : 16
-}
-
-private func drawerBottomPadding(for bottomSafeInset: CGFloat) -> CGFloat {
-    max(bottomSafeInset, 16)
-}
-
-@MainActor
-private func drawerHeader(
-    title: String,
-    subtitle: String,
-    onClose: @escaping @MainActor () -> Void
-) -> some View {
-    HStack(alignment: .center, spacing: 10) {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.system(size: 16, weight: .bold))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-                .lineLimit(1)
-
-            if !subtitle.isEmpty {
-                Text(subtitle)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(LumenfinTheme.fgSecondary)
-                    .lineLimit(1)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close", systemImage: "xmark", action: onClose)
+                }
             }
         }
-
-        Spacer(minLength: 8)
-
-        Button(action: onClose) {
-            Image(systemName: "xmark")
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(LumenfinTheme.fgSecondary)
-                .frame(width: 30, height: 30)
-                .background(
-                    Circle()
-                        .fill(LumenfinTheme.surface)
-                        .overlay(
-                            Circle()
-                                .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                        )
-                )
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Close")
     }
 }
 
@@ -2106,5 +1547,5 @@ private func emptySectionCard(_ message: String) -> some View {
         .foregroundStyle(LumenfinTheme.fgSecondary)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(11)
-        .lumenfinGlassCard(cornerRadius: 11)
+        .groupedCard(cornerRadius: 11)
 }

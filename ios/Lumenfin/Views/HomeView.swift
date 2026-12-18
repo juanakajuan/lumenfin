@@ -20,7 +20,6 @@ public struct HomeView: View {
 
     @Environment(AppStore.self) private var store
     @Environment(AppNavigationRouter.self) private var router
-    @Environment(\.openURL) private var openURL
 
     @State private var spotlightIndex: Int = 0
     @State private var spotlightTick: Int = 0
@@ -83,7 +82,7 @@ public struct HomeView: View {
 
                 ScrollView(.vertical, showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 26) {
-                        heroOrTopHeader
+                        spotlight
 
                         if let error = store.boardError {
                             boardErrorBanner(error)
@@ -105,7 +104,7 @@ public struct HomeView: View {
                             }
                         }
                     }
-                    .padding(.bottom, 104)
+                    .padding(.bottom, 20)
                 }
                 .ignoresSafeArea(edges: store.showSpotlight && (activeSpotlightMeta != nil || store.isLoadingBoard) ? .top : [])
                 .refreshable {
@@ -114,7 +113,19 @@ public struct HomeView: View {
                     await store.refreshBoard()
                 }
             }
-            .toolbar(.hidden, for: .navigationBar)
+            .navigationTitle("Lumenfin")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    LumenfinBrandMark(size: 20)
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button("Settings", systemImage: "gearshape") {
+                        router.openSettings()
+                    }
+                    ProfileMenuButton()
+                }
+            }
             .navigationDestination(for: MediaMeta.self) { meta in
                 DetailView(meta: meta)
             }
@@ -169,49 +180,16 @@ public struct HomeView: View {
         }
     }
 
-    // MARK: - Top Bar & Spotlight Hero
+    // MARK: - Spotlight Hero
 
     @ViewBuilder
-    private var heroOrTopHeader: some View {
-        if !store.showSpotlight {
-            topNavigationBar
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-        } else if let featured = activeSpotlightMeta {
-            spotlightHero(featured)
-        } else if store.isLoadingBoard {
-            heroSkeleton
-        } else {
-            topNavigationBar
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-        }
-    }
-
-    private var topNavigationBar: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 8) {
-                LumenfinBrandMark(size: 20)
-
-                Text("Lumenfin")
-                    .font(.system(size: 18, weight: .bold, design: .rounded))
-                    .tracking(-0.2)
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
+    private var spotlight: some View {
+        if store.showSpotlight {
+            if let featured = activeSpotlightMeta {
+                spotlightHero(featured)
+            } else if store.isLoadingBoard {
+                heroSkeleton
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(LumenfinTheme.overlayPanel)
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                    )
-            )
-
-            Spacer(minLength: 8)
-
-            ProfileMenuButton()
         }
     }
 
@@ -245,9 +223,6 @@ public struct HomeView: View {
                 .clipped()
 
             VStack(alignment: .leading, spacing: 0) {
-                topNavigationBar
-                    .padding(.top, 56)
-
                 Spacer(minLength: 0)
 
                 VStack(alignment: .leading, spacing: 10) {
@@ -266,81 +241,28 @@ public struct HomeView: View {
 
                     HStack(spacing: 10) {
                         NavigationLink(value: featured) {
-                            HStack(spacing: 7) {
-                                Image(systemName: "play.fill")
-                                    .font(.system(size: 13, weight: .bold))
-                                Text("Watch")
-                                    .font(.system(size: 14, weight: .semibold))
-                            }
-                            .foregroundStyle(Color.white)
-                            .padding(.horizontal, 22)
-                            .frame(height: 44)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(LumenfinTheme.accent)
-                                    .overlay(
-                                        Capsule(style: .continuous)
-                                            .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
-                                    )
-                            )
+                            Label("Watch", systemImage: "play.fill")
                         }
-                        .buttonStyle(.plain)
+                        .nativeGlassButton(prominent: true)
+                        .controlSize(.large)
 
-                        Button {
+                        Button(inLibrary ? "Remove from Library" : "Add to Library",
+                               systemImage: inLibrary ? "bookmark.fill" : "plus") {
                             store.toggleLibrary(featured)
-                        } label: {
-                            ZStack(alignment: .bottomTrailing) {
-                                Circle()
-                                    .fill(inLibrary ? AnyShapeStyle(LumenfinTheme.accentSoft) : AnyShapeStyle(LumenfinTheme.glassNavGradient))
-                                    .frame(width: 44, height: 44)
-                                    .overlay(
-                                        Circle()
-                                            .strokeBorder(
-                                                inLibrary ? LumenfinTheme.accentBorder : LumenfinTheme.borderGlass,
-                                                lineWidth: 1
-                                            )
-                                    )
-                                    .overlay {
-                                        Image(systemName: inLibrary ? "bookmark.fill" : "plus")
-                                            .font(.system(size: 15, weight: .semibold))
-                                            .foregroundStyle(LumenfinTheme.fgPrimary)
-                                    }
-
-                                if inLibrary {
-                                    Circle()
-                                        .fill(LumenfinTheme.accent)
-                                        .frame(width: 16, height: 16)
-                                        .overlay {
-                                            Image(systemName: "checkmark")
-                                                .font(.system(size: 9, weight: .bold))
-                                                .foregroundStyle(Color.white)
-                                        }
-                                        .offset(x: 2, y: 2)
-                                }
-                            }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(inLibrary ? "Remove from Library" : "Add to Library")
+                        .labelStyle(.iconOnly)
+                        .buttonBorderShape(.circle)
+                        .nativeGlassButton(prominent: inLibrary)
+                        .controlSize(.large)
 
                         if let trailerURL = featured.trailer {
-                            Button {
-                                openURL(trailerURL)
-                            } label: {
-                                Circle()
-                                    .fill(LumenfinTheme.glassNavGradient)
-                                    .frame(width: 44, height: 44)
-                                    .overlay(
-                                        Circle()
-                                            .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                                    )
-                                    .overlay {
-                                        Image(systemName: "film")
-                                            .font(.system(size: 15, weight: .semibold))
-                                            .foregroundStyle(LumenfinTheme.fgPrimary)
-                                    }
+                            Link(destination: trailerURL) {
+                                Label("Watch Trailer", systemImage: "film")
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Watch Trailer")
+                            .labelStyle(.iconOnly)
+                            .buttonBorderShape(.circle)
+                            .nativeGlassButton()
+                            .controlSize(.large)
                         }
 
                         Spacer(minLength: 0)
@@ -421,21 +343,11 @@ public struct HomeView: View {
 
     private func spotlightControlsRow(count: Int, currentIndex: Int) -> some View {
         HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                ForEach(0..<count, id: \.self) { idx in
-                    let isActive = idx == currentIndex
-                    Button {
-                        jumpSpotlight(to: idx)
-                    } label: {
-                        Capsule(style: .continuous)
-                            .fill(isActive ? LumenfinTheme.accent : Color.white.opacity(0.32))
-                            .frame(width: isActive ? 24 : 7, height: 5)
-                            .animation(.snappy(duration: 0.25), value: currentIndex)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Spotlight item \(idx + 1)")
-                }
-            }
+            SpotlightPages(count: count, selection: Binding(
+                get: { currentIndex },
+                set: { jumpSpotlight(to: $0) }
+            ))
+            .frame(height: 32)
 
             Spacer(minLength: 8)
 
@@ -466,22 +378,10 @@ public struct HomeView: View {
         label: String,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
-            Circle()
-                .fill(LumenfinTheme.overlayPanel)
-                .frame(width: 30, height: 30)
-                .overlay(
-                    Circle()
-                        .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                )
-                .overlay {
-                    Image(systemName: systemImage)
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-                }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
+        Button(label, systemImage: systemImage, action: action)
+            .labelStyle(.iconOnly)
+            .buttonBorderShape(.circle)
+            .nativeGlassButton()
     }
 
     private func jumpSpotlight(to index: Int) {
@@ -523,9 +423,9 @@ public struct HomeView: View {
                 Spacer(minLength: 8)
 
                 NavigationLink(value: HomeRoute.continueWatching) {
-                    seeAllPillLabel
+                    seeAllLabel
                 }
-                .buttonStyle(.plain)
+                .nativeGlassButton().controlSize(.small)
             }
             .padding(.horizontal, 16)
 
@@ -568,9 +468,9 @@ public struct HomeView: View {
 
                 if let option {
                     NavigationLink(value: option) {
-                        seeAllPillLabel
+                        seeAllLabel
                     }
-                    .buttonStyle(.plain)
+                    .nativeGlassButton().controlSize(.small)
                 }
             }
             .padding(.horizontal, 16)
@@ -605,24 +505,8 @@ public struct HomeView: View {
         }
     }
 
-    private var seeAllPillLabel: some View {
-        HStack(spacing: 4) {
-            Text("See All")
-                .font(.system(size: 12.5, weight: .semibold))
-            Image(systemName: "chevron.right")
-                .font(.system(size: 10.5, weight: .bold))
-        }
-        .foregroundStyle(LumenfinTheme.fgSecondary)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(
-            Capsule(style: .continuous)
-                .fill(LumenfinTheme.surface)
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                )
-        )
+    private var seeAllLabel: some View {
+        Text("See All")
     }
 
     private func formattedShelfTitle(rail: CatalogRail, option: DiscoverCatalogOption?) -> String {
@@ -698,22 +582,12 @@ public struct HomeView: View {
                         .font(.system(size: 12, weight: .semibold))
                 }
                 .foregroundStyle(LumenfinTheme.fgPrimary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(LumenfinTheme.surfaceHover)
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(LumenfinTheme.borderMedium, lineWidth: 1)
-                        )
-                )
             }
-            .buttonStyle(.plain)
+            .nativeGlassButton()
             .disabled(isRetrying)
         }
         .padding(14)
-        .lumenfinGlassCard(cornerRadius: 14)
+        .groupedCard(cornerRadius: 14)
     }
 
     // MARK: - Error, Skeleton & Empty States
@@ -745,21 +619,11 @@ public struct HomeView: View {
                 Text("Retry")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(LumenfinTheme.surfaceHover)
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(LumenfinTheme.borderMedium, lineWidth: 1)
-                            )
-                    )
             }
-            .buttonStyle(.plain)
+            .nativeGlassButton()
         }
         .padding(14)
-        .lumenfinGlassCard(cornerRadius: 14)
+        .groupedCard(cornerRadius: 14)
     }
 
     private var heroSkeleton: some View {
@@ -772,9 +636,6 @@ public struct HomeView: View {
                 }
 
             VStack(alignment: .leading, spacing: 0) {
-                topNavigationBar
-                    .padding(.top, 56)
-
                 Spacer(minLength: 0)
 
                 VStack(alignment: .leading, spacing: 12) {
@@ -822,30 +683,11 @@ public struct HomeView: View {
     }
 
     private var emptyBoardState: some View {
-        VStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill(LumenfinTheme.accentSoft)
-                    .frame(width: 56, height: 56)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(LumenfinTheme.accentBorder, lineWidth: 1)
-                    )
-
-                Image(systemName: "film.stack")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.accent)
-            }
-
-            Text("No Catalogs Yet")
-                .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-
+        ContentUnavailableView {
+            Label("No Catalogs Yet", systemImage: "film.stack")
+        } description: {
             Text("Install Cinemeta or add catalog add-ons to populate your board.")
-                .font(.system(size: 13.5))
-                .foregroundStyle(LumenfinTheme.fgSecondary)
-                .multilineTextAlignment(.center)
-
+        } actions: {
             VStack(spacing: 10) {
                 Button {
                     guard !isInstallingCinemeta else { return }
@@ -869,13 +711,8 @@ public struct HomeView: View {
                     }
                     .foregroundStyle(Color.white)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(LumenfinTheme.accent)
-                    )
                 }
-                .buttonStyle(.plain)
+                .nativeGlassButton(prominent: true)
                 .disabled(isInstallingCinemeta)
 
                 HStack(spacing: 10) {
@@ -886,17 +723,8 @@ public struct HomeView: View {
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(LumenfinTheme.fgPrimary)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(LumenfinTheme.surfaceHover)
-                                    .overlay(
-                                        Capsule(style: .continuous)
-                                            .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                                    )
-                            )
                     }
-                    .buttonStyle(.plain)
+                    .nativeGlassButton()
 
                     Button {
                         Task {
@@ -907,25 +735,12 @@ public struct HomeView: View {
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(LumenfinTheme.fgPrimary)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(LumenfinTheme.surface)
-                                    .overlay(
-                                        Capsule(style: .continuous)
-                                            .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                                    )
-                            )
                     }
-                    .buttonStyle(.plain)
+                    .nativeGlassButton()
                 }
             }
             .padding(.top, 4)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 32)
-        .padding(.horizontal, 20)
-        .lumenfinGlassCard(cornerRadius: 18)
     }
 }
 
@@ -983,7 +798,7 @@ public struct ContinueWatchingListView: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 14)
-                    .padding(.bottom, 100)
+                    .padding(.bottom, 20)
                 }
             }
         }
@@ -1040,34 +855,18 @@ private struct ContinueWatchingGridTile: View {
                             Image(systemName: "xmark")
                                 .font(.system(size: 10, weight: .bold))
                                 .foregroundStyle(LumenfinTheme.fgPrimary)
-                                .frame(width: 26, height: 26)
-                                .background(
-                                    Circle()
-                                        .fill(LumenfinTheme.overlayBadge)
-                                        .overlay(
-                                            Circle()
-                                                .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                                        )
-                                )
                         }
-                        .buttonStyle(.plain)
+                        .buttonBorderShape(.circle)
+                        .nativeGlassButton()
+                        .controlSize(.small)
                         .padding(7)
                         .accessibilityLabel("Dismiss \(entry.meta.name)")
                     }
                     .overlay(alignment: .bottom) {
-                        GeometryReader { proxy in
-                            ZStack(alignment: .leading) {
-                                Capsule(style: .continuous)
-                                    .fill(LumenfinTheme.progressTrack)
-
-                                Capsule(style: .continuous)
-                                    .fill(LumenfinTheme.accent)
-                                    .frame(width: max(0, proxy.size.width * clampedProgress))
-                            }
-                        }
-                        .frame(height: 3)
-                        .padding(.horizontal, 8)
-                        .padding(.bottom, 8)
+                        ProgressView(value: clampedProgress)
+                            .tint(LumenfinTheme.accent)
+                            .padding(.horizontal, 8)
+                            .padding(.bottom, 8)
                     }
             }
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -1118,5 +917,24 @@ private struct SkeletonBlock: View {
                     isPulsing = true
                 }
             }
+    }
+}
+
+private struct SpotlightPages: UIViewRepresentable {
+    let count: Int
+    @Binding var selection: Int
+
+    func makeUIView(context: Context) -> UIPageControl {
+        let pages = UIPageControl()
+        pages.addAction(UIAction { [weak pages] _ in
+            if let pages { selection = pages.currentPage }
+        }, for: .valueChanged)
+        pages.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return pages
+    }
+
+    func updateUIView(_ pages: UIPageControl, context: Context) {
+        pages.numberOfPages = count
+        pages.currentPage = selection
     }
 }

@@ -22,16 +22,6 @@ public struct PlayerView: View {
         }
     }
 
-    private struct ViewportMetrics: Equatable, Sendable {
-        let size: CGSize
-        let safeAreaInsets: EdgeInsets
-
-        static let initial = ViewportMetrics(
-            size: CGSize(width: 900, height: 420),
-            safeAreaInsets: EdgeInsets()
-        )
-    }
-
     @State private var controller = KSPlayerController()
     @State private var showControls = true
     @State private var isLocked = false
@@ -39,7 +29,6 @@ public struct PlayerView: View {
     @State private var activeSheet: ActiveSheet?
     @State private var isScrubbing = false
     @State private var isChoosingSpeed = false
-    @State private var isScrollingActions = false
     @State private var scrubTime: Double = 0
     @State private var hideControlsTask: Task<Void, Never>?
     @State private var isLoadingNextEpisode = false
@@ -49,7 +38,6 @@ public struct PlayerView: View {
     @State private var showTotalDuration = false
     @State private var copiedURL = false
     @State private var didStopController = false
-    @State private var viewportMetrics = ViewportMetrics.initial
 
     private let quickSpeedPresets: [Float] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
 
@@ -77,7 +65,7 @@ public struct PlayerView: View {
 
     private var canAutoHide: Bool {
         showControls && controller.isPlaying && !controller.didEndPlayback && !controller.hasError
-            && !isScrubbing && !isChoosingSpeed && !isScrollingActions && activeSheet == nil
+            && !isScrubbing && !isChoosingSpeed && activeSheet == nil
     }
 
     private var upNextWindowSeconds: Double {
@@ -110,15 +98,6 @@ public struct PlayerView: View {
 
     private var displayedTime: Double {
         isScrubbing ? scrubTime : controller.currentTime
-    }
-
-    private var resolvedDrawerWidth: CGFloat {
-        let insets = viewportMetrics.safeAreaInsets
-        let fullWidth = viewportMetrics.size.width + insets.leading + insets.trailing
-        let target: CGFloat = insets.trailing > 0
-            ? min(380, max(365, 326 + insets.trailing))
-            : 365
-        return min(target, max(300, fullWidth - 56))
     }
 
     private var selectedAudioPillTitle: String {
@@ -214,15 +193,6 @@ public struct PlayerView: View {
 
     public var body: some View {
         ZStack {
-            // Safe-area & viewport observer (non-ignoring so safeAreaInsets are always real)
-            Color.clear
-                .allowsHitTesting(false)
-                .onGeometryChange(for: ViewportMetrics.self) { proxy in
-                    ViewportMetrics(size: proxy.size, safeAreaInsets: proxy.safeAreaInsets)
-                } action: { metrics in
-                    viewportMetrics = metrics
-                }
-
             // Layer 0: True OLED black backdrop
             LumenfinTheme.pureBlack
                 .ignoresSafeArea()
@@ -288,16 +258,7 @@ public struct PlayerView: View {
                     .tint(.white)
                     .scaleEffect(1.3)
                     .padding(20)
-                    .background(
-                        Circle()
-                            .fill(.ultraThinMaterial)
-                            .overlay(Circle().fill(LumenfinTheme.overlayPanel))
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                            )
-                            .shadow(color: Color.black.opacity(0.45), radius: 12, y: 4)
-                    )
+                    .nativeGlassSurface(in: Circle())
                     .allowsHitTesting(false)
                     .transition(.opacity)
             }
@@ -330,30 +291,10 @@ public struct PlayerView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.96)))
             }
 
-            // Layer 7: Right-side frosted-glass slide-over drawer (keeps video visible on the left)
-            ZStack(alignment: .trailing) {
-                if activeSheet != nil {
-                    Color.black.opacity(0.38)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            closeDrawer()
-                        }
-                        .transition(.opacity)
-                        .zIndex(1)
-                }
-
-                if let sheet = activeSheet {
-                    sideDrawerContent(for: sheet)
-                        .frame(width: resolvedDrawerWidth)
-                        .frame(maxHeight: .infinity)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
-                        .zIndex(2)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
-            .ignoresSafeArea()
-            .allowsHitTesting(activeSheet != nil)
-            .animation(.spring(response: 0.32, dampingFraction: 0.86), value: activeSheet)
+        }
+        .sheet(item: $activeSheet) { sheet in
+            playerSheet(for: sheet)
+                .presentationSizing(.form)
         }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
@@ -434,23 +375,18 @@ public struct PlayerView: View {
         }
     }
 
-    // MARK: - Side Drawer Content
+    // MARK: - Playback sheets
 
     @ViewBuilder
-    private func sideDrawerContent(for sheet: ActiveSheet) -> some View {
-        let trailingSafe = viewportMetrics.safeAreaInsets.trailing
-        let bottomSafe = viewportMetrics.safeAreaInsets.bottom
-
+    private func playerSheet(for sheet: ActiveSheet) -> some View {
         switch sheet {
         case .tracks(let initialTab):
             PlayerTracksSheet(
                 controller: controller,
                 session: session,
                 initialTab: initialTab,
-                trailingSafeInset: trailingSafe,
-                bottomSafeInset: bottomSafe,
                 onClose: {
-                    closeDrawer()
+                    activeSheet = nil
                 }
             )
         case .settings:
@@ -459,8 +395,6 @@ public struct PlayerView: View {
                 session: session,
                 showTelemetry: $showTelemetry,
                 copiedURL: copiedURL,
-                trailingSafeInset: trailingSafe,
-                bottomSafeInset: bottomSafe,
                 onOpenExternalPlayer: { player in
                     openInExternalPlayer(player)
                 },
@@ -468,17 +402,15 @@ public struct PlayerView: View {
                     copyStreamURL()
                 },
                 onClose: {
-                    closeDrawer()
+                    activeSheet = nil
                 }
             )
         case .episodes(let initialTab):
             PlayerEpisodesSheet(
                 session: session,
                 initialTab: initialTab,
-                trailingSafeInset: trailingSafe,
-                bottomSafeInset: bottomSafe,
                 onClose: {
-                    closeDrawer()
+                    activeSheet = nil
                 },
                 onSelectEpisode: { episode in
                     await switchToEpisode(episode)
@@ -506,31 +438,10 @@ public struct PlayerView: View {
                     }
                     scheduleControlsHide()
                 } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "lock.fill")
-                            .font(.system(size: 13.5, weight: .bold))
-                            .foregroundStyle(LumenfinTheme.accent)
-                        Text("Unlock")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(LumenfinTheme.fgPrimary)
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 10)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(.ultraThinMaterial)
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .fill(LumenfinTheme.overlayPanel)
-                            )
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(LumenfinTheme.accentBorder, lineWidth: 1)
-                            )
-                            .shadow(color: Color.black.opacity(0.5), radius: 14, y: 4)
-                    )
+                    Label("Unlock", systemImage: "lock.fill")
                 }
-                .buttonStyle(.plain)
+                .nativeGlassButton()
+                .controlSize(.large)
                 .padding(.bottom, bottomPad + 10)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -564,22 +475,19 @@ public struct PlayerView: View {
                 let trailingPad = max(0, hInset - proxy.safeAreaInsets.trailing)
                 let bottomPad = max(0, bottomInset - proxy.safeAreaInsets.bottom)
 
-                VStack(spacing: 0) {
-                    topBar
-                        .padding(.leading, leadingPad)
-                        .padding(.trailing, trailingPad)
-                        .padding(.top, 14)
-
-                    Spacer(minLength: 8)
+                ZStack {
+                    VStack(spacing: 0) {
+                        topBar
+                            .padding(.top, 16)
+                        Spacer(minLength: 0)
+                        bottomBar
+                            .padding(.bottom, bottomPad)
+                    }
+                    .padding(.leading, leadingPad)
+                    .padding(.trailing, trailingPad)
 
                     centerControls
-
-                    Spacer(minLength: 8)
-
-                    bottomBar
-                        .padding(.leading, leadingPad)
-                        .padding(.trailing, trailingPad)
-                        .padding(.bottom, bottomPad)
+                        .offset(y: proxy.safeAreaInsets.bottom / 2)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -588,14 +496,16 @@ public struct PlayerView: View {
 
     private var topBar: some View {
         HStack(spacing: 10) {
-            hudIconButton(systemImage: "chevron.left", accessibilityLabel: "Close Player") {
-                closePlayer()
-            }
+            Button("Close Player", systemImage: "chevron.left", action: closePlayer)
+                .labelStyle(.iconOnly)
+                .buttonBorderShape(.circle)
+                .controlSize(.large)
+                .nativeGlassButton()
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
                     Text(session.meta.name)
-                        .font(.system(size: 16, weight: .bold))
+                        .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(LumenfinTheme.fgPrimary)
                         .lineLimit(1)
 
@@ -629,23 +539,14 @@ public struct PlayerView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            HStack(spacing: 2) {
-                if store.showPlayerClock {
-                    wallClockPill
-                }
+            if store.showPlayerClock {
+                wallClockPill
+            }
 
-                if controller.isPipSupported {
-                    hudIconButton(
-                        systemImage: controller.isPipActive ? "pip.exit" : "pip.enter",
-                        isActive: controller.isPipActive,
-                        accessibilityLabel: controller.isPipActive ? "Exit Picture in Picture" : "Picture in Picture"
-                    ) {
-                        controller.togglePictureInPicture()
-                        scheduleControlsHide()
-                    }
-                }
-
-                airPlayGlassButton
+            HStack(spacing: 0) {
+                AirPlayRoutePickerButton()
+                    .frame(width: 44, height: 44)
+                    .accessibilityLabel("AirPlay")
 
                 hudIconButton(
                     systemImage: "chart.bar.xaxis",
@@ -658,19 +559,6 @@ public struct PlayerView: View {
                     scheduleControlsHide()
                 }
 
-                hudIconButton(
-                    systemImage: controller.fillMode == .fill
-                        ? "arrow.down.right.and.arrow.up.left"
-                        : "arrow.up.left.and.arrow.down.right",
-                    isActive: controller.fillMode == .fill,
-                    accessibilityLabel: controller.fillMode == .fill ? "Fit Video" : "Fill Screen"
-                ) {
-                    let next: VideoFillMode = controller.fillMode == .fill ? .fit : .fill
-                    store.videoFillMode = next
-                    controller.setFillMode(next)
-                    scheduleControlsHide()
-                }
-
                 hudIconButton(systemImage: "lock.open", accessibilityLabel: "Lock Screen") {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         isLocked = true
@@ -680,9 +568,10 @@ public struct PlayerView: View {
                 }
 
                 hudIconButton(systemImage: "gearshape.fill", accessibilityLabel: "Playback Settings") {
-                    openDrawer(.settings)
+                    activeSheet = .settings
                 }
             }
+            .nativeGlassSurface(in: Capsule())
         }
     }
 
@@ -694,54 +583,14 @@ public struct PlayerView: View {
                 .foregroundStyle(LumenfinTheme.fgPrimary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(.ultraThinMaterial)
-                        .overlay(Capsule(style: .continuous).fill(LumenfinTheme.overlayPanel))
-                        .overlay(Capsule(style: .continuous).strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1))
-                )
+                .nativeGlassSurface(in: Capsule())
         }
         .accessibilityLabel("Current Time")
     }
 
-    private var airPlayGlassButton: some View {
-        AirPlayRoutePickerButton()
-            .frame(width: 44, height: 44)
-            .background(
-                Circle()
-                    .fill(.ultraThinMaterial)
-                    .overlay(Circle().fill(LumenfinTheme.overlayPanel))
-            )
-            .overlay(
-                Circle()
-                    .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-            )
-            .clipShape(Circle())
-            .contentShape(Circle())
-            .accessibilityLabel("AirPlay")
-    }
-
     private var centerControls: some View {
-        HStack(spacing: 52) {
-            Button {
-                controller.seek(by: -Double(store.seekIntervalSeconds))
-                scheduleControlsHide()
-            } label: {
-                Image(systemName: seekSymbolName(forward: false, seconds: store.seekIntervalSeconds))
-                    .font(.system(size: 24, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .frame(width: 56, height: 56)
-                    .background(
-                        Circle()
-                            .fill(.ultraThinMaterial)
-                            .overlay(Circle().fill(LumenfinTheme.overlayPanel))
-                    )
-                    .overlay(Circle().strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1))
-                    .shadow(color: Color.black.opacity(0.4), radius: 12, y: 4)
-            }
-            .buttonStyle(.plain)
-            .opacity(isBufferingIndicatorVisible ? 0.55 : 1)
-            .accessibilityLabel("Rewind \(store.seekIntervalSeconds) seconds")
+        HStack(spacing: 16) {
+            seekButton(forward: false)
 
             Button {
                 togglePlayPauseAndPersist()
@@ -759,34 +608,56 @@ public struct PlayerView: View {
                             .offset(x: controller.isPlaying ? 0 : 2)
                     }
                 }
-                .frame(width: 70, height: 70)
-                .background(Circle().fill(LumenfinTheme.accent))
-                .overlay(Circle().strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1))
-                .shadow(color: LumenfinTheme.accent.opacity(0.48), radius: 18, y: 4)
+                .frame(width: 46, height: 46)
             }
-            .buttonStyle(.plain)
+            .buttonBorderShape(.circle)
+            .nativeGlassButton()
             .accessibilityLabel(controller.isPlaying ? "Pause" : "Play")
 
-            Button {
-                controller.seek(by: Double(store.seekIntervalSeconds))
-                scheduleControlsHide()
-            } label: {
-                Image(systemName: seekSymbolName(forward: true, seconds: store.seekIntervalSeconds))
-                    .font(.system(size: 24, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .frame(width: 56, height: 56)
-                    .background(
-                        Circle()
-                            .fill(.ultraThinMaterial)
-                            .overlay(Circle().fill(LumenfinTheme.overlayPanel))
-                    )
-                    .overlay(Circle().strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1))
-                    .shadow(color: Color.black.opacity(0.4), radius: 12, y: 4)
-            }
-            .buttonStyle(.plain)
-            .opacity(isBufferingIndicatorVisible ? 0.55 : 1)
-            .accessibilityLabel("Forward \(store.seekIntervalSeconds) seconds")
+            seekButton(forward: true)
         }
+        .overlay(alignment: .trailing) {
+            if let nextEpisode {
+                Button {
+                    Task {
+                        nextEpisodeError = await switchToEpisode(nextEpisode)
+                    }
+                } label: {
+                    ZStack {
+                        if isLoadingNextEpisode {
+                            ProgressView().tint(.white)
+                        } else {
+                            Image(systemName: "forward.end.fill")
+                                .font(.system(size: 23))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .frame(width: 36, height: 36)
+                }
+                .buttonBorderShape(.circle)
+                .nativeGlassButton()
+                .disabled(isLoadingNextEpisode)
+                .accessibilityLabel(nextEpisodePillLabel(nextEpisode))
+                .offset(x: 72)
+            }
+        }
+    }
+
+    private func seekButton(forward: Bool) -> some View {
+        let seconds = store.seekIntervalSeconds
+        return Button {
+            controller.seek(by: Double(forward ? seconds : -seconds))
+            scheduleControlsHide()
+        } label: {
+            Image(systemName: seekSymbolName(forward: forward, seconds: seconds))
+                .font(.system(size: 26, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 36, height: 36)
+        }
+        .buttonBorderShape(.circle)
+        .nativeGlassButton()
+        .opacity(isBufferingIndicatorVisible ? 0.55 : 1)
+        .accessibilityLabel(forward ? "Forward \(seconds) seconds" : "Rewind \(seconds) seconds")
     }
 
     private var bottomBar: some View {
@@ -808,7 +679,7 @@ public struct PlayerView: View {
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(LumenfinTheme.fgSecondary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.borderless)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
@@ -867,13 +738,13 @@ public struct PlayerView: View {
                     .frame(width: timeWidth, height: 44, alignment: .trailing)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
                 .accessibilityLabel(showTotalDuration ? "Total Duration" : "Time Remaining")
             }
-            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+            .font(.system(size: 13, weight: .medium).monospacedDigit())
             .lineLimit(1)
 
-            quickPillBar
+            playbackToolbar
         }
     }
 
@@ -881,17 +752,22 @@ public struct PlayerView: View {
         Button {
             isChoosingSpeed = true
         } label: {
-            quickPillLabel(
-                title: speedPillTitle,
-                systemImage: "gauge.with.dots.needle.67percent",
-                isHighlighted: isNonDefaultSpeed
-            )
+            Group {
+                if isNonDefaultSpeed {
+                    Text(speedPillTitle).font(.system(size: 13, weight: .semibold))
+                } else {
+                    Image(systemName: "speedometer")
+                }
+            }
+            .foregroundStyle(.white)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.borderless)
         .accessibilityLabel("Playback Speed")
         .accessibilityValue(speedPillTitle)
         .popover(isPresented: $isChoosingSpeed) {
-            LazyVGrid(columns: Array(repeating: GridItem(.fixed(64), spacing: 8), count: 3), spacing: 8) {
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(72), spacing: 8), count: 3), spacing: 8) {
                 ForEach(quickSpeedPresets, id: \.self) { rate in
                     let selected = abs(controller.playbackRate - rate) < 0.01
                     Button {
@@ -902,107 +778,72 @@ public struct PlayerView: View {
                         Text(formatRate(rate))
                             .font(.system(size: 15, weight: .semibold).monospacedDigit())
                             .foregroundStyle(.white)
-                            .frame(width: 64, height: 44)
-                            .background(selected ? LumenfinTheme.accent : LumenfinTheme.surface, in: Capsule())
+                            .frame(minHeight: 30)
                     }
-                    .buttonStyle(.plain)
+                    .nativeGlassButton(prominent: selected)
+                    .tint(LumenfinTheme.accent)
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
-            .frame(width: 208)
+            .frame(width: 232)
             .padding(12)
             .presentationCompactAdaptation(.popover)
-            .presentationBackground(LumenfinTheme.pureBlack)
         }
     }
 
-    private var quickPillBar: some View {
-        HStack(spacing: 10) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    hudQuickPill(
-                        title: selectedAudioPillTitle,
-                        systemImage: "speaker.wave.2.fill",
-                        isHighlighted: false
-                    ) {
-                        openDrawer(.tracks(.audio))
-                    }
+    private var playbackToolbar: some View {
+        HStack(spacing: 2) {
+            HStack(spacing: 0) {
+                speedButton
+                hudIconButton(
+                    systemImage: "captions.bubble",
+                    isActive: controller.selectedSubtitleTrackId != nil,
+                    accessibilityLabel: "Subtitles"
+                ) {
+                    activeSheet = .tracks(.subtitles)
+                }
+                .accessibilityValue(selectedSubtitlePillTitle)
 
-                    hudQuickPill(
-                        title: selectedSubtitlePillTitle,
-                        systemImage: "captions.bubble.fill",
-                        isHighlighted: controller.selectedSubtitleTrackId != nil
-                    ) {
-                        openDrawer(.tracks(.subtitles))
-                    }
+                hudIconButton(systemImage: "waveform", accessibilityLabel: "Audio") {
+                    activeSheet = .tracks(.audio)
+                }
+                .accessibilityValue(selectedAudioPillTitle)
 
-                    speedButton
-
-                    hudQuickPill(
-                        title: isSeriesPlayback ? "Episodes" : "Streams",
-                        systemImage: isSeriesPlayback ? "list.bullet.rectangle" : "play.square.stack.fill",
-                        isHighlighted: false
+                if controller.isPipSupported {
+                    hudIconButton(
+                        systemImage: controller.isPipActive ? "pip.exit" : "pip.enter",
+                        isActive: controller.isPipActive,
+                        accessibilityLabel: controller.isPipActive ? "Exit Picture in Picture" : "Picture in Picture"
                     ) {
-                        openDrawer(.episodes(isSeriesPlayback ? .episodes : .streams))
+                        controller.togglePictureInPicture()
+                        scheduleControlsHide()
                     }
                 }
-            }
-            .frame(height: 44)
-            .onScrollPhaseChange { _, phase in
-                isScrollingActions = phase != .idle
-            }
-            .onDisappear {
-                isScrollingActions = false
-                isChoosingSpeed = false
-            }
 
-            if let nextEpisode {
-                Button {
-                    Task {
-                        let error = await switchToEpisode(nextEpisode)
-                        if let error {
-                            nextEpisodeError = error
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        if isLoadingNextEpisode {
-                            ProgressView()
-                                .progressViewStyle(.circular)
-                                .tint(.white)
-                                .scaleEffect(0.7)
-                        } else {
-                            Image(systemName: "forward.end.fill")
-                                .font(.system(size: 11.5, weight: .bold))
-                        }
-                        Text(nextEpisodePillLabel(nextEpisode))
-                            .font(.system(size: 12, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(Color.white)
-                    .padding(.horizontal, 13)
-                    .frame(height: 36)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(.ultraThinMaterial)
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .fill(LumenfinTheme.action.opacity(0.84))
-                            )
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(LumenfinTheme.actionBorder, lineWidth: 1)
-                            )
-                            .shadow(color: LumenfinTheme.action.opacity(0.35), radius: 10, y: 2)
-                    )
-                    .frame(height: 44)
-                    .contentShape(Rectangle())
+                hudIconButton(
+                    systemImage: controller.fillMode == .fill
+                        ? "arrow.down.right.and.arrow.up.left"
+                        : "arrow.up.left.and.arrow.down.right",
+                    isActive: controller.fillMode == .fill,
+                    accessibilityLabel: controller.fillMode == .fill ? "Fit Video" : "Fill Screen"
+                ) {
+                    let next: VideoFillMode = controller.fillMode == .fill ? .fit : .fill
+                    store.videoFillMode = next
+                    controller.setFillMode(next)
+                    scheduleControlsHide()
                 }
-                .buttonStyle(.plain)
-                .disabled(isLoadingNextEpisode)
-                .fixedSize()
+            }
+            .nativeGlassSurface(in: Capsule())
+
+            hudIconButton(
+                systemImage: isSeriesPlayback ? "list.bullet.rectangle" : "play.square.stack",
+                accessibilityLabel: isSeriesPlayback ? "Episodes" : "Streams"
+            ) {
+                activeSheet = .episodes(isSeriesPlayback ? .episodes : .streams)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .onDisappear { isChoosingSpeed = false }
     }
 
     // MARK: - Next Episode Floating Glass Popup
@@ -1082,17 +923,9 @@ public struct PlayerView: View {
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(LumenfinTheme.fgSecondary)
                         .frame(width: 24, height: 24)
-                        .background(
-                            Circle()
-                                .fill(LumenfinTheme.surface)
-                                .overlay(
-                                    Circle()
-                                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                                )
-                        )
-                        .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonBorderShape(.circle)
+                .nativeGlassButton()
                 .accessibilityLabel("Dismiss Up Next")
             }
 
@@ -1129,35 +962,14 @@ public struct PlayerView: View {
                 }
                 .foregroundStyle(Color.white)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 8.5)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(LumenfinTheme.accent)
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                        )
-                        .shadow(color: LumenfinTheme.accent.opacity(0.42), radius: 10, y: 2)
-                )
             }
-            .buttonStyle(.plain)
+            .nativeGlassButton(prominent: true)
+            .tint(LumenfinTheme.accent)
             .disabled(isLoadingNextEpisode)
         }
         .padding(12)
         .frame(maxWidth: 276, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(LumenfinTheme.overlayPanel)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                )
-                .shadow(color: Color.black.opacity(0.55), radius: 18, y: 6)
-        )
+        .nativeGlassSurface(in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func hudIconButton(
@@ -1171,67 +983,10 @@ public struct PlayerView: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(isActive ? LumenfinTheme.accent : LumenfinTheme.fgPrimary)
                 .frame(width: 44, height: 44)
-                .background(
-                    Circle()
-                        .fill(.ultraThinMaterial)
-                        .overlay(
-                            Circle().fill(isActive ? LumenfinTheme.accentSoft : LumenfinTheme.overlayPanel)
-                        )
-                )
-                .overlay(
-                    Circle()
-                        .strokeBorder(isActive ? LumenfinTheme.accentBorder : LumenfinTheme.borderGlass, lineWidth: 1)
-                )
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.borderless)
         .accessibilityLabel(accessibilityLabel)
-    }
-
-    private func hudQuickPill(
-        title: String,
-        systemImage: String,
-        isHighlighted: Bool,
-        action: @escaping @MainActor () -> Void
-    ) -> some View {
-        Button(action: action) {
-            quickPillLabel(title: title, systemImage: systemImage, isHighlighted: isHighlighted)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func quickPillLabel(
-        title: String,
-        systemImage: String,
-        isHighlighted: Bool
-    ) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: systemImage)
-                .font(.system(size: 11.5, weight: .semibold))
-            Text(title)
-                .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                .lineLimit(1)
-                .fixedSize()
-        }
-        .foregroundStyle(isHighlighted ? LumenfinTheme.accent : LumenfinTheme.fgPrimary)
-        .padding(.horizontal, 12)
-        .frame(height: 36)
-        .background(
-            Capsule(style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    Capsule(style: .continuous)
-                        .fill(isHighlighted ? LumenfinTheme.accentSoft : LumenfinTheme.overlayPanel)
-                )
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(
-                            isHighlighted ? LumenfinTheme.accentBorder : LumenfinTheme.borderGlass,
-                            lineWidth: 1
-                        )
-                )
-        )
-        .frame(height: 44)
-        .contentShape(Rectangle())
     }
 
     // MARK: - Error Overlay
@@ -1261,9 +1016,9 @@ public struct PlayerView: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(LumenfinTheme.fgSecondary)
                         .frame(width: 30, height: 30)
-                        .background(Circle().fill(LumenfinTheme.surface))
                 }
-                .buttonStyle(.plain)
+                .buttonBorderShape(.circle)
+                .nativeGlassButton()
                 .accessibilityLabel("Close")
             }
 
@@ -1273,7 +1028,7 @@ public struct PlayerView: View {
                 }
 
                 fallbackPlayerButton("Choose Another Stream", icon: "play.square.stack.fill", tint: LumenfinTheme.surfaceStrong) {
-                    openDrawer(.episodes(.streams))
+                    activeSheet = .episodes(.streams)
                 }
 
                 LazyVGrid(
@@ -1305,7 +1060,7 @@ public struct PlayerView: View {
         }
         .padding(18)
         .frame(maxWidth: 460)
-        .lumenfinGlassCard(cornerRadius: 20)
+        .groupedCard(cornerRadius: 20)
         .padding(.horizontal, 24)
     }
 
@@ -1328,34 +1083,9 @@ public struct PlayerView: View {
                     .foregroundStyle(LumenfinTheme.fgSecondary)
             }
             .foregroundStyle(LumenfinTheme.fgPrimary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9.5)
-            .background(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(tint)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-            )
         }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - Drawer & HUD Controls
-
-    private func openDrawer(_ sheet: ActiveSheet) {
-        hideControlsTask?.cancel()
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-            activeSheet = sheet
-        }
-    }
-
-    private func closeDrawer() {
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
-            activeSheet = nil
-        }
-        scheduleControlsHide()
+        .nativeGlassButton(prominent: true)
+        .tint(tint)
     }
 
     // MARK: - Playback & Persistence Actions

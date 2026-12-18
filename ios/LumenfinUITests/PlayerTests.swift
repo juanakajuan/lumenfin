@@ -28,7 +28,7 @@ final class PlayerTests: XCTestCase {
 
         app.launchArguments = ["--verify-play-url", url, "--verify-play-title", "Playback Test"]
         app.launch()
-        let timeline = app.descendants(matching: .any)["Playback timeline"].firstMatch
+        let timeline = app.sliders["Playback timeline"]
         let playing = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value ENDSWITH ' of 00:12' AND NOT (value BEGINSWITH '00:00')"),
             object: timeline
@@ -38,6 +38,15 @@ final class PlayerTests: XCTestCase {
         XCTAssertTrue(app.buttons["Play"].waitForExistence(timeout: 3))
         app.buttons["Close Player"].tap()
         XCTAssertTrue(app.buttons["Settings"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func waitForTimestamp(_ time: String, on timeline: XCUIElement) -> Bool {
+        let seek = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", "\(time) of 00:12"),
+            object: timeline
+        )
+        return XCTWaiter.wait(for: [seek], timeout: 3) == .completed
     }
 
     @MainActor
@@ -55,6 +64,10 @@ final class PlayerTests: XCTestCase {
         let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         screenshot.lifetime = .keepAlways
         add(screenshot)
+        app.buttons["Audio"].tap()
+        XCTAssertTrue(app.navigationBars["Audio & Subtitles"].waitForExistence(timeout: 4))
+        app.buttons["Close"].tap()
+        XCTAssertTrue(play.waitForExistence(timeout: 4))
         app.buttons["Time Remaining"].tap()
         XCTAssertTrue(app.buttons["Total Duration"].exists)
         app.buttons["Playback Speed"].tap()
@@ -67,16 +80,30 @@ final class PlayerTests: XCTestCase {
         XCTAssertTrue(normal.waitForExistence(timeout: 3))
         normal.tap()
         XCTAssertEqual(app.buttons["Playback Speed"].value as? String, "1.0x")
-        let timeline = app.descendants(matching: .any)["Playback timeline"].firstMatch
+        let timeline = app.sliders["Playback timeline"]
         XCTAssertTrue(timeline.waitForExistence(timeout: 3))
-        let start = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5))
-        let middle = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.51, dy: 0.5))
-        start.press(forDuration: 0.2, thenDragTo: middle)
+        timeline.adjust(toNormalizedSliderPosition: 0.53)
         XCTAssertTrue(play.exists)
-        XCTAssertTrue((timeline.value as? String)?.contains("00:06 of") == true, "\(timeline)")
+        XCTAssertTrue(waitForTimestamp("00:06", on: timeline))
+        timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5)).tap()
+        XCTAssertTrue(waitForTimestamp("00:08", on: timeline))
         play.tap()
         XCTAssertTrue(pause.waitForExistence(timeout: 2))
         app.buttons["Close Player"].tap()
         XCTAssertTrue(timeline.waitForNonExistence(timeout: 3))
+    }
+
+    @MainActor
+    func testNativeTabs() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        for title in ["Discover", "Library", "Calendar", "Search"] {
+            let tab = app.tabBars.buttons[title].firstMatch
+            XCTAssertTrue(tab.waitForExistence(timeout: 5))
+            tab.tap()
+            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 4), title)
+        }
+        XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 4))
     }
 }

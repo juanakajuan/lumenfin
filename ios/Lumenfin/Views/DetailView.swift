@@ -3,7 +3,6 @@ import SwiftUI
 public struct DetailView: View {
     @Environment(AppStore.self) private var store
     @Environment(AppNavigationRouter.self) private var router
-    @Environment(\.openURL) private var openURL
 
     private let initialMeta: MediaMeta
     private let initialEpisodeId: String?
@@ -22,7 +21,6 @@ public struct DetailView: View {
     @State private var isSynopsisExpanded = false
     @State private var episodeSearchQuery = ""
     @State private var streamPickerTarget: StreamPickerTarget?
-    @State private var skeletonPulse = false
 
     public init(meta: MediaMeta, initialEpisodeId: String? = nil) {
         self.initialMeta = meta
@@ -214,21 +212,35 @@ public struct DetailView: View {
                 }
                 .padding(.horizontal, 16)
             }
-            .padding(.bottom, 100)
+            .padding(.bottom, 16)
         }
         .ignoresSafeArea(edges: .top)
         .background(LumenfinTheme.pageBackgroundGradient.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbar(.visible, for: .navigationBar)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button(inLibrary ? "Remove from Library" : "Add to Library",
+                       systemImage: inLibrary ? "bookmark.fill" : "bookmark") {
+                    store.toggleLibrary(fullMeta)
+                }
+                Button(isMediaWatched ? "Mark as Unwatched" : "Mark as Watched",
+                       systemImage: isMediaWatched ? "checkmark.circle.fill" : "checkmark.circle") {
+                    if fullMeta.isSeries {
+                        store.markSeriesWatched(meta: fullMeta, watched: !isMediaWatched)
+                    } else {
+                        store.markWatched(meta: fullMeta, episode: nil, watched: !isMediaWatched)
+                    }
+                }
+                shareButton
+            }
+        }
         .preferredColorScheme(.dark)
         .sheet(item: $streamPickerTarget) { target in
             StreamPickerSheet(meta: target.meta, episode: target.episode)
         }
         .onAppear {
             applyDefaultSeason(for: fullMeta)
-            withAnimation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true)) {
-                skeletonPulse = true
-            }
         }
         .task(id: initialMeta.id) {
             await loadFullMeta()
@@ -314,24 +326,11 @@ public struct DetailView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
                             ForEach(fullMeta.genres, id: \.self) { genre in
-                                Button {
+                                Button(genre) {
                                     router.openDiscover(kind: fullMeta.kind, genre: genre)
-                                } label: {
-                                    Text(genre)
-                                        .font(.caption2.weight(.medium))
-                                        .foregroundStyle(LumenfinTheme.fgSecondary)
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 4)
-                                        .background(
-                                            Capsule()
-                                                .fill(LumenfinTheme.overlayBadge)
-                                                .overlay(
-                                                    Capsule()
-                                                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                                                )
-                                        )
                                 }
-                                .buttonStyle(.plain)
+                                .controlSize(.small)
+                                .nativeGlassButton()
                             }
                         }
                     }
@@ -416,127 +415,30 @@ public struct DetailView: View {
     // MARK: - Primary Action Bar
 
     private var primaryActionBar: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                Button {
-                    handlePrimaryPlay()
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "play.fill")
-                            .font(.subheadline.weight(.bold))
-                        Text(primaryActionTitle)
-                            .font(.subheadline.weight(.bold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    }
-                    .foregroundStyle(LumenfinTheme.pureBlack)
+        VStack(spacing: 10) {
+            Button(action: handlePrimaryPlay) {
+                Label(primaryActionTitle, systemImage: "play.fill")
+                    .font(.headline)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 48)
-                    .padding(.horizontal, 12)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(LumenfinTheme.action)
-                    )
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    store.toggleLibrary(fullMeta)
-                } label: {
-                    Image(systemName: inLibrary ? "bookmark.fill" : "bookmark")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(inLibrary ? LumenfinTheme.action : LumenfinTheme.fgPrimary)
-                        .frame(width: 48, height: 48)
-                        .background(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(inLibrary ? LumenfinTheme.actionSoft : LumenfinTheme.surface)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .strokeBorder(
-                                            inLibrary ? LumenfinTheme.actionBorder : LumenfinTheme.borderGlass,
-                                            lineWidth: 1
-                                        )
-                                )
-                        )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(inLibrary ? "Remove from Library" : "Add to Library")
-
-                Button {
-                    if fullMeta.isSeries {
-                        store.markSeriesWatched(meta: fullMeta, watched: !isMediaWatched)
-                    } else {
-                        store.markWatched(meta: fullMeta, episode: nil, watched: !isMediaWatched)
-                    }
-                } label: {
-                    Image(systemName: isMediaWatched ? "checkmark.circle.fill" : "checkmark.circle")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(isMediaWatched ? LumenfinTheme.action : LumenfinTheme.fgPrimary)
-                        .frame(width: 48, height: 48)
-                        .background(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(isMediaWatched ? LumenfinTheme.actionSoft : LumenfinTheme.surface)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .strokeBorder(
-                                            isMediaWatched ? LumenfinTheme.actionBorder : LumenfinTheme.borderGlass,
-                                            lineWidth: 1
-                                        )
-                                )
-                        )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(isMediaWatched ? "Mark as Unwatched" : "Mark as Watched")
-
-                shareButton
             }
+            .controlSize(.large)
+            .nativeGlassButton(prominent: true)
 
             if canDirectResume || fullMeta.trailer != nil {
-                HStack(spacing: 8) {
+                HStack {
                     if canDirectResume {
-                        Button {
+                        Button("Choose Stream", systemImage: "list.bullet.rectangle") {
                             streamPickerTarget = StreamPickerTarget(meta: fullMeta, episode: primaryEpisode)
-                        } label: {
-                            Label("Choose Stream", systemImage: "list.bullet.rectangle")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(LumenfinTheme.fgPrimary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(
-                                    Capsule()
-                                        .fill(LumenfinTheme.surface)
-                                        .overlay(
-                                            Capsule()
-                                                .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                                        )
-                                )
                         }
-                        .buttonStyle(.plain)
                     }
 
                     if let trailerURL = fullMeta.trailer {
-                        Button {
-                            openURL(trailerURL)
-                        } label: {
+                        Link(destination: trailerURL) {
                             Label("Trailer", systemImage: "play.rectangle.fill")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(LumenfinTheme.fgPrimary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(
-                                    Capsule()
-                                        .fill(LumenfinTheme.surface)
-                                        .overlay(
-                                            Capsule()
-                                                .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                                        )
-                                )
                         }
-                        .buttonStyle(.plain)
                     }
-
-                    Spacer(minLength: 0)
                 }
+                .nativeGlassButton()
             }
         }
     }
@@ -544,33 +446,12 @@ public struct DetailView: View {
     @ViewBuilder
     private var shareButton: some View {
         if let shareURL {
-            ShareLink(item: shareURL, subject: Text(fullMeta.name), message: Text(shareText)) {
-                shareButtonIcon
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Share \(fullMeta.name)")
+            ShareLink(item: shareURL, subject: Text(fullMeta.name), message: Text(shareText))
+                .accessibilityLabel("Share \(fullMeta.name)")
         } else {
-            ShareLink(item: shareText) {
-                shareButtonIcon
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Share \(fullMeta.name)")
+            ShareLink(item: shareText)
+                .accessibilityLabel("Share \(fullMeta.name)")
         }
-    }
-
-    private var shareButtonIcon: some View {
-        Image(systemName: "square.and.arrow.up")
-            .font(.system(size: 17, weight: .semibold))
-            .foregroundStyle(LumenfinTheme.fgPrimary)
-            .frame(width: 48, height: 48)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(LumenfinTheme.surface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                    )
-            )
     }
 
     private func metaErrorBanner(message: String) -> some View {
@@ -586,26 +467,11 @@ public struct DetailView: View {
 
             Spacer(minLength: 8)
 
-            Button {
-                Task {
-                    await loadFullMeta()
-                }
-            } label: {
-                Text("Retry")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(
-                        Capsule()
-                            .fill(LumenfinTheme.surfaceStrong)
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                            )
-                    )
+            Button("Retry") {
+                Task { await loadFullMeta() }
             }
-            .buttonStyle(.plain)
+            .controlSize(.small)
+            .nativeGlassButton()
         }
         .padding(12)
         .background(
@@ -647,7 +513,8 @@ public struct DetailView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(LumenfinTheme.fgPrimary)
                     }
-                    .buttonStyle(.plain)
+                    .controlSize(.small)
+                    .nativeGlassButton()
                 }
             }
 
@@ -683,7 +550,7 @@ public struct DetailView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .lumenfinGlassCard(cornerRadius: 14)
+        .groupedCard(cornerRadius: 14)
     }
 
     private func interactiveCreditRow(label: String, names: [String]) -> some View {
@@ -696,24 +563,11 @@ public struct DetailView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ForEach(names, id: \.self) { person in
-                        Button {
+                        Button(person) {
                             router.openSearch(query: person)
-                        } label: {
-                            Text(person)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(LumenfinTheme.fgPrimary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(
-                                    Capsule()
-                                        .fill(LumenfinTheme.surface)
-                                        .overlay(
-                                            Capsule()
-                                                .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                                        )
-                                )
                         }
-                        .buttonStyle(.plain)
+                        .controlSize(.small)
+                        .nativeGlassButton()
                     }
                 }
             }
@@ -755,7 +609,7 @@ public struct DetailView: View {
                         .foregroundStyle(LumenfinTheme.fgTertiary)
                         .padding(16)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .lumenfinGlassCard(cornerRadius: 14)
+                        .groupedCard(cornerRadius: 14)
                 } else {
                     LazyVStack(spacing: 10) {
                         ForEach(episodes) { episode in
@@ -769,110 +623,67 @@ public struct DetailView: View {
                     .foregroundStyle(LumenfinTheme.fgTertiary)
                     .padding(16)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .lumenfinGlassCard(cornerRadius: 14)
+                    .groupedCard(cornerRadius: 14)
             }
         }
     }
 
     private var episodeSearchBar: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(LumenfinTheme.fgTertiary)
-
-            TextField("Search episodes (title, S01E02, date)...", text: $episodeSearchQuery)
-                .font(.subheadline)
-                .foregroundStyle(LumenfinTheme.fgPrimary)
+        HStack {
+            TextField("Search episodes (title, S01E02, date)…", text: $episodeSearchQuery)
+                .textFieldStyle(.roundedBorder)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .submitLabel(.search)
 
             if !episodeSearchQuery.isEmpty {
-                Button {
+                Button("Clear episode search", systemImage: "xmark") {
                     episodeSearchQuery = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.subheadline)
-                        .foregroundStyle(LumenfinTheme.fgTertiary)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear episode search")
+                .labelStyle(.iconOnly)
+                .nativeGlassButton()
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(LumenfinTheme.surface)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                )
-        )
     }
 
     private var episodeSkeletonList: some View {
         VStack(spacing: 10) {
             ForEach(0..<4, id: \.self) { _ in
                 HStack(spacing: 12) {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(LumenfinTheme.surfaceStrong)
+                    Image(systemName: "film")
                         .frame(width: 112, height: 63)
-
-                    VStack(alignment: .leading, spacing: 8) {
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(LumenfinTheme.surfaceStrong)
-                            .frame(width: 72, height: 10)
-
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(LumenfinTheme.surfaceStrong)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 14)
-
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(LumenfinTheme.surface)
-                            .frame(width: 140, height: 10)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+                    VStack(alignment: .leading) {
+                        Text("S01E01").font(.caption)
+                        Text("Episode title").font(.headline)
+                        Text("Episode description").font(.caption)
                     }
+                    Spacer()
                 }
                 .padding(10)
-                .lumenfinGlassCard(cornerRadius: 14)
-                .opacity(skeletonPulse ? 0.55 : 0.9)
+                .groupedCard(cornerRadius: 14)
             }
         }
+        .redacted(reason: .placeholder)
+        .accessibilityHidden(true)
     }
 
     private var seasonPickerRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(fullMeta.seasons, id: \.self) { season in
-                    let isSelected = season == activeSeason
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.15)) {
-                            hasUserSelectedSeason = true
-                            selectedSeason = season
-                        }
-                        store.setRememberedSeason(season, for: fullMeta.id)
-                    } label: {
-                        Text(season == 0 ? "Specials" : "Season \(season)")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(isSelected ? LumenfinTheme.pureBlack : LumenfinTheme.fgPrimary)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(
-                                Capsule()
-                                    .fill(isSelected ? LumenfinTheme.borderActive : LumenfinTheme.surface)
-                                    .overlay(
-                                        Capsule()
-                                            .strokeBorder(
-                                                isSelected ? LumenfinTheme.borderActive : LumenfinTheme.borderSubtle,
-                                                lineWidth: 1
-                                            )
-                                    )
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
+        Picker("Season", selection: Binding(
+            get: { activeSeason },
+            set: { season in
+                guard let season else { return }
+                hasUserSelectedSeason = true
+                selectedSeason = season
+                store.setRememberedSeason(season, for: fullMeta.id)
+            }
+        )) {
+            ForEach(fullMeta.seasons, id: \.self) { season in
+                Text(season == 0 ? "Specials" : "Season \(season)").tag(Optional(season))
             }
         }
+        .pickerStyle(.menu)
+        .nativeGlassButton()
     }
 
     private func episodeRow(_ episode: VideoEpisode, showSeasonCode: Bool) -> some View {
@@ -980,17 +791,12 @@ public struct DetailView: View {
                 Image(systemName: watched ? "checkmark.circle.fill" : "checkmark.circle")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(watched ? LumenfinTheme.action : LumenfinTheme.fgTertiary)
-                    .frame(width: 34, height: 34)
-                    .background(
-                        Circle()
-                            .fill(watched ? LumenfinTheme.actionSoft : LumenfinTheme.surface)
-                    )
             }
-            .buttonStyle(.plain)
+            .nativeGlassButton()
             .accessibilityLabel(watched ? "Mark as Unwatched" : "Mark as Watched")
         }
         .padding(10)
-        .lumenfinGlassCard(cornerRadius: 14)
+        .groupedCard(cornerRadius: 14)
         .contextMenu {
             Button {
                 store.markWatched(meta: fullMeta, episode: episode, watched: !watched)
@@ -1067,14 +873,9 @@ public struct DetailView: View {
             }
             .overlay(alignment: .bottomLeading) {
                 if clampedProgress > 0.01 {
-                    ZStack(alignment: .leading) {
-                        Rectangle()
-                            .fill(LumenfinTheme.progressTrack)
-                        Rectangle()
-                            .fill(LumenfinTheme.accent)
-                            .frame(width: 112 * clampedProgress)
-                    }
-                    .frame(height: 3)
+                    ProgressView(value: clampedProgress)
+                        .progressViewStyle(.linear)
+                        .tint(LumenfinTheme.accent)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))

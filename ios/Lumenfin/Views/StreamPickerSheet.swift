@@ -103,7 +103,7 @@ public struct StreamPickerSheet: View {
     private var groupedStreams: [AddonStreamGroup] {
         var order: [String] = []
         var buckets: [String: [StreamSource]] = [:]
-        for stream in filteredStreams {
+        for stream in allStreams {
             let key = normalizedAddonName(stream.addonName)
             if buckets[key] == nil {
                 order.append(key)
@@ -137,128 +137,63 @@ public struct StreamPickerSheet: View {
     }
 
     public var body: some View {
-        ZStack(alignment: .bottom) {
+        NavigationStack {
             VStack(spacing: 0) {
-                headerView
-                    .padding(.horizontal, 20)
-                    .padding(.top, 20)
-                    .padding(.bottom, 14)
-
-                if shouldShowFilterBar {
-                    filterBar
-                        .padding(.bottom, 12)
+                if case .loaded = loadState {
+                    HStack {
+                        if shouldShowFilterBar {
+                            filterMenu
+                        }
+                        Spacer()
+                        Text(streamCountText)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal)
                 }
-
-                Divider()
-                    .overlay(LumenfinTheme.borderSubtle)
 
                 contentView
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-
-            if let copiedToastText {
-                Text(copiedToastText)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(
-                        Capsule()
-                            .fill(LumenfinTheme.overlayPanel)
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                            )
-                    )
-                    .padding(.bottom, 18)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            .navigationTitle(meta.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close", systemImage: "xmark") { dismiss() }
+                }
+                if let subtitleLine, !subtitleLine.isEmpty {
+                    ToolbarItem(placement: .principal) {
+                        VStack {
+                            Text(meta.name).font(.headline)
+                            Text(subtitleLine).font(.caption).foregroundStyle(.secondary)
+                        }
+                        .lineLimit(1)
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Refresh Streams", systemImage: "arrow.clockwise") {
+                        reloadToken = UUID()
+                    }
+                    .disabled(isLoading)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if let copiedToastText {
+                    Text(copiedToastText)
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .nativeGlassSurface(in: Capsule())
+                        .padding(.bottom, 18)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
         }
-        .background(LumenfinTheme.bgPrimary.ignoresSafeArea())
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .presentationBackground(LumenfinTheme.bgPrimary)
         .preferredColorScheme(.dark)
         .task(id: reloadToken) {
             await loadStreams()
-        }
-    }
-
-    private var headerView: some View {
-        HStack(alignment: .top, spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(meta.name)
-                    .font(.headline.weight(.bold))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .lineLimit(1)
-
-                HStack(spacing: 8) {
-                    if let subtitleLine, !subtitleLine.isEmpty {
-                        Text(subtitleLine)
-                            .font(.subheadline)
-                            .foregroundStyle(LumenfinTheme.fgSecondary)
-                            .lineLimit(1)
-                    }
-
-                    if case .loaded = loadState {
-                        Text(streamCountText)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(LumenfinTheme.fgTertiary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2)
-                            .background(
-                                Capsule()
-                                    .fill(LumenfinTheme.surface)
-                                    .overlay(
-                                        Capsule()
-                                            .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                                    )
-                            )
-                    }
-                }
-            }
-
-            Spacer(minLength: 8)
-
-            if !isLoading {
-                Button {
-                    reloadToken = UUID()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(LumenfinTheme.fgSecondary)
-                        .frame(width: 32, height: 32)
-                        .background(
-                            Circle()
-                                .fill(LumenfinTheme.surface)
-                                .overlay(
-                                    Circle()
-                                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                                )
-                        )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Refresh Streams")
-            }
-
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(LumenfinTheme.fgSecondary)
-                    .frame(width: 32, height: 32)
-                    .background(
-                        Circle()
-                            .fill(LumenfinTheme.surface)
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                            )
-                    )
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Close")
         }
     }
 
@@ -267,69 +202,21 @@ public struct StreamPickerSheet: View {
         return count == 1 ? "1 stream" : "\(count) streams"
     }
 
-    private var filterBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                filterPill(
-                    title: "All Add-ons (\(allStreams.count))",
-                    isSelected: filter == .all,
-                    tint: LumenfinTheme.fgPrimary
-                ) {
-                    filter = .all
-                }
-
-                if !torBoxStreams.isEmpty {
-                    filterPill(
-                        title: "TorBox (\(torBoxStreams.count))",
-                        isSelected: filter == .torbox,
-                        tint: LumenfinTheme.action
-                    ) {
-                        filter = .torbox
-                    }
-                }
-
-                if uniqueAddonNames.count > 1 {
-                    ForEach(uniqueAddonNames, id: \.self) { addonName in
-                        let count = allStreams.filter { normalizedAddonName($0.addonName) == addonName }.count
-                        filterPill(
-                            title: "\(addonName) (\(count))",
-                            isSelected: filter == .addon(addonName),
-                            tint: LumenfinTheme.accent
-                        ) {
-                            filter = .addon(addonName)
-                        }
-                    }
+    private var filterMenu: some View {
+        Picker("Add-on", selection: $filter) {
+            Text("All Add-ons (\(allStreams.count))").tag(StreamFilter.all)
+            if !torBoxStreams.isEmpty {
+                Text("TorBox (\(torBoxStreams.count))").tag(StreamFilter.torbox)
+            }
+            if uniqueAddonNames.count > 1 {
+                ForEach(groupedStreams) { group in
+                    Text("\(group.addonName) (\(group.streams.count))")
+                        .tag(StreamFilter.addon(group.addonName))
                 }
             }
-            .padding(.horizontal, 20)
         }
-    }
-
-    private func filterPill(
-        title: String,
-        isSelected: Bool,
-        tint: Color,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(isSelected ? tint : LumenfinTheme.fgSecondary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(
-                    Capsule()
-                        .fill(isSelected ? tint.opacity(0.16) : LumenfinTheme.surface)
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(
-                                    isSelected ? tint.opacity(0.55) : LumenfinTheme.borderSubtle,
-                                    lineWidth: 1
-                                )
-                        )
-                )
-        }
-        .buttonStyle(.plain)
+        .pickerStyle(.menu)
+        .nativeGlassButton()
     }
 
     @ViewBuilder
@@ -349,150 +236,68 @@ public struct StreamPickerSheet: View {
     }
 
     private var loadingView: some View {
-        VStack(spacing: 14) {
-            ProgressView()
-                .controlSize(.regular)
-                .tint(LumenfinTheme.fgPrimary)
-
-            Text("Searching installed add-ons...")
-                .font(.subheadline)
-                .foregroundStyle(LumenfinTheme.fgSecondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(32)
+        ProgressView("Searching installed add-ons…")
     }
 
     private var emptyView: some View {
-        VStack(spacing: 14) {
-            Image(systemName: hasStreamAddons ? "film.stack" : "puzzlepiece.extension")
-                .font(.system(size: 32, weight: .light))
-                .foregroundStyle(LumenfinTheme.fgTertiary)
-
-            Text(hasStreamAddons ? "No Streams Found" : "No Stream Add-ons")
-                .font(.headline.weight(.semibold))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-
-            Text(
-                hasStreamAddons
-                    ? "Installed add-ons returned no streams for this title."
-                    : "No stream add-ons installed. Open Settings to install a stream add-on or sign in to Stremio."
-            )
-            .font(.subheadline)
-            .foregroundStyle(LumenfinTheme.fgSecondary)
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: 10) {
-                if hasStreamAddons {
-                    retryButton
-                }
-
-                manageAddonsButton
+        ContentUnavailableView {
+            Label(hasStreamAddons ? "No Streams Found" : "No Stream Add-ons",
+                  systemImage: hasStreamAddons ? "film.stack" : "puzzlepiece.extension")
+        } description: {
+            Text(hasStreamAddons
+                 ? "Installed add-ons returned no streams for this title."
+                 : "No stream add-ons installed. Open Settings to install a stream add-on or sign in to Stremio.")
+        } actions: {
+            if hasStreamAddons {
+                retryButton
             }
-            .padding(.top, 4)
+            manageAddonsButton
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.horizontal, 28)
     }
 
     private func errorView(message: String) -> some View {
-        VStack(spacing: 14) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 28))
-                .foregroundStyle(LumenfinTheme.warning)
-
-            Text("Failed to Load Streams")
-                .font(.headline.weight(.semibold))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-
+        ContentUnavailableView {
+            Label("Failed to Load Streams", systemImage: "exclamationmark.triangle")
+        } description: {
             Text(message)
-                .font(.subheadline)
-                .foregroundStyle(LumenfinTheme.fgSecondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: 10) {
-                retryButton
-                manageAddonsButton
-            }
-            .padding(.top, 4)
+        } actions: {
+            retryButton
+            manageAddonsButton
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.horizontal, 28)
     }
 
     private var retryButton: some View {
-        Button {
+        Button("Retry", systemImage: "arrow.clockwise") {
             reloadToken = UUID()
-        } label: {
-            Label("Retry", systemImage: "arrow.clockwise")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 10)
-                .background(
-                    Capsule()
-                        .fill(LumenfinTheme.surfaceStrong)
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                        )
-                )
         }
-        .buttonStyle(.plain)
+        .nativeGlassButton()
     }
 
     private var manageAddonsButton: some View {
-        Button {
+        Button("Manage Add-ons", systemImage: "puzzlepiece.extension") {
             dismiss()
             router.openSettings()
-        } label: {
-            Label("Manage Add-ons", systemImage: "puzzlepiece.extension")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 10)
-                .background(
-                    Capsule()
-                        .fill(LumenfinTheme.accent)
-                )
         }
-        .buttonStyle(.plain)
+        .nativeGlassButton(prominent: true)
     }
 
     private var streamListView: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 10) {
-                if shouldGroupByAddon {
-                    ForEach(groupedStreams) { group in
-                        HStack {
-                            Text(group.addonName.uppercased())
-                                .font(.caption2.weight(.bold))
-                                .tracking(0.8)
-                                .foregroundStyle(LumenfinTheme.fgTertiary)
-
-                            Spacer()
-
-                            Text("\(group.streams.count)")
-                                .font(.caption2.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(LumenfinTheme.fgMuted)
-                        }
-                        .padding(.horizontal, 4)
-                        .padding(.top, 6)
-
+        List {
+            if shouldGroupByAddon {
+                ForEach(groupedStreams) { group in
+                    Section("\(group.addonName) (\(group.streams.count))") {
                         ForEach(group.streams) { stream in
                             streamRow(stream)
                         }
                     }
-                } else {
-                    ForEach(filteredStreams) { stream in
-                        streamRow(stream)
-                    }
+                }
+            } else {
+                ForEach(filteredStreams) { stream in
+                    streamRow(stream)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
         }
+        .scrollContentBackground(.hidden)
     }
 
     private func streamRow(_ stream: StreamSource) -> some View {
@@ -527,33 +332,9 @@ public struct StreamPickerSheet: View {
                 Image(systemName: stream.external ? "arrow.up.right" : "play.fill")
                     .font(.system(size: stream.external ? 14 : 15, weight: .bold))
                     .foregroundStyle(stream.external ? LumenfinTheme.fgPrimary : LumenfinTheme.action)
-                    .frame(width: 36, height: 36)
-                    .background(
-                        Circle()
-                            .fill(stream.external ? LumenfinTheme.surface : LumenfinTheme.actionSoft)
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(
-                                        stream.external ? LumenfinTheme.borderMedium : LumenfinTheme.actionBorder,
-                                        lineWidth: 1
-                                    )
-                            )
-                    )
             }
-            .padding(14)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(isLastUsed ? LumenfinTheme.accentSoft : LumenfinTheme.cardBg)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(
-                                isLastUsed ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                                lineWidth: isLastUsed ? 1.5 : 1
-                            )
-                    )
-            )
         }
-        .buttonStyle(.plain)
+        .listRowBackground(isLastUsed ? LumenfinTheme.accentSoft : nil)
         .contextMenu {
             Button {
                 UIPasteboard.general.string = stream.url.absoluteString

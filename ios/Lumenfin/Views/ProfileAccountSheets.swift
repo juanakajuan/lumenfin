@@ -3,29 +3,6 @@ import UIKit
 
 // MARK: - Shared Sheet Styling Helpers
 
-private struct SheetInputFieldModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .foregroundStyle(LumenfinTheme.fgPrimary)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(LumenfinTheme.surface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                    )
-            )
-    }
-}
-
-private extension View {
-    func sheetInputField() -> some View {
-        modifier(SheetInputFieldModifier())
-    }
-}
-
 private func sheetStatusBanner(text: String, isError: Bool) -> some View {
     HStack(spacing: 8) {
         Image(systemName: isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
@@ -55,46 +32,21 @@ private func sanitizePinInput(_ raw: String) -> String {
     String(raw.filter(\.isNumber).prefix(4))
 }
 
-private struct ProfileColorSwatchesRow: View {
+private struct AvatarColorPicker: View {
     @Binding var selectedColor: ProfileAvatarColor
 
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 4)
-
     var body: some View {
-        LazyVGrid(columns: columns, spacing: 12) {
+        Picker("Avatar Color", selection: $selectedColor) {
             ForEach(ProfileAvatarColor.allCases) { color in
-                let isSelected = selectedColor == color
-                Button {
-                    selectedColor = color
-                } label: {
-                    VStack(spacing: 5) {
-                        ZStack {
-                            Circle()
-                                .fill(color.swiftUIColor)
-                                .frame(width: 40, height: 40)
-                                .overlay(
-                                    Circle()
-                                        .strokeBorder(
-                                            isSelected ? LumenfinTheme.borderActive : Color.clear,
-                                            lineWidth: 2.5
-                                        )
-                                )
-
-                            if isSelected {
-                                Image(systemName: "checkmark")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(.white)
-                            }
-                        }
-
-                        Text(color.label)
-                            .font(.caption2.weight(isSelected ? .semibold : .regular))
-                            .foregroundStyle(isSelected ? LumenfinTheme.fgPrimary : LumenfinTheme.fgTertiary)
-                    }
+                Label {
+                    Text(color.label)
+                } icon: {
+                    Image(systemName: "circle.fill").foregroundStyle(color.swiftUIColor)
                 }
-                .buttonStyle(.plain)
+                .tag(color)
             }
         }
+        .pickerStyle(.menu)
     }
 }
 
@@ -123,16 +75,10 @@ public struct CreateProfileSheet: View {
                         TextField("e.g. Kids, Living Room", text: $name)
                             .textInputAutocapitalization(.words)
                             .autocorrectionDisabled()
-                            .sheetInputField()
+                            .textFieldStyle(.roundedBorder)
                     }
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Avatar Color")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(LumenfinTheme.fgSecondary)
-
-                        ProfileColorSwatchesRow(selectedColor: $avatarColor)
-                    }
+                    AvatarColorPicker(selectedColor: $avatarColor)
 
                     Toggle(isOn: $copyAddons) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -146,7 +92,7 @@ public struct CreateProfileSheet: View {
                     }
                     .tint(LumenfinTheme.accent)
                     .padding(14)
-                    .lumenfinGlassCard(cornerRadius: 14)
+                    .groupedCard(cornerRadius: 14)
 
                     if let errorMessage {
                         sheetStatusBanner(text: errorMessage, isError: true)
@@ -159,19 +105,14 @@ public struct CreateProfileSheet: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 13)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(LumenfinTheme.accent)
-                            )
                     }
-                    .buttonStyle(.plain)
+                    .nativeGlassButton(prominent: true)
+                    .tint(LumenfinTheme.accent)
                     .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .opacity(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.55 : 1)
                 }
                 .padding(20)
             }
-            .background(LumenfinTheme.bgPrimary.ignoresSafeArea())
             .navigationTitle("New Profile")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarColorScheme(.dark, for: .navigationBar)
@@ -225,16 +166,10 @@ public struct EditProfileSheet: View {
                         TextField("Profile name", text: $name)
                             .textInputAutocapitalization(.words)
                             .autocorrectionDisabled()
-                            .sheetInputField()
+                            .textFieldStyle(.roundedBorder)
                     }
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Avatar Color")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(LumenfinTheme.fgSecondary)
-
-                        ProfileColorSwatchesRow(selectedColor: $avatarColor)
-                    }
+                    AvatarColorPicker(selectedColor: $avatarColor)
 
                     if let errorMessage {
                         sheetStatusBanner(text: errorMessage, isError: true)
@@ -247,19 +182,14 @@ public struct EditProfileSheet: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 13)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(LumenfinTheme.accent)
-                            )
                     }
-                    .buttonStyle(.plain)
+                    .nativeGlassButton(prominent: true)
+                    .tint(LumenfinTheme.accent)
                     .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .opacity(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.55 : 1)
                 }
                 .padding(20)
             }
-            .background(LumenfinTheme.bgPrimary.ignoresSafeArea())
             .navigationTitle("Edit Profile")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarColorScheme(.dark, for: .navigationBar)
@@ -351,7 +281,7 @@ public struct DeleteProfileSheet: View {
                                         pinInput = sanitized
                                     }
                                 }
-                                .sheetInputField()
+                                .textFieldStyle(.roundedBorder)
                         }
                     }
 
@@ -366,19 +296,14 @@ public struct DeleteProfileSheet: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 13)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(LumenfinTheme.danger)
-                            )
                     }
-                    .buttonStyle(.plain)
+                    .nativeGlassButton(prominent: true)
+                    .tint(LumenfinTheme.danger)
                     .disabled(profile.hasPin && pinInput.count != 4)
                     .opacity(profile.hasPin && pinInput.count != 4 ? 0.55 : 1)
                 }
                 .padding(20)
             }
-            .background(LumenfinTheme.bgPrimary.ignoresSafeArea())
             .navigationTitle("Delete Profile")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarColorScheme(.dark, for: .navigationBar)
@@ -443,35 +368,13 @@ public struct PinSetupSheet: View {
                         .foregroundStyle(LumenfinTheme.fgSecondary)
 
                     if profile.hasPin {
-                        HStack(spacing: 4) {
+                        Picker("PIN Action", selection: $mode) {
                             ForEach(ExistingPinMode.allCases) { item in
-                                let isSelected = mode == item
-                                Button {
-                                    mode = item
-                                    errorMessage = nil
-                                } label: {
-                                    Text(item.title)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(isSelected ? .white : LumenfinTheme.fgSecondary)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 9)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                .fill(isSelected ? LumenfinTheme.accent : Color.clear)
-                                        )
-                                }
-                                .buttonStyle(.plain)
+                                Text(item.title).tag(item)
                             }
                         }
-                        .padding(4)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(LumenfinTheme.surface)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                                )
-                        )
+                        .pickerStyle(.segmented)
+                        .onChange(of: mode) { errorMessage = nil }
                     }
 
                     if profile.hasPin {
@@ -494,17 +397,12 @@ public struct PinSetupSheet: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 13)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(profile.hasPin && mode == .remove ? LumenfinTheme.danger : LumenfinTheme.accent)
-                            )
                     }
-                    .buttonStyle(.plain)
+                    .nativeGlassButton(prominent: true)
+                    .tint(profile.hasPin && mode == .remove ? LumenfinTheme.danger : LumenfinTheme.accent)
                 }
                 .padding(20)
             }
-            .background(LumenfinTheme.bgPrimary.ignoresSafeArea())
             .navigationTitle(profile.hasPin ? "Manage PIN" : "Set Profile PIN")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarColorScheme(.dark, for: .navigationBar)
@@ -537,7 +435,7 @@ public struct PinSetupSheet: View {
                         text.wrappedValue = sanitized
                     }
                 }
-                .sheetInputField()
+                .textFieldStyle(.roundedBorder)
         }
     }
 
@@ -606,49 +504,12 @@ public struct CloneAddonsSheet: View {
                         .foregroundStyle(LumenfinTheme.fgSecondary)
 
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Target Profile")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(LumenfinTheme.fgSecondary)
-
-                        ForEach(targetProfiles) { target in
-                            let isSelected = selectedTargetId == target.id
-                            Button {
-                                selectedTargetId = target.id
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Circle()
-                                        .fill(target.avatarColor.swiftUIColor)
-                                        .frame(width: 32, height: 32)
-                                        .overlay {
-                                            Text(target.initials)
-                                                .font(.caption2.weight(.bold))
-                                                .foregroundStyle(.white)
-                                        }
-
-                                    Text(target.name)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(LumenfinTheme.fgPrimary)
-
-                                    Spacer()
-
-                                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                        .foregroundStyle(isSelected ? LumenfinTheme.accent : LumenfinTheme.fgMuted)
-                                }
-                                .padding(12)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(isSelected ? LumenfinTheme.accentSoft : LumenfinTheme.surface)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                .strokeBorder(
-                                                    isSelected ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                                                    lineWidth: 1
-                                                )
-                                        )
-                                )
+                        Picker("Target Profile", selection: $selectedTargetId) {
+                            ForEach(targetProfiles) { target in
+                                Text(target.name).tag(Optional(target.id))
                             }
-                            .buttonStyle(.plain)
                         }
+                        .pickerStyle(.menu)
                     }
 
                     VStack(alignment: .leading, spacing: 8) {
@@ -656,32 +517,12 @@ public struct CloneAddonsSheet: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(LumenfinTheme.fgSecondary)
 
-                        HStack(spacing: 8) {
+                        Picker("Clone Mode", selection: $mode) {
                             ForEach(AddonCloneMode.allCases) { item in
-                                let isSelected = mode == item
-                                Button {
-                                    mode = item
-                                } label: {
-                                    Text(item.label)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(isSelected ? .white : LumenfinTheme.fgSecondary)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 10)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                .fill(isSelected ? LumenfinTheme.accent : LumenfinTheme.surface)
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                        .strokeBorder(
-                                                            isSelected ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                                                            lineWidth: 1
-                                                        )
-                                                )
-                                        )
-                                }
-                                .buttonStyle(.plain)
+                                Text(item.label).tag(item)
                             }
                         }
+                        .pickerStyle(.segmented)
 
                         Text(
                             mode == .merge
@@ -703,19 +544,14 @@ public struct CloneAddonsSheet: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 13)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(LumenfinTheme.accent)
-                            )
                     }
-                    .buttonStyle(.plain)
+                    .nativeGlassButton(prominent: true)
+                    .tint(LumenfinTheme.accent)
                     .disabled(selectedTargetId == nil)
                     .opacity(selectedTargetId == nil ? 0.55 : 1)
                 }
                 .padding(20)
             }
-            .background(LumenfinTheme.bgPrimary.ignoresSafeArea())
             .navigationTitle("Clone Add-ons")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarColorScheme(.dark, for: .navigationBar)
@@ -762,15 +598,15 @@ public struct ChangePasswordSheet: View {
                 VStack(alignment: .leading, spacing: 16) {
                     SecureField("Current Password", text: $currentPassword)
                         .textContentType(.password)
-                        .sheetInputField()
+                        .textFieldStyle(.roundedBorder)
 
                     SecureField("New Password", text: $newPassword)
                         .textContentType(.newPassword)
-                        .sheetInputField()
+                        .textFieldStyle(.roundedBorder)
 
                     SecureField("Confirm New Password", text: $confirmPassword)
                         .textContentType(.newPassword)
-                        .sheetInputField()
+                        .textFieldStyle(.roundedBorder)
 
                     Toggle(isOn: $revokeOtherSessions) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -784,7 +620,7 @@ public struct ChangePasswordSheet: View {
                     }
                     .tint(LumenfinTheme.accent)
                     .padding(14)
-                    .lumenfinGlassCard(cornerRadius: 14)
+                    .groupedCard(cornerRadius: 14)
 
                     if let errorMessage {
                         sheetStatusBanner(text: errorMessage, isError: true)
@@ -804,19 +640,14 @@ public struct ChangePasswordSheet: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(LumenfinTheme.accent)
-                        )
                     }
-                    .buttonStyle(.plain)
+                    .nativeGlassButton(prominent: true)
+                    .tint(LumenfinTheme.accent)
                     .disabled(isDisabled)
                     .opacity(isDisabled ? 0.55 : 1)
                 }
                 .padding(20)
             }
-            .background(LumenfinTheme.bgPrimary.ignoresSafeArea())
             .navigationTitle("Change Password")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarColorScheme(.dark, for: .navigationBar)
@@ -903,7 +734,7 @@ public struct ActiveSessionsSheet: View {
                             .foregroundStyle(LumenfinTheme.fgTertiary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(16)
-                            .lumenfinGlassCard(cornerRadius: 14)
+                            .groupedCard(cornerRadius: 14)
                     } else {
                         ForEach(sessions) { session in
                             sessionRow(session)
@@ -917,24 +748,14 @@ public struct ActiveSessionsSheet: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(LumenfinTheme.danger)
                                     .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .fill(LumenfinTheme.dangerSoft)
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                    .strokeBorder(LumenfinTheme.dangerBorder, lineWidth: 1)
-                                            )
-                                    )
                             }
-                            .buttonStyle(.plain)
+                            .nativeGlassButton()
                             .disabled(isMutating)
                         }
                     }
                 }
                 .padding(20)
             }
-            .background(LumenfinTheme.bgPrimary.ignoresSafeArea())
             .navigationTitle("Active Sessions")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarColorScheme(.dark, for: .navigationBar)
@@ -996,22 +817,12 @@ public struct ActiveSessionsSheet: View {
                 Text("Revoke")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(LumenfinTheme.danger)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(
-                        Capsule()
-                            .fill(LumenfinTheme.dangerSoft)
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(LumenfinTheme.dangerBorder, lineWidth: 1)
-                            )
-                    )
             }
-            .buttonStyle(.plain)
+            .nativeGlassButton()
             .disabled(isMutating)
         }
         .padding(14)
-        .lumenfinGlassCard(cornerRadius: 14)
+        .groupedCard(cornerRadius: 14)
     }
 
     private func formatTimestamp(_ ms: Int64) -> String {
@@ -1120,19 +931,14 @@ public struct ClearCloudHistorySheet: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 13)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(LumenfinTheme.danger)
-                    )
                 }
-                .buttonStyle(.plain)
+                .nativeGlassButton(prominent: true)
+                .tint(LumenfinTheme.danger)
                 .disabled(isSubmitting)
 
                 Spacer()
             }
             .padding(20)
-            .background(LumenfinTheme.bgPrimary.ignoresSafeArea())
             .navigationTitle("Clear Cloud History")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarColorScheme(.dark, for: .navigationBar)
@@ -1206,7 +1012,7 @@ public struct DeleteAccountSheet: View {
 
                     SecureField("Enter your password", text: $password)
                         .textContentType(.password)
-                        .sheetInputField()
+                        .textFieldStyle(.roundedBorder)
                 }
 
                 if let errorMessage {
@@ -1227,20 +1033,15 @@ public struct DeleteAccountSheet: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 13)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(LumenfinTheme.danger)
-                    )
                 }
-                .buttonStyle(.plain)
+                .nativeGlassButton(prominent: true)
+                .tint(LumenfinTheme.danger)
                 .disabled(isSubmitting || password.isEmpty)
                 .opacity(isSubmitting || password.isEmpty ? 0.55 : 1)
 
                 Spacer()
             }
             .padding(20)
-            .background(LumenfinTheme.bgPrimary.ignoresSafeArea())
             .navigationTitle("Delete Account")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarColorScheme(.dark, for: .navigationBar)
@@ -1320,11 +1121,11 @@ public struct StremioDeviceLinkSheet: View {
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(LumenfinTheme.accent)
                             }
-                            .buttonStyle(.plain)
+                            .nativeGlassButton()
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 20)
-                        .lumenfinGlassCard(cornerRadius: 16)
+                        .groupedCard(cornerRadius: 16)
 
                         Button {
                             openURL(linkCode.link)
@@ -1333,13 +1134,9 @@ public struct StremioDeviceLinkSheet: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 13)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(LumenfinTheme.accent)
-                                )
                         }
-                        .buttonStyle(.plain)
+                        .nativeGlassButton(prominent: true)
+                        .tint(LumenfinTheme.accent)
 
                         if linkedSuccessfully {
                             sheetStatusBanner(text: "Stremio account linked and synced!", isError: false)
@@ -1370,17 +1167,14 @@ public struct StremioDeviceLinkSheet: View {
                             Label("Try Again", systemImage: "arrow.clockwise")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white)
-                                .padding(.horizontal, 20)
-                                .padding(.vertical, 11)
-                                .background(Capsule().fill(LumenfinTheme.accent))
                         }
-                        .buttonStyle(.plain)
+                        .nativeGlassButton(prominent: true)
+                        .tint(LumenfinTheme.accent)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .padding(20)
-            .background(LumenfinTheme.bgPrimary.ignoresSafeArea())
             .navigationTitle("Link Stremio Account")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarColorScheme(.dark, for: .navigationBar)
@@ -1617,13 +1411,11 @@ public struct AddonDetailSheet: View {
                                 Image(systemName: "doc.on.doc")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(LumenfinTheme.fgPrimary)
-                                    .padding(8)
-                                    .background(Circle().fill(LumenfinTheme.surfaceHover))
                             }
-                            .buttonStyle(.plain)
+                            .nativeGlassButton()
                         }
                         .padding(12)
-                        .lumenfinGlassCard(cornerRadius: 12)
+                        .groupedCard(cornerRadius: 12)
                     }
 
                     if !types.isEmpty {
@@ -1686,17 +1478,8 @@ public struct AddonDetailSheet: View {
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(LumenfinTheme.fgPrimary)
                                         .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 12)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                .fill(LumenfinTheme.surfaceHover)
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                                                )
-                                        )
                                 }
-                                .buttonStyle(.plain)
+                                .nativeGlassButton()
                             }
 
                             ShareLink(item: manifestURL) {
@@ -1704,17 +1487,8 @@ public struct AddonDetailSheet: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(LumenfinTheme.fgPrimary)
                                     .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .fill(LumenfinTheme.surfaceHover)
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                    .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                                            )
-                                    )
                             }
-                            .buttonStyle(.plain)
+                            .nativeGlassButton()
                         }
 
                         if let installed = installedAddon {
@@ -1734,13 +1508,9 @@ public struct AddonDetailSheet: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(LumenfinTheme.accent)
-                                )
                             }
-                            .buttonStyle(.plain)
+                            .nativeGlassButton(prominent: true)
+                            .tint(LumenfinTheme.accent)
                             .disabled(isWorking)
 
                             if !isCore {
@@ -1752,17 +1522,8 @@ public struct AddonDetailSheet: View {
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(LumenfinTheme.danger)
                                         .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 12)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                .fill(LumenfinTheme.dangerSoft)
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                        .strokeBorder(LumenfinTheme.dangerBorder, lineWidth: 1)
-                                                )
-                                        )
                                 }
-                                .buttonStyle(.plain)
+                                .nativeGlassButton()
                             }
                         } else {
                             Button {
@@ -1781,20 +1542,15 @@ public struct AddonDetailSheet: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(LumenfinTheme.action)
-                                )
                             }
-                            .buttonStyle(.plain)
+                            .nativeGlassButton(prominent: true)
+                            .tint(LumenfinTheme.action)
                             .disabled(isWorking)
                         }
                     }
                 }
                 .padding(20)
             }
-            .background(LumenfinTheme.bgPrimary.ignoresSafeArea())
             .navigationTitle("Add-on Details")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarColorScheme(.dark, for: .navigationBar)

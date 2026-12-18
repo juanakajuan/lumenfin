@@ -283,37 +283,14 @@ public struct PlayerTelemetryOverlay: View {
                     }
                     .foregroundStyle(copiedReport ? LumenfinTheme.action : LumenfinTheme.fgPrimary)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 5.5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(copiedReport ? LumenfinTheme.actionSoft : LumenfinTheme.surface)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(
-                                        copiedReport ? LumenfinTheme.actionBorder : LumenfinTheme.borderSubtle,
-                                        lineWidth: 1
-                                    )
-                            )
-                    )
                 }
-                .buttonStyle(.plain)
+                .nativeGlassButton()
+                .controlSize(.small)
             }
         }
         .padding(10)
         .frame(width: 244, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(LumenfinTheme.overlayPanel)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                )
-                .shadow(color: Color.black.opacity(0.5), radius: 14, y: 6)
-        )
+        .nativeGlassSurface(in: RoundedRectangle(cornerRadius: 14))
         .allowsHitTesting(allowCopyButton)
         .onDisappear {
             resetCopyTask?.cancel()

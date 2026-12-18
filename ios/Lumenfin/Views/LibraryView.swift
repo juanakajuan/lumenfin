@@ -75,7 +75,16 @@ public struct LibraryView: View {
                     }
                 }
             }
-            .toolbar(.hidden, for: .navigationBar)
+            .navigationTitle("Library")
+            .toolbar {
+                if selectedSegment == .history && (!continueWatchingEntries.isEmpty || !store.history.isEmpty) {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Clear All", systemImage: "trash", role: .destructive) {
+                            showClearConfirmation = true
+                        }
+                    }
+                }
+            }
             .navigationDestination(for: MediaMeta.self) { meta in
                 DetailView(meta: meta)
             }
@@ -99,40 +108,13 @@ public struct LibraryView: View {
 
     private var libraryHeader: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center) {
-                Text("Library")
-                    .font(.system(size: 28, weight: .bold))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-
-                Spacer(minLength: 0)
-
-                if selectedSegment == .history && (!continueWatchingEntries.isEmpty || !store.history.isEmpty) {
-                    Button {
-                        showClearConfirmation = true
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "trash")
-                                .font(.system(size: 11.5, weight: .semibold))
-                            Text("Clear All")
-                                .font(.system(size: 12.5, weight: .semibold))
-                        }
-                        .foregroundStyle(LumenfinTheme.danger)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(LumenfinTheme.dangerSoft)
-                                .overlay(
-                                    Capsule(style: .continuous)
-                                        .strokeBorder(LumenfinTheme.danger.opacity(0.35), lineWidth: 1)
-                                )
-                        )
-                    }
-                    .buttonStyle(.plain)
+            Picker("Library", selection: $selectedSegment) {
+                ForEach(LibrarySegment.allCases) { segment in
+                    let count = segment == .saved ? store.library.count : continueWatchingEntries.count
+                    Text("\(segment.title) (\(count))").tag(segment)
                 }
             }
-
-            segmentedControl
+            .pickerStyle(.segmented)
 
             if selectedSegment == .saved && !store.library.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -151,101 +133,28 @@ public struct LibraryView: View {
 
     private var typeFilterMenu: some View {
         Menu {
-            ForEach(availableKindFilters, id: \.self) { kind in
-                Button {
-                    selectedKindFilter = kind
-                } label: {
-                    if selectedKindFilter == kind {
-                        Label(Self.kindLabel(for: kind), systemImage: "checkmark")
-                    } else {
-                        Text(Self.kindLabel(for: kind))
-                    }
+            Picker("Media type", selection: $selectedKindFilter) {
+                ForEach(availableKindFilters, id: \.self) { kind in
+                    Text(Self.kindLabel(for: kind)).tag(kind)
                 }
             }
         } label: {
-            LibraryFilterPill(
-                icon: selectedKindFilter == "series" ? "tv" : "film",
-                title: Self.kindLabel(for: selectedKindFilter),
-                isHighlighted: selectedKindFilter != "all"
-            )
+            Label(Self.kindLabel(for: selectedKindFilter), systemImage: selectedKindFilter == "series" ? "tv" : "film")
         }
+        .nativeGlassButton()
     }
 
     private var sortMenu: some View {
         Menu {
-            ForEach(LibrarySort.allCases) { sortMode in
-                Button {
-                    selectedSort = sortMode
-                } label: {
-                    if selectedSort == sortMode {
-                        Label(sortMode.label, systemImage: "checkmark")
-                    } else {
-                        Text(sortMode.label)
-                    }
+            Picker("Sort by", selection: $selectedSort) {
+                ForEach(LibrarySort.allCases) { mode in
+                    Text(mode.label).tag(mode)
                 }
             }
         } label: {
-            LibraryFilterPill(
-                icon: "arrow.up.arrow.down",
-                title: selectedSort.label,
-                isHighlighted: selectedSort != .lastWatched
-            )
+            Label(selectedSort.label, systemImage: "arrow.up.arrow.down")
         }
-    }
-
-    private var segmentedControl: some View {
-        HStack(spacing: 6) {
-            ForEach(LibrarySegment.allCases) { segment in
-                let isSelected = selectedSegment == segment
-                let count = segment == .saved ? store.library.count : continueWatchingEntries.count
-
-                Button {
-                    withAnimation(.snappy(duration: 0.22)) {
-                        selectedSegment = segment
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(segment.title)
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(isSelected ? LumenfinTheme.fgPrimary : LumenfinTheme.fgSecondary)
-                            .lineLimit(1)
-
-                        Text("\(count)")
-                            .font(.system(size: 11, weight: .bold).monospacedDigit())
-                            .foregroundStyle(isSelected ? Color.white : LumenfinTheme.fgTertiary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(isSelected ? LumenfinTheme.accent : LumenfinTheme.surface)
-                            )
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 9)
-                    .background(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(isSelected ? LumenfinTheme.surfaceStrong : Color.clear)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                    .strokeBorder(
-                                        isSelected ? LumenfinTheme.borderGlass : Color.clear,
-                                        lineWidth: 1
-                                    )
-                            )
-                    )
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(4)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(LumenfinTheme.glassPanelGradient)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                )
-        )
+        .nativeGlassButton()
     }
 
     @ViewBuilder
@@ -255,14 +164,14 @@ public struct LibraryView: View {
                 emptySavedLibraryCard
                     .padding(.horizontal, 16)
                     .padding(.top, 16)
-                    .padding(.bottom, 100)
+                    .padding(.bottom, 20)
             }
         } else if filteredLibrary.isEmpty {
             ScrollView(.vertical, showsIndicators: false) {
                 emptyFilteredLibraryCard
                     .padding(.horizontal, 16)
                     .padding(.top, 16)
-                    .padding(.bottom, 100)
+                    .padding(.bottom, 20)
             }
         } else {
             ScrollView(.vertical, showsIndicators: false) {
@@ -307,7 +216,7 @@ public struct LibraryView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
-                .padding(.bottom, 104)
+                .padding(.bottom, 20)
             }
         }
     }
@@ -319,7 +228,7 @@ public struct LibraryView: View {
                 emptyHistoryCard
                     .padding(.horizontal, 16)
                     .padding(.top, 16)
-                    .padding(.bottom, 100)
+                    .padding(.bottom, 20)
             }
         } else {
             List {
@@ -358,30 +267,11 @@ public struct LibraryView: View {
     }
 
     private var emptySavedLibraryCard: some View {
-        VStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill(LumenfinTheme.accentSoft)
-                    .frame(width: 56, height: 56)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(LumenfinTheme.accentBorder, lineWidth: 1)
-                    )
-
-                Image(systemName: "bookmark.fill")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.accent)
-            }
-
-            Text("Your Library is Empty")
-                .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-
+        ContentUnavailableView {
+            Label("Your Library is Empty", systemImage: "bookmark.fill")
+        } description: {
             Text("Save movies and series from Discover, or link your Stremio account to import your library.")
-                .font(.system(size: 13.5))
-                .foregroundStyle(LumenfinTheme.fgSecondary)
-                .multilineTextAlignment(.center)
-
+        } actions: {
             VStack(spacing: 10) {
                 Button {
                     router.openTab(.discover)
@@ -390,13 +280,8 @@ public struct LibraryView: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Color.white)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(LumenfinTheme.accent)
-                        )
                 }
-                .buttonStyle(.plain)
+                .nativeGlassButton(prominent: true)
 
                 Button {
                     router.openSettings()
@@ -405,122 +290,47 @@ public struct LibraryView: View {
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(LumenfinTheme.fgPrimary)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(LumenfinTheme.surfaceHover)
-                                .overlay(
-                                    Capsule(style: .continuous)
-                                        .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                                )
-                        )
                 }
-                .buttonStyle(.plain)
+                .nativeGlassButton()
             }
             .padding(.top, 4)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 32)
-        .lumenfinGlassCard(cornerRadius: 18)
     }
 
     private var emptyFilteredLibraryCard: some View {
-        VStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill(LumenfinTheme.accentSoft)
-                    .frame(width: 56, height: 56)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(LumenfinTheme.accentBorder, lineWidth: 1)
-                    )
-
-                Image(systemName: "line.3.horizontal.decrease.circle")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.accent)
-            }
-
-            Text("No \(Self.kindLabel(for: selectedKindFilter)) Titles")
-                .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-
+        ContentUnavailableView {
+            Label("No \(Self.kindLabel(for: selectedKindFilter)) Titles", systemImage: "line.3.horizontal.decrease.circle")
+        } description: {
             Text("None of your saved titles match the current filter.")
-                .font(.system(size: 13.5))
-                .foregroundStyle(LumenfinTheme.fgSecondary)
-                .multilineTextAlignment(.center)
-
+        } actions: {
             Button {
                 selectedKindFilter = "all"
             } label: {
                 Text("Show All")
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(LumenfinTheme.surfaceHover)
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                            )
-                    )
             }
-            .buttonStyle(.plain)
+            .nativeGlassButton()
             .padding(.top, 4)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 32)
-        .lumenfinGlassCard(cornerRadius: 18)
     }
 
     private var emptyHistoryCard: some View {
-        VStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill(LumenfinTheme.accentSoft)
-                    .frame(width: 56, height: 56)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(LumenfinTheme.accentBorder, lineWidth: 1)
-                    )
-
-                Image(systemName: "clock.arrow.circlepath")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.accent)
-            }
-
-            Text("Nothing in Progress")
-                .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-
+        ContentUnavailableView {
+            Label("Nothing in Progress", systemImage: "clock.arrow.circlepath")
+        } description: {
             Text("Movies and episodes you start watching will appear here with your resume progress.")
-                .font(.system(size: 13.5))
-                .foregroundStyle(LumenfinTheme.fgSecondary)
-                .multilineTextAlignment(.center)
-
+        } actions: {
             Button {
                 router.openTab(.discover)
             } label: {
                 Text("Open Discover")
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(Color.white)
-                    .padding(.horizontal, 22)
-                    .padding(.vertical, 10)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(LumenfinTheme.accent)
-                    )
             }
-            .buttonStyle(.plain)
+            .nativeGlassButton(prominent: true)
             .padding(.top, 4)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 32)
-        .lumenfinGlassCard(cornerRadius: 18)
     }
 
     private static func kindLabel(for kind: String) -> String {
@@ -532,42 +342,6 @@ public struct LibraryView: View {
         case "channel": return "Channel"
         default: return kind.capitalized
         }
-    }
-}
-
-private struct LibraryFilterPill: View {
-    let icon: String
-    let title: String
-    let isHighlighted: Bool
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(isHighlighted ? LumenfinTheme.accent : LumenfinTheme.fgSecondary)
-
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-                .lineLimit(1)
-
-            Image(systemName: "chevron.down")
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(LumenfinTheme.fgTertiary)
-        }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 8)
-        .background(
-            Capsule(style: .continuous)
-                .fill(isHighlighted ? AnyShapeStyle(LumenfinTheme.accentSoft) : AnyShapeStyle(LumenfinTheme.glassPanelGradient))
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(
-                            isHighlighted ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                            lineWidth: 1
-                        )
-                )
-        )
     }
 }
 
@@ -633,17 +407,8 @@ private struct HistoryEntryRow: View {
                     .foregroundStyle(LumenfinTheme.fgSecondary)
                     .lineLimit(1)
 
-                GeometryReader { proxy in
-                    ZStack(alignment: .leading) {
-                        Capsule(style: .continuous)
-                            .fill(LumenfinTheme.progressTrack)
-
-                        Capsule(style: .continuous)
-                            .fill(entry.isCompleted ? LumenfinTheme.action : LumenfinTheme.accent)
-                            .frame(width: max(0, proxy.size.width * clampedProgress))
-                    }
-                }
-                .frame(height: 3.5)
+                ProgressView(value: clampedProgress)
+                    .tint(entry.isCompleted ? LumenfinTheme.action : LumenfinTheme.accent)
 
                 HStack(spacing: 5) {
                     Text(percentWatchedLabel)
@@ -669,21 +434,14 @@ private struct HistoryEntryRow: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(LumenfinTheme.fgTertiary)
-                    .frame(width: 28, height: 28)
-                    .background(
-                        Circle()
-                            .fill(LumenfinTheme.surface)
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                            )
-                    )
             }
-            .buttonStyle(.borderless)
+            .buttonBorderShape(.circle)
+            .nativeGlassButton()
+            .controlSize(.small)
             .accessibilityLabel("Remove \(entry.meta.name) from history")
         }
         .padding(11)
-        .lumenfinGlassCard(cornerRadius: 14)
+        .groupedCard(cornerRadius: 14)
     }
 
     @ViewBuilder

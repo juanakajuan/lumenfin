@@ -144,7 +144,19 @@ public struct SearchView: View {
                     .ignoresSafeArea()
 
                 VStack(spacing: 0) {
-                    searchHeader(query: $bindableStore.searchQuery)
+                    Picker("Media type", selection: $bindableStore.searchKindFilter) {
+                        ForEach(Self.kindFilters, id: \.id) { filter in
+                            Text(filter.label).tag(filter.id)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal)
+                    .padding(.top, 10)
+                    .onChange(of: store.searchKindFilter) {
+                        if case .query(let q) = inputAction, !submittedQuery.isEmpty {
+                            Task { await runGroupedSearch(for: q) }
+                        }
+                    }
 
                     ScrollView(.vertical, showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 18) {
@@ -187,12 +199,17 @@ public struct SearchView: View {
                         }
                         .padding(.horizontal, 16)
                         .padding(.top, 14)
-                        .padding(.bottom, 108)
+                        .padding(.bottom, 20)
                     }
                     .scrollDismissesKeyboard(.interactively)
                 }
             }
-            .toolbar(.hidden, for: .navigationBar)
+            .navigationTitle("Search")
+            .searchable(text: $bindableStore.searchQuery, prompt: "Titles, IMDb IDs, stream or add-on URLs…")
+            .searchFocused($isSearchFocused)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .onSubmit(of: .search, handleSubmit)
             .navigationDestination(for: MediaMeta.self) { meta in
                 DetailView(meta: meta)
             }
@@ -220,107 +237,6 @@ public struct SearchView: View {
                 await updateLiveSuggestions()
             }
         }
-    }
-
-    // MARK: - Header
-
-    private func searchHeader(query: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Search")
-                .font(.system(size: 28, weight: .bold))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(isSearchFocused ? LumenfinTheme.accent : LumenfinTheme.fgTertiary)
-
-                TextField(
-                    "",
-                    text: query,
-                    prompt: Text("Titles, IMDb IDs, stream or add-on URLs...")
-                        .foregroundStyle(LumenfinTheme.fgTertiary)
-                )
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-                .tint(LumenfinTheme.accent)
-                .focused($isSearchFocused)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.search)
-                .onSubmit {
-                    handleSubmit()
-                }
-
-                if !store.searchQuery.isEmpty {
-                    Button {
-                        store.searchQuery = ""
-                        submittedQuery = ""
-                        shelves = []
-                        autocompleteItems = []
-                        addonFeedback = nil
-                        imdbResolveError = nil
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 16))
-                            .foregroundStyle(LumenfinTheme.fgTertiary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear search")
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(LumenfinTheme.glassPanelGradient)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(
-                                isSearchFocused ? LumenfinTheme.borderGlass : LumenfinTheme.borderSubtle,
-                                lineWidth: 1
-                            )
-                    )
-            )
-
-            HStack(spacing: 8) {
-                ForEach(Self.kindFilters, id: \.id) { filter in
-                    let isSelected = store.searchKindFilter == filter.id
-                    Button {
-                        guard store.searchKindFilter != filter.id else { return }
-                        store.searchKindFilter = filter.id
-                        if case .query(let q) = inputAction, !submittedQuery.isEmpty {
-                            Task {
-                                await runGroupedSearch(for: q)
-                            }
-                        }
-                    } label: {
-                        Text(filter.label)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(isSelected ? Color.white : LumenfinTheme.fgSecondary)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(isSelected ? LumenfinTheme.accent : LumenfinTheme.surface)
-                                    .overlay(
-                                        Capsule(style: .continuous)
-                                            .strokeBorder(
-                                                isSelected ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                                                lineWidth: 1
-                                            )
-                                    )
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                Spacer(minLength: 0)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
-        .padding(.bottom, 10)
     }
 
     // MARK: - Special Action Cards (Add-on, Stream URL, IMDb ID)
@@ -361,17 +277,12 @@ public struct SearchView: View {
                 }
                 .foregroundStyle(Color.white)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 11)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(LumenfinTheme.accent)
-                )
             }
-            .buttonStyle(.plain)
+            .nativeGlassButton(prominent: true)
             .disabled(store.isInstallingAddon)
         }
         .padding(16)
-        .lumenfinGlassCard(cornerRadius: 16)
+        .groupedCard(cornerRadius: 16)
     }
 
     private func directStreamCard(url: URL) -> some View {
@@ -404,16 +315,11 @@ public struct SearchView: View {
                 }
                 .foregroundStyle(Color.white)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 11)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(LumenfinTheme.accent)
-                )
             }
-            .buttonStyle(.plain)
+            .nativeGlassButton(prominent: true)
         }
         .padding(16)
-        .lumenfinGlassCard(cornerRadius: 16)
+        .groupedCard(cornerRadius: 16)
     }
 
     private func imdbDirectCard(imdbId: String) -> some View {
@@ -449,13 +355,8 @@ public struct SearchView: View {
                     }
                     .foregroundStyle(Color.white)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(LumenfinTheme.accent)
-                    )
                 }
-                .buttonStyle(.plain)
+                .nativeGlassButton(prominent: true)
                 .disabled(isResolvingIMDb)
 
                 Button {
@@ -465,22 +366,13 @@ public struct SearchView: View {
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(LumenfinTheme.fgPrimary)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(LumenfinTheme.surfaceHover)
-                                .overlay(
-                                    Capsule(style: .continuous)
-                                        .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                                )
-                        )
                 }
-                .buttonStyle(.plain)
+                .nativeGlassButton()
                 .disabled(isResolvingIMDb)
             }
         }
         .padding(16)
-        .lumenfinGlassCard(cornerRadius: 16)
+        .groupedCard(cornerRadius: 16)
     }
 
     // MARK: - Live Autocomplete
@@ -513,7 +405,7 @@ public struct SearchView: View {
                     }
                 }
                 .padding(13)
-                .lumenfinGlassCard(cornerRadius: 13)
+                .groupedCard(cornerRadius: 13)
             }
             .buttonStyle(.plain)
 
@@ -542,7 +434,7 @@ public struct SearchView: View {
                             }
                             .padding(.horizontal, 12)
                             .padding(.vertical, 10)
-                            .lumenfinGlassCard(cornerRadius: 12)
+                            .groupedCard(cornerRadius: 12)
                         }
                         .buttonStyle(.plain)
                     }
@@ -615,18 +507,8 @@ public struct SearchView: View {
                                 .font(.system(size: 12, weight: .semibold))
                         }
                         .foregroundStyle(LumenfinTheme.fgSecondary)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 5)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(LumenfinTheme.surface)
-                                .overlay(
-                                    Capsule(style: .continuous)
-                                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                                )
-                        )
                     }
-                    .buttonStyle(.plain)
+                    .nativeGlassButton()
                     .disabled(shelf.isLoadingMore)
                 }
             }
@@ -687,21 +569,11 @@ public struct SearchView: View {
                 Text("Retry")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(LumenfinTheme.surfaceHover)
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(LumenfinTheme.borderMedium, lineWidth: 1)
-                            )
-                    )
             }
-            .buttonStyle(.plain)
+            .nativeGlassButton()
         }
         .padding(12)
-        .lumenfinGlassCard(cornerRadius: 13)
+        .groupedCard(cornerRadius: 13)
     }
 
     // MARK: - Empty States & History
@@ -725,7 +597,8 @@ public struct SearchView: View {
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(LumenfinTheme.fgSecondary)
                         }
-                        .buttonStyle(.plain)
+                        .nativeGlassButton()
+                        .controlSize(.small)
                     }
 
                     LazyVGrid(
@@ -749,23 +622,13 @@ public struct SearchView: View {
                                         .lineLimit(1)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 9)
-                                .background(
-                                    Capsule(style: .continuous)
-                                        .fill(LumenfinTheme.surface)
-                                        .overlay(
-                                            Capsule(style: .continuous)
-                                                .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                                        )
-                                )
                             }
-                            .buttonStyle(.plain)
+                            .nativeGlassButton()
                         }
                     }
                 }
                 .padding(16)
-                .lumenfinGlassCard(cornerRadius: 16)
+                .groupedCard(cornerRadius: 16)
             }
 
             VStack(alignment: .leading, spacing: 10) {
@@ -796,7 +659,7 @@ public struct SearchView: View {
                 )
             }
             .padding(16)
-            .lumenfinGlassCard(cornerRadius: 16)
+            .groupedCard(cornerRadius: 16)
 
             VStack(alignment: .leading, spacing: 10) {
                 Text("POPULAR SEARCHES")
@@ -825,23 +688,13 @@ public struct SearchView: View {
                                     .lineLimit(1)
                             }
                             .frame(maxWidth: .infinity)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(LumenfinTheme.surface)
-                                    .overlay(
-                                        Capsule(style: .continuous)
-                                            .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                                    )
-                            )
                         }
-                        .buttonStyle(.plain)
+                        .nativeGlassButton()
                     }
                 }
             }
             .padding(16)
-            .lumenfinGlassCard(cornerRadius: 16)
+            .groupedCard(cornerRadius: 16)
         }
     }
 
@@ -874,61 +727,25 @@ public struct SearchView: View {
     }
 
     private var noSearchableAddonsState: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "puzzlepiece.extension")
-                .font(.system(size: 28, weight: .light))
-                .foregroundStyle(LumenfinTheme.fgTertiary)
-
-            Text("No Searchable Add-ons Installed")
-                .font(.system(size: 17, weight: .bold))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-
+        ContentUnavailableView {
+            Label("No Searchable Add-ons Installed", systemImage: "puzzlepiece.extension")
+        } description: {
             Text("Install a catalog add-on with search support to find movies and series.")
-                .font(.system(size: 13.5))
-                .foregroundStyle(LumenfinTheme.fgSecondary)
-                .multilineTextAlignment(.center)
-
+        } actions: {
             Button {
                 router.openSettings()
             } label: {
                 Text("Open Add-ons")
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(Color.white)
-                    .padding(.horizontal, 22)
-                    .padding(.vertical, 10)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(LumenfinTheme.accent)
-                    )
             }
-            .buttonStyle(.plain)
+            .nativeGlassButton(prominent: true)
             .padding(.top, 4)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 36)
-        .lumenfinGlassCard(cornerRadius: 18)
     }
 
     private var noResultsState: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "film.stack")
-                .font(.system(size: 28, weight: .light))
-                .foregroundStyle(LumenfinTheme.fgTertiary)
-
-            Text("No Results Found")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-
-            Text("No matches for \"\(trimmedQuery)\". Try another title or switch the filter.")
-                .font(.system(size: 13.5))
-                .foregroundStyle(LumenfinTheme.fgSecondary)
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 40)
-        .lumenfinGlassCard(cornerRadius: 18)
+        ContentUnavailableView.search(text: trimmedQuery)
     }
 
     private func feedbackBanner(message: String, isError: Bool) -> some View {
@@ -945,7 +762,7 @@ public struct SearchView: View {
             Spacer(minLength: 0)
         }
         .padding(13)
-        .lumenfinGlassCard(cornerRadius: 13)
+        .groupedCard(cornerRadius: 13)
     }
 
     // MARK: - Actions & Search Execution
@@ -1459,7 +1276,7 @@ private struct AutocompleteMetaRow: View {
                 .foregroundStyle(LumenfinTheme.fgTertiary)
         }
         .padding(10)
-        .lumenfinGlassCard(cornerRadius: 12)
+        .groupedCard(cornerRadius: 12)
         .contentShape(Rectangle())
     }
 

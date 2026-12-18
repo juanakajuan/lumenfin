@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor
 @Observable
 public final class AppNavigationRouter {
+    public var showingSettings = false
     public var selectedTab: AppTab = .home
     public var pendingDiscoverGenre: String?
     public var pendingDiscoverKind: String?
@@ -13,7 +14,11 @@ public final class AppNavigationRouter {
     public init() {}
 
     public func openTab(_ tab: AppTab) {
-        selectedTab = tab
+        if tab == .addons {
+            openSettings()
+        } else {
+            selectedTab = tab
+        }
     }
 
     public func openDiscover(kind: String? = nil, genre: String? = nil) {
@@ -28,7 +33,7 @@ public final class AppNavigationRouter {
     }
 
     public func openSettings() {
-        selectedTab = .addons
+        showingSettings = true
     }
 }
 
@@ -53,38 +58,39 @@ public struct RootTabView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var router = AppNavigationRouter()
-    @Namespace private var tabNamespace
 
     public init() {}
 
     public var body: some View {
         @Bindable var bindableStore = store
 
-        ZStack(alignment: .bottom) {
-            LumenfinTheme.pageBackgroundGradient
-                .ignoresSafeArea()
+        @Bindable var navigation = router
 
-            Group {
-                switch router.selectedTab {
-                case .home:
+        ZStack {
+            TabView(selection: $navigation.selectedTab) {
+                Tab(AppTab.home.title, systemImage: "house", value: AppTab.home) {
                     HomeView()
-                case .discover:
+                }
+                Tab(AppTab.discover.title, systemImage: "safari", value: AppTab.discover) {
                     DiscoverView()
-                case .library:
+                }
+                Tab(AppTab.library.title, systemImage: "play.square.stack", value: AppTab.library) {
                     LibraryView()
-                case .calendar:
+                }
+                Tab(AppTab.calendar.title, systemImage: "calendar", value: AppTab.calendar) {
                     CalendarView()
-                case .search:
+                }
+                Tab(value: AppTab.search, role: .search) {
                     SearchView()
-                case .addons:
-                    AddonsSettingsView()
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            floatingTabBar
-                .padding(.horizontal, 12)
-                .padding(.bottom, 10)
+            .tint(LumenfinTheme.accent)
+            .sheet(isPresented: $navigation.showingSettings) {
+                AddonsSettingsView()
+            }
+            .onChange(of: store.lockState) { _, state in
+                if case .locked = state { router.showingSettings = false }
+            }
 
             if case let .locked(profileId, reason) = store.lockState {
                 PinLockGateOverlay(profileId: profileId, reason: reason)
@@ -103,6 +109,9 @@ public struct RootTabView: View {
             }
 
             if let playURL = verifyOptions.playURL {
+                // Let the native tab controller finish presenting before rotating into playback.
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { return }
                 let title = verifyOptions.playTitle ?? "Verify Stream"
                 let meta = MediaMeta(
                     id: "verify::\(playURL.absoluteString)",
@@ -170,72 +179,6 @@ public struct RootTabView: View {
         }
     }
 
-    private var floatingTabBar: some View {
-        HStack(spacing: 2) {
-            ForEach(AppTab.primaryTabs) { tab in
-                tabPillButton(tab: tab, compact: false)
-            }
-
-            Rectangle()
-                .fill(LumenfinTheme.borderMedium)
-                .frame(width: 1, height: 22)
-                .padding(.horizontal, 4)
-
-            tabPillButton(tab: .search, compact: true)
-            tabPillButton(tab: .addons, compact: true)
-        }
-        .padding(4)
-        .background(
-            Capsule()
-                .fill(LumenfinTheme.glassNavGradient)
-                .overlay(
-                    Capsule()
-                        .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                )
-                .shadow(color: Color.black.opacity(0.42), radius: 18, y: 8)
-                .shadow(color: Color.black.opacity(0.25), radius: 5, y: 2)
-        )
-    }
-
-    private func tabPillButton(tab: AppTab, compact: Bool) -> some View {
-        let isSelected = router.selectedTab == tab
-        return Button {
-            withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
-                router.openTab(tab)
-            }
-        } label: {
-            Group {
-                if compact {
-                    Image(systemName: isSelected ? tab.systemImage : tab.outlineSystemImage)
-                        .font(.system(size: 16, weight: .semibold))
-                        .frame(width: 44, height: 38)
-                } else {
-                    VStack(spacing: 2) {
-                        Image(systemName: isSelected ? tab.systemImage : tab.outlineSystemImage)
-                            .font(.system(size: 16, weight: .semibold))
-                        Text(tab.title)
-                            .font(.system(size: 9.5, weight: isSelected ? .semibold : .medium))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 38)
-                    .padding(.horizontal, 4)
-                }
-            }
-            .foregroundStyle(isSelected ? LumenfinTheme.fgPrimary : LumenfinTheme.fgSecondary)
-            .background {
-                if isSelected {
-                    Capsule()
-                        .fill(LumenfinTheme.accent)
-                        .matchedGeometryEffect(id: "activeTabPill", in: tabNamespace)
-                }
-            }
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(tab.title)
-    }
 }
 
 public struct ProfileMenuButton: View {
@@ -321,7 +264,7 @@ private struct PinLockGateOverlay: View {
 
     @State private var enteredPin = ""
     @State private var errorMessage: String?
-    @State private var shakeOffset: CGFloat = 0
+    @FocusState private var pinFocused: Bool
 
     private var lockedProfile: ProfileMeta {
         store.profiles.first(where: { $0.id == profileId })?.meta ?? store.activeProfile
@@ -382,64 +325,25 @@ private struct PinLockGateOverlay: View {
                         .foregroundStyle(LumenfinTheme.fgSecondary)
                 }
 
-                VStack(spacing: 10) {
-                    HStack(spacing: 16) {
-                        ForEach(0..<4, id: \.self) { index in
-                            let filled = index < enteredPin.count
-                            Circle()
-                                .fill(
-                                    errorMessage != nil
-                                        ? LumenfinTheme.danger
-                                        : (filled ? LumenfinTheme.accent : LumenfinTheme.surfaceStrong)
-                                )
-                                .frame(width: 14, height: 14)
-                                .overlay {
-                                    Circle()
-                                        .strokeBorder(
-                                            errorMessage != nil
-                                                ? LumenfinTheme.dangerBorder
-                                                : LumenfinTheme.borderGlass,
-                                            lineWidth: 1
-                                        )
-                                }
+                SecureField("PIN", text: $enteredPin)
+                    .keyboardType(.numberPad)
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.center)
+                    .focused($pinFocused)
+                    .onAppear { pinFocused = true }
+                    .onChange(of: enteredPin) { _, value in
+                        let digits = String(value.filter { $0.isASCII && $0.isNumber }.prefix(4))
+                        if digits != value {
+                            enteredPin = digits
+                            return
                         }
+                        guard digits.count == 4 else { return }
+                        enteredPin = ""
+                        errorMessage = store.unlockWithPin(digits) ? nil : "Incorrect PIN. Try again."
                     }
-                    .offset(x: shakeOffset)
 
-                    Text(errorMessage ?? " ")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(LumenfinTheme.danger)
-                        .frame(height: 16)
-                }
-
-                VStack(spacing: 12) {
-                    keypadRow(["1", "2", "3"])
-                    keypadRow(["4", "5", "6"])
-                    keypadRow(["7", "8", "9"])
-                    HStack(spacing: 16) {
-                        Color.clear
-                            .frame(width: 68, height: 54)
-
-                        digitButton("0")
-
-                        Button {
-                            deleteLastDigit()
-                        } label: {
-                            Image(systemName: "delete.left")
-                                .font(.system(size: 19, weight: .semibold))
-                                .foregroundStyle(
-                                    enteredPin.isEmpty ? LumenfinTheme.fgMuted : LumenfinTheme.fgPrimary
-                                )
-                                .frame(width: 68, height: 54)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .fill(LumenfinTheme.surface)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(enteredPin.isEmpty)
-                        .accessibilityLabel("Backspace")
-                    }
+                if let errorMessage {
+                    Text(errorMessage).foregroundStyle(.red)
                 }
 
                 if store.profiles.count > 1 {
@@ -462,101 +366,17 @@ private struct PinLockGateOverlay: View {
                         }
                     } label: {
                         Label("Switch Profile", systemImage: "person.2")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(LumenfinTheme.fgSecondary)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(
-                                Capsule()
-                                    .fill(LumenfinTheme.surface)
-                                    .overlay(
-                                        Capsule()
-                                            .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                                    )
-                            )
                     }
+                    .nativeGlassButton()
                 }
             }
             .padding(.horizontal, 28)
             .padding(.vertical, 30)
-            .lumenfinGlassModal(cornerRadius: 24)
+            .nativeGlassSurface(in: RoundedRectangle(cornerRadius: 24))
             .padding(.horizontal, 24)
         }
     }
 
-    private func keypadRow(_ digits: [String]) -> some View {
-        HStack(spacing: 16) {
-            ForEach(digits, id: \.self) { digit in
-                digitButton(digit)
-            }
-        }
-    }
-
-    private func digitButton(_ digit: String) -> some View {
-        Button {
-            appendDigit(digit)
-        } label: {
-            Text(digit)
-                .font(.system(size: 22, weight: .semibold).monospacedDigit())
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-                .frame(width: 68, height: 54)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(LumenfinTheme.surfaceHover)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                        )
-                )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func appendDigit(_ digit: String) {
-        guard enteredPin.count < 4 else { return }
-        errorMessage = nil
-        enteredPin.append(digit)
-        guard enteredPin.count == 4 else { return }
-
-        let candidate = enteredPin
-        if store.unlockWithPin(candidate) {
-            enteredPin = ""
-            errorMessage = nil
-        } else {
-            errorMessage = "Incorrect PIN. Try again."
-            triggerShake()
-            Task {
-                try? await Task.sleep(for: .milliseconds(320))
-                enteredPin = ""
-            }
-        }
-    }
-
-    private func deleteLastDigit() {
-        guard !enteredPin.isEmpty else { return }
-        enteredPin.removeLast()
-        errorMessage = nil
-    }
-
-    private func triggerShake() {
-        withAnimation(.easeInOut(duration: 0.06)) {
-            shakeOffset = -10
-        }
-        Task {
-            try? await Task.sleep(for: .milliseconds(60))
-            withAnimation(.easeInOut(duration: 0.06)) {
-                shakeOffset = 10
-            }
-            try? await Task.sleep(for: .milliseconds(60))
-            withAnimation(.easeInOut(duration: 0.06)) {
-                shakeOffset = -6
-            }
-            try? await Task.sleep(for: .milliseconds(60))
-            withAnimation(.spring(response: 0.2, dampingFraction: 0.7)) {
-                shakeOffset = 0
-            }
-        }
-    }
 }
 
 private struct VerifyLaunchOptions: Sendable {

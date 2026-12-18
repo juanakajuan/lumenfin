@@ -60,24 +60,6 @@ public enum LumenfinTheme {
 
     public static let pageBackground = pageBackgroundGradient
 
-    public static let glassNavGradient = LinearGradient(
-        colors: [Color(hex: 0x24242A, alpha: 0.86), Color(hex: 0x131317, alpha: 0.82)],
-        startPoint: .top,
-        endPoint: .bottom
-    )
-
-    public static let glassPanelGradient = LinearGradient(
-        colors: [Color(hex: 0x1E1E24, alpha: 0.88), Color(hex: 0x101014, alpha: 0.84)],
-        startPoint: .top,
-        endPoint: .bottom
-    )
-
-    public static let glassModalGradient = LinearGradient(
-        colors: [Color(hex: 0x202026, alpha: 0.92), Color(hex: 0x131317, alpha: 0.90)],
-        startPoint: .top,
-        endPoint: .bottom
-    )
-
     public static let scrimLeft = LinearGradient(
         stops: [
             .init(color: Color(hex: 0x0B0B0B, alpha: 0.90), location: 0.0),
@@ -206,56 +188,32 @@ public struct IMDbBadge: View {
     }
 }
 
-public struct GlassCardModifier: ViewModifier {
-    public let cornerRadius: CGFloat
-
-    public init(cornerRadius: CGFloat = 16) {
-        self.cornerRadius = cornerRadius
+extension View {
+    @ViewBuilder
+    func nativeGlassButton(prominent: Bool = false) -> some View {
+        if #available(iOS 26, *) {
+            if prominent {
+                buttonStyle(.glassProminent)
+            } else {
+                buttonStyle(.glass)
+            }
+        } else if prominent {
+            buttonStyle(.borderedProminent)
+        } else {
+            buttonStyle(.bordered)
+        }
     }
 
-    public func body(content: Content) -> some View {
-        content
-            .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(LumenfinTheme.glassPanelGradient)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                    )
-                    .shadow(color: Color.black.opacity(0.40), radius: 14, y: 8)
-                    .shadow(color: Color.black.opacity(0.25), radius: 4, y: 2)
-            )
-    }
-}
-
-public struct GlassModalModifier: ViewModifier {
-    public let cornerRadius: CGFloat
-
-    public init(cornerRadius: CGFloat = 20) {
-        self.cornerRadius = cornerRadius
+    @ViewBuilder
+    func nativeGlassSurface(in shape: some Shape) -> some View {
+        if #available(iOS 26, *) {
+            glassEffect(.regular, in: shape)
+        } else {
+            background(.regularMaterial, in: shape)
+        }
     }
 
-    public func body(content: Content) -> some View {
-        content
-            .background(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(LumenfinTheme.glassModalGradient)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                            .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                    )
-                    .shadow(color: Color.black.opacity(0.50), radius: 22, y: 14)
-                    .shadow(color: Color.black.opacity(0.30), radius: 6, y: 4)
-            )
-    }
-}
-
-public extension View {
-    func lumenfinGlassCard(cornerRadius: CGFloat = 16) -> some View {
-        modifier(GlassCardModifier(cornerRadius: cornerRadius))
-    }
-
-    func lumenfinGlassModal(cornerRadius: CGFloat = 20) -> some View {
-        modifier(GlassModalModifier(cornerRadius: cornerRadius))
+    func groupedCard(cornerRadius: CGFloat = 16) -> some View {
+        background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: cornerRadius))
     }
 }

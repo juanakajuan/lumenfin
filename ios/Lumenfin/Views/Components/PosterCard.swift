@@ -128,32 +128,16 @@ public struct PosterCard: View {
     }
 
     private func dismissButton(action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Circle()
-                .fill(LumenfinTheme.overlayBadge)
-                .frame(width: 26, height: 26)
-                .overlay {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-                }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Remove")
+        Button("Remove", systemImage: "xmark", action: action)
+            .labelStyle(.iconOnly)
+            .buttonBorderShape(.circle)
+            .nativeGlassButton()
+            .controlSize(.small)
     }
 
     private func posterProgressBar(progress: Double) -> some View {
-        GeometryReader { proxy in
-            ZStack(alignment: .leading) {
-                Capsule(style: .continuous)
-                    .fill(Color.white.opacity(0.24))
-
-                Capsule(style: .continuous)
-                    .fill(LumenfinTheme.fgPrimary)
-                    .frame(width: max(0, proxy.size.width * progress))
-            }
-        }
-        .frame(height: 4)
+        ProgressView(value: progress)
+            .tint(.white)
     }
 }
 
@@ -335,32 +319,17 @@ public struct ContinueWatchingCard: View {
     }
 
     private func dismissButton(action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Circle()
-                .fill(LumenfinTheme.overlayBadge)
-                .frame(width: 24, height: 24)
-                .overlay {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-                }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Dismiss from Continue Watching")
+        Button("Remove", systemImage: "xmark", action: action)
+            .labelStyle(.iconOnly)
+            .buttonBorderShape(.circle)
+            .nativeGlassButton()
+            .controlSize(.small)
+            .accessibilityLabel("Dismiss from Continue Watching")
     }
 
     private func progressBar(progress: Double) -> some View {
-        GeometryReader { proxy in
-            ZStack(alignment: .leading) {
-                Capsule(style: .continuous)
-                    .fill(Color.white.opacity(0.24))
-
-                Capsule(style: .continuous)
-                    .fill(LumenfinTheme.fgPrimary)
-                    .frame(width: max(0, proxy.size.width * progress))
-            }
-        }
-        .frame(height: 3)
+        ProgressView(value: progress)
+            .tint(.white)
     }
 }
 

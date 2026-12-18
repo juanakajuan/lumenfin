@@ -145,7 +145,7 @@ public struct DiscoverView: View {
                         }
                         .padding(.horizontal, 16)
                         .padding(.top, 10)
-                        .padding(.bottom, 104)
+                        .padding(.bottom, 20)
                     }
                     .refreshable {
                         if let catalog = activeCatalog {
@@ -156,7 +156,16 @@ public struct DiscoverView: View {
                     }
                 }
             }
-            .toolbar(.hidden, for: .navigationBar)
+            .navigationTitle("Discover")
+            .toolbar {
+                if let catalog = activeCatalog, !items.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Text("\(items.count)\(canLoadMore ? "+" : "")")
+                            .monospacedDigit()
+                            .accessibilityLabel("\(items.count) titles in \(catalog.displayTitle)")
+                    }
+                }
+            }
             .navigationDestination(for: MediaMeta.self) { meta in
                 DetailView(meta: meta)
             }
@@ -203,31 +212,6 @@ public struct DiscoverView: View {
 
     private var discoverHeader: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center) {
-                Text("Discover")
-                    .font(.system(size: 28, weight: .bold))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-
-                Spacer(minLength: 0)
-
-                if let catalog = activeCatalog, !items.isEmpty {
-                    Text("\(items.count)\(canLoadMore ? "+" : "")")
-                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(LumenfinTheme.fgSecondary)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(LumenfinTheme.surface)
-                                .overlay(
-                                    Capsule(style: .continuous)
-                                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                                )
-                        )
-                        .accessibilityLabel("\(items.count) titles in \(catalog.displayTitle)")
-                }
-            }
-
             if !availableTypes.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -267,12 +251,10 @@ public struct DiscoverView: View {
                 }
             }
         } label: {
-            DiscoverFilterPill(
-                icon: activeType?.lowercased() == "series" ? "tv" : "film",
-                title: activeType.map(DiscoverFormatting.typeLabel(for:)) ?? "Type",
-                isHighlighted: true
-            )
+            Label(activeType.map(DiscoverFormatting.typeLabel(for:)) ?? "Type",
+                  systemImage: activeType?.lowercased() == "series" ? "tv" : "film")
         }
+        .nativeGlassButton()
     }
 
     private var catalogFilterMenu: some View {
@@ -291,12 +273,9 @@ public struct DiscoverView: View {
                 }
             }
         } label: {
-            DiscoverFilterPill(
-                icon: "square.stack.3d.up.fill",
-                title: activeCatalog?.displayTitle ?? "Catalog",
-                isHighlighted: false
-            )
+            Label(activeCatalog?.displayTitle ?? "Catalog", systemImage: "square.stack.3d.up.fill")
         }
+        .nativeGlassButton()
     }
 
     private var genreFilterMenu: some View {
@@ -325,12 +304,9 @@ public struct DiscoverView: View {
                 }
             }
         } label: {
-            DiscoverFilterPill(
-                icon: "line.3.horizontal.decrease",
-                title: effectiveGenre ?? "All Genres",
-                isHighlighted: effectiveGenre != nil
-            )
+            Label(effectiveGenre ?? "All Genres", systemImage: "line.3.horizontal.decrease")
         }
+        .nativeGlassButton(prominent: effectiveGenre != nil)
     }
 
     private func reconcileSelections() {
@@ -626,7 +602,7 @@ public struct CatalogGridView: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
-                    .padding(.bottom, 104)
+                    .padding(.bottom, 20)
                 }
                 .refreshable {
                     await loadInitialPage(genre: effectiveGenre, showSkeleton: false)
@@ -673,29 +649,9 @@ public struct CatalogGridView: View {
     }
 
     private func genreChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button {
-            withAnimation(.snappy(duration: 0.18)) {
-                action()
-            }
-        } label: {
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(isSelected ? Color.white : LumenfinTheme.fgSecondary)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(isSelected ? LumenfinTheme.accent : LumenfinTheme.surface)
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(
-                                    isSelected ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                                    lineWidth: 1
-                                )
-                        )
-                )
-        }
-        .buttonStyle(.plain)
+        Button(title, action: action)
+            .nativeGlassButton(prominent: isSelected)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func loadInitialPage(genre: String?, showSkeleton: Bool) async {
@@ -850,42 +806,6 @@ private enum DiscoverPagination {
     }
 }
 
-private struct DiscoverFilterPill: View {
-    let icon: String
-    let title: String
-    let isHighlighted: Bool
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(isHighlighted ? LumenfinTheme.accent : LumenfinTheme.fgSecondary)
-
-            Text(title)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-                .lineLimit(1)
-
-            Image(systemName: "chevron.down")
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(LumenfinTheme.fgTertiary)
-        }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 8)
-        .background(
-            Capsule(style: .continuous)
-                .fill(isHighlighted ? AnyShapeStyle(LumenfinTheme.accentSoft) : AnyShapeStyle(LumenfinTheme.glassPanelGradient))
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(
-                            isHighlighted ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                            lineWidth: 1
-                        )
-                )
-        )
-    }
-}
-
 private struct DiscoverPosterGrid: View {
     @Environment(AppStore.self) private var store
 
@@ -968,18 +888,8 @@ private struct DiscoverPosterGrid: View {
                             .font(.system(size: 13.5, weight: .semibold))
                     }
                     .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(LumenfinTheme.surfaceHover)
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                            )
-                    )
                 }
-                .buttonStyle(.plain)
+                .nativeGlassButton()
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
             }
@@ -1046,21 +956,11 @@ private struct DiscoverErrorBanner: View {
                 Text(actionTitle)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(LumenfinTheme.surfaceHover)
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(LumenfinTheme.borderMedium, lineWidth: 1)
-                            )
-                    )
             }
-            .buttonStyle(.plain)
+            .nativeGlassButton()
         }
         .padding(14)
-        .lumenfinGlassCard(cornerRadius: 14)
+        .groupedCard(cornerRadius: 14)
     }
 }
 
@@ -1072,52 +972,13 @@ private struct DiscoverEmptyCard: View {
     let onAction: () -> Void
 
     var body: some View {
-        VStack(spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill(LumenfinTheme.accentSoft)
-                    .frame(width: 56, height: 56)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(LumenfinTheme.accentBorder, lineWidth: 1)
-                    )
-
-                Image(systemName: icon)
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.accent)
-            }
-
-            Text(title)
-                .font(.system(size: 17, weight: .bold))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-
+        ContentUnavailableView {
+            Label(title, systemImage: icon)
+        } description: {
             Text(subtitle)
-                .font(.system(size: 13.5))
-                .foregroundStyle(LumenfinTheme.fgSecondary)
-                .multilineTextAlignment(.center)
-
-            Button(action: onAction) {
-                Text(actionTitle)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 9)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(LumenfinTheme.surfaceHover)
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(LumenfinTheme.borderMedium, lineWidth: 1)
-                            )
-                    )
-            }
-            .buttonStyle(.plain)
-            .padding(.top, 4)
+        } actions: {
+            Button(actionTitle, action: onAction)
+                .nativeGlassButton()
         }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 36)
-        .lumenfinGlassCard(cornerRadius: 18)
-        .padding(.top, 12)
     }
 }

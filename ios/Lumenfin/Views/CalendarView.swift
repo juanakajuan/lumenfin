@@ -111,13 +111,28 @@ public struct CalendarView: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
-                    .padding(.bottom, 108)
+                    .padding(.bottom, 20)
                 }
                 .refreshable {
                     await store.refreshCalendar()
                 }
             }
-            .toolbar(.hidden, for: .navigationBar)
+            .navigationTitle("Calendar")
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button("Today", action: jumpToToday)
+                    Button {
+                        Task { await store.refreshCalendar() }
+                    } label: {
+                        if store.calendarLoading {
+                            ProgressView().accessibilityLabel("Syncing…")
+                        } else {
+                            Label("Refresh", systemImage: "arrow.clockwise")
+                        }
+                    }
+                    .disabled(store.calendarLoading)
+                }
+            }
             .navigationDestination(for: EpisodeTarget.self) { target in
                 DetailView(meta: target.meta, initialEpisodeId: target.videoId)
             }
@@ -132,115 +147,16 @@ public struct CalendarView: View {
     // MARK: - Header
 
     private var calendarHeader: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 8) {
-                Text("Calendar")
-                    .font(.system(size: 28, weight: .bold))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-
-                Spacer(minLength: 8)
-
-                Button {
-                    jumpToToday()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "calendar")
-                            .font(.system(size: 11.5, weight: .semibold))
-                        Text("Today")
-                            .font(.system(size: 12.5, weight: .semibold))
-                    }
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(LumenfinTheme.surface)
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                            )
-                    )
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    Task {
-                        await store.refreshCalendar()
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        if store.calendarLoading {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .tint(LumenfinTheme.fgTertiary)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 11.5, weight: .semibold))
-                        }
-                        Text(store.calendarLoading ? "Syncing…" : "Refresh")
-                            .font(.system(size: 12.5, weight: .semibold))
-                    }
-                    .foregroundStyle(store.calendarLoading ? LumenfinTheme.fgTertiary : LumenfinTheme.fgPrimary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(LumenfinTheme.surface)
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                            )
-                    )
-                }
-                .buttonStyle(.plain)
-                .disabled(store.calendarLoading)
-            }
-
-            HStack(spacing: 12) {
-                monthNavButton(systemImage: "chevron.left", label: "Previous month") {
-                    stepMonth(by: -1)
-                }
-
-                Spacer(minLength: 0)
-
-                Text(monthTitle)
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .monospacedDigit()
-
-                Spacer(minLength: 0)
-
-                monthNavButton(systemImage: "chevron.right", label: "Next month") {
-                    stepMonth(by: 1)
-                }
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 6)
-            .lumenfinGlassCard(cornerRadius: 14)
+        HStack {
+            Button("Previous month", systemImage: "chevron.left") { stepMonth(by: -1) }
+            Spacer()
+            Text(monthTitle).font(.headline)
+            Spacer()
+            Button("Next month", systemImage: "chevron.right") { stepMonth(by: 1) }
         }
-    }
-
-    private func monthNavButton(
-        systemImage: String,
-        label: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Circle()
-                .fill(LumenfinTheme.surface)
-                .frame(width: 34, height: 34)
-                .overlay(
-                    Circle()
-                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                )
-                .overlay {
-                    Image(systemName: systemImage)
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-                }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
+        .labelStyle(.iconOnly)
+        .buttonBorderShape(.circle)
+        .nativeGlassButton()
     }
 
     // MARK: - Monthly Grid
@@ -289,7 +205,7 @@ public struct CalendarView: View {
             }
         }
         .padding(10)
-        .lumenfinGlassCard(cornerRadius: 16)
+        .groupedCard(cornerRadius: 16)
     }
 
     private func dayCell(
@@ -436,7 +352,7 @@ public struct CalendarView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(14)
-                .lumenfinGlassCard(cornerRadius: 14)
+                .groupedCard(cornerRadius: 14)
             } else {
                 VStack(spacing: 10) {
                     ForEach(episodes) { ep in
@@ -492,7 +408,7 @@ public struct CalendarView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .lumenfinGlassCard(cornerRadius: 12)
+        .groupedCard(cornerRadius: 12)
     }
 
     private func legendItem(color: Color, label: String) -> some View {
@@ -527,68 +443,29 @@ public struct CalendarView: View {
                 Text("Retry")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(LumenfinTheme.surfaceHover)
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(LumenfinTheme.borderMedium, lineWidth: 1)
-                            )
-                    )
             }
-            .buttonStyle(.plain)
+            .nativeGlassButton()
         }
         .padding(14)
-        .lumenfinGlassCard(cornerRadius: 14)
+        .groupedCard(cornerRadius: 14)
     }
 
     private var emptyCalendarState: some View {
-        VStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill(LumenfinTheme.accentSoft)
-                    .frame(width: 56, height: 56)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(LumenfinTheme.accentBorder, lineWidth: 1)
-                    )
-
-                Image(systemName: "calendar")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.accent)
-            }
-
-            Text("No Series in Library")
-                .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-
+        ContentUnavailableView {
+            Label("No Series in Library", systemImage: "calendar")
+        } description: {
             Text("Add series to your library to track upcoming and recently aired episodes on your calendar.")
-                .font(.system(size: 13.5))
-                .foregroundStyle(LumenfinTheme.fgSecondary)
-                .multilineTextAlignment(.center)
-
+        } actions: {
             Button {
                 router.openDiscover(kind: "series")
             } label: {
                 Text("Discover Series")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Color.white)
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 11)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(LumenfinTheme.accent)
-                    )
             }
-            .buttonStyle(.plain)
+            .nativeGlassButton(prominent: true)
             .padding(.top, 4)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 36)
-        .lumenfinGlassCard(cornerRadius: 18)
     }
 
     // MARK: - Date Helpers
@@ -754,7 +631,7 @@ private struct CalendarEpisodeRow: View {
                 .foregroundStyle(LumenfinTheme.fgTertiary)
         }
         .padding(11)
-        .lumenfinGlassCard(cornerRadius: 14)
+        .groupedCard(cornerRadius: 14)
         .contentShape(Rectangle())
     }
 

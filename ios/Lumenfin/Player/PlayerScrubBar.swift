@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 enum PlayerTimeFormatter {
     static func clock(_ seconds: Double) -> String {
@@ -39,11 +38,9 @@ public struct PlayerScrubBar: View {
     private let onScrubCancel: @MainActor () -> Void
     private let onScrubEnd: @MainActor (Double) -> Void
 
-    @GestureState private var dragActive = false
-    @State private var isDragging = false
-    @State private var dragOriginTime: Double = 0
-    @State private var dragTargetTime: Double = 0
-    @State private var bubbleWidth: CGFloat = 128
+    @State private var dragOrigin: Double?
+    @State private var dragTarget: Double = 0
+    @State private var trackWidth: CGFloat = 0
 
     public init(
         currentTime: Double,
@@ -81,194 +78,82 @@ public struct PlayerScrubBar: View {
         return max(currentTime, 0)
     }
 
-    private var displayedTime: Double {
-        isDragging ? dragTargetTime : clampedCurrentTime
-    }
-
-    private var progressFraction: Double {
-        guard safeDuration > 0 else { return 0 }
-        return min(max(displayedTime / safeDuration, 0), 1)
-    }
-
-    private var bufferedFraction: Double {
-        guard safeDuration > 0, bufferedTime.isFinite else { return 0 }
-        return min(max(bufferedTime / safeDuration, 0), 1)
-    }
-
-    private var trackHeight: CGFloat {
-        isDragging ? 7 : 4
-    }
-
-    private var thumbSize: CGFloat {
-        isDragging ? 18 : 14
-    }
-
     public var body: some View {
-        GeometryReader { geometry in
-            let width = max(geometry.size.width, 1)
-            let playedWidth = width * progressFraction
-            let bufferedWidth = max(playedWidth, width * bufferedFraction)
-            let thumbX = min(max(playedWidth, 0), width)
-
-            ZStack(alignment: .leading) {
-                Capsule(style: .continuous)
-                    .fill(LumenfinTheme.progressTrack)
-                    .frame(width: width, height: trackHeight)
-
-                if bufferedWidth > 0 {
-                    Capsule(style: .continuous)
-                        .fill(Color.white.opacity(0.42))
-                        .frame(width: bufferedWidth, height: trackHeight)
-                }
-
-                Capsule(style: .continuous)
-                    .fill(LumenfinTheme.accent)
-                    .frame(width: max(playedWidth, 0), height: trackHeight)
-                    .shadow(
-                        color: LumenfinTheme.accent.opacity(isDragging ? 0.65 : 0.35),
-                        radius: isDragging ? 8 : 4,
-                        y: 0
-                    )
-
-                Circle()
-                    .fill(Color.white)
-                    .frame(width: thumbSize, height: thumbSize)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(LumenfinTheme.accent.opacity(isDragging ? 0.55 : 0.25), lineWidth: 1.5)
-                    )
-                    .shadow(color: Color.white.opacity(isDragging ? 0.70 : 0.40), radius: isDragging ? 9 : 5)
-                    .shadow(color: Color.black.opacity(0.45), radius: 4, y: 1)
-                    .position(x: thumbX, y: geometry.size.height / 2)
+        let position = Binding<Double>(
+            get: { clampedCurrentTime },
+            set: { value in
+                beginScrub()
+                dragTarget = value
+                onScrubChange(value)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .overlay(alignment: .topLeading) {
-                if isDragging {
-                    scrubPreviewBubble
-                        .onGeometryChange(for: CGFloat.self) { proxy in
-                            proxy.size.width
-                        } action: { measuredWidth in
-                            if measuredWidth > 0 {
-                                bubbleWidth = measuredWidth
-                            }
-                        }
-                        .offset(
-                            x: clampedBubbleOffsetX(thumbX: thumbX, totalWidth: width),
-                            y: -46
-                        )
-                        .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
-                        .allowsHitTesting(false)
-                }
+        )
+        Slider(value: position, in: 0...max(safeDuration, 1)) { editing in
+            if editing {
+                beginScrub()
+            } else if dragOrigin != nil {
+                dragOrigin = nil
+                onScrubEnd(dragTarget)
             }
-            .highPriorityGesture(
-                DragGesture(minimumDistance: 0)
-                    .updating($dragActive) { _, active, _ in
-                        active = true
-                    }
-                    .onChanged { value in
-                        guard canScrub else { return }
-                        let target = time(for: value.location.x, width: width)
-                        if !isDragging {
-                            dragOriginTime = clampedCurrentTime
-                            dragTargetTime = target
-                            withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
-                                isDragging = true
-                            }
-                            let generator = UIImpactFeedbackGenerator(style: .light)
-                            generator.impactOccurred()
-                            onScrubStart()
-                        } else {
-                            dragTargetTime = target
-                        }
-                        onScrubChange(target)
-                    }
-                    .onEnded { value in
-                        guard isDragging else { return }
-                        guard canScrub else {
-                            cancelScrub()
-                            return
-                        }
-                        let finalTime = time(for: value.location.x, width: width)
-                        dragTargetTime = finalTime
-                        withAnimation(.spring(response: 0.24, dampingFraction: 0.84)) {
-                            isDragging = false
-                        }
-                        onScrubEnd(finalTime)
-                    }
-            )
-            .animation(.spring(response: 0.22, dampingFraction: 0.82), value: isDragging)
         }
+        .tint(LumenfinTheme.accent)
+        .disabled(!canScrub)
         .frame(height: 44)
-        .environment(\.layoutDirection, .leftToRight)
-        .onChange(of: dragActive) { _, active in
-            if !active { cancelScrub() }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { trackWidth = $0 }
+        .contentShape(Rectangle())
+        .highPriorityGesture(
+            SpatialTapGesture().onEnded { tap in
+                guard canScrub, trackWidth > 0 else { return }
+                dragOrigin = nil
+                let fraction = min(max(tap.location.x / trackWidth, 0), 1)
+                onScrubEnd(safeDuration * fraction)
+            }
+        )
+        .background {
+            if bufferedTime.isFinite && bufferedTime > clampedCurrentTime && canScrub {
+                ProgressView(value: min(bufferedTime, safeDuration), total: safeDuration)
+                    .tint(.white.opacity(0.4))
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
+        .overlay {
+            if let dragOrigin {
+                Text("\(PlayerTimeFormatter.clock(clampedCurrentTime))  \(PlayerTimeFormatter.signedDelta(clampedCurrentTime - dragOrigin))")
+                    .font(.subheadline.monospacedDigit())
+                    .padding(10)
+                    .nativeGlassSurface(in: Capsule())
+                    .offset(y: -42)
+                    .allowsHitTesting(false)
+            }
+        }
+        .environment(\.layoutDirection, .leftToRight)
+        .onDisappear { cancelScrub() }
         .onChange(of: canScrub) { _, enabled in
             if !enabled { cancelScrub() }
         }
-        .onDisappear { cancelScrub() }
-        .accessibilityElement()
         .accessibilityLabel("Playback timeline")
-        .accessibilityValue("\(PlayerTimeFormatter.clock(displayedTime)) of \(PlayerTimeFormatter.clock(safeDuration))")
+        .accessibilityValue("\(PlayerTimeFormatter.clock(clampedCurrentTime)) of \(PlayerTimeFormatter.clock(safeDuration))")
         .accessibilityAdjustableAction { direction in
             guard canScrub else { return }
-            let step = Double(seekInterval)
-            let next: Double
+            let delta = Double(seekInterval)
             switch direction {
-            case .increment:
-                next = min(clampedCurrentTime + step, safeDuration)
-            case .decrement:
-                next = max(clampedCurrentTime - step, 0)
-            @unknown default:
-                return
+            case .increment: onScrubEnd(min(clampedCurrentTime + delta, safeDuration))
+            case .decrement: onScrubEnd(max(clampedCurrentTime - delta, 0))
+            @unknown default: break
             }
-            onScrubStart()
-            onScrubChange(next)
-            onScrubEnd(next)
         }
+    }
+
+    private func beginScrub() {
+        guard dragOrigin == nil else { return }
+        dragOrigin = clampedCurrentTime
+        dragTarget = clampedCurrentTime
+        onScrubStart()
     }
 
     private func cancelScrub() {
-        guard isDragging else { return }
-        isDragging = false
+        guard dragOrigin != nil else { return }
+        dragOrigin = nil
         onScrubCancel()
-    }
-
-    private var scrubPreviewBubble: some View {
-        let delta = dragTargetTime - dragOriginTime
-        return HStack(spacing: 7) {
-            Text(PlayerTimeFormatter.clock(dragTargetTime))
-                .font(.system(size: 13, weight: .bold, design: .monospaced))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-
-            Text(PlayerTimeFormatter.signedDelta(delta))
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundStyle(delta >= 0 ? LumenfinTheme.accent : LumenfinTheme.fgSecondary)
-        }
-        .fixedSize()
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(
-            Capsule(style: .continuous)
-                .fill(LumenfinTheme.overlayPanel)
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
-                )
-                .shadow(color: Color.black.opacity(0.55), radius: 12, y: 4)
-        )
-    }
-
-    private func time(for locationX: CGFloat, width: CGFloat) -> Double {
-        guard width > 0, safeDuration > 0 else { return 0 }
-        let fraction = min(max(Double(locationX / width), 0), 1)
-        return fraction * safeDuration
-    }
-
-    private func clampedBubbleOffsetX(thumbX: CGFloat, totalWidth: CGFloat) -> CGFloat {
-        let ideal = thumbX - bubbleWidth / 2
-        let maxOffset = max(totalWidth - bubbleWidth, 0)
-        return min(max(ideal, 0), maxOffset)
     }
 }
