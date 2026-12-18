@@ -5,6 +5,7 @@ public struct PosterCard: View {
     public let width: CGFloat?
     public let showWatchedBadge: Bool
     public let progress: Double?
+    public let showTitle: Bool
     public let onDismiss: (() -> Void)?
 
     public init(
@@ -12,12 +13,14 @@ public struct PosterCard: View {
         width: CGFloat? = nil,
         showWatchedBadge: Bool = false,
         progress: Double? = nil,
+        showTitle: Bool = true,
         onDismiss: (() -> Void)? = nil
     ) {
         self.meta = meta
         self.width = width
         self.showWatchedBadge = showWatchedBadge
         self.progress = progress
+        self.showTitle = showTitle
         self.onDismiss = onDismiss
     }
 
@@ -33,7 +36,7 @@ public struct PosterCard: View {
     }
 
     public var body: some View {
-        VStack(alignment: .center, spacing: 8) {
+        VStack(alignment: .center, spacing: showTitle ? 8 : 0) {
             Color.clear
                 .aspectRatio(1.0 / 1.464, contentMode: .fit)
                 .overlay {
@@ -53,24 +56,30 @@ public struct PosterCard: View {
                 }
                 .overlay(alignment: .bottom) {
                     if let pct = visibleProgress {
-                        posterProgressBar(progress: pct)
-                            .padding(.horizontal, 10)
-                            .padding(.bottom, 10)
+                        LinearGradient(
+                            colors: [.clear, Color.black.opacity(0.65)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: 36)
+                        .overlay(alignment: .bottom) {
+                            posterProgressBar(progress: pct)
+                                .padding(.horizontal, 8)
+                                .padding(.bottom, 8)
+                        }
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1.5)
-                }
 
-            Text(meta.name)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, minHeight: 34, alignment: .top)
-                .padding(.horizontal, 4)
+            if showTitle {
+                Text(meta.name)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(LumenfinTheme.fgPrimary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, minHeight: 34, alignment: .top)
+                    .padding(.horizontal, 4)
+            }
         }
         .frame(width: width, alignment: .top)
         .frame(maxWidth: width == nil ? .infinity : nil, alignment: .top)
@@ -117,12 +126,12 @@ public struct PosterCard: View {
 
     private var watchedBadge: some View {
         Circle()
-            .fill(LumenfinTheme.notice)
+            .fill(LumenfinTheme.accent)
             .frame(width: 24, height: 24)
             .overlay {
                 Image(systemName: "checkmark")
                     .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(LumenfinTheme.noticeFg)
+                    .foregroundStyle(Color.white)
             }
             .accessibilityLabel("Watched")
     }

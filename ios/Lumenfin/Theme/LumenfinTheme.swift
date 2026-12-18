@@ -51,12 +51,8 @@ public enum LumenfinTheme {
     public static let dangerSoft = Color(hex: 0xDC2626, alpha: 0.15)
     public static let dangerBorder = Color(hex: 0xDC2626, alpha: 0.40)
 
-    // Gradients (41 deg linear gradient matching desktop page_bg)
-    public static let pageBackgroundGradient = LinearGradient(
-        colors: [Color(hex: 0x0B0B0B), Color(hex: 0x131317)],
-        startPoint: UnitPoint(x: 0.172, y: 0.123),
-        endPoint: UnitPoint(x: 0.828, y: 0.877)
-    )
+    // Pure black OLED dark background matching native iOS dark mode & Stremio
+    public static let pageBackgroundGradient = Color(uiColor: .systemBackground)
 
     public static let pageBackground = pageBackgroundGradient
 

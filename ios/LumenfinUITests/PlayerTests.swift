@@ -98,12 +98,16 @@ final class PlayerTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
-        for title in ["Discover", "Library", "Calendar", "Search"] {
+        XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5))
+        for title in ["Discover", "Library", "Calendar", "Settings"] {
             let tab = app.tabBars.buttons[title].firstMatch
             XCTAssertTrue(tab.waitForExistence(timeout: 5))
             tab.tap()
             XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 4), title)
         }
+        let boardTab = app.tabBars.buttons["Board"].firstMatch
+        XCTAssertTrue(boardTab.waitForExistence(timeout: 5))
+        boardTab.tap()
         XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 4))
     }
 }

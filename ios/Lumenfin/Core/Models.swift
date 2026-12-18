@@ -1272,7 +1272,7 @@ public enum AppTab: String, CaseIterable, Identifiable, Sendable {
     case search
     case addons
 
-    public static let primaryTabs: [AppTab] = [.home, .discover, .library, .calendar]
+    public static let primaryTabs: [AppTab] = [.home, .discover, .library, .calendar, .addons]
 
     public var id: String { rawValue }
 
@@ -1291,7 +1291,7 @@ public enum AppTab: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .home: return "house.fill"
         case .discover: return "safari.fill"
-        case .library: return "play.square.stack.fill"
+        case .library: return "rectangle.stack.fill"
         case .calendar: return "calendar"
         case .search: return "magnifyingglass"
         case .addons: return "gearshape.fill"
@@ -1302,7 +1302,7 @@ public enum AppTab: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .home: return "house"
         case .discover: return "safari"
-        case .library: return "play.square.stack"
+        case .library: return "rectangle.stack"
         case .calendar: return "calendar"
         case .search: return "magnifyingglass"
         case .addons: return "gearshape"

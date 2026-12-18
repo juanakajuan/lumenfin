@@ -1,6 +1,38 @@
 import SwiftUI
 
 public struct SearchView: View {
+    @Environment(AppStore.self) private var store
+    @FocusState private var isSearchFocused: Bool
+    @State private var navigationPath = NavigationPath()
+    @State private var submitTrigger: Int = 0
+
+    public init() {}
+
+    public var body: some View {
+        @Bindable var bindableStore = store
+
+        NavigationStack(path: $navigationPath) {
+            SearchContentView(
+                navigationPath: $navigationPath,
+                isSearchFocused: $isSearchFocused,
+                submitTrigger: submitTrigger
+            )
+            .navigationTitle("Search")
+            .searchable(text: $bindableStore.searchQuery, prompt: "Titles, IMDb IDs, stream or add-on URLs…")
+            .searchFocused($isSearchFocused)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .onSubmit(of: .search) {
+                submitTrigger &+= 1
+            }
+            .navigationDestination(for: MediaMeta.self) { meta in
+                DetailView(meta: meta)
+            }
+        }
+    }
+}
+
+public struct SearchContentView: View {
     private enum SearchInputAction: Equatable, Sendable {
         case empty
         case addonManifest(String)
@@ -38,9 +70,11 @@ public struct SearchView: View {
 
     @Environment(AppStore.self) private var store
     @Environment(AppNavigationRouter.self) private var router
-    @FocusState private var isSearchFocused: Bool
 
-    @State private var navigationPath = NavigationPath()
+    @Binding private var navigationPath: NavigationPath
+    private var isSearchFocused: FocusState<Bool>.Binding
+    private let submitTrigger: Int
+
     @State private var submittedQuery: String = ""
     @State private var shelves: [SearchCatalogShelf] = []
     @State private var searchGeneration: Int = 0
@@ -72,7 +106,15 @@ public struct SearchView: View {
         "mkv", "mp4", "m3u8", "webm", "mov", "avi", "ts", "m4v", "flv", "wmv", "mpd"
     ]
 
-    public init() {}
+    public init(
+        navigationPath: Binding<NavigationPath>,
+        isSearchFocused: FocusState<Bool>.Binding,
+        submitTrigger: Int
+    ) {
+        self._navigationPath = navigationPath
+        self.isSearchFocused = isSearchFocused
+        self.submitTrigger = submitTrigger
+    }
 
     private var trimmedQuery: String {
         store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -129,7 +171,7 @@ public struct SearchView: View {
 
     private var shouldShowAutocomplete: Bool {
         guard case .query = inputAction else { return false }
-        if isSearchFocused && submittedQuery.caseInsensitiveCompare(trimmedQuery) != .orderedSame {
+        if isSearchFocused.wrappedValue && submittedQuery.caseInsensitiveCompare(trimmedQuery) != .orderedSame {
             return true
         }
         return false
@@ -138,104 +180,96 @@ public struct SearchView: View {
     public var body: some View {
         @Bindable var bindableStore = store
 
-        NavigationStack(path: $navigationPath) {
-            ZStack {
-                LumenfinTheme.pageBackgroundGradient
-                    .ignoresSafeArea()
+        ZStack {
+            LumenfinTheme.pageBackgroundGradient
+                .ignoresSafeArea()
 
-                VStack(spacing: 0) {
-                    Picker("Media type", selection: $bindableStore.searchKindFilter) {
-                        ForEach(Self.kindFilters, id: \.id) { filter in
-                            Text(filter.label).tag(filter.id)
-                        }
+            VStack(spacing: 0) {
+                Picker("Media type", selection: $bindableStore.searchKindFilter) {
+                    ForEach(Self.kindFilters, id: \.id) { filter in
+                        Text(filter.label).tag(filter.id)
                     }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal)
-                    .padding(.top, 10)
-                    .onChange(of: store.searchKindFilter) {
-                        if case .query(let q) = inputAction, !submittedQuery.isEmpty {
-                            Task { await runGroupedSearch(for: q) }
-                        }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+                .padding(.top, 10)
+                .onChange(of: store.searchKindFilter) {
+                    if case .query(let q) = inputAction, !submittedQuery.isEmpty {
+                        Task { await runGroupedSearch(for: q) }
                     }
+                }
 
-                    ScrollView(.vertical, showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 18) {
-                            if let feedback = addonFeedback {
-                                feedbackBanner(message: feedback.message, isError: feedback.isError)
-                            }
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if let feedback = addonFeedback {
+                            feedbackBanner(message: feedback.message, isError: feedback.isError)
+                        }
 
-                            if let imdbResolveError {
-                                feedbackBanner(message: imdbResolveError, isError: true)
-                            }
+                        if let imdbResolveError {
+                            feedbackBanner(message: imdbResolveError, isError: true)
+                        }
 
-                            switch inputAction {
-                            case .empty:
-                                emptyPromptState
+                        switch inputAction {
+                        case .empty:
+                            emptyPromptState
 
-                            case .addonManifest(let rawURL):
-                                addonInstallCard(rawURL: rawURL)
+                        case .addonManifest(let rawURL):
+                            addonInstallCard(rawURL: rawURL)
 
-                            case .streamURL(let url):
-                                directStreamCard(url: url)
+                        case .streamURL(let url):
+                            directStreamCard(url: url)
 
-                            case .imdbId(let imdbId):
-                                imdbDirectCard(imdbId: imdbId)
+                        case .imdbId(let imdbId):
+                            imdbDirectCard(imdbId: imdbId)
 
-                            case .query:
-                                if shouldShowAutocomplete {
-                                    autocompleteSection
-                                } else if !hasAnySearchableAddon {
-                                    noSearchableAddonsState
-                                } else if shelves.isEmpty {
-                                    if !submittedQuery.isEmpty {
-                                        noResultsState
-                                    } else {
-                                        autocompleteSection
-                                    }
+                        case .query:
+                            if shouldShowAutocomplete {
+                                autocompleteSection
+                            } else if !hasAnySearchableAddon {
+                                noSearchableAddonsState
+                            } else if shelves.isEmpty {
+                                if !submittedQuery.isEmpty {
+                                    noResultsState
                                 } else {
-                                    groupedResultsSection
+                                    autocompleteSection
                                 }
+                            } else {
+                                groupedResultsSection
                             }
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 14)
-                        .padding(.bottom, 20)
                     }
-                    .scrollDismissesKeyboard(.interactively)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 14)
+                    .padding(.bottom, 20)
                 }
+                .scrollDismissesKeyboard(.interactively)
             }
-            .navigationTitle("Search")
-            .searchable(text: $bindableStore.searchQuery, prompt: "Titles, IMDb IDs, stream or add-on URLs…")
-            .searchFocused($isSearchFocused)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .onSubmit(of: .search, handleSubmit)
-            .navigationDestination(for: MediaMeta.self) { meta in
-                DetailView(meta: meta)
+        }
+        .onAppear {
+            consumePendingSearchQuery()
+        }
+        .onChange(of: submitTrigger) { _, _ in
+            handleSubmit()
+        }
+        .onChange(of: router.pendingSearchQuery) { _, _ in
+            consumePendingSearchQuery()
+        }
+        .onChange(of: store.searchQuery) { _, newValue in
+            addonFeedback = nil
+            imdbResolveError = nil
+            if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                submittedQuery = ""
+                shelves = []
+                autocompleteItems = []
+                isLoadingSuggestions = false
             }
-            .onAppear {
-                consumePendingSearchQuery()
-            }
-            .onChange(of: router.pendingSearchQuery) { _, _ in
-                consumePendingSearchQuery()
-            }
-            .onChange(of: store.searchQuery) { _, newValue in
-                addonFeedback = nil
-                imdbResolveError = nil
-                if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    submittedQuery = ""
-                    shelves = []
-                    autocompleteItems = []
-                    isLoadingSuggestions = false
-                }
-            }
-            .task(id: SuggestionKey(
-                query: trimmedQuery,
-                kindFilter: store.searchKindFilter,
-                isFocused: isSearchFocused
-            )) {
-                await updateLiveSuggestions()
-            }
+        }
+        .task(id: SuggestionKey(
+            query: trimmedQuery,
+            kindFilter: store.searchKindFilter,
+            isFocused: isSearchFocused.wrappedValue
+        )) {
+            await updateLiveSuggestions()
         }
     }
 
@@ -419,7 +453,7 @@ public struct SearchView: View {
                     ForEach(matchingHistorySuggestions, id: \.self) { item in
                         Button {
                             store.searchQuery = item
-                            isSearchFocused = false
+                            isSearchFocused.wrappedValue = false
                             handleSubmit()
                         } label: {
                             HStack(spacing: 10) {
@@ -608,7 +642,7 @@ public struct SearchView: View {
                         ForEach(Array(store.searchHistory.prefix(12)), id: \.self) { historyItem in
                             Button {
                                 store.searchQuery = historyItem
-                                isSearchFocused = false
+                                isSearchFocused.wrappedValue = false
                                 handleSubmit()
                             } label: {
                                 HStack(spacing: 6) {
@@ -674,7 +708,7 @@ public struct SearchView: View {
                     ForEach(Self.quickSuggestions, id: \.self) { suggestion in
                         Button {
                             store.searchQuery = suggestion
-                            isSearchFocused = false
+                            isSearchFocused.wrappedValue = false
                             handleSubmit()
                         } label: {
                             HStack(spacing: 5) {
@@ -775,12 +809,12 @@ public struct SearchView: View {
         }
         router.pendingSearchQuery = nil
         store.searchQuery = pending
-        isSearchFocused = false
+        isSearchFocused.wrappedValue = false
         handleSubmit()
     }
 
     private func handleSubmit() {
-        isSearchFocused = false
+        isSearchFocused.wrappedValue = false
         switch inputAction {
         case .empty:
             return

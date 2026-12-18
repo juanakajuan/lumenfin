@@ -5,7 +5,6 @@ import SwiftUI
 @MainActor
 @Observable
 public final class AppNavigationRouter {
-    public var showingSettings = false
     public var selectedTab: AppTab = .home
     public var pendingDiscoverGenre: String?
     public var pendingDiscoverKind: String?
@@ -14,8 +13,8 @@ public final class AppNavigationRouter {
     public init() {}
 
     public func openTab(_ tab: AppTab) {
-        if tab == .addons {
-            openSettings()
+        if tab == .search {
+            selectedTab = .home
         } else {
             selectedTab = tab
         }
@@ -29,11 +28,11 @@ public final class AppNavigationRouter {
 
     public func openSearch(query: String) {
         pendingSearchQuery = query
-        selectedTab = .search
+        selectedTab = .home
     }
 
     public func openSettings() {
-        showingSettings = true
+        selectedTab = .addons
     }
 }
 
@@ -74,23 +73,17 @@ public struct RootTabView: View {
                 Tab(AppTab.discover.title, systemImage: "safari", value: AppTab.discover) {
                     DiscoverView()
                 }
-                Tab(AppTab.library.title, systemImage: "play.square.stack", value: AppTab.library) {
+                Tab(AppTab.library.title, systemImage: "rectangle.stack", value: AppTab.library) {
                     LibraryView()
                 }
                 Tab(AppTab.calendar.title, systemImage: "calendar", value: AppTab.calendar) {
                     CalendarView()
                 }
-                Tab(value: AppTab.search, role: .search) {
-                    SearchView()
+                Tab(AppTab.addons.title, systemImage: "gearshape", value: AppTab.addons) {
+                    AddonsSettingsView()
                 }
             }
             .tint(LumenfinTheme.accent)
-            .sheet(isPresented: $navigation.showingSettings) {
-                AddonsSettingsView()
-            }
-            .onChange(of: store.lockState) { _, state in
-                if case .locked = state { router.showingSettings = false }
-            }
 
             if case let .locked(profileId, reason) = store.lockState {
                 PinLockGateOverlay(profileId: profileId, reason: reason)
@@ -228,21 +221,17 @@ public struct ProfileMenuButton: View {
             ZStack(alignment: .bottomTrailing) {
                 Circle()
                     .fill(active.avatarColor.swiftUIColor)
-                    .frame(width: 34, height: 34)
+                    .frame(width: 30, height: 30)
                     .overlay {
                         Text(active.initials)
-                            .font(.system(size: 12, weight: .bold))
+                            .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(Color.white)
-                    }
-                    .overlay {
-                        Circle()
-                            .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1.5)
                     }
 
                 if active.hasPin {
                     Circle()
                         .fill(LumenfinTheme.notice)
-                        .frame(width: 10, height: 10)
+                        .frame(width: 9, height: 9)
                         .overlay {
                             Circle()
                                 .strokeBorder(LumenfinTheme.bgPrimary, lineWidth: 1.5)

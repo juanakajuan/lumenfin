@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 public struct HomeView: View {
     private enum HomeRoute: Hashable {
@@ -10,120 +11,90 @@ public struct HomeView: View {
         let initialEpisodeId: String?
     }
 
-    private struct SpotlightTimerKey: Hashable {
-        let index: Int
-        let tick: Int
-        let autoplay: Bool
-        let count: Int
-        let show: Bool
-    }
-
     @Environment(AppStore.self) private var store
     @Environment(AppNavigationRouter.self) private var router
 
-    @State private var spotlightIndex: Int = 0
-    @State private var spotlightTick: Int = 0
-    @State private var kenBurnsActive: Bool = false
+    @FocusState private var isSearchFocused: Bool
+    @State private var navigationPath = NavigationPath()
+    @State private var isSearchPresented: Bool = false
+    @State private var searchSubmitTrigger: Int = 0
     @State private var shelfOverrides: [String: [MediaMeta]] = [:]
     @State private var shelfErrors: [String: String] = [:]
     @State private var retryingShelves: Set<String> = []
     @State private var isInstallingCinemeta: Bool = false
 
+    private static let boardPosterWidth: CGFloat = 118
+    private static let boardPosterSpacing: CGFloat = 10
+
     public init() {}
-
-    private var shouldAnimateSpotlight: Bool {
-        store.showSpotlight && store.activePlayback == nil
-    }
-
-    private var spotlightItems: [MediaMeta] {
-        guard store.showSpotlight else { return [] }
-        var seen = Set<String>()
-        var withBackdrop: [MediaMeta] = []
-        var withoutBackdrop: [MediaMeta] = []
-
-        for rail in store.boardRails {
-            for meta in rail.items {
-                let key = "\(meta.kind)::\(meta.id)"
-                guard seen.insert(key).inserted else { continue }
-                if meta.background != nil {
-                    withBackdrop.append(meta)
-                } else if meta.poster != nil {
-                    withoutBackdrop.append(meta)
-                }
-            }
-        }
-
-        let ordered = withBackdrop + withoutBackdrop
-        if ordered.isEmpty, let fallback = store.featuredMeta {
-            return [fallback]
-        }
-        return Array(ordered.prefix(6))
-    }
-
-    private var activeSpotlightIndex: Int {
-        guard !spotlightItems.isEmpty else { return 0 }
-        return spotlightIndex % spotlightItems.count
-    }
-
-    private var activeSpotlightMeta: MediaMeta? {
-        guard !spotlightItems.isEmpty else { return nil }
-        return spotlightItems[activeSpotlightIndex]
-    }
 
     private var continueWatchingEntries: [WatchHistoryEntry] {
         store.continueWatchingEntries
     }
 
+    private var isShowingSearch: Bool {
+        isSearchPresented || !store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     public var body: some View {
-        NavigationStack {
+        @Bindable var bindableStore = store
+
+        NavigationStack(path: $navigationPath) {
             ZStack {
                 LumenfinTheme.pageBackgroundGradient
                     .ignoresSafeArea()
 
-                ScrollView(.vertical, showsIndicators: false) {
-                    LazyVStack(alignment: .leading, spacing: 26) {
-                        spotlight
-
-                        if let error = store.boardError {
-                            boardErrorBanner(error)
-                                .padding(.horizontal, 16)
-                        }
-
-                        if !continueWatchingEntries.isEmpty {
-                            continueWatchingSection
-                        }
-
-                        if store.isLoadingBoard && store.boardRails.isEmpty {
-                            skeletonRailsSection
-                        } else if store.boardRails.isEmpty && store.boardError == nil {
-                            emptyBoardState
-                                .padding(.horizontal, 16)
-                        } else {
-                            ForEach(store.boardRails) { rail in
-                                boardCatalogRail(rail)
-                            }
-                        }
-                    }
-                    .padding(.bottom, 20)
-                }
-                .ignoresSafeArea(edges: store.showSpotlight && (activeSpotlightMeta != nil || store.isLoadingBoard) ? .top : [])
-                .refreshable {
-                    shelfOverrides = [:]
-                    shelfErrors = [:]
-                    await store.refreshBoard()
+                if isShowingSearch {
+                    SearchContentView(
+                        navigationPath: $navigationPath,
+                        isSearchFocused: $isSearchFocused,
+                        submitTrigger: searchSubmitTrigger
+                    )
+                } else {
+                    boardContent
                 }
             }
-            .navigationTitle("Lumenfin")
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    LumenfinBrandMark(size: 20)
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button("Settings", systemImage: "gearshape") {
-                        router.openSettings()
+                    Button {
+                        if isShowingSearch {
+                            dismissSearch()
+                        } else {
+                            Task {
+                                shelfOverrides = [:]
+                                shelfErrors = [:]
+                                await store.refreshBoard()
+                            }
+                        }
+                    } label: {
+                        LumenfinBrandMark(size: 22)
                     }
-                    ProfileMenuButton()
+                    .accessibilityLabel("Lumenfin")
+                }
+
+                ToolbarItem(placement: .principal) {
+                    NativeToolbarSearchBar(
+                        text: $bindableStore.searchQuery,
+                        isActive: $isSearchPresented,
+                        placeholder: "Search",
+                        onSubmit: {
+                            isSearchFocused = false
+                            searchSubmitTrigger &+= 1
+                        }
+                    )
+                    .frame(maxWidth: .infinity)
+                }
+
+                ToolbarItem(placement: .topBarTrailing) {
+                    if isShowingSearch {
+                        Button("Cancel", systemImage: "xmark") {
+                            dismissSearch()
+                        }
+                    } else {
+                        ProfileMenuButton()
+                    }
                 }
             }
             .navigationDestination(for: MediaMeta.self) { meta in
@@ -144,270 +115,63 @@ public struct HomeView: View {
                 }?.items ?? []
                 CatalogGridView(option: option, initialItems: seedItems)
             }
-            .task(id: SpotlightTimerKey(
-                index: activeSpotlightIndex,
-                tick: spotlightTick,
-                autoplay: store.spotlightAutoplay,
-                count: spotlightItems.count,
-                show: shouldAnimateSpotlight
-            )) {
-                guard shouldAnimateSpotlight, !spotlightItems.isEmpty else {
-                    kenBurnsActive = false
-                    return
-                }
-                kenBurnsActive = false
-                withAnimation(.linear(duration: 8.0)) {
-                    kenBurnsActive = true
-                }
-                guard store.spotlightAutoplay, spotlightItems.count > 1 else { return }
-                do {
-                    try await Task.sleep(for: .seconds(8))
-                } catch {
-                    return
-                }
-                guard !Task.isCancelled, !spotlightItems.isEmpty else { return }
-                withAnimation(.easeInOut(duration: 0.5)) {
-                    spotlightIndex = (activeSpotlightIndex + 1) % spotlightItems.count
-                }
+            .onAppear {
+                activatePendingSearchIfNeeded()
             }
-            .onChange(of: spotlightItems.count) { _, newCount in
-                if newCount == 0 {
-                    spotlightIndex = 0
-                } else if spotlightIndex >= newCount {
-                    spotlightIndex = 0
-                }
+            .onChange(of: router.pendingSearchQuery) { _, _ in
+                activatePendingSearchIfNeeded()
             }
         }
     }
 
-    // MARK: - Spotlight Hero
-
-    @ViewBuilder
-    private var spotlight: some View {
-        if store.showSpotlight {
-            if let featured = activeSpotlightMeta {
-                spotlightHero(featured)
-            } else if store.isLoadingBoard {
-                heroSkeleton
-            }
+    private func activatePendingSearchIfNeeded() {
+        guard let pending = router.pendingSearchQuery?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !pending.isEmpty
+        else {
+            return
         }
+        isSearchPresented = true
     }
 
-    private func spotlightHero(_ featured: MediaMeta) -> some View {
-        let inLibrary = store.isInLibrary(featured)
-        let artworkURL = featured.background ?? featured.poster
-        let genres = Array(featured.genres.prefix(3))
-        let count = spotlightItems.count
-        let currentIdx = activeSpotlightIndex
+    private func dismissSearch() {
+        isSearchPresented = false
+        isSearchFocused = false
+        store.searchQuery = ""
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
 
-        return ZStack(alignment: .bottomLeading) {
-            Color.clear
-                .frame(height: 468)
-                .overlay {
-                    ZStack {
-                        heroArtwork(url: artworkURL)
-                            .id(featured.id)
-                            .scaleEffect(kenBurnsActive ? 1.0 : 1.06)
-                            .transition(.opacity)
-                    }
-                    .animation(.easeInOut(duration: 0.5), value: featured.id)
+    // MARK: - Board Content
+
+    private var boardContent: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            LazyVStack(alignment: .leading, spacing: 26) {
+                if let error = store.boardError {
+                    boardErrorBanner(error)
+                        .padding(.horizontal, 16)
                 }
-                .overlay(alignment: .top) {
-                    LumenfinTheme.heroTopScrim
-                        .frame(height: 140)
+
+                if !continueWatchingEntries.isEmpty {
+                    continueWatchingSection
                 }
-                .overlay(alignment: .bottom) {
-                    LumenfinTheme.heroBottomScrim
-                        .frame(height: 340)
-                }
-                .clipped()
 
-            VStack(alignment: .leading, spacing: 0) {
-                Spacer(minLength: 0)
-
-                VStack(alignment: .leading, spacing: 10) {
-                    spotlightTitleOrLogo(featured)
-
-                    spotlightFactsRow(featured: featured, genres: genres)
-
-                    if let description = featured.description?.trimmingCharacters(in: .whitespacesAndNewlines),
-                       !description.isEmpty {
-                        Text(description)
-                            .font(.system(size: 13.5, weight: .regular))
-                            .foregroundStyle(LumenfinTheme.fgSecondary)
-                            .lineLimit(3)
-                            .multilineTextAlignment(.leading)
-                    }
-
-                    HStack(spacing: 10) {
-                        NavigationLink(value: featured) {
-                            Label("Watch", systemImage: "play.fill")
-                        }
-                        .nativeGlassButton(prominent: true)
-                        .controlSize(.large)
-
-                        Button(inLibrary ? "Remove from Library" : "Add to Library",
-                               systemImage: inLibrary ? "bookmark.fill" : "plus") {
-                            store.toggleLibrary(featured)
-                        }
-                        .labelStyle(.iconOnly)
-                        .buttonBorderShape(.circle)
-                        .nativeGlassButton(prominent: inLibrary)
-                        .controlSize(.large)
-
-                        if let trailerURL = featured.trailer {
-                            Link(destination: trailerURL) {
-                                Label("Watch Trailer", systemImage: "film")
-                            }
-                            .labelStyle(.iconOnly)
-                            .buttonBorderShape(.circle)
-                            .nativeGlassButton()
-                            .controlSize(.large)
-                        }
-
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.top, 2)
-
-                    if count > 1 {
-                        spotlightControlsRow(count: count, currentIndex: currentIdx)
-                            .padding(.top, 4)
+                if store.isLoadingBoard && store.boardRails.isEmpty {
+                    skeletonRailsSection
+                } else if store.boardRails.isEmpty && store.boardError == nil {
+                    emptyBoardState
+                        .padding(.horizontal, 16)
+                } else {
+                    ForEach(store.boardRails) { rail in
+                        boardCatalogRail(rail)
                     }
                 }
-                .padding(.bottom, 16)
             }
-            .padding(.horizontal, 16)
-            .frame(height: 468)
+            .padding(.top, 8)
+            .padding(.bottom, 20)
         }
-        .frame(height: 468)
-    }
-
-    @ViewBuilder
-    private func spotlightTitleOrLogo(_ featured: MediaMeta) -> some View {
-        if let logoURL = featured.logo {
-            AsyncImage(url: logoURL, transaction: Transaction(animation: .easeInOut(duration: 0.2))) { phase in
-                switch phase {
-                case let .success(image):
-                    image
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: 280, maxHeight: 72, alignment: .leading)
-                case .empty, .failure:
-                    spotlightFallbackTitle(featured.name)
-                @unknown default:
-                    spotlightFallbackTitle(featured.name)
-                }
-            }
-        } else {
-            spotlightFallbackTitle(featured.name)
-        }
-    }
-
-    private func spotlightFallbackTitle(_ title: String) -> some View {
-        Text(title)
-            .font(.system(size: 30, weight: .bold))
-            .foregroundStyle(LumenfinTheme.fgPrimary)
-            .lineLimit(2)
-            .multilineTextAlignment(.leading)
-    }
-
-    private func spotlightFactsRow(featured: MediaMeta, genres: [String]) -> some View {
-        HStack(spacing: 8) {
-            if let year = featured.year?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !year.isEmpty {
-                Text(year)
-                    .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(LumenfinTheme.fgSecondary)
-            }
-
-            if let runtime = featured.runtime?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !runtime.isEmpty {
-                Text(runtime)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(LumenfinTheme.fgSecondary)
-            }
-
-            if let rating = featured.rating?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !rating.isEmpty {
-                IMDbBadge(rating: rating)
-            }
-
-            if !genres.isEmpty {
-                Text(genres.joined(separator: ", "))
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(LumenfinTheme.fgSecondary)
-                    .lineLimit(1)
-            }
-        }
-    }
-
-    private func spotlightControlsRow(count: Int, currentIndex: Int) -> some View {
-        HStack(spacing: 8) {
-            SpotlightPages(count: count, selection: Binding(
-                get: { currentIndex },
-                set: { jumpSpotlight(to: $0) }
-            ))
-            .frame(height: 32)
-
-            Spacer(minLength: 8)
-
-            HStack(spacing: 6) {
-                spotlightControlCircle(systemImage: "chevron.left", label: "Previous Spotlight") {
-                    let prev = (currentIndex - 1 + count) % count
-                    jumpSpotlight(to: prev)
-                }
-
-                spotlightControlCircle(systemImage: "chevron.right", label: "Next Spotlight") {
-                    let next = (currentIndex + 1) % count
-                    jumpSpotlight(to: next)
-                }
-
-                spotlightControlCircle(
-                    systemImage: store.spotlightAutoplay ? "pause.fill" : "play.fill",
-                    label: store.spotlightAutoplay ? "Pause Spotlight Autoplay" : "Resume Spotlight Autoplay"
-                ) {
-                    store.spotlightAutoplay.toggle()
-                    spotlightTick &+= 1
-                }
-            }
-        }
-    }
-
-    private func spotlightControlCircle(
-        systemImage: String,
-        label: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(label, systemImage: systemImage, action: action)
-            .labelStyle(.iconOnly)
-            .buttonBorderShape(.circle)
-            .nativeGlassButton()
-    }
-
-    private func jumpSpotlight(to index: Int) {
-        withAnimation(.easeInOut(duration: 0.45)) {
-            spotlightIndex = index
-        }
-        spotlightTick &+= 1
-    }
-
-    @ViewBuilder
-    private func heroArtwork(url: URL?) -> some View {
-        if let url {
-            AsyncImage(url: url, transaction: Transaction(animation: .easeInOut(duration: 0.3))) { phase in
-                switch phase {
-                case let .success(image):
-                    image
-                        .resizable()
-                        .scaledToFill()
-                case .empty, .failure:
-                    LumenfinTheme.bgElevated
-                @unknown default:
-                    LumenfinTheme.bgElevated
-                }
-            }
-        } else {
-            LumenfinTheme.bgElevated
+        .refreshable {
+            shelfOverrides = [:]
+            shelfErrors = [:]
+            await store.refreshBoard()
         }
     }
 
@@ -417,7 +181,7 @@ public struct HomeView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Text("Continue Watching")
-                    .font(.system(size: 18, weight: .bold))
+                    .font(.title2.bold())
                     .foregroundStyle(LumenfinTheme.fgPrimary)
 
                 Spacer(minLength: 8)
@@ -425,22 +189,36 @@ public struct HomeView: View {
                 NavigationLink(value: HomeRoute.continueWatching) {
                     seeAllLabel
                 }
-                .nativeGlassButton().controlSize(.small)
+                .nativeGlassButton()
+                .controlSize(.small)
             }
             .padding(.horizontal, 16)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 14) {
+                LazyHStack(alignment: .top, spacing: Self.boardPosterSpacing) {
                     ForEach(continueWatchingEntries) { entry in
+                        let progress: Double? = {
+                            guard entry.durationSeconds.isFinite, entry.durationSeconds > 0 else { return nil }
+                            return min(max(entry.progress, 0.02), 0.99)
+                        }()
+
                         NavigationLink(value: DetailTarget(meta: entry.meta, initialEpisodeId: entry.videoId)) {
-                            ContinueWatchingCard(
-                                entry: entry,
-                                onDismiss: {
-                                    store.dismissContinueWatching(entry: entry)
-                                }
+                            PosterCard(
+                                meta: entry.meta,
+                                width: Self.boardPosterWidth,
+                                showWatchedBadge: entry.watched || store.isMediaWatched(entry.meta),
+                                progress: progress,
+                                showTitle: false
                             )
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                store.dismissContinueWatching(entry: entry)
+                            } label: {
+                                Label("Remove from Continue Watching", systemImage: "xmark.circle")
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -460,7 +238,7 @@ public struct HomeView: View {
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Text(headerTitle)
-                    .font(.system(size: 18, weight: .bold))
+                    .font(.title2.bold())
                     .foregroundStyle(LumenfinTheme.fgPrimary)
                     .lineLimit(1)
 
@@ -470,7 +248,8 @@ public struct HomeView: View {
                     NavigationLink(value: option) {
                         seeAllLabel
                     }
-                    .nativeGlassButton().controlSize(.small)
+                    .nativeGlassButton()
+                    .controlSize(.small)
                 }
             }
             .padding(.horizontal, 16)
@@ -487,13 +266,14 @@ public struct HomeView: View {
                 .padding(.horizontal, 16)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: 14) {
+                    LazyHStack(alignment: .top, spacing: Self.boardPosterSpacing) {
                         ForEach(items) { meta in
                             NavigationLink(value: meta) {
                                 PosterCard(
                                     meta: meta,
-                                    width: 124,
-                                    showWatchedBadge: store.isMediaWatched(meta)
+                                    width: Self.boardPosterWidth,
+                                    showWatchedBadge: store.isMediaWatched(meta),
+                                    showTitle: false
                                 )
                             }
                             .buttonStyle(.plain)
@@ -506,7 +286,12 @@ public struct HomeView: View {
     }
 
     private var seeAllLabel: some View {
-        Text("See All")
+        HStack(spacing: 3) {
+            Text("See All")
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+        }
+        .foregroundStyle(.primary)
     }
 
     private func formattedShelfTitle(rail: CatalogRail, option: DiscoverCatalogOption?) -> String {
@@ -514,14 +299,16 @@ public struct HomeView: View {
         if let option {
             let trimmed = option.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
-                return "\(trimmed) - \(kindLabel)"
+                return "\(trimmed) – \(kindLabel)"
             }
         }
-        let cleaned = rail.title.replacingOccurrences(of: " · ", with: " - ")
-        if cleaned.contains(" - ") {
+        let cleaned = rail.title
+            .replacingOccurrences(of: " · ", with: " – ")
+            .replacingOccurrences(of: " - ", with: " – ")
+        if cleaned.contains(" – ") {
             return cleaned
         }
-        return "\(cleaned) - \(kindLabel)"
+        return "\(cleaned) – \(kindLabel)"
     }
 
     private static func normalizedKindLabel(_ kind: String) -> String {
@@ -626,53 +413,17 @@ public struct HomeView: View {
         .groupedCard(cornerRadius: 14)
     }
 
-    private var heroSkeleton: some View {
-        ZStack(alignment: .bottomLeading) {
-            LumenfinTheme.cardBg
-                .frame(height: 468)
-                .overlay(alignment: .bottom) {
-                    LumenfinTheme.heroBottomScrim
-                        .frame(height: 300)
-                }
-
-            VStack(alignment: .leading, spacing: 0) {
-                Spacer(minLength: 0)
-
-                VStack(alignment: .leading, spacing: 12) {
-                    SkeletonBlock(width: 220, height: 34, cornerRadius: 8)
-                    SkeletonBlock(width: 170, height: 18, cornerRadius: 9)
-                    SkeletonBlock(width: 300, height: 14, cornerRadius: 6)
-                    SkeletonBlock(width: 230, height: 14, cornerRadius: 6)
-
-                    HStack(spacing: 12) {
-                        SkeletonBlock(width: 112, height: 44, cornerRadius: 22)
-                        SkeletonBlock(width: 44, height: 44, cornerRadius: 22)
-                    }
-                    .padding(.top, 4)
-                }
-                .padding(.bottom, 16)
-            }
-            .padding(.horizontal, 16)
-            .frame(height: 468)
-        }
-        .frame(height: 468)
-    }
-
     private var skeletonRailsSection: some View {
         VStack(alignment: .leading, spacing: 26) {
-            ForEach(0..<2, id: \.self) { _ in
+            ForEach(0..<3, id: \.self) { _ in
                 VStack(alignment: .leading, spacing: 12) {
-                    SkeletonBlock(width: 164, height: 20, cornerRadius: 6)
+                    SkeletonBlock(width: 180, height: 22, cornerRadius: 6)
                         .padding(.horizontal, 16)
 
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 14) {
+                        HStack(spacing: Self.boardPosterSpacing) {
                             ForEach(0..<4, id: \.self) { _ in
-                                VStack(alignment: .leading, spacing: 8) {
-                                    SkeletonBlock(width: 124, height: 186, cornerRadius: 12)
-                                    SkeletonBlock(width: 102, height: 12, cornerRadius: 4)
-                                    SkeletonBlock(width: 68, height: 10, cornerRadius: 4)
-                                }
+                                SkeletonBlock(width: Self.boardPosterWidth, height: 173, cornerRadius: 12)
                             }
                         }
                         .padding(.horizontal, 16)
@@ -753,8 +504,9 @@ public struct ContinueWatchingListView: View {
     @Environment(AppStore.self) private var store
 
     private let columns: [GridItem] = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12)
+        GridItem(.flexible(), spacing: 10),
+        GridItem(.flexible(), spacing: 10),
+        GridItem(.flexible(), spacing: 10)
     ]
 
     public init() {}
@@ -769,31 +521,36 @@ public struct ContinueWatchingListView: View {
                 .ignoresSafeArea()
 
             if entries.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: "play.tv")
-                        .font(.system(size: 30, weight: .light))
-                        .foregroundStyle(LumenfinTheme.fgTertiary)
-
-                    Text("Nothing in Progress")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-
-                    Text("Movies and episodes you start watching will appear here.")
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(LumenfinTheme.fgSecondary)
-                        .multilineTextAlignment(.center)
-                }
-                .padding(.horizontal, 24)
+                ContentUnavailableView(
+                    "Nothing in Progress",
+                    systemImage: "play.tv",
+                    description: Text("Movies and episodes you start watching will appear here.")
+                )
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
-                    LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
                         ForEach(entries) { entry in
+                            let progress: Double? = {
+                                guard entry.durationSeconds.isFinite, entry.durationSeconds > 0 else { return nil }
+                                return min(max(entry.progress, 0.02), 0.99)
+                            }()
+
                             NavigationLink(value: EpisodeTarget(meta: entry.meta, initialEpisodeId: entry.videoId)) {
-                                ContinueWatchingGridTile(entry: entry) {
-                                    store.dismissContinueWatching(entry: entry)
-                                }
+                                PosterCard(
+                                    meta: entry.meta,
+                                    showWatchedBadge: entry.watched || store.isMediaWatched(entry.meta),
+                                    progress: progress,
+                                    showTitle: false
+                                )
                             }
                             .buttonStyle(.plain)
+                            .contextMenu {
+                                Button(role: .destructive) {
+                                    store.dismissContinueWatching(entry: entry)
+                                } label: {
+                                    Label("Remove from Continue Watching", systemImage: "xmark.circle")
+                                }
+                            }
                         }
                     }
                     .padding(.horizontal, 16)
@@ -812,90 +569,66 @@ public struct ContinueWatchingListView: View {
     }
 }
 
-private struct ContinueWatchingGridTile: View {
-    let entry: WatchHistoryEntry
-    let onDismiss: () -> Void
+private struct NativeToolbarSearchBar: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var isActive: Bool
+    let placeholder: String
+    let onSubmit: () -> Void
 
-    private var artworkURL: URL? {
-        entry.meta.background ?? entry.meta.poster
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
     }
 
-    private var clampedProgress: Double {
-        min(max(entry.progress, 0), 1)
+    func makeUIView(context: Context) -> UISearchBar {
+        let searchBar = UISearchBar()
+        searchBar.searchBarStyle = .minimal
+        searchBar.placeholder = placeholder
+        searchBar.autocapitalizationType = .none
+        searchBar.autocorrectionType = .no
+        searchBar.returnKeyType = .search
+        searchBar.delegate = context.coordinator
+        searchBar.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        searchBar.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return searchBar
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            ZStack(alignment: .bottomLeading) {
-                Color.clear
-                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                    .overlay {
-                        if let url = artworkURL {
-                            AsyncImage(url: url, transaction: Transaction(animation: .easeInOut(duration: 0.2))) { phase in
-                                switch phase {
-                                case let .success(image):
-                                    image
-                                        .resizable()
-                                        .scaledToFill()
-                                case .empty, .failure:
-                                    placeholder
-                                @unknown default:
-                                    placeholder
-                                }
-                            }
-                        } else {
-                            placeholder
-                        }
-                    }
-                    .overlay {
-                        LumenfinTheme.thumbScrim
-                    }
-                    .overlay(alignment: .topTrailing) {
-                        Button(action: onDismiss) {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(LumenfinTheme.fgPrimary)
-                        }
-                        .buttonBorderShape(.circle)
-                        .nativeGlassButton()
-                        .controlSize(.small)
-                        .padding(7)
-                        .accessibilityLabel("Dismiss \(entry.meta.name)")
-                    }
-                    .overlay(alignment: .bottom) {
-                        ProgressView(value: clampedProgress)
-                            .tint(LumenfinTheme.accent)
-                            .padding(.horizontal, 8)
-                            .padding(.bottom, 8)
-                    }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-            }
+    func updateUIView(_ uiView: UISearchBar, context: Context) {
+        context.coordinator.parent = self
+        if uiView.text != text {
+            uiView.text = text
+        }
+        if !isActive && uiView.isFirstResponder {
+            uiView.resignFirstResponder()
+        }
+    }
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(entry.meta.name)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .lineLimit(1)
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UISearchBar, context: Context) -> CGSize? {
+        let width = proposal.width ?? 240
+        let height = uiView.sizeThatFits(CGSize(width: width, height: 44)).height
+        return CGSize(width: width, height: min(height, 44))
+    }
 
-                Text(entry.subtitleLabel)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(LumenfinTheme.fgTertiary)
-                    .lineLimit(1)
+    final class Coordinator: NSObject, UISearchBarDelegate {
+        var parent: NativeToolbarSearchBar
+
+        init(_ parent: NativeToolbarSearchBar) {
+            self.parent = parent
+        }
+
+        func searchBarTextDidBeginEditing(_ searchBar: UISearchBar) {
+            parent.isActive = true
+        }
+
+        func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
+            parent.text = searchText
+            if !searchText.isEmpty && !parent.isActive {
+                parent.isActive = true
             }
         }
-        .contentShape(Rectangle())
-    }
 
-    private var placeholder: some View {
-        ZStack {
-            LumenfinTheme.cardBg
-            Image(systemName: entry.meta.isSeries ? "tv" : "film")
-                .font(.system(size: 20, weight: .light))
-                .foregroundStyle(LumenfinTheme.fgMuted)
+        func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
+            searchBar.resignFirstResponder()
+            parent.onSubmit()
         }
     }
 }
@@ -917,24 +650,5 @@ private struct SkeletonBlock: View {
                     isPulsing = true
                 }
             }
-    }
-}
-
-private struct SpotlightPages: UIViewRepresentable {
-    let count: Int
-    @Binding var selection: Int
-
-    func makeUIView(context: Context) -> UIPageControl {
-        let pages = UIPageControl()
-        pages.addAction(UIAction { [weak pages] _ in
-            if let pages { selection = pages.currentPage }
-        }, for: .valueChanged)
-        pages.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        return pages
-    }
-
-    func updateUIView(_ pages: UIPageControl, context: Context) {
-        pages.numberOfPages = count
-        pages.currentPage = selection
     }
 }

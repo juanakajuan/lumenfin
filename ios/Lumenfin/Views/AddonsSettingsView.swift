@@ -251,11 +251,6 @@ public struct AddonsSettingsView: View {
                 }
             }
             .searchable(text: $settingsSearchQuery, prompt: "Search settings")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close", systemImage: "xmark") { dismiss() }
-                }
-            }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.large)
             .toolbarColorScheme(.dark, for: .navigationBar)
@@ -513,44 +508,6 @@ public struct AddonsSettingsView: View {
             Label("Interface", systemImage: "sparkles.rectangle.stack")
                 .font(.headline.weight(.semibold))
                 .foregroundStyle(LumenfinTheme.fgPrimary)
-
-            Toggle(
-                isOn: Binding(
-                    get: { store.showSpotlight },
-                    set: { store.showSpotlight = $0 }
-                )
-            ) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Show Spotlight")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-                    Text("Display the featured hero banner at the top of Board.")
-                        .font(.caption)
-                        .foregroundStyle(LumenfinTheme.fgTertiary)
-                }
-            }
-            .tint(LumenfinTheme.accent)
-
-            Divider().overlay(LumenfinTheme.borderSubtle)
-
-            Toggle(
-                isOn: Binding(
-                    get: { store.spotlightAutoplay },
-                    set: { store.spotlightAutoplay = $0 }
-                )
-            ) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Spotlight Autoplay")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-                    Text("Automatically rotate featured titles on Board.")
-                        .font(.caption)
-                        .foregroundStyle(LumenfinTheme.fgTertiary)
-                }
-            }
-            .tint(LumenfinTheme.accent)
-
-            Divider().overlay(LumenfinTheme.borderSubtle)
 
             Toggle(
                 isOn: Binding(
