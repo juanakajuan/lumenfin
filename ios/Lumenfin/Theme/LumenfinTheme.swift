@@ -116,27 +116,20 @@ private struct LumenfinBrandShape: Shape {
         }
 
         var path = Path()
-        // Outer rounded diamond prism (from desktop icons::BRAND)
-        path.move(to: pt(12.0, 2.2))
-        path.addCurve(to: pt(13.65, 2.9), control1: pt(12.6, 2.2), control2: pt(13.2, 2.45))
-        path.addLine(to: pt(21.1, 10.35))
-        path.addCurve(to: pt(21.1, 13.65), control1: pt(22.0, 11.25), control2: pt(22.0, 12.75))
-        path.addLine(to: pt(13.65, 21.1))
-        path.addCurve(to: pt(10.35, 21.1), control1: pt(12.75, 22.0), control2: pt(11.25, 22.0))
-        path.addLine(to: pt(2.9, 13.65))
-        path.addCurve(to: pt(2.9, 10.35), control1: pt(2.0, 12.75), control2: pt(2.0, 11.25))
-        path.addLine(to: pt(10.35, 2.9))
-        path.addCurve(to: pt(12.0, 2.2), control1: pt(10.8, 2.45), control2: pt(11.4, 2.2))
+        // Sculpted Fin — lit leading face (matches desktop icons::BRAND)
+        path.move(to: pt(15.6, 3.6))
+        path.addCurve(to: pt(4.0, 18.7), control1: pt(9.5, 5.3), control2: pt(5.2, 10.6))
+        path.addCurve(to: pt(4.9, 19.8), control1: pt(3.9, 19.3), control2: pt(4.3, 19.8))
+        path.addLine(to: pt(10.2, 19.8))
+        path.addCurve(to: pt(15.6, 3.6), control1: pt(10.8, 13.5), control2: pt(12.7, 8.2))
         path.closeSubpath()
 
-        // Inner play-fin cutout (even-odd fill rule)
-        path.move(to: pt(10.1, 8.4))
-        path.addCurve(to: pt(8.85, 9.1), control1: pt(9.55, 8.05), control2: pt(8.85, 8.45))
-        path.addLine(to: pt(8.85, 14.9))
-        path.addCurve(to: pt(10.1, 15.6), control1: pt(8.85, 15.55), control2: pt(9.55, 15.95))
-        path.addLine(to: pt(14.7, 12.7))
-        path.addCurve(to: pt(14.7, 11.3), control1: pt(15.2, 12.38), control2: pt(15.2, 11.62))
-        path.addLine(to: pt(10.1, 8.4))
+        // Sculpted Fin — shadowed trailing face
+        path.move(to: pt(17.3, 4.5))
+        path.addCurve(to: pt(12.5, 19.8), control1: pt(14.7, 9.2), control2: pt(13.1, 14.2))
+        path.addLine(to: pt(19.4, 19.8))
+        path.addCurve(to: pt(20.0, 18.7), control1: pt(20.0, 19.8), control2: pt(20.3, 19.2))
+        path.addCurve(to: pt(17.3, 4.5), control1: pt(17.0, 14.7), control2: pt(16.3, 9.6))
         path.closeSubpath()
 
         return path
@@ -152,7 +145,7 @@ public struct LumenfinBrandMark: View {
 
     public var body: some View {
         LumenfinBrandShape()
-            .fill(LumenfinTheme.accent, style: FillStyle(eoFill: true))
+            .fill(LumenfinTheme.accent)
             .frame(width: size, height: size)
             .accessibilityLabel("Lumenfin")
     }

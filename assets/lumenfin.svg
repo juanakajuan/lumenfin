@@ -1,28 +1,29 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
     <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#1b1829"/>
-      <stop offset="55%" stop-color="#111116"/>
-      <stop offset="100%" stop-color="#09090d"/>
+      <stop offset="0%" stop-color="#18142b"/>
+      <stop offset="58%" stop-color="#0d0d14"/>
+      <stop offset="100%" stop-color="#07070b"/>
     </linearGradient>
-    <radialGradient id="glow" cx="50%" cy="46%" r="48%">
-      <stop offset="0%" stop-color="#7b5bf5" stop-opacity="0.34"/>
-      <stop offset="65%" stop-color="#7b5bf5" stop-opacity="0.08"/>
+    <radialGradient id="glow" cx="46%" cy="68%" r="52%">
+      <stop offset="0%" stop-color="#7b5bf5" stop-opacity="0.38"/>
+      <stop offset="65%" stop-color="#7b5bf5" stop-opacity="0.06"/>
       <stop offset="100%" stop-color="#7b5bf5" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="prism-top" x1="15%" y1="0%" x2="85%" y2="100%">
-      <stop offset="0%" stop-color="#b197ff"/>
-      <stop offset="48%" stop-color="#7b5bf5"/>
-      <stop offset="100%" stop-color="#5836db"/>
-    </linearGradient>
-    <linearGradient id="prism-edge" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.45"/>
-      <stop offset="50%" stop-color="#c4b5fd" stop-opacity="0.15"/>
-      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.04"/>
-    </linearGradient>
-    <linearGradient id="play-beam" x1="0%" y1="15%" x2="100%" y2="85%">
+    <linearGradient id="fin-lit" x1="20%" y1="0%" x2="80%" y2="100%">
       <stop offset="0%" stop-color="#ffffff"/>
-      <stop offset="100%" stop-color="#e5dcff"/>
+      <stop offset="52%" stop-color="#ded4ff"/>
+      <stop offset="100%" stop-color="#9e82ff"/>
+    </linearGradient>
+    <linearGradient id="fin-shade" x1="25%" y1="0%" x2="90%" y2="100%">
+      <stop offset="0%" stop-color="#8b6eff"/>
+      <stop offset="55%" stop-color="#6b46ee"/>
+      <stop offset="100%" stop-color="#411fb5"/>
+    </linearGradient>
+    <linearGradient id="horizon" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#7b5bf5" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#c4b5fd" stop-opacity="0.7"/>
+      <stop offset="100%" stop-color="#7b5bf5" stop-opacity="0"/>
     </linearGradient>
   </defs>
 
@@ -31,49 +32,22 @@
   <rect x="28" y="28" width="456" height="456" rx="108" fill="url(#glow)"/>
   <rect x="30" y="30" width="452" height="452" rx="106" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="4"/>
 
-  <!-- Main Lumen diamond prism -->
-  <path d="M256 98
-           C265 98 273 101 280 108
-           L404 232
-           C417 245 417 267 404 280
-           L280 404
-           C267 417 245 417 232 404
-           L108 280
-           C95 267 95 245 108 232
-           L232 108
-           C239 101 247 98 256 98 Z"
-        fill="url(#prism-top)"/>
+  <!-- Lit leading fin edge (left face) -->
+  <path d="M326 108
+           C218 138 144 230 122 366
+           C120 376 128 384 138 384
+           L234 384
+           C244 276 276 186 326 108 Z"
+        fill="url(#fin-lit)"/>
 
-  <!-- Upper-left specular facet for depth -->
-  <path d="M256 98
-           C247 98 239 101 232 108
-           L108 232
-           C95 245 95 267 108 280
-           L140 312
-           L312 140
-           L280 108
-           C273 101 265 98 256 98 Z"
-        fill="#ffffff" fill-opacity="0.12"/>
+  <!-- Shadowed trailing fin face (right face) -->
+  <path d="M342 118
+           C296 198 268 286 258 384
+           L378 384
+           C388 384 394 374 388 366
+           C338 298 326 208 342 118 Z"
+        fill="url(#fin-shade)"/>
 
-  <!-- Prism crisp edge highlight -->
-  <path d="M256 102
-           C264 102 271 105 277 111
-           L401 235
-           C412 246 412 266 401 277
-           L277 401
-           C266 412 246 412 235 401
-           L111 277
-           C100 266 100 246 111 235
-           L235 111
-           C241 105 248 102 256 102 Z"
-        fill="none" stroke="url(#prism-edge)" stroke-width="5"/>
-
-  <!-- Luminous Play-Fin mark centered optically inside the prism -->
-  <path d="M220 188
-           C220 175 234 167 245 174
-           L340 242
-           C350 249 350 263 340 270
-           L245 338
-           C234 345 220 337 220 324 Z"
-        fill="url(#play-beam)"/>
+  <!-- Subtle luminous horizon line under fin -->
+  <rect x="100" y="400" width="312" height="4" rx="2" fill="url(#horizon)"/>
 </svg>

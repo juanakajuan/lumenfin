@@ -9,7 +9,7 @@ pub fn icon(data: &'static [u8], size_px: f32, color: impl Into<Hsla>) -> Svg {
         .flex_shrink_0()
 }
 
-pub const BRAND: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path fill-rule="evenodd" d="M12 2.2c.6 0 1.2.25 1.65.7l7.45 7.45c.9.9.9 2.4 0 3.3l-7.45 7.45c-.9.9-2.4.9-3.3 0L2.9 13.65c-.9-.9-.9-2.4 0-3.3L10.35 2.9c.45-.45 1.05-.7 1.65-.7Zm-1.9 6.2c-.55-.35-1.25.05-1.25.7v5.8c0 .65.7 1.05 1.25.7l4.6-2.9c.5-.32.5-1.08 0-1.4l-4.6-2.9Z"/></svg>"#;
+pub const BRAND: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M15.6 3.6C9.5 5.3 5.2 10.6 4 18.7c-.1.6.3 1.1.9 1.1h5.3c.6-6.3 2.5-11.6 5.4-16.2Zm1.7.9c-2.6 4.7-4.2 9.7-4.8 15.3h6.9c.6 0 .9-.6.6-1.1-3-4-3.7-9.1-2.7-14.2Z"/></svg>"#;
 
 pub const HOME: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3.2L3 10.6V20a1 1 0 0 0 1 1h5.5v-6.5h5V21H20a1 1 0 0 0 1-1v-9.4L12 3.2z"/></svg>"#;
 pub const HOME_OUTLINE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1v-9.5z"/></svg>"#;
