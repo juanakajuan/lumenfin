@@ -10,7 +10,7 @@ Use this skill to build `Lumenfin.app`, boot the iOS Simulator on `apple`, serve
 ## Surface & Isolation
 
 - **Primary surface:** Native iOS app (`ios/`, Swift 6, bundle ID `com.juanix.lumenfin`) running on the iOS Simulator on `apple` (`apple.local`, user `juanix`).
-- **Playback engine:** `KSPlayer 2.3.4` (`AVSampleBufferDisplayLayer` + `VideoToolbox` + `FFmpegKit` `KSMEPlayer`, with `KSAVPlayer` native fallback, native Apple HDR/EDR, Picture-in-Picture, and AirPlay).
+- **Playback engine:** KSPlayer 2.3.4 uses `KSMEPlayer` for all in-app playback, with no fallback player. It uses FFmpegKit, VideoToolbox, and `AVSampleBufferDisplayLayer`.
 - **Default simulator:** `iPhone 18 Pro` (`83FFF757-3127-43FD-9985-C964F9447B0B`), overridable with `--sim-id <udid>`.
 - **Per-run isolation:** Each `--run-id` gets its own remote scratch directory `apple:/tmp/lumenfin-verify-ios-<run-id>/`, an ephemeral loopback fixture server (`127.0.0.1:0`), a local scratch directory `/tmp/lumenfin-verify-ios-<run-id>/`, and a local state file `/tmp/lumenfin-verify-ios-<run-id>.json`.
 - **Fixture server endpoints (on `apple` loopback):**
@@ -57,7 +57,7 @@ What `verify-mkv` does:
 
 ## Verify Quality, Landscape Framing & HDR Tone-Mapping
 
-Prove SDR and HDR10 10-bit `.mkv` playback, landscape-only orientation lock, centered `16:9` bounding-box framing (catching stretched or bottom-left corner regressions), live telemetry overlay, and `MPVKit`/`libplacebo` HDR tone-mapping luminance (catching dark or crushed HDR regressions):
+Prove SDR and HDR10 10-bit `.mkv` playback, landscape-only orientation lock, centered `16:9` bounding-box framing (catching stretched or bottom-left corner regressions), live telemetry overlay, and KSPlayer HDR tone-mapping luminance (catching dark or crushed HDR regressions):
 
 ```bash
 .agents/skills/verify-ios/scripts/control-lumenfin-ios verify-quality --run-id <run-id>

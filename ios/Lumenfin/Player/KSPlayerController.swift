@@ -32,7 +32,6 @@ public final class KSPlayerController {
     public private(set) var subtitleScale: Double = 1.0
     public private(set) var subtitleOffset: Int = 95
     public private(set) var fillMode: VideoFillMode = .fit
-    public private(set) var audioLeveler: AudioLeveler = .off
     public private(set) var audioChannels: AudioChannels = .auto
     public private(set) var assStyling: Bool = true
     public private(set) var hdrMode: HDRMode = .auto
@@ -109,15 +108,9 @@ public final class KSPlayerController {
     }
 
     public func setAudioChannels(_ channels: AudioChannels) {
-        let previous = audioChannels
+        guard audioChannels != channels else { return }
         audioChannels = channels
-
-        guard let options = currentOptions else { return }
-        options.audioFilters = Self.combinedAudioFilters(leveler: audioLeveler, channels: channels)
-
-        if previous != channels, isReadyToPlay, activeSession != nil {
-            reloadCurrentSessionPreservingPosition()
-        }
+        reloadCurrentSessionPreservingPosition()
     }
 
     public func attachHostView(_ view: UIView) {
@@ -138,7 +131,6 @@ public final class KSPlayerController {
         session: PlaybackSession,
         hdrMode: HDRMode,
         fillMode: VideoFillMode,
-        audioLeveler: AudioLeveler,
         subtitleScale: Double = 1.0,
         subtitleOffset: Int = 95,
         onProgress: @escaping @MainActor (Double, Double, Bool) -> Void
@@ -152,7 +144,6 @@ public final class KSPlayerController {
 
         self.hdrMode = hdrMode
         self.fillMode = fillMode
-        self.audioLeveler = audioLeveler
         self.subtitleScale = Self.clampSubtitleScale(subtitleScale)
         self.subtitleOffset = Self.clampSubtitleOffset(subtitleOffset)
 
@@ -412,22 +403,6 @@ public final class KSPlayerController {
         }
     }
 
-    public func setAudioLeveler(_ leveler: AudioLeveler) {
-        let previous = audioLeveler
-        audioLeveler = leveler
-
-        guard let options = currentOptions else { return }
-        let hadActiveFilter = !Self.combinedAudioFilters(leveler: previous, channels: audioChannels).isEmpty
-        let nextFilters = Self.combinedAudioFilters(leveler: leveler, channels: audioChannels)
-        options.audioFilters = nextFilters
-
-        // KSPlayer 2.3.4's MEFilter reuses one AVFilterGraph per decoder instance;
-        // reload at the current position when switching between two non-empty filter chains.
-        if hadActiveFilter, !nextFilters.isEmpty, previous != leveler, isReadyToPlay, activeSession != nil {
-            reloadCurrentSessionPreservingPosition()
-        }
-    }
-
     public func setHDRMode(_ mode: HDRMode) {
         let previous = hdrMode
         hdrMode = mode
@@ -461,8 +436,6 @@ public final class KSPlayerController {
         KSOptions.preferredFrame = false
         KSOptions.firstPlayerType = KSMEPlayer.self
         KSOptions.secondPlayerType = nil
-        // Drive video from the sample-buffer synchronizer's continuous clock.
-        // Audio engine callbacks can advance in bursts on multichannel tracks.
         KSOptions.audioPlayerType = AudioRendererPlayer.self
         KSOptions.hardwareDecode = true
         KSOptions.isAutoPlay = true
@@ -502,7 +475,9 @@ public final class KSPlayerController {
             }
         }
 
-        options.audioFilters = Self.combinedAudioFilters(leveler: audioLeveler, channels: audioChannels)
+        if let channelFilter = Self.ffmpegChannelFilter(for: audioChannels) {
+            options.audioFilters = [channelFilter]
+        }
 
         return options
     }
@@ -539,9 +514,10 @@ public final class KSPlayerController {
             delegate: proxy
         )
         playerLayer = layer
+        currentTime = options.startPlayTime
         userPaused = !autoPlay
         isReadyToPlay = false
-        isBuffering = true
+        isBuffering = autoPlay
         isPausedForCache = false
         hasError = false
         errorMessage = nil
@@ -551,6 +527,9 @@ public final class KSPlayerController {
 
         if let host = hostView {
             mountPlayerView(from: layer, into: host)
+        }
+        if !autoPlay {
+            layer.prepareToPlay()
         }
 
         updateNowPlayingMetadata()
@@ -584,8 +563,6 @@ public final class KSPlayerController {
     }
 
     private func pruneEmbeddedSubtitlesForReload() {
-        subtitleModel.selectedSubtitleInfo?.isEnabled = false
-        subtitleModel.selectedSubtitleInfo = nil
         subtitleModel = SubtitleModel()
         subtitleModel.subtitleDelay = subtitleDelay
 
@@ -602,6 +579,7 @@ public final class KSPlayerController {
         pipCancellable?.cancel()
         pipCancellable = nil
 
+        subtitleModel.selectedSubtitleInfo = nil
         if let layer = playerLayer {
             layer.delegate = nil
             if layer.isPipActive {
@@ -707,8 +685,6 @@ public final class KSPlayerController {
     }
 
     private func resetSubtitleRegistry() {
-        subtitleModel.selectedSubtitleInfo?.isEnabled = false
-        subtitleModel.selectedSubtitleInfo = nil
         subtitleModel = SubtitleModel()
         subtitleModel.subtitleDelay = subtitleDelay
         subtitleInfoById.removeAll()
@@ -737,7 +713,7 @@ public final class KSPlayerController {
             break
 
         case .preparing:
-            isBuffering = true
+            isBuffering = !userPaused
             isPausedForCache = false
             isPlaying = false
 
@@ -1209,13 +1185,7 @@ public final class KSPlayerController {
             }
         }
 
-        if player is KSAVPlayer {
-            updated.hwdec = "AVFoundation"
-        } else if currentOptions?.hardwareDecode == true {
-            updated.hwdec = "HW requested"
-        } else {
-            updated.hwdec = "software"
-        }
+        updated.hwdec = currentOptions?.hardwareDecode == true ? "HW requested" : "software"
 
         var videoBitrateKbps: Double?
         var audioBitrateKbps: Double?
@@ -1244,8 +1214,7 @@ public final class KSPlayerController {
 
         let edrHeadroom = Self.currentEDRHeadroom()
         updated.edrHeadroom = edrHeadroom
-        let supportsHDRDisplay = edrHeadroom > 1.05 || AVPlayer.availableHDRModes != AVPlayer.HDRMode(rawValue: 0)
-        updated.hdrActive = updated.isHDRSource && hdrMode != .toneMapSDR && supportsHDRDisplay
+        updated.hdrActive = updated.isHDRSource && hdrMode != .toneMapSDR && edrHeadroom > 1.05
 
         let now = Date()
         if isPlaying && playbackStartDate == nil {
@@ -1506,17 +1475,6 @@ public final class KSPlayerController {
         }
     }
 
-    private static func combinedAudioFilters(leveler: AudioLeveler, channels: AudioChannels) -> [String] {
-        var filters: [String] = []
-        if let channelFilter = ffmpegChannelFilter(for: channels) {
-            filters.append(channelFilter)
-        }
-        if let levelerFilter = ffmpegAudioFilter(from: leveler.mpvAudioFilter) {
-            filters.append(levelerFilter)
-        }
-        return filters
-    }
-
     private static func markSelected(_ tracks: [PlayerTrack], id: Int?) -> [PlayerTrack] {
         tracks.map { track in
             PlayerTrack(
@@ -1546,16 +1504,6 @@ public final class KSPlayerController {
             result[cleanKey] = cleanValue
         }
         return result
-    }
-
-    private static func ffmpegAudioFilter(from mpvFilter: String) -> String? {
-        var trimmed = mpvFilter.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if trimmed.hasPrefix("lavfi=["), trimmed.hasSuffix("]") {
-            trimmed = String(trimmed.dropFirst(7).dropLast())
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return trimmed.isEmpty ? nil : trimmed
     }
 
     private static func codecName(for track: any MediaPlayerTrack) -> String {

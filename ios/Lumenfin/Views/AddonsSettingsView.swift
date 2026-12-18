@@ -1,6 +1,12 @@
 import SwiftUI
 import UIKit
 
+private struct DeferredSettingsCard<Content: View>: View {
+    let content: () -> Content
+
+    var body: some View { content() }
+}
+
 public struct AddonsSettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.openURL) private var openURL
@@ -158,7 +164,7 @@ public struct AddonsSettingsView: View {
     private var showAudioPlaybackCard: Bool {
         matchesSearch(
             "audio", "playback", "player", "engine", "ksplayer", "preferred",
-            "infuse", "vlc", "seek", "interval", "hdr", "aspect", "fill", "leveler",
+            "infuse", "vlc", "seek", "interval", "hdr", "aspect", "fill",
             "channels", "stereo", "surround", "5.1", "7.1", "speed", "clock", "debug",
             "stats", "telemetry", "next episode", "countdown", "language"
         )
@@ -196,7 +202,7 @@ public struct AddonsSettingsView: View {
     private var showHelpAboutCard: Bool {
         matchesSearch(
             "help", "about", "version", "build", "diagnostic", "copy", "protocol",
-            "terms", "privacy", "legal", "ksplayer", "avplayer"
+            "terms", "privacy", "legal", "ksplayer"
         )
     }
 
@@ -217,31 +223,31 @@ public struct AddonsSettingsView: View {
                         settingsSearchBar
 
                         if showProfilesCard {
-                            profilesCard
+                            DeferredSettingsCard { profilesCard }
                         }
                         if showInterfaceCard {
-                            interfaceCard
+                            DeferredSettingsCard { interfaceCard }
                         }
                         if showAudioPlaybackCard {
-                            audioAndPlaybackCard
+                            DeferredSettingsCard { audioAndPlaybackCard }
                         }
                         if showSubtitlesCard {
-                            subtitlesCard
+                            DeferredSettingsCard { subtitlesCard }
                         }
                         if showAddonsCard {
-                            addonsManagementSection
+                            DeferredSettingsCard { addonsManagementSection }
                         }
                         if showSyncCard {
-                            lumenfinSyncCard
+                            DeferredSettingsCard { lumenfinSyncCard }
                         }
                         if showStremioCard {
-                            stremioAccountCard
+                            DeferredSettingsCard { stremioAccountCard }
                         }
                         if showWatchHistoryCard {
-                            clearWatchHistoryCard
+                            DeferredSettingsCard { clearWatchHistoryCard }
                         }
                         if showHelpAboutCard {
-                            helpAndAboutCard
+                            DeferredSettingsCard { helpAndAboutCard }
                         }
 
                         if !anySectionVisible {
@@ -654,7 +660,7 @@ public struct AddonsSettingsView: View {
                     Text("Preferred Player")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(LumenfinTheme.fgPrimary)
-                    Text("Use in-app Lumenfin Player or hand off to an external app.")
+                    Text("Play in Lumenfin with KSPlayer or open streams in another app.")
                         .font(.caption)
                         .foregroundStyle(LumenfinTheme.fgTertiary)
                 }
@@ -713,32 +719,6 @@ public struct AddonsSettingsView: View {
                         ) {
                             withAnimation(.snappy(duration: 0.18)) {
                                 store.audioChannels = channels
-                            }
-                        }
-                    }
-                }
-            }
-
-            Divider().overlay(LumenfinTheme.borderSubtle)
-
-            VStack(alignment: .leading, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Audio Leveler")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-                    Text(store.audioLeveler.summary)
-                        .font(.caption)
-                        .foregroundStyle(LumenfinTheme.fgTertiary)
-                }
-
-                HStack(spacing: 8) {
-                    ForEach(AudioLeveler.allCases) { level in
-                        selectableCapsuleButton(
-                            title: level.label,
-                            isSelected: store.audioLeveler == level
-                        ) {
-                            withAnimation(.snappy(duration: 0.18)) {
-                                store.audioLeveler = level
                             }
                         }
                     }

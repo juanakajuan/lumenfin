@@ -75,14 +75,6 @@ public final class AppStore {
         }
     }
 
-    public var audioLeveler: AudioLeveler = .off {
-        didSet {
-            if hasLoadedProfile, audioLeveler != oldValue {
-                scheduleSave()
-            }
-        }
-    }
-
     public var hdrMode: HDRMode = .auto {
         didSet {
             if hasLoadedProfile, hdrMode != oldValue {
@@ -2771,7 +2763,6 @@ public final class AppStore {
             stremioAuthKey: stremioAuthKey,
             stremioEmail: stremioEmail,
             seekIntervalSeconds: seekIntervalSeconds,
-            audioLeveler: audioLeveler,
             hdrMode: hdrMode,
             videoFillMode: videoFillMode,
             subtitleScale: subtitleScale,
@@ -2830,7 +2821,6 @@ public final class AppStore {
         stremioAuthKey = profile.stremioAuthKey
         stremioEmail = profile.stremioEmail
         seekIntervalSeconds = profile.seekIntervalSeconds
-        audioLeveler = profile.audioLeveler
         hdrMode = profile.hdrMode
         videoFillMode = profile.videoFillMode
         subtitleScale = profile.subtitleScale

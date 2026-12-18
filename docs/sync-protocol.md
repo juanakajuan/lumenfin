@@ -665,7 +665,7 @@ public func pullFromSync() async throws {
 
 ### Wire `PlayerView.swift`
 
-In `PlayerView.swift`, call `store.pushProgressToSync(...)` inside `persistProgress(force:)` so exact `position_ms` is pushed on pause, seek, and close. Keep `AVPlayer.seek(to:toleranceBefore:.zero,toleranceAfter:.zero)` so playback lands on the exact millisecond:
+In `PlayerView.swift`, call `store.pushProgressToSync(...)` inside `persistProgress(force:)` so exact `position_ms` is pushed on pause, seek, and close. Use KSPlayer’s accurate seeking when resuming playback:
 
 ```swift
 // In PlayerView.swift
