@@ -17,7 +17,7 @@ Settings and UI zoom let a user browse or search configuration sections, switch 
 - Press `6` when focus is outside a text input or modal.
 - Open the top-right profile menu and choose `Settings` (or click `Settings` in the Standard left side rail).
 - Press `Ctrl+=` (`Ctrl++`), `Ctrl+-`, or `Ctrl+0` from anywhere in the app (including player, modals, text inputs, and PIN lock) to zoom in, zoom out, or reset to `100%`.
-- Press `Ctrl+/` (or open the profile menu -> `Keyboard Shortcuts`) to open the shortcuts dialog.
+- Press `Ctrl+/` from any non-player, non-pending-episode screen without an active PIN lock (even when a text input is focused), open the profile menu -> `Keyboard Shortcuts`, or open Settings sidebar `HELP -> Shortcuts` to view the shortcut reference.
 
 ## Driving it with control-lumenfin
 
@@ -59,4 +59,4 @@ Preconditions:
 - Switching `Navigation Style` to `Standard` adds an `84 px` left side rail and shifts main content right by `84 px`. Reset to `Minimalistic` and `100%` UI scale (`Ctrl+0`) before running baseline click coordinates from other feature files.
 - `Interface Language` and non-Monochrome `Theme` options are marked `Not yet implemented` in the UI and do not mutate `profile.json`.
 - `Ctrl+=` (`Ctrl++`), `Ctrl+-`, `Ctrl+0`, and the `−`/`+` UI Scale stepper buttons step by `10%` (`50%`–`200%`), whereas the Settings quick-select pills jump to `75%`, `100%`, `125%`, `150%`, `175%`. Assert the exact value written to `ui_scale`.
-- `Ctrl+/` toggles the `Keyboard Shortcuts` modal; pressing `1`–`6` while the modal is open is blocked until `Escape` or `Ctrl+/` closes it. When a profile PIN lock is active, all non-zoom shortcuts (`1`–`6`, `0`, `Ctrl+K`, `Ctrl+/`) are blocked until unlocked.
+- `Ctrl+/` toggles the `Keyboard Shortcuts` modal (and works even when a text input is focused, though it is blocked during embedded playback and pending-episode transitions); pressing `1`–`6` while the modal is open is blocked until `Escape` or `Ctrl+/` closes it. When a profile PIN lock is active, all non-zoom shortcuts (`1`–`6`, `0`, `Ctrl+K`, `Ctrl+/`) are blocked until unlocked.
