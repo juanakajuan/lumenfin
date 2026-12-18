@@ -295,6 +295,21 @@ impl Session {
             return;
         }
 
+        if self.pending_episode.is_some() && !self.data.external_player {
+            if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
+                return;
+            }
+            match k.key.as_str() {
+                "q" | "escape" => {
+                    self.cancel_pending_episode();
+                    cx.notify();
+                }
+                "f" => window.toggle_fullscreen(),
+                _ => {}
+            }
+            return;
+        }
+
         if self.playing.is_some() && !self.data.external_player {
             if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
                 return;
@@ -746,7 +761,7 @@ impl Render for Session {
                 .children(toast);
         }
 
-        if self.playing.is_some() && !self.data.external_player {
+        if self.is_in_player() {
             let root = div()
                 .id("player-root")
                 .size_full()

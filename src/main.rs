@@ -865,6 +865,35 @@ pub fn compute_video_geometry(window: &Window) -> wayland_video::SurfaceGeometry
     .sanitized()
 }
 
+#[derive(Clone)]
+pub struct PendingEpisodeTransition {
+    pub meta: Arc<Meta>,
+    pub video_id: String,
+}
+
+pub(crate) fn is_in_player_view(
+    external_player: bool,
+    has_playing: bool,
+    has_pending_episode: bool,
+) -> bool {
+    !external_player && (has_playing || has_pending_episode)
+}
+
+fn pick_fallback_stream(
+    sources: &[(usize, Stream)],
+    preferred_provider: Option<usize>,
+) -> Option<(usize, Stream)> {
+    if let Some(target) = preferred_provider
+        && let Some(found) = sources
+            .iter()
+            .find(|(p, s)| *p == target && !s.external)
+            .cloned()
+    {
+        return Some(found);
+    }
+    sources.iter().find(|(_, s)| !s.external).cloned()
+}
+
 pub struct Session {
     pub data: Data,
     pub link: Option<account::Link>,
@@ -906,6 +935,7 @@ pub struct Session {
     toast_timer: Option<Task<()>>,
     pub installing: bool,
     pub playing: Option<Entry>,
+    pub pending_episode: Option<PendingEpisodeTransition>,
     pub playing_stream_url: Option<String>,
     pub playing_stream_label: Option<String>,
     pub frame: Option<Arc<RenderImage>>,
@@ -1119,6 +1149,7 @@ impl Session {
             toast_timer: None,
             installing: false,
             playing: None,
+            pending_episode: None,
             playing_stream_url: None,
             playing_stream_label: None,
             frame: None,
@@ -2679,6 +2710,7 @@ impl Session {
         self.playback_generation = self.playback_generation.wrapping_add(1);
         self.playing_stream_url = None;
         self.playing_stream_label = None;
+        self.pending_episode = None;
         self.clear_frame();
         self.native_video_ready = false;
         self.shutdown_native_video();
@@ -2727,16 +2759,28 @@ impl Session {
         }
     }
 
+    pub fn is_in_player(&self) -> bool {
+        is_in_player_view(
+            self.data.external_player,
+            self.playing.is_some(),
+            self.pending_episode.is_some(),
+        )
+    }
+
+    pub fn cancel_pending_episode(&mut self) {
+        self.pending_episode = None;
+        self.screen.autoplay_group = None;
+        self.screen.selected = None;
+    }
+
     pub fn sync_window_background(&mut self, window: &Window) {
-        let desired =
-            if self.profile_lock.is_locked() || self.playing.is_none() || self.data.external_player
-            {
-                WindowBackgroundAppearance::Blurred
-            } else if self.native_video_ready || self.is_native_video_active() {
-                WindowBackgroundAppearance::Transparent
-            } else {
-                WindowBackgroundAppearance::Opaque
-            };
+        let desired = if self.profile_lock.is_locked() || !self.is_in_player() {
+            WindowBackgroundAppearance::Blurred
+        } else if self.native_video_ready || self.is_native_video_active() {
+            WindowBackgroundAppearance::Transparent
+        } else {
+            WindowBackgroundAppearance::Opaque
+        };
         if desired != self.applied_window_bg {
             self.applied_window_bg = desired;
             window.set_background_appearance(desired);
@@ -2973,7 +3017,7 @@ impl Session {
     }
 
     pub fn will_autoplay_next(&self) -> bool {
-        self.data.autoplay && self.screen.autoplay_group.is_some()
+        self.data.autoplay
     }
 
     pub fn next_episode_countdown<'a>(&self, entry: &'a Entry) -> Option<(&'a addon::Video, u64)> {
@@ -3813,7 +3857,6 @@ impl Session {
                             insert_at..insert_at,
                             streams.into_iter().map(|s| (provider, s)),
                         );
-                        self.start_selected()
                     }
                     Err(e) => {
                         let name = self
@@ -3824,6 +3867,8 @@ impl Session {
                         self.screen.errors.push(format!("{name} · {e}"));
                     }
                 }
+                self.maybe_finish_pending_episode();
+                self.start_selected();
             }
             Message::Subs(g, res) if g == self.streams_generation => {
                 self.screen.waiting_subs = self.screen.waiting_subs.saturating_sub(1);
@@ -3850,6 +3895,7 @@ impl Session {
         self.generation = self.generation.wrapping_add(1);
         self.streams_generation = self.streams_generation.wrapping_add(1);
         self.screen = Screen::new(page);
+        self.pending_episode = None;
         self.status.clear();
         self.toast_seq = self.toast_seq.wrapping_add(1);
         self.toast = None;
@@ -4236,6 +4282,7 @@ impl Session {
             self.show_toast("Close the current player first.");
             return;
         }
+        self.pending_episode = None;
         let saved_stream = store::SavedStream::from_stream(&stream, provider_url);
         if engine::is_local_torrent_url(&stream.url) {
             if let Some(eng) = &self.engine {
@@ -4354,6 +4401,43 @@ impl Session {
         self.sync_discord_presence();
     }
 
+    fn maybe_finish_pending_episode(&mut self) {
+        if self.pending_episode.is_none()
+            || self.screen.selected.is_some()
+            || self.screen.streams_pending > 0
+        {
+            return;
+        }
+        let preferred_provider = self.screen.autoplay_group.as_ref().map(|(p, _)| *p);
+        if let Some((provider, stream)) =
+            pick_fallback_stream(&self.screen.sources, preferred_provider)
+        {
+            self.screen.selected = Some((provider, stream));
+        } else {
+            self.pending_episode = None;
+            self.show_toast("No streams found for next episode.");
+        }
+    }
+
+    pub fn switch_to_episode(&mut self, meta: Arc<Meta>, video_id: String, season: u32) {
+        let group = self.screen.autoplay_group.take();
+        if self.playing.is_some() {
+            self.stop_playback();
+        }
+        self.screen.page = Page::Details;
+        self.screen.season = season;
+        self.fetch_streams(meta.clone(), video_id.clone());
+        self.screen.autoplay_group = group;
+        if self.playing.is_none() {
+            if self.screen.streams_pending == 0 {
+                self.pending_episode = None;
+                self.show_toast("No streams found for next episode.");
+            } else {
+                self.pending_episode = Some(PendingEpisodeTransition { meta, video_id });
+            }
+        }
+    }
+
     pub fn play_next_episode(&mut self) {
         let Some(current) = self.playing.as_ref() else {
             return;
@@ -4368,12 +4452,7 @@ impl Session {
             self.show_toast("No next episode available.");
             return;
         };
-        let group = self.screen.autoplay_group.take();
-        self.stop_playback();
-        self.screen.page = Page::Details;
-        self.screen.season = next_season;
-        self.fetch_streams(next_meta, next_id);
-        self.screen.autoplay_group = group;
+        self.switch_to_episode(next_meta, next_id, next_season);
     }
 
     fn playback(&mut self, event: player::Event) {
@@ -4488,11 +4567,7 @@ impl Session {
         {
             let id = next[1].id.clone();
             let season = next[1].season;
-            let group = self.screen.autoplay_group.take();
-            self.screen.page = Page::Details;
-            self.screen.season = season;
-            self.fetch_streams(Arc::new(e.meta.clone()), id);
-            self.screen.autoplay_group = group;
+            self.switch_to_episode(Arc::new(e.meta.clone()), id, season);
         }
         let is_terminal = matches!(event, Ended | Stopped);
         self.data.record(e);
@@ -5323,5 +5398,56 @@ mod tests {
             classify_message_for_notify(&Message::SaveError("err".into())),
             PlaybackMsgNotifyKind::AlwaysNotify
         );
+    }
+
+    #[test]
+    fn in_player_view_stays_active_during_pending_episode_transition() {
+        use super::is_in_player_view;
+
+        assert!(is_in_player_view(false, true, false));
+        assert!(is_in_player_view(false, false, true));
+        assert!(is_in_player_view(false, true, true));
+        assert!(!is_in_player_view(false, false, false));
+        assert!(!is_in_player_view(true, true, false));
+        assert!(!is_in_player_view(true, false, true));
+    }
+
+    #[test]
+    fn pick_fallback_stream_prefers_provider_and_skips_external() {
+        use super::{Stream, pick_fallback_stream};
+
+        let make_stream = |label: &str, external: bool| Stream {
+            binge_group: None,
+            name: label.into(),
+            description: String::new(),
+            label: label.into(),
+            url: url::Url::parse("https://example.com/video.mp4").unwrap(),
+            external,
+            headers: Default::default(),
+            subtitles: vec![],
+        };
+
+        let sources = vec![
+            (0, make_stream("ext-0", true)),
+            (0, make_stream("ok-0", false)),
+            (1, make_stream("ext-1", true)),
+            (1, make_stream("ok-1", false)),
+        ];
+
+        let preferred = pick_fallback_stream(&sources, Some(1)).unwrap();
+        assert_eq!(preferred.0, 1);
+        assert_eq!(preferred.1.label, "ok-1");
+
+        let fallback_any = pick_fallback_stream(&sources, Some(2)).unwrap();
+        assert_eq!(fallback_any.0, 0);
+        assert_eq!(fallback_any.1.label, "ok-0");
+
+        let no_pref = pick_fallback_stream(&sources, None).unwrap();
+        assert_eq!(no_pref.0, 0);
+        assert_eq!(no_pref.1.label, "ok-0");
+
+        let only_external = vec![(0, make_stream("ext-only", true))];
+        assert!(pick_fallback_stream(&only_external, Some(0)).is_none());
+        assert!(pick_fallback_stream(&[], None).is_none());
     }
 }

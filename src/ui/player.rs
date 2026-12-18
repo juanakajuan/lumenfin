@@ -1,5 +1,6 @@
 use crate::{
-    FrameMetrics, Page, PlayerMenu, Session,
+    FrameMetrics, PendingEpisodeTransition, PlayerMenu, Session,
+    addon::Meta,
     player::{Control, PlaybackState, PlayerStats, Track},
     server,
     store::{
@@ -507,6 +508,9 @@ impl Session {
 
     pub fn render_player(&mut self, window: &mut Window, cx: &Context<Self>) -> Stateful<Div> {
         let Some(entry) = self.playing.clone() else {
+            if let Some(pending) = self.pending_episode.clone() {
+                return self.render_pending_episode_stage(&pending, cx);
+            }
             return div().id("player-empty").size_full().bg(c(PURE_BLACK));
         };
 
@@ -735,6 +739,129 @@ impl Session {
         )
     }
 
+    fn format_player_title(meta: &Meta, video_id: &str) -> String {
+        meta.videos
+            .iter()
+            .find(|v| v.id == video_id)
+            .map(|v| {
+                let ep_title = v.title.trim();
+                if ep_title.is_empty() {
+                    format!("{} · S{:02}E{:02}", meta.name, v.season, v.episode)
+                } else {
+                    format!(
+                        "{} · S{:02}E{:02} · {ep_title}",
+                        meta.name, v.season, v.episode
+                    )
+                }
+            })
+            .unwrap_or_else(|| meta.name.clone())
+    }
+
+    fn render_player_loading_backdrop(&mut self, meta: &Meta) -> Div {
+        let backdrop = self.art_cover(meta.background.as_ref());
+        let logo_image = meta.logo.as_deref().and_then(|url| {
+            self.request_art(url);
+            self.loaded_art(url).cloned()
+        });
+        let logo_view = if let Some(image) = logo_image {
+            div()
+                .w(sp(340.))
+                .h(sp(120.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(contained_logo(image, Some(sp(340.)), sp(120.)))
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icons::icon(icons::BRAND, 72., ch(ACCENT)))
+        };
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().absolute().inset_0().opacity(0.35).child(backdrop))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .max_w(sp(560.))
+                    .px(sp(24.))
+                    .child(logo_view)
+                    .with_animation(
+                        "player-loading-logo-pulse",
+                        Animation::new(PLAYER_LOADING_PULSE_DURATION)
+                            .repeat()
+                            .with_easing(bounce(ease_in_out)),
+                        |el, delta| el.opacity(1.0 - 0.62 * delta),
+                    ),
+            )
+    }
+
+    fn render_pending_episode_stage(
+        &mut self,
+        pending: &PendingEpisodeTransition,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let title_text = Self::format_player_title(&pending.meta, &pending.video_id);
+        let loading_surface = self.render_player_loading_backdrop(&pending.meta);
+
+        let top_bar = div()
+            .id("player-top-bar")
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .px(sp(24.))
+            .py(sp(18.))
+            .bg(scrim_top())
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .id("player-back")
+                    .size(sp(42.))
+                    .rounded(sp(10.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                    .child(icons::icon(icons::CHEVRON_BACK, 22., cha(FG_PRIMARY)))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.cancel_pending_episode();
+                        cx.notify();
+                    }))
+                    .tip_with_shortcut("Cancel", "Esc"),
+            )
+            .child(
+                div().flex_1().min_w_0().px(sp(14.)).child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ca(FG_PRIMARY))
+                        .truncate()
+                        .child(title_text),
+                ),
+            );
+
+        div()
+            .id("player-stage")
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .bg(c(PURE_BLACK))
+            .child(loading_surface)
+            .child(top_bar)
+    }
+
     fn render_player_video_surface(&mut self, entry: &Entry, cx: &Context<Self>) -> Stateful<Div> {
         let content = if self.native_video_ready {
             div().size_full()
@@ -746,50 +873,7 @@ impl Session {
                 .justify_center()
                 .child(img(frame).size_full().object_fit(ObjectFit::Contain))
         } else {
-            let backdrop = self.art_cover(entry.meta.background.as_ref());
-            let logo_image = entry.meta.logo.as_deref().and_then(|url| {
-                self.request_art(url);
-                self.loaded_art(url).cloned()
-            });
-            let logo_view = if let Some(image) = logo_image {
-                div()
-                    .w(sp(340.))
-                    .h(sp(120.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(contained_logo(image, Some(sp(340.)), sp(120.)))
-            } else {
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icons::icon(icons::BRAND, 72., ch(ACCENT)))
-            };
-            div()
-                .relative()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(div().absolute().inset_0().opacity(0.35).child(backdrop))
-                .child(
-                    div()
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .max_w(sp(560.))
-                        .px(sp(24.))
-                        .child(logo_view)
-                        .with_animation(
-                            "player-loading-logo-pulse",
-                            Animation::new(PLAYER_LOADING_PULSE_DURATION)
-                                .repeat()
-                                .with_easing(bounce(ease_in_out)),
-                            |el, delta| el.opacity(1.0 - 0.62 * delta),
-                        ),
-                )
+            self.render_player_loading_backdrop(&entry.meta)
         };
 
         div()
@@ -826,23 +910,7 @@ impl Session {
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let title_text = entry
-            .meta
-            .videos
-            .iter()
-            .find(|v| v.id == entry.video_id)
-            .map(|v| {
-                let ep_title = v.title.trim();
-                if ep_title.is_empty() {
-                    format!("{} · S{:02}E{:02}", entry.meta.name, v.season, v.episode)
-                } else {
-                    format!(
-                        "{} · S{:02}E{:02} · {ep_title}",
-                        entry.meta.name, v.season, v.episode
-                    )
-                }
-            })
-            .unwrap_or_else(|| entry.meta.name.clone());
+        let title_text = Self::format_player_title(&entry.meta, &entry.video_id);
 
         let stats_pill = self.player_stats_open.then(|| {
             let stats = &self.player_stats;
@@ -1650,11 +1718,15 @@ impl Session {
                     )
                     .on_click(cx.listener(move |s, _, _, cx| {
                         cx.stop_propagation();
-                        s.stop_playback();
-                        s.screen.autoplay_group = None;
-                        s.screen.page = Page::Details;
-                        s.screen.season = ep_season;
-                        s.fetch_streams(Arc::new(meta_for_click.clone()), ep_id.clone());
+                        if is_current {
+                            s.player_menu = PlayerMenu::None;
+                        } else {
+                            s.switch_to_episode(
+                                Arc::new(meta_for_click.clone()),
+                                ep_id.clone(),
+                                ep_season,
+                            );
+                        }
                         cx.notify();
                     }))
                     .tip(ep_tip),
