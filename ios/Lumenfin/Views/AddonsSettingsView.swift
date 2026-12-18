@@ -158,7 +158,7 @@ public struct AddonsSettingsView: View {
     private var showAudioPlaybackCard: Bool {
         matchesSearch(
             "audio", "playback", "player", "engine", "ksplayer", "preferred",
-            "infuse", "vlc", "seek", "interval", "hdr", "aspect", "fill", "leveler",
+            "infuse", "vlc", "seek", "interval", "hdr", "aspect", "fill",
             "channels", "stereo", "surround", "5.1", "7.1", "speed", "clock", "debug",
             "stats", "telemetry", "next episode", "countdown", "language"
         )
@@ -713,32 +713,6 @@ public struct AddonsSettingsView: View {
                         ) {
                             withAnimation(.snappy(duration: 0.18)) {
                                 store.audioChannels = channels
-                            }
-                        }
-                    }
-                }
-            }
-
-            Divider().overlay(LumenfinTheme.borderSubtle)
-
-            VStack(alignment: .leading, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Audio Leveler")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-                    Text(store.audioLeveler.summary)
-                        .font(.caption)
-                        .foregroundStyle(LumenfinTheme.fgTertiary)
-                }
-
-                HStack(spacing: 8) {
-                    ForEach(AudioLeveler.allCases) { level in
-                        selectableCapsuleButton(
-                            title: level.label,
-                            isSelected: store.audioLeveler == level
-                        ) {
-                            withAnimation(.snappy(duration: 0.18)) {
-                                store.audioLeveler = level
                             }
                         }
                     }

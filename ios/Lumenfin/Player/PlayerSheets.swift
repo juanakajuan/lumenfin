@@ -204,48 +204,6 @@ public struct PlayerTracksSheet: View {
         }
 
         VStack(alignment: .leading, spacing: 8) {
-            sectionTitle("AUDIO LEVELER · NIGHT MODE")
-
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 6) {
-                    ForEach(AudioLeveler.allCases) { level in
-                        let isSelected = controller.audioLeveler == level
-                        Button {
-                            store.audioLeveler = level
-                            controller.setAudioLeveler(level)
-                        } label: {
-                            Text(level.label)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                                .foregroundStyle(isSelected ? Color.white : LumenfinTheme.fgSecondary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(isSelected ? LumenfinTheme.accent : LumenfinTheme.surface)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                .strokeBorder(
-                                                    isSelected ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                                                    lineWidth: 1
-                                                )
-                                        )
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
-                Text(controller.audioLeveler.summary)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(LumenfinTheme.fgSecondary)
-            }
-            .padding(11)
-            .lumenfinGlassCard(cornerRadius: 12)
-        }
-
-        VStack(alignment: .leading, spacing: 8) {
             sectionTitle("AUDIO CHANNELS")
 
             VStack(alignment: .leading, spacing: 9) {
@@ -987,7 +945,6 @@ public struct PlayerSettingsSheet: View {
                     seekStepSection
                     playbackSpeedSection
                     videoAndColorSection
-                    audioLevelerSection
                     externalPlayersSection
                 }
                 .padding(.leading, 16)
@@ -1198,50 +1155,6 @@ public struct PlayerSettingsSheet: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(LumenfinTheme.surface)
         )
-    }
-
-    private var audioLevelerSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            sectionTitle("AUDIO LEVELER · NIGHT MODE")
-
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 6) {
-                    ForEach(AudioLeveler.allCases) { level in
-                        let isSelected = controller.audioLeveler == level
-                        Button {
-                            store.audioLeveler = level
-                            controller.setAudioLeveler(level)
-                        } label: {
-                            Text(level.label)
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                                .foregroundStyle(isSelected ? Color.white : LumenfinTheme.fgSecondary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(isSelected ? LumenfinTheme.accent : LumenfinTheme.surface)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                .strokeBorder(
-                                                    isSelected ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                                                    lineWidth: 1
-                                                )
-                                        )
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
-                Text(controller.audioLeveler.summary)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(LumenfinTheme.fgSecondary)
-            }
-            .padding(11)
-            .lumenfinGlassCard(cornerRadius: 12)
-        }
     }
 
     private var externalPlayersSection: some View {
