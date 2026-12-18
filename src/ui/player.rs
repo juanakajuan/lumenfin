@@ -10,7 +10,9 @@ use crate::{
     ui::{components::*, icons, theme::*},
 };
 use gpui::{prelude::*, *};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
+
+const PLAYER_LOADING_PULSE_DURATION: Duration = Duration::from_millis(1800);
 
 fn telemetry_status(
     stats: &PlayerStats,
@@ -772,19 +774,20 @@ impl Session {
                 .justify_center()
                 .child(div().absolute().inset_0().opacity(0.35).child(backdrop))
                 .child(
-                    column()
+                    div()
                         .relative()
+                        .flex()
                         .items_center()
-                        .gap(sp(14.))
+                        .justify_center()
                         .max_w(sp(560.))
                         .px(sp(24.))
                         .child(logo_view)
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(ca(FG_PRIMARY))
-                                .child("Loading stream…"),
+                        .with_animation(
+                            "player-loading-logo-pulse",
+                            Animation::new(PLAYER_LOADING_PULSE_DURATION)
+                                .repeat()
+                                .with_easing(bounce(ease_in_out)),
+                            |el, delta| el.opacity(1.0 - 0.62 * delta),
                         ),
                 )
         };
