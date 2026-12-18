@@ -14,7 +14,7 @@ Search and Details let a user search installed catalogs by title, inspect persis
 ## How to get to it (user POV)
 
 - Press `0` when focus is outside a text input or modal.
-- Press `Ctrl+K` from any non-player screen without an open modal.
+- Press `Ctrl+K` from any non-player, non-pending-episode screen without an open modal or active profile PIN lock.
 - Click the search icon in the Minimalistic floating pill bar (or click the top search bar in Standard layout).
 - Select any poster card on Board, Discover, Library, or Search results to open Details.
 
@@ -33,9 +33,10 @@ Preconditions:
   - `.agents/skills/verify/scripts/control-lumenfin type --run-id <run-id> --wait 0.5 i`
   - `.agents/skills/verify/scripts/control-lumenfin wait-request --run-id <run-id> --path-contains "/stremio/fixture/catalog/movie/verify-top/search=matrix.json" --status 200`
   - Capture `search/suggestions.png` with `.agents/skills/verify/scripts/control-lumenfin screenshot --run-id <run-id> search/suggestions.png`. The Search dropdown lists matching titles with `Press Enter for all results`.
-- **Submit query.** Press `Return`, wait for `search_history` persistence, and wait `1.2` seconds for posters to render:
-  - `.agents/skills/verify/scripts/control-lumenfin key --run-id <run-id> --wait 0.5 Return`
+- **Submit query.** Press `Return`, wait for `search_history` persistence and poster delivery, then capture `search/results.png`:
+  - `.agents/skills/verify/scripts/control-lumenfin key --run-id <run-id> --wait 1.2 Return`
   - `.agents/skills/verify/scripts/control-lumenfin wait-profile --run-id <run-id> --expr '"matrix" in data.get("search_history", [])'`
+  - `.agents/skills/verify/scripts/control-lumenfin wait-request --run-id <run-id> --path-contains "/art/matrix-poster.png" --status 200`
   - Capture `search/results.png` with `.agents/skills/verify/scripts/control-lumenfin screenshot --run-id <run-id> search/results.png`.
 - **Confirm history persistence.** Run `.agents/skills/verify/scripts/control-lumenfin profile --run-id <run-id>`. `search_history` starts with `"matrix"`.
 - **Open movie Details.** Click the first `The Matrix` poster card at `(115, 300)`. Run `.agents/skills/verify/scripts/control-lumenfin click --run-id <run-id> --wait 0.5 115 300` and wait for stream lookup with `.agents/skills/verify/scripts/control-lumenfin wait-request --run-id <run-id> --path-contains "/stremio/fixture/stream/movie/tt0133093.json" --status 200`. Capture `search/details-all.png`. Details shows `The Matrix` metadata on the left and the right streams panel with `All (2)`, `TorBox (1)`, `TorBox test`, and `Direct 1080p`.
@@ -45,6 +46,6 @@ Preconditions:
 ## Gotchas
 
 - Typing `1`–`6` while on Search types characters into the search box instead of switching tabs. When the Search dropdown (`Recent searches` or live suggestions) is open, the first `Escape` closes the dropdown and a second `Escape` leaves Search.
-- Entering an `http://`, `https://`, `stremio://`, or `magnet:` string in Search does not run a catalog query: `/manifest.json` URLs install an add-on, and other HTTP/magnet URLs start direct playback.
+- Entering an `http://`, `https://`, `stremio://`, or `magnet:` string in Search does not run a catalog query: any `stremio://` URL or `http(s)://.../manifest.json` URL installs an add-on, and other HTTP/magnet URLs start direct playback. Pasting (`Ctrl+V`) such a URL into Search triggers install or direct playback immediately without pressing `Return`.
 - Online runs have both `Cinemeta` and `Lumenfin Fixture` installed, so `Popular - Movie` appears above `Verify Movies`. Searching `matrix` places `The Matrix` (`tt0133093`) in slot 1 `(115, 300)` both online and offline.
 - The `All` / `TorBox` pills only appear when more than one stream is returned and at least one matches TorBox (`Lumenfin Fixture` returns two streams for `tt0133093` to satisfy this precondition).
