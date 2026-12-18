@@ -454,8 +454,8 @@ public final class KSPlayerController {
         try? audioSession.setActive(true)
     }
 
-    private func makeOptions(for session: PlaybackSession, startPlayTime: TimeInterval) -> KSOptions {
-        let options = KSOptions()
+    private func makeOptions(for session: PlaybackSession, startPlayTime: TimeInterval) -> PacedPlayerOptions {
+        let options = PacedPlayerOptions()
         options.startPlayTime = startPlayTime > 1 ? startPlayTime : 0
         options.hardwareDecode = true
         options.registerRemoteControll = true
@@ -513,6 +513,7 @@ public final class KSPlayerController {
             options: options,
             delegate: proxy
         )
+        options.layer = layer
         playerLayer = layer
         currentTime = options.startPlayTime
         userPaused = !autoPlay
@@ -1621,6 +1622,30 @@ public struct KSPlayerSurfaceView: UIViewRepresentable {
 }
 
 // MARK: - Delegate Proxy & Internal Types
+
+private final class PacedPlayerOptions: KSOptions {
+    weak var layer: KSPlayerLayer?
+    private var pacer = FramePacer()
+
+    override func videoClockSync(
+        main: KSClock,
+        nextVideoTime: TimeInterval,
+        fps: Double,
+        frameCount: Int
+    ) -> (Double, ClockProcessType) {
+        let (difference, action) = super.videoClockSync(
+            main: main, nextVideoTime: nextVideoTime, fps: fps, frameCount: frameCount
+        )
+        guard layer?.player.playbackRate == 1, action == .next || action == .remain else {
+            pacer = FramePacer()
+            return (difference, action)
+        }
+        guard let display = pacer.shouldDisplay(
+            pts: nextVideoTime, hostTime: CACurrentMediaTime(), clockDifference: difference, fps: fps
+        ) else { return (difference, action) }
+        return (difference, display ? .next : .remain)
+    }
+}
 
 @MainActor
 private final class KSPlayerDelegateProxy: NSObject, KSPlayerLayerDelegate {

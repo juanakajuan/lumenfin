@@ -32,6 +32,10 @@ public struct HomeView: View {
 
     public init() {}
 
+    private var shouldAnimateSpotlight: Bool {
+        store.showSpotlight && store.activePlayback == nil
+    }
+
     private var spotlightItems: [MediaMeta] {
         guard store.showSpotlight else { return [] }
         var seen = Set<String>()
@@ -134,9 +138,9 @@ public struct HomeView: View {
                 tick: spotlightTick,
                 autoplay: store.spotlightAutoplay,
                 count: spotlightItems.count,
-                show: store.showSpotlight
+                show: shouldAnimateSpotlight
             )) {
-                guard store.showSpotlight, !spotlightItems.isEmpty else {
+                guard shouldAnimateSpotlight, !spotlightItems.isEmpty else {
                     kenBurnsActive = false
                     return
                 }
