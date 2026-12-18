@@ -177,20 +177,6 @@ static void wakeup(void *context) {
     mpv_wakeup(context);
 }
 
-static void set_opaque_alpha(uint8_t *pixels, size_t pixel_count) {
-#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && \
-    __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    uint32_t *pixels32 = (uint32_t *)(void *)pixels;
-    for (size_t i = 0; i < pixel_count; i++) {
-        pixels32[i] |= 0xFF000000u;
-    }
-#else
-    for (size_t i = 0; i < pixel_count; i++) {
-        pixels[i * 4u + 3u] = 255u;
-    }
-#endif
-}
-
 static int frame(mpv_render_context *renderer, Surface *surface) {
     if (!surface->pixels) return 0;
 
@@ -213,15 +199,12 @@ static int frame(mpv_render_context *renderer, Surface *surface) {
 
     mpv_render_param target[] = {
         {MPV_RENDER_PARAM_SW_SIZE, surface->size},
-        {MPV_RENDER_PARAM_SW_FORMAT, "bgr0"},
+        {MPV_RENDER_PARAM_SW_FORMAT, "bgra"},
         {MPV_RENDER_PARAM_SW_STRIDE, &surface->stride},
         {MPV_RENDER_PARAM_SW_POINTER, dst},
         {MPV_RENDER_PARAM_INVALID, NULL},
     };
     if (mpv_render_context_render(renderer, target) < 0) return -1;
-
-    size_t pixel_count = (size_t)surface->size[0] * (size_t)surface->size[1];
-    set_opaque_alpha(dst, pixel_count);
 
     if (surface->shm_fd >= 0) {
         uint64_t committed = shm_done_stamp(seq);
@@ -238,7 +221,9 @@ static int frame(mpv_render_context *renderer, Surface *surface) {
         };
         surface->seq++;
         if (fwrite(desc, sizeof(desc), 1, stdout) != 1) return -1;
-        return fflush(stdout) == 0 ? 0 : -1;
+        if (fflush(stdout) != 0) return -1;
+        mpv_render_context_report_swap(renderer);
+        return 0;
     }
 
     uint32_t header[2] = {
@@ -247,7 +232,9 @@ static int frame(mpv_render_context *renderer, Surface *surface) {
     };
     if (fwrite(header, sizeof(header), 1, stdout) != 1) return -1;
     if (fwrite(dst, surface->frame_bytes, 1, stdout) != 1) return -1;
-    return fflush(stdout) == 0 ? 0 : -1;
+    if (fflush(stdout) != 0) return -1;
+    mpv_render_context_report_swap(renderer);
+    return 0;
 }
 
 int main(int argc, char **argv) {

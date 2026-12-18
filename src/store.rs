@@ -13,7 +13,8 @@ use std::{
     io::{BufReader, BufWriter, ErrorKind, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{Arc, Condvar, Mutex, OnceLock},
+    thread,
 };
 use tempfile::NamedTempFile;
 use url::Url;
@@ -1180,6 +1181,135 @@ impl Data {
         File::open(dir)
             .and_then(|folder| folder.sync_all())
             .map_err(|_| failure.to_owned())
+    }
+}
+
+struct ProfileSaverState {
+    pending: Option<Data>,
+    in_flight: bool,
+    closed: bool,
+    last_error: Option<String>,
+}
+
+struct ProfileSaverInner {
+    state: Mutex<ProfileSaverState>,
+    work_cv: Condvar,
+    flush_cv: Condvar,
+}
+
+type SaveWriteFn = Box<dyn Fn(&Data) -> Result<(), String> + Send + Sync>;
+
+pub struct ProfileSaver {
+    inner: Arc<ProfileSaverInner>,
+    worker: Option<thread::JoinHandle<()>>,
+    fallback_write: SaveWriteFn,
+    fallback_error: Box<dyn Fn(String) + Send + Sync>,
+}
+
+impl ProfileSaver {
+    pub fn new(on_error: impl Fn(String) + Send + Sync + 'static) -> Self {
+        Self::with_writer(|data| data.save(), on_error)
+    }
+
+    fn with_writer(
+        write_fn: impl Fn(&Data) -> Result<(), String> + Send + Sync + 'static,
+        on_error: impl Fn(String) + Send + Sync + 'static,
+    ) -> Self {
+        let write_fn = Arc::new(write_fn);
+        let on_error = Arc::new(on_error);
+        let inner = Arc::new(ProfileSaverInner {
+            state: Mutex::new(ProfileSaverState {
+                pending: None,
+                in_flight: false,
+                closed: false,
+                last_error: None,
+            }),
+            work_cv: Condvar::new(),
+            flush_cv: Condvar::new(),
+        });
+        let worker_inner = Arc::clone(&inner);
+        let worker_write = Arc::clone(&write_fn);
+        let worker_error = Arc::clone(&on_error);
+        let worker = thread::Builder::new()
+            .name("lumenfin-profile-saver".to_owned())
+            .spawn(move || {
+                let mut state = worker_inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    while state.pending.is_none() && !state.closed {
+                        state = worker_inner
+                            .work_cv
+                            .wait(state)
+                            .unwrap_or_else(|e| e.into_inner());
+                    }
+                    if let Some(data) = state.pending.take() {
+                        state.in_flight = true;
+                        drop(state);
+                        let err_msg = (worker_write)(&data).err();
+                        state = worker_inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                        state.in_flight = false;
+                        state.last_error = err_msg.clone();
+                        worker_inner.flush_cv.notify_all();
+                        if let Some(err) = err_msg {
+                            drop(state);
+                            (worker_error)(err);
+                            state = worker_inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                        }
+                    } else if state.closed {
+                        break;
+                    }
+                }
+            })
+            .ok();
+        Self {
+            inner,
+            worker,
+            fallback_write: Box::new(move |data| (write_fn)(data)),
+            fallback_error: Box::new(move |err| (on_error)(err)),
+        }
+    }
+
+    pub fn enqueue(&self, data: Data) {
+        if self.worker.is_none() {
+            let err_msg = (self.fallback_write)(&data).err();
+            let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.last_error = err_msg.clone();
+            if let Some(err) = err_msg {
+                drop(state);
+                (self.fallback_error)(err);
+            }
+            return;
+        }
+        let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.pending = Some(data);
+        self.inner.work_cv.notify_one();
+    }
+
+    pub fn flush(&self) -> Result<(), String> {
+        let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        while state.pending.is_some() || state.in_flight {
+            state = self
+                .inner
+                .flush_cv
+                .wait(state)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+        match &state.last_error {
+            Some(err) => Err(err.clone()),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for ProfileSaver {
+    fn drop(&mut self) {
+        {
+            let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.closed = true;
+            self.inner.work_cv.notify_all();
+        }
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -2578,5 +2708,47 @@ mod tests {
         );
         assert_eq!(data.addons.len(), 3);
         assert_eq!(data.addons[1].name, "Addon C");
+    }
+
+    #[test]
+    fn profile_saver_coalesces_writes_and_reports_errors() {
+        use std::sync::mpsc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let save_dir = dir.path().to_path_buf();
+        let (tx, rx) = mpsc::channel();
+        let saver = ProfileSaver::with_writer(
+            move |data| data.write(&save_dir),
+            move |err| {
+                let _ = tx.send(err);
+            },
+        );
+
+        let first = Data {
+            language: "fra".into(),
+            ..Default::default()
+        };
+        let second = Data {
+            language: "jpn".into(),
+            ..Default::default()
+        };
+        saver.enqueue(first);
+        saver.enqueue(second);
+        saver.flush().unwrap();
+
+        let loaded = Data::read(dir.path()).unwrap();
+        assert_eq!(loaded.language, "jpn");
+        assert!(rx.try_recv().is_err());
+
+        let (err_tx, err_rx) = mpsc::channel();
+        let failing = ProfileSaver::with_writer(
+            |_| Err("disk full".into()),
+            move |err| {
+                let _ = err_tx.send(err);
+            },
+        );
+        failing.enqueue(Data::default());
+        assert_eq!(failing.flush().unwrap_err(), "disk full");
+        assert_eq!(err_rx.recv().unwrap(), "disk full");
     }
 }

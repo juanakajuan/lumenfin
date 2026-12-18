@@ -18,7 +18,7 @@ use std::{
     collections::{HashMap, VecDeque},
     io::Read,
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -500,10 +500,13 @@ pub struct FrameMetrics {
     pub presented_fps: f64,
     pub frame_ms_avg: f64,
     pub frame_ms_max: f64,
+    pub late_frames: u64,
+    pub recent_late_frames: u64,
     window_times: VecDeque<(Instant, DropCounts)>,
     pending: bool,
     superseded: u64,
     recent_drops: DropCounts,
+    native_measured: bool,
 }
 
 impl FrameMetrics {
@@ -517,6 +520,8 @@ impl FrameMetrics {
         self.recent_drops = DropCounts::default();
         self.frame_ms_avg = 0.;
         self.frame_ms_max = 0.;
+        self.recent_late_frames = 0;
+        self.native_measured = false;
     }
 
     fn queue_frame(&mut self) {
@@ -526,13 +531,27 @@ impl FrameMetrics {
         self.pending = true;
     }
 
+    #[cfg(test)]
     fn draw_pending(&mut self, stats: &player::PlayerStats, paused: bool) {
+        self.draw_pending_with_speed(stats, paused, 1.0);
+    }
+
+    fn draw_pending_with_speed(&mut self, stats: &player::PlayerStats, paused: bool, speed: f64) {
         if std::mem::take(&mut self.pending) {
             if paused {
                 self.presented_frames += 1;
                 self.clear_gap();
             } else {
-                self.record_frame_at(Instant::now(), self.drop_counts(stats));
+                let target_fps = if stats.container_fps > 1.0 && speed.is_finite() && speed > 0.0 {
+                    stats.container_fps * speed
+                } else {
+                    0.0
+                };
+                self.record_frame_at_with_target(
+                    Instant::now(),
+                    self.drop_counts(stats),
+                    target_fps,
+                );
             }
         }
     }
@@ -550,6 +569,9 @@ impl FrameMetrics {
     }
 
     fn measuring(&self) -> bool {
+        if self.native_measured {
+            return false;
+        }
         match (self.window_times.front(), self.window_times.back()) {
             (Some((first, _)), Some((last, _))) => {
                 last.duration_since(*first) < Duration::from_millis(500)
@@ -558,14 +580,65 @@ impl FrameMetrics {
         }
     }
 
-    fn record_frame_at(&mut self, now: Instant, drops: DropCounts) {
+    pub fn sync_from_native(
+        &mut self,
+        native: wayland_video::NativeFrameTelemetry,
+        stats: &player::PlayerStats,
+        paused: bool,
+    ) {
+        if paused {
+            self.presented_frames = native.presented_frames;
+            self.clear_gap();
+            return;
+        }
+        let now = Instant::now();
+        let drops = self.drop_counts(stats);
         if self
             .window_times
             .back()
-            .is_some_and(|(prev, _)| now.duration_since(*prev) > Duration::from_millis(500))
+            .is_some_and(|(prev, _)| now.duration_since(*prev) > Duration::from_secs(2))
         {
-            self.clear_gap();
+            self.window_times.clear();
         }
+        self.window_times.push_back((now, drops));
+        while self
+            .window_times
+            .front()
+            .is_some_and(|(t, _)| now.duration_since(*t) > Duration::from_secs(1))
+        {
+            self.window_times.pop_front();
+        }
+        if let Some(&(_, previous)) = self.window_times.front() {
+            self.recent_drops = drops.saturating_sub(previous);
+        }
+        self.presented_frames = native.presented_frames;
+        self.presented_fps = native.presented_fps;
+        self.frame_ms_avg = native.frame_ms_avg;
+        self.frame_ms_max = native.frame_ms_max;
+        self.recent_late_frames = native.late_frames_recent;
+        self.late_frames = native.late_frames_total;
+        self.native_measured = native.presented_frames >= 2 && native.presented_fps > 0.0;
+    }
+
+    #[cfg(test)]
+    fn record_frame_at(&mut self, now: Instant, drops: DropCounts) {
+        self.record_frame_at_with_target(now, drops, 0.0);
+    }
+
+    fn record_frame_at_with_target(&mut self, now: Instant, drops: DropCounts, target_fps: f64) {
+        let prev_dt = self
+            .window_times
+            .back()
+            .map(|(prev, _)| now.duration_since(*prev));
+        if prev_dt.is_some_and(|dt| dt > Duration::from_millis(500)) {
+            self.clear_gap();
+        } else if let Some(dt) = prev_dt
+            && target_fps > 1.0
+            && dt.as_secs_f64() * 1000.0 > (1000.0 / target_fps) * 1.45
+        {
+            self.late_frames += 1;
+        }
+        self.native_measured = false;
         self.presented_frames += 1;
         self.window_times.push_back((now, drops));
         while self
@@ -587,6 +660,18 @@ impl FrameMetrics {
                     .zip(self.window_times.iter().skip(1))
                     .map(|((a, _), (b, _))| b.duration_since(*a).as_secs_f64() * 1000.)
                     .fold(0., f64::max);
+                self.recent_late_frames = if target_fps > 1.0 {
+                    let threshold_ms = (1000.0 / target_fps) * 1.45;
+                    self.window_times
+                        .iter()
+                        .zip(self.window_times.iter().skip(1))
+                        .filter(|((a, _), (b, _))| {
+                            b.duration_since(*a).as_secs_f64() * 1000. > threshold_ms
+                        })
+                        .count() as u64
+                } else {
+                    0
+                };
             }
         }
     }
@@ -724,6 +809,60 @@ pub enum Message {
     DiscordStatus(discord::Status),
     Art(String, Option<Arc<Image>>),
     SpotlightBackdrop(String, u32, Option<Arc<ui::spotlight::PreparedBackdrop>>),
+    SaveError(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlaybackMsgNotifyKind {
+    TelemetryOrHud,
+    BackgroundQuiet,
+    AlwaysNotify,
+}
+
+fn classify_message_for_notify(msg: &Message) -> PlaybackMsgNotifyKind {
+    match msg {
+        Message::Playback(_, player::Event::Progress(..) | player::Event::Stats(..))
+        | Message::EngineStats(_) => PlaybackMsgNotifyKind::TelemetryOrHud,
+        Message::Playback(
+            _,
+            player::Event::State(_)
+            | player::Event::VideoReady
+            | player::Event::Ended
+            | player::Event::Stopped
+            | player::Event::Error(_),
+        )
+        | Message::SaveError(_) => PlaybackMsgNotifyKind::AlwaysNotify,
+        Message::SyncProgressPushed(..) | Message::DiscordStatus(_) | Message::Art(..) => {
+            PlaybackMsgNotifyKind::BackgroundQuiet
+        }
+        _ => PlaybackMsgNotifyKind::AlwaysNotify,
+    }
+}
+
+pub fn compute_video_geometry(window: &Window) -> wayland_video::SurfaceGeometry {
+    let vp = window.viewport_size();
+    let scale = window.scale_factor();
+    let inset = if matches!(window.window_decorations(), Decorations::Client { .. })
+        && !window.is_fullscreen()
+    {
+        window.client_inset().map_or(0.0, f32::from).max(0.0)
+    } else {
+        0.0
+    };
+    let logical_w = (f32::from(vp.width) - 2.0 * inset).round().max(1.0);
+    let logical_h = (f32::from(vp.height) - 2.0 * inset).round().max(1.0);
+    let physical_w = (logical_w * scale).round().max(1.0);
+    let physical_h = (logical_h * scale).round().max(1.0);
+    wayland_video::SurfaceGeometry {
+        x: inset.round() as i32,
+        y: inset.round() as i32,
+        logical_width: logical_w as u32,
+        logical_height: logical_h as u32,
+        physical_width: physical_w as u32,
+        physical_height: physical_h as u32,
+        buffer_scale: scale.ceil().max(1.0) as i32,
+    }
+    .sanitized()
 }
 
 pub struct Session {
@@ -773,6 +912,10 @@ pub struct Session {
     stale_frames: Vec<Arc<RenderImage>>,
     video_rx: Option<async_channel::Receiver<image::RgbaImage>>,
     video_viewport: Option<(u32, u32)>,
+    wayland_target: Option<wayland_video::WaylandTarget>,
+    window_video_geometry: wayland_video::SurfaceGeometry,
+    native_video_handle: Arc<Mutex<Option<wayland_video::WaylandVideoHandle>>>,
+    pub native_video_ready: bool,
     pub controls: Option<std::sync::mpsc::Sender<player::Control>>,
     player_thread: Option<thread::JoinHandle<()>>,
     pub playback_state: player::PlaybackState,
@@ -815,6 +958,8 @@ pub struct Session {
     volume_save_dirty: bool,
     volume_save_gen: u64,
     volume_save_timer: Option<Task<()>>,
+    profile_saver: store::ProfileSaver,
+    applied_window_bg: WindowBackgroundAppearance,
 }
 
 fn fetch_art(client: &reqwest::blocking::Client, src: &str) -> Option<Arc<Image>> {
@@ -865,6 +1010,10 @@ impl Session {
                 if this
                     .update(cx, |s, cx| {
                         let vol_gen_before = s.volume_save_gen;
+                        let toast_seq_before = s.toast_seq;
+                        let playing_before = s.playing.is_some();
+                        let native_ready_before = s.native_video_ready;
+                        let msg_kind = classify_message_for_notify(&msg);
                         s.receive(msg);
                         if s.volume_save_dirty
                             && (vol_gen_before != s.volume_save_gen
@@ -876,7 +1025,14 @@ impl Session {
                             s.clear_frame();
                         }
                         s.flush_stale_frames(cx);
-                        cx.notify()
+                        if s.should_notify_after_receive(
+                            msg_kind,
+                            toast_seq_before,
+                            playing_before,
+                            native_ready_before,
+                        ) {
+                            cx.notify();
+                        }
                     })
                     .is_err()
                 {
@@ -914,6 +1070,12 @@ impl Session {
             .map(|a| a.server_url.clone())
             .unwrap_or_else(|| sync::DEFAULT_SYNC_URL.to_owned());
         let has_sync_account = data.sync_account.is_some();
+        let wayland_target = wayland_video::WaylandTarget::from_window(window);
+        let window_video_geometry = compute_video_geometry(window);
+        let save_tx = tx.clone();
+        let profile_saver = store::ProfileSaver::new(move |err| {
+            let _ = save_tx.send_blocking(Message::SaveError(err));
+        });
         let initial_profile_lock =
             profiles::ProfileLockState::initial_for(data.active_profile(), Instant::now());
         let mut s = Self {
@@ -963,6 +1125,10 @@ impl Session {
             stale_frames: vec![],
             video_rx: None,
             video_viewport: None,
+            wayland_target,
+            window_video_geometry,
+            native_video_handle: Arc::new(Mutex::new(None)),
+            native_video_ready: false,
             controls: None,
             player_thread: None,
             playback_state: player::PlaybackState {
@@ -1008,6 +1174,8 @@ impl Session {
             volume_save_dirty: false,
             volume_save_gen: 0,
             volume_save_timer: None,
+            profile_saver,
+            applied_window_bg: WindowBackgroundAppearance::Blurred,
         };
         if has_sync_account {
             s.sync_now(true);
@@ -1071,7 +1239,14 @@ impl Session {
                     if this
                         .update(cx, |s, cx| {
                             s.engine_stats = stats;
-                            cx.notify();
+                            let shm_active_unpaused = s.playing.is_some()
+                                && !s.data.external_player
+                                && !s.playback_state.paused
+                                && !s.native_video_ready
+                                && s.frame.is_some();
+                            if !shm_active_unpaused {
+                                cx.notify();
+                            }
                         })
                         .is_err()
                     {
@@ -1082,6 +1257,7 @@ impl Session {
         })
         .detach();
         cx.observe_window_bounds(window, |s, window, cx| {
+            s.sync_video_geometry(window);
             if s.sync_window_state(window) {
                 s.window_save_dirty = true;
                 s.window_save_gen = s.window_save_gen.wrapping_add(1);
@@ -1093,7 +1269,7 @@ impl Session {
                     let _ = this.update(cx, |s, _| {
                         if s.window_save_dirty && s.window_save_gen == save_gen {
                             s.window_save_dirty = false;
-                            s.save();
+                            s.save_async();
                         }
                     });
                 })
@@ -2221,7 +2397,7 @@ impl Session {
                 if s.volume_save_dirty {
                     s.volume_save_dirty = false;
                     s.volume_save_timer = None;
-                    s.save();
+                    s.save_async();
                 }
             });
         }));
@@ -2504,6 +2680,8 @@ impl Session {
         self.playing_stream_url = None;
         self.playing_stream_label = None;
         self.clear_frame();
+        self.native_video_ready = false;
+        self.shutdown_native_video();
         self.player_menu = PlayerMenu::None;
         self.player_hud_hovered = false;
         self.player_volume_scroll_accum = 0.0;
@@ -2516,9 +2694,59 @@ impl Session {
         self.sync_discord_presence();
     }
 
+    fn shutdown_native_video(&mut self) {
+        let handle = self
+            .native_video_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(handle) = handle {
+            handle.shutdown();
+        }
+    }
+
+    pub fn is_native_video_active(&self) -> bool {
+        self.native_video_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    pub fn sync_video_geometry(&mut self, window: &Window) {
+        let geom = compute_video_geometry(window);
+        if geom != self.window_video_geometry {
+            self.window_video_geometry = geom;
+            let handle = self
+                .native_video_handle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(handle) = handle {
+                handle.set_geometry(geom);
+            }
+        }
+    }
+
+    pub fn sync_window_background(&mut self, window: &Window) {
+        let desired =
+            if self.profile_lock.is_locked() || self.playing.is_none() || self.data.external_player
+            {
+                WindowBackgroundAppearance::Blurred
+            } else if self.native_video_ready || self.is_native_video_active() {
+                WindowBackgroundAppearance::Transparent
+            } else {
+                WindowBackgroundAppearance::Opaque
+            };
+        if desired != self.applied_window_bg {
+            self.applied_window_bg = desired;
+            window.set_background_appearance(desired);
+        }
+    }
+
     pub fn shutdown_player(&mut self) {
         self.stop_playback();
         self.flush_volume_save();
+        self.shutdown_native_video();
         if let Some(handle) = self.player_thread.take() {
             let deadline = Instant::now() + Duration::from_millis(500);
             while !handle.is_finished() && Instant::now() < deadline {
@@ -2539,7 +2767,7 @@ impl Session {
     pub fn keep_player_overlay_visible(&self) -> bool {
         self.player_menu != PlayerMenu::None
             || self.playback_state.paused
-            || self.frame.is_none()
+            || (self.frame.is_none() && !self.native_video_ready)
             || self.player_hud_hovered
     }
 
@@ -2775,11 +3003,64 @@ impl Session {
         self.start_engine();
     }
 
+    pub fn save_async(&mut self) {
+        if self.read_only {
+            self.status = "Could not load your profile. Changes are temporary.".into();
+        } else {
+            self.profile_saver.enqueue(self.data.clone());
+        }
+    }
+
     pub fn save(&mut self) {
         if self.read_only {
             self.status = "Could not load your profile. Changes are temporary.".into()
-        } else if let Err(e) = self.data.save() {
-            self.status = e
+        } else {
+            self.profile_saver.enqueue(self.data.clone());
+            if let Err(e) = self.profile_saver.flush() {
+                self.status = e
+            }
+        }
+    }
+
+    fn has_visible_next_episode_card(&self) -> bool {
+        self.player_menu == PlayerMenu::None
+            && self
+                .playing
+                .as_ref()
+                .and_then(|entry| self.next_episode_countdown(entry))
+                .is_some()
+    }
+
+    fn should_notify_after_receive(
+        &self,
+        kind: PlaybackMsgNotifyKind,
+        toast_seq_before: u64,
+        playing_before: bool,
+        native_ready_before: bool,
+    ) -> bool {
+        if playing_before != self.playing.is_some()
+            || native_ready_before != self.native_video_ready
+            || toast_seq_before != self.toast_seq
+        {
+            return true;
+        }
+        if self.playing.is_none()
+            || self.data.external_player
+            || self.playback_state.paused
+            || (!self.native_video_ready && self.frame.is_none())
+        {
+            return true;
+        }
+        match kind {
+            PlaybackMsgNotifyKind::AlwaysNotify => true,
+            PlaybackMsgNotifyKind::BackgroundQuiet => false,
+            PlaybackMsgNotifyKind::TelemetryOrHud => {
+                self.native_video_ready
+                    && (!self.player_overlay.is_hidden()
+                        || self.player_menu != PlayerMenu::None
+                        || self.player_stats_open
+                        || self.has_visible_next_episode_card())
+            }
         }
     }
 
@@ -3560,6 +3841,7 @@ impl Session {
             }
             Message::Playback(g, event) if g == self.playback_generation => self.playback(event),
             Message::DiscordStatus(status) => self.discord_status = status,
+            Message::SaveError(err) => self.status = err,
             _ => {}
         }
     }
@@ -3987,6 +4269,8 @@ impl Session {
         self.playback_generation = self.playback_generation.wrapping_add(1);
         let playback_gen = self.playback_generation;
         self.clear_frame();
+        self.native_video_ready = false;
+        self.shutdown_native_video();
         if let Some(handle) = self.player_thread.take()
             && handle.is_finished()
         {
@@ -4036,8 +4320,25 @@ impl Session {
             self.video_rx = Some(frames);
             sink
         });
+        let native_target = (!self.data.external_player)
+            .then_some(self.wayland_target)
+            .flatten()
+            .map(|wayland| {
+                let ready_tx = tx.clone();
+                player::NativePlaybackTarget {
+                    wayland,
+                    geometry: self.window_video_geometry,
+                    active_handle: Arc::clone(&self.native_video_handle),
+                    on_ready: Arc::new(move || {
+                        let _ = ready_tx.send_blocking(Message::Playback(
+                            playback_gen,
+                            player::Event::VideoReady,
+                        ));
+                    }),
+                }
+            });
         let handle = thread::spawn(move || {
-            player::play(stream, start, config, frame_sink, rx, |e| {
+            player::play_with_native(stream, start, config, frame_sink, native_target, rx, |e| {
                 let _ = tx.send_blocking(Message::Playback(playback_gen, e));
             });
         });
@@ -4096,6 +4397,22 @@ impl Session {
             }
             Stats(stats) => {
                 self.player_stats = stats;
+                let handle = self
+                    .native_video_handle
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                if let Some(handle) = handle {
+                    self.frame_metrics.sync_from_native(
+                        handle.telemetry(),
+                        &self.player_stats,
+                        self.playback_state.paused,
+                    );
+                }
+                return;
+            }
+            VideoReady => {
+                self.native_video_ready = true;
                 return;
             }
             _ => {}
@@ -4110,6 +4427,8 @@ impl Session {
             self.playing_stream_url = None;
             self.playing_stream_label = None;
             self.clear_frame();
+            self.native_video_ready = false;
+            self.shutdown_native_video();
             self.flush_volume_save();
             self.next_episode_dismissed_for.take()
         } else {
@@ -4159,7 +4478,7 @@ impl Session {
                 self.show_toast(err);
                 return;
             }
-            State(_) | Stats(_) => unreachable!(),
+            State(_) | Stats(_) | VideoReady => unreachable!(),
         }
         if e.watched
             && self.data.autoplay
@@ -4177,7 +4496,11 @@ impl Session {
         }
         let is_terminal = matches!(event, Ended | Stopped);
         self.data.record(e);
-        self.save();
+        if is_terminal {
+            self.save();
+        } else {
+            self.save_async();
+        }
         if let Some(saved_entry) = self.data.history.first().cloned() {
             let should_push = is_terminal
                 || self
@@ -4388,6 +4711,9 @@ fn main() {
                 app_id: Some(APP_ID.into()),
                 icon: load_window_icon(),
                 window_background: WindowBackgroundAppearance::Blurred,
+                inactive_frame_interval: None,
+                low_power_frame_interval: None,
+                thermal_frame_interval: None,
                 ..Default::default()
             },
             move |w, cx| {
@@ -4404,6 +4730,7 @@ fn main() {
                         s.shutdown_discord();
                         s.flush_window_state(w);
                         s.shutdown_engine();
+                        let _ = s.profile_saver.flush();
                     });
                     true
                 });
@@ -4932,5 +5259,69 @@ mod tests {
         assert!(sec_form.error.is_none());
         assert!(sec_form.sessions_loaded);
         assert!(!sec_form.revoke_other_sessions);
+    }
+
+    #[test]
+    fn frame_metrics_tracks_late_frames_and_syncs_native_telemetry() {
+        let mut metrics = FrameMetrics::default();
+        let t0 = Instant::now();
+        let drops = DropCounts::default();
+        metrics.record_frame_at_with_target(t0, drops, 24.0);
+        metrics.record_frame_at_with_target(t0 + Duration::from_millis(42), drops, 24.0);
+        assert_eq!(metrics.late_frames, 0);
+        assert_eq!(metrics.recent_late_frames, 0);
+
+        metrics.record_frame_at_with_target(t0 + Duration::from_millis(120), drops, 24.0);
+        assert_eq!(metrics.late_frames, 1);
+        assert_eq!(metrics.recent_late_frames, 1);
+
+        let native = wayland_video::NativeFrameTelemetry {
+            presented_frames: 120,
+            presented_fps: 23.98,
+            frame_ms_avg: 41.7,
+            frame_ms_max: 42.1,
+            late_frames_recent: 2,
+            late_frames_total: 5,
+            first_frame_ready: true,
+        };
+        let stats = player::PlayerStats {
+            mpv_vo_drops: 1,
+            ..Default::default()
+        };
+        metrics.sync_from_native(native, &stats, false);
+        assert!(!metrics.measuring());
+        assert_eq!(metrics.presented_frames, 120);
+        assert!((metrics.presented_fps - 23.98).abs() < 0.001);
+        assert_eq!(metrics.recent_late_frames, 2);
+        assert_eq!(metrics.late_frames, 5);
+    }
+
+    #[test]
+    fn classify_message_for_notify_separates_cadence_events() {
+        use super::{Message, PlaybackMsgNotifyKind, classify_message_for_notify};
+
+        assert_eq!(
+            classify_message_for_notify(&Message::Playback(1, player::Event::Progress(1.0, 10.0))),
+            PlaybackMsgNotifyKind::TelemetryOrHud
+        );
+        assert_eq!(
+            classify_message_for_notify(&Message::Playback(
+                1,
+                player::Event::Stats(player::PlayerStats::default())
+            )),
+            PlaybackMsgNotifyKind::TelemetryOrHud
+        );
+        assert_eq!(
+            classify_message_for_notify(&Message::Playback(1, player::Event::VideoReady)),
+            PlaybackMsgNotifyKind::AlwaysNotify
+        );
+        assert_eq!(
+            classify_message_for_notify(&Message::DiscordStatus(super::discord::Status::Disabled)),
+            PlaybackMsgNotifyKind::BackgroundQuiet
+        );
+        assert_eq!(
+            classify_message_for_notify(&Message::SaveError("err".into())),
+            PlaybackMsgNotifyKind::AlwaysNotify
+        );
     }
 }

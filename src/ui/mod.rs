@@ -706,6 +706,8 @@ impl Render for Session {
         self.flush_stale_frames(cx);
         self.arm_toast_timer(cx);
         self.sync_spotlight_autoplay(cx);
+        self.sync_window_background(window);
+        self.sync_video_geometry(window);
         let scale = self.ui_scale_factor();
         window.set_rem_size(px(BASE_REM_PX * scale));
 
@@ -745,14 +747,18 @@ impl Render for Session {
         }
 
         if self.playing.is_some() && !self.data.external_player {
-            return div()
+            let root = div()
                 .id("player-root")
                 .size_full()
-                .bg(c(PURE_BLACK))
                 .text_color(ca(FG_PRIMARY))
                 .track_focus(&self.focus)
-                .on_key_down(cx.listener(Self::key))
-                .child(self.render_player(window, cx));
+                .on_key_down(cx.listener(Self::key));
+            let root = if self.native_video_ready {
+                root
+            } else {
+                root.bg(c(PURE_BLACK))
+            };
+            return root.child(self.render_player(window, cx));
         }
 
         let page = self.screen.page;

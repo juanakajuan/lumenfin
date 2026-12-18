@@ -24,12 +24,17 @@ fn telemetry_status(
         return ("MEASURING", FG_SECONDARY, SURFACE_HOVER);
     }
     let target = stats.container_fps * state.speed;
-    if metrics.recent_drops.total() >= 15 || (target > 1. && metrics.presented_fps < target * 0.7) {
+    if metrics.recent_drops.total() >= 15
+        || metrics.recent_late_frames >= 3
+        || (target > 1. && metrics.presented_fps < target * 0.7)
+    {
         ("STUTTERING", DANGER, DANGER_SOFT)
     } else if metrics.recent_drops.total() > 0
         || (target > 1. && metrics.presented_fps < target * 0.9)
     {
         ("DROPPING", WARNING, WARNING_SOFT)
+    } else if metrics.recent_late_frames > 0 {
+        ("JITTERY", WARNING, WARNING_SOFT)
     } else {
         ("SMOOTH", ACTION, ACTION_SOFT)
     }
@@ -246,6 +251,7 @@ fn build_debug_report(
          UI / Pipe Drops: {} (UI replaced: {}, pipe skipped: {})\n\
          mpv VO Drops: {}\n\
          Decoder Drops: {}\n\
+         Late Frames (1s / total): {} / {}\n\
          Frame Interval: avg {:.1} ms · max {:.1} ms\n\
          Frame Copy: {}\n\
          A/V Sync: {:+.1} ms\n\
@@ -277,6 +283,8 @@ fn build_debug_report(
         stats.pipe_drops,
         stats.mpv_vo_drops,
         stats.mpv_decoder_drops,
+        metrics.recent_late_frames,
+        metrics.late_frames,
         metrics.frame_ms_avg,
         metrics.frame_ms_max,
         frame_copy,
@@ -461,8 +469,14 @@ impl Session {
             self.send_control(Control::VideoViewport(w, h));
             self.video_viewport = Some((w, h));
         }
-        self.frame_metrics
-            .draw_pending(&self.player_stats, self.playback_state.paused);
+        self.frame_metrics.draw_pending_with_speed(
+            &self.player_stats,
+            self.playback_state.paused,
+            self.playback_state.speed,
+        );
+        if self.is_native_video_active() {
+            return;
+        }
         let Some(frames) = self.video_rx.take() else {
             return;
         };
@@ -555,11 +569,10 @@ impl Session {
         )
         .size_0();
 
-        div()
+        let stage = div()
             .id("player-stage")
             .size_full()
             .relative()
-            .bg(c(PURE_BLACK))
             .overflow_hidden()
             .on_mouse_move(cx.listener(|s, ev: &MouseMoveEvent, _, cx| {
                 s.on_player_mouse_move(ev.position, cx);
@@ -573,7 +586,12 @@ impl Session {
             .children(side_drawer)
             .children(next_episode_card)
             .children(popup_menu)
-            .children(toast)
+            .children(toast);
+        if self.native_video_ready {
+            stage
+        } else {
+            stage.bg(c(PURE_BLACK))
+        }
     }
 
     fn render_next_episode_overlay(
@@ -716,7 +734,9 @@ impl Session {
     }
 
     fn render_player_video_surface(&mut self, entry: &Entry, cx: &Context<Self>) -> Stateful<Div> {
-        let content = if let Some(frame) = self.frame.clone() {
+        let content = if self.native_video_ready {
+            div().size_full()
+        } else if let Some(frame) = self.frame.clone() {
             div()
                 .size_full()
                 .flex()
@@ -857,6 +877,16 @@ impl Session {
                             .text_color(c(drop_hex))
                             .whitespace_nowrap()
                             .child(format!("· {recent_drops} drops/s")),
+                    )
+                })
+                .when(recent_drops == 0 && metrics.recent_late_frames > 0, |d| {
+                    d.child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ch(WARNING))
+                            .whitespace_nowrap()
+                            .child(format!("· {} late/s", metrics.recent_late_frames)),
                     )
                 })
                 .on_click(cx.listener(|s, _, _, cx| {
@@ -1208,8 +1238,14 @@ impl Session {
                             .border_1()
                             .border_color(ca(BORDER_SUBTLE))
                             .child(kv_row(
-                                "Total drawn / Drops in last 1 s",
-                                format!("{} / {}", metrics.presented_frames, recent.total()),
+                                "Total drawn / Late (1s · total) / Drops (1s)",
+                                format!(
+                                    "{} / {} ({}) / {}",
+                                    metrics.presented_frames,
+                                    metrics.recent_late_frames,
+                                    metrics.late_frames,
+                                    recent.total()
+                                ),
                                 cha(FG_PRIMARY),
                             )),
                     ),
@@ -3123,6 +3159,59 @@ mod tests {
         assert_eq!(
             super::telemetry_status(&stats, &metrics, &state).0,
             "PAUSED"
+        );
+    }
+
+    #[test]
+    fn playback_status_flags_jittery_and_stuttering_on_late_frames() {
+        let mut metrics = super::FrameMetrics {
+            presented_frames: 60,
+            presented_fps: 24.0,
+            frame_ms_avg: 41.7,
+            frame_ms_max: 70.0,
+            recent_late_frames: 1,
+            late_frames: 1,
+            ..Default::default()
+        };
+        let stats = super::PlayerStats {
+            container_fps: 24.0,
+            ..Default::default()
+        };
+        let state = super::PlaybackState::default();
+        metrics.sync_from_native(
+            wayland_video::NativeFrameTelemetry {
+                presented_frames: 60,
+                presented_fps: 24.0,
+                frame_ms_avg: 41.7,
+                frame_ms_max: 70.0,
+                late_frames_recent: 1,
+                late_frames_total: 1,
+                first_frame_ready: true,
+            },
+            &stats,
+            false,
+        );
+        assert_eq!(
+            super::telemetry_status(&stats, &metrics, &state).0,
+            "JITTERY"
+        );
+
+        metrics.sync_from_native(
+            wayland_video::NativeFrameTelemetry {
+                presented_frames: 60,
+                presented_fps: 24.0,
+                frame_ms_avg: 41.7,
+                frame_ms_max: 90.0,
+                late_frames_recent: 3,
+                late_frames_total: 3,
+                first_frame_ready: true,
+            },
+            &stats,
+            false,
+        );
+        assert_eq!(
+            super::telemetry_status(&stats, &metrics, &state).0,
+            "STUTTERING"
         );
     }
 

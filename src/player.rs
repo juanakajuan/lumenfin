@@ -306,11 +306,20 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone)]
+pub struct NativePlaybackTarget {
+    pub wayland: wayland_video::WaylandTarget,
+    pub geometry: wayland_video::SurfaceGeometry,
+    pub active_handle: Arc<Mutex<Option<wayland_video::WaylandVideoHandle>>>,
+    pub on_ready: Arc<dyn Fn() + Send + Sync>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Progress(f64, f64),
     State(PlaybackState),
     Stats(PlayerStats),
+    VideoReady,
     Ended,
     Stopped,
     Error(String),
@@ -363,6 +372,20 @@ fn embedded_render_mode(shm: bool, hwdec: &str) -> String {
     } else {
         "embedded (pipe)".into()
     }
+}
+
+fn native_render_mode(hwdec: &str) -> String {
+    if !hwdec.is_empty() && !hwdec.eq_ignore_ascii_case("software") && hwdec != "no" {
+        format!("embedded (wayland-egl+{hwdec})")
+    } else {
+        "embedded (wayland-egl)".into()
+    }
+}
+
+fn force_shm_backend() -> bool {
+    std::env::var("LUMENFIN_VIDEO_BACKEND")
+        .ok()
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("shm"))
 }
 
 fn read_frame_timed(output: &mut impl Read) -> io::Result<(image::RgbaImage, u64)> {
@@ -559,15 +582,37 @@ fn frames(
     }))
 }
 
+#[cfg(test)]
 pub fn play(
     stream: Stream,
     start: f64,
     config: PlaybackConfig,
     video: Option<VideoSink>,
     controls: Receiver<Control>,
+    emit: impl FnMut(Event),
+) {
+    play_with_native(stream, start, config, video, None, controls, emit);
+}
+
+pub fn play_with_native(
+    stream: Stream,
+    start: f64,
+    config: PlaybackConfig,
+    video: Option<VideoSink>,
+    native_target: Option<NativePlaybackTarget>,
+    controls: Receiver<Control>,
     mut emit: impl FnMut(Event),
 ) {
-    let outcome = run(&stream, start, &config, video, controls, &mut emit).unwrap_or_else(|e| {
+    let outcome = run(
+        &stream,
+        start,
+        &config,
+        video,
+        native_target,
+        controls,
+        &mut emit,
+    )
+    .unwrap_or_else(|e| {
         Event::Error(if e.kind() == io::ErrorKind::NotFound {
             "Install mpv to play this stream.".into()
         } else {
@@ -645,6 +690,7 @@ fn run(
     start: f64,
     config: &PlaybackConfig,
     video: Option<VideoSink>,
+    native_target: Option<NativePlaybackTarget>,
     controls: Receiver<Control>,
     emit: &mut impl FnMut(Event),
 ) -> io::Result<Event> {
@@ -659,8 +705,6 @@ fn run(
         }
         headers.push(format!("{key}: {value}"));
     }
-    let (ipc, child_socket) = UnixStream::pair()?;
-    ipc.set_write_timeout(Some(Duration::from_secs(10)))?;
     let prefs = config.prefs.sanitized();
     let custom_config = resolve_custom_mpv_config_path(
         prefs.custom_mpv_config,
@@ -669,30 +713,76 @@ fn run(
             .clone()
             .or_else(custom_mpv_config_path),
     );
+
+    let (mut ipc, child_socket_raw) = UnixStream::pair()?;
+    ipc.set_write_timeout(Some(Duration::from_secs(10)))?;
+    let mut child_socket = Some(child_socket_raw);
+
+    let mut native_handle = None;
+    let mut active_slot = None;
+    let mut child = None;
     let mut shm_file = None;
-    let mut command = if video.is_some() {
-        shm_file = create_shm_file().ok();
-        let child = build_embedded_video_command(
-            shm_file.as_ref().map(|file| file.path()),
-            prefs.hwdec_mode,
+
+    if video.is_some()
+        && !force_shm_backend()
+        && let Some(target) = native_target
+        && let Some(sock) = child_socket.take()
+    {
+        let on_ready = Arc::clone(&target.on_ready);
+        match wayland_video::WaylandVideoHandle::start(
+            target.wayland,
+            target.geometry,
+            OwnedFd::from(sock),
+            prefs.hwdec_mode.mpv_external_value(),
             custom_config.as_deref(),
-        )?;
-        if cfg!(test) {
-            ipc.set_read_timeout(Some(Duration::from_secs(45)))?;
+            cfg!(test),
+            move || on_ready(),
+        ) {
+            Ok(handle) => {
+                *target
+                    .active_handle
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(handle.clone());
+                active_slot = Some(target.active_handle);
+                native_handle = Some(handle);
+            }
+            Err(_) => {
+                let (new_ipc, new_child_socket) = UnixStream::pair()?;
+                new_ipc.set_write_timeout(Some(Duration::from_secs(10)))?;
+                ipc = new_ipc;
+                child_socket = Some(new_child_socket);
+            }
         }
-        child
-    } else {
-        let child = build_external_mpv_command(prefs.hwdec_mode, custom_config.as_deref());
-        if cfg!(test) {
-            ipc.set_read_timeout(Some(Duration::from_secs(5)))?;
-        }
-        child
-    };
-    let mut child = command
-        .stdin(Stdio::from(OwnedFd::from(child_socket)))
-        .stderr(Stdio::null())
-        .spawn()?;
-    drop(command);
+    }
+
+    if native_handle.is_none() {
+        let mut command = if video.is_some() {
+            shm_file = create_shm_file().ok();
+            let cmd = build_embedded_video_command(
+                shm_file.as_ref().map(|file| file.path()),
+                prefs.hwdec_mode,
+                custom_config.as_deref(),
+            )?;
+            if cfg!(test) {
+                ipc.set_read_timeout(Some(Duration::from_secs(45)))?;
+            }
+            cmd
+        } else {
+            let cmd = build_external_mpv_command(prefs.hwdec_mode, custom_config.as_deref());
+            if cfg!(test) {
+                ipc.set_read_timeout(Some(Duration::from_secs(5)))?;
+            }
+            cmd
+        };
+        let sock = child_socket.ok_or(io::ErrorKind::BrokenPipe)?;
+        child = Some(
+            command
+                .stdin(Stdio::from(OwnedFd::from(sock)))
+                .stderr(Stdio::null())
+                .spawn()?,
+        );
+    }
+
     let ipc_reader = ipc.try_clone()?;
     let ipc_writer = Arc::new(Mutex::new(ipc));
     let session_done = Arc::new(AtomicBool::new(false));
@@ -701,9 +791,12 @@ fn run(
     let counters = Arc::new(PipeCounters::default());
     let mut reader_thread = None;
     let outcome = (|| {
-        if let Some(sink) = video {
+        if native_handle.is_none()
+            && let Some(sink) = video
+        {
+            let child_proc = child.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
             reader_thread = Some(frames(
-                child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?,
+                child_proc.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?,
                 shm_file.take(),
                 sink,
                 counters.clone(),
@@ -717,6 +810,7 @@ fn run(
                 controls,
                 embedded,
                 counters,
+                native_handle: native_handle.clone(),
             },
             &mut sub_temp_dir,
             stream,
@@ -727,7 +821,18 @@ fn run(
         )
     })();
     session_done.store(true, Ordering::Release);
-    let _ = shutdown_child(&mut child, &ipc_writer);
+    if let Some(slot) = active_slot {
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    if let Some(handle) = native_handle {
+        let _ = send(&ipc_writer, json!(["quit"]), None);
+        handle.shutdown();
+        if let Ok(guard) = ipc_writer.lock() {
+            let _ = guard.shutdown(std::net::Shutdown::Both);
+        }
+    } else if let Some(mut proc_child) = child {
+        let _ = shutdown_child(&mut proc_child, &ipc_writer);
+    }
     drop(sub_temp_dir);
     if let Some(handle) = reader_thread {
         let _ = handle.join();
@@ -909,6 +1014,7 @@ struct SessionRuntime {
     controls: Receiver<Control>,
     embedded: bool,
     counters: Arc<PipeCounters>,
+    native_handle: Option<wayland_video::WaylandVideoHandle>,
 }
 
 fn session(
@@ -927,6 +1033,7 @@ fn session(
         controls,
         embedded,
         counters,
+        native_handle,
     } = runtime;
     let mut next_request_id = 1u64;
     let mut send_startup = |command: serde_json::Value| -> io::Result<()> {
@@ -1003,7 +1110,9 @@ fn session(
     });
 
     let mut stats = PlayerStats {
-        render_mode: if embedded {
+        render_mode: if native_handle.is_some() {
+            native_render_mode("")
+        } else if embedded {
             embedded_render_mode(counters.shm.load(Ordering::Relaxed), "")
         } else {
             "External mpv".into()
@@ -1070,7 +1179,9 @@ fn session(
                             stats.pipe_received = counters.received.load(Ordering::Relaxed);
                             stats.pipe_drops = counters.drops.load(Ordering::Relaxed);
                             stats.pipe_copy_us = counters.copy_us.load(Ordering::Relaxed);
-                            if embedded {
+                            if native_handle.is_some() {
+                                stats.render_mode = native_render_mode(&stats.hwdec);
+                            } else if embedded {
                                 stats.render_mode = embedded_render_mode(
                                     counters.shm.load(Ordering::Relaxed),
                                     &stats.hwdec,
@@ -1083,6 +1194,9 @@ fn session(
                         if let Some(v) = data.as_bool() {
                             state.paused = v;
                             state_changed = true;
+                            if let Some(handle) = &native_handle {
+                                handle.reset_telemetry_gap();
+                            }
                         }
                     }
                     Some("volume") => {
@@ -1101,6 +1215,9 @@ fn session(
                         if let Some(v) = data.as_f64() {
                             state.speed = v;
                             state_changed = true;
+                            if let Some(handle) = &native_handle {
+                                handle.set_target_fps(stats.container_fps * state.speed);
+                            }
                         }
                     }
                     Some("sub-delay") => {
@@ -1155,6 +1272,9 @@ fn session(
                     Some("container-fps") => {
                         if let Some(v) = data.as_f64() {
                             stats.container_fps = v;
+                            if let Some(handle) = &native_handle {
+                                handle.set_target_fps(stats.container_fps * state.speed);
+                            }
                         }
                     }
                     Some("estimated-vf-fps") => {
@@ -1173,7 +1293,9 @@ fn session(
                             .filter(|s| !s.is_empty() && *s != "no")
                             .unwrap_or("software")
                             .to_owned();
-                        if embedded {
+                        if native_handle.is_some() {
+                            stats.render_mode = native_render_mode(&stats.hwdec);
+                        } else if embedded {
                             stats.render_mode = embedded_render_mode(
                                 counters.shm.load(Ordering::Relaxed),
                                 &stats.hwdec,
@@ -1893,6 +2015,10 @@ mod tests {
         );
         assert_eq!(embedded_render_mode(false, ""), "embedded (pipe)");
         assert_eq!(embedded_render_mode(false, "vaapi-copy"), "embedded (pipe)");
+        assert_eq!(native_render_mode(""), "embedded (wayland-egl)");
+        assert_eq!(native_render_mode("software"), "embedded (wayland-egl)");
+        assert_eq!(native_render_mode("no"), "embedded (wayland-egl)");
+        assert_eq!(native_render_mode("vaapi"), "embedded (wayland-egl+vaapi)");
     }
 
     #[test]
@@ -2745,6 +2871,7 @@ mod tests {
                 controls: std::sync::mpsc::channel().1,
                 embedded: true,
                 counters,
+                native_handle: None,
             },
             &mut sub_temp_dir,
             &stream,

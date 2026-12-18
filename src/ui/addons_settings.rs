@@ -3096,7 +3096,8 @@ impl Session {
             (false, _) => "Custom mpv.conf is disabled.".to_owned(),
         };
         let hw_note_text = format!(
-            "Embedded playback runs lumenfin-video with hwdec={} over shared memory. External mpv mode (Player → Use Separate External mpv Window) launches standalone mpv with hwdec={}. {custom_config_note}",
+            "Embedded playback uses zero-copy Wayland EGL GPU video with hwdec={} (or lumenfin-video shared memory with hwdec={} fallback). External mpv mode (Player → Use Separate External mpv Window) launches standalone mpv with hwdec={}. {custom_config_note}",
+            prefs.hwdec_mode.mpv_external_value(),
             prefs.hwdec_mode.mpv_embedded_value(),
             prefs.hwdec_mode.mpv_external_value(),
         );

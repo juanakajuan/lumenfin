@@ -3797,6 +3797,7 @@ dependencies = [
  "image",
  "librqbit",
  "num-traits",
+ "raw-window-handle",
  "regex",
  "reqwest 0.12.28",
  "serde",
@@ -3805,6 +3806,7 @@ dependencies = [
  "tokio",
  "unicode-segmentation",
  "url",
+ "wayland-video",
 ]
 
 [[package]]
@@ -7177,6 +7179,13 @@ dependencies = [
  "log",
  "once_cell",
  "pkg-config",
+]
+
+[[package]]
+name = "wayland-video"
+version = "0.1.0"
+dependencies = [
+ "raw-window-handle",
 ]
 
 [[package]]
