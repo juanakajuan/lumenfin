@@ -7,11 +7,11 @@ Library and Calendar let a user save movies and series for quick access, toggle 
 - `library-toggle` adds and removes a title from Library from Details and persists it to `profile.json`.
 - `library-watched-toggle` toggles watched status from Details and persists the history record.
 - `library-view` displays saved titles on the Library page (`3`) with type filters and sort chips.
-- `calendar-episodes` displays saved series episodes on the Calendar page (`4`) for the current month.
+- `calendar-episodes` displays saved series episodes on the Calendar page (`4`) with month navigation (`Today`, previous/next month) and 14-day `UPCOMING` / `RECENTLY AIRED` panels.
 
 ## How to get to it (user POV)
 
-- On Details, click the Library icon half or Watched eye icon half of the bottom-left joined pill (or click the Library circle button on the Board Spotlight hero).
+- On Details or the Discover preview panel, click the Library icon half or Watched eye icon half of the joined pill (or click the Library circle button on the Board Spotlight hero, or hover-dismiss a card on Library to remove it).
 - Press `3` to open Library (or click the Library icon in the top pill bar / left rail).
 - Press `4` to open Calendar (or click the Calendar icon in the top pill bar / left rail).
 - Open the top-right profile menu and choose `Continue Watching` (or click `See All` on the Board Continue Watching shelf).
@@ -55,4 +55,6 @@ Preconditions:
 - The horizontal position of the Library and Watched icon buttons on Details shifts left when `Trailer` is absent (fixture `Breaking Bad` has no trailer, while online Cinemeta metadata may include one) and shifts right when a `Resume` pill is visible. Always inspect `library/series-details.png` before clicking those icon buttons.
 - When online `Cinemeta` is installed before `Lumenfin Fixture`, `Breaking Bad` (`tt0903747`) resolves Cinemeta's real 2008 episode air dates rather than the fixture's today/tomorrow dates, so Calendar shows `Updated calendar for 1 show.` with `0 episodes this month` unless tested offline.
 - When online `Cinemeta` is installed, full Search results for `breaking bad` place `Popular - Movie` above `Popular - Series`; selecting `Breaking Bad (series)` from the live suggestions dropdown avoids scrolling.
+- Clicking the Watched icon on series Details while episodes are still loading is a silent no-op; wait for metadata/episodes to appear before clicking.
+- On offline fixture runs, `fixture-server.py` dates `Breaking Bad` `Pilot` to local `date.today()`, while series Watched toggling compares against UTC date (`chrono::Utc::now().date_naive()`). In UTC+ timezones after local midnight (when local date is ahead of UTC date), `released_episodes()` can be empty and clicking Watched on fixture `Breaking Bad` becomes a silent no-op.
 - `Add local files` on Library opens the native XDG portal file picker, which is not scripted by `control-lumenfin`; report that entry point as skipped if a run requires local file import.
