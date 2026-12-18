@@ -793,6 +793,46 @@ public struct SubtitleAppearance: Codable, Hashable, Sendable {
     }
 }
 
+public enum AudioLeveler: String, Codable, CaseIterable, Identifiable, Sendable {
+    case off
+    case light
+    case medium
+    case strong
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .off: return "Off"
+        case .light: return "Light"
+        case .medium: return "Medium"
+        case .strong: return "Strong"
+        }
+    }
+
+    public var summary: String {
+        switch self {
+        case .off: return "Original dynamics"
+        case .light: return "Gentle volume leveling"
+        case .medium: return "Balanced movie & TV compression"
+        case .strong: return "Night mode + vocal boost"
+        }
+    }
+
+    public var mpvAudioFilter: String {
+        switch self {
+        case .off:
+            return ""
+        case .light:
+            return "lavfi=[acompressor=threshold=-20dB:ratio=2.5:attack=25:release=350:makeup=1.6:knee=6:link=maximum,alimiter=limit=0.85:attack=5:release=50:level=disabled]"
+        case .medium:
+            return "lavfi=[acompressor=threshold=-24dB:ratio=4:attack=25:release=350:makeup=2.5:knee=6:link=maximum,alimiter=limit=0.85:attack=5:release=50:level=disabled]"
+        case .strong:
+            return "lavfi=[acompressor=threshold=-28dB:ratio=6:attack=25:release=350:makeup=3.5:knee=6:link=maximum,equalizer=f=2500:t=o:w=1.5:g=2.5,alimiter=limit=0.85:attack=5:release=50:level=disabled]"
+        }
+    }
+}
+
 public enum HDRMode: String, Codable, CaseIterable, Identifiable, Sendable {
     case auto
     case passthrough
@@ -964,6 +1004,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
     public var stremioAuthKey: String?
     public var stremioEmail: String?
     public var seekIntervalSeconds: Int
+    public var audioLeveler: AudioLeveler
     public var hdrMode: HDRMode
     public var videoFillMode: VideoFillMode
     public var subtitleScale: Double
@@ -1005,6 +1046,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
         stremioAuthKey: String? = nil,
         stremioEmail: String? = nil,
         seekIntervalSeconds: Int = 10,
+        audioLeveler: AudioLeveler = .off,
         hdrMode: HDRMode = .auto,
         videoFillMode: VideoFillMode = .fit,
         subtitleScale: Double = 1.0,
@@ -1045,6 +1087,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.stremioAuthKey = stremioAuthKey
         self.stremioEmail = stremioEmail
         self.seekIntervalSeconds = seekIntervalSeconds
+        self.audioLeveler = audioLeveler
         self.hdrMode = hdrMode
         self.videoFillMode = videoFillMode
         self.subtitleScale = subtitleScale
@@ -1081,7 +1124,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case addons, library, history, preferredPlayer, stremioAuthKey, stremioEmail
-        case seekIntervalSeconds, hdrMode, videoFillMode, subtitleScale, subtitleOffset
+        case seekIntervalSeconds, audioLeveler, hdrMode, videoFillMode, subtitleScale, subtitleOffset
         case subtitleAppearance, rememberedSeasons
         case syncServerURL, syncToken, syncEmail, syncAccountId, syncCursor
         case themeId, spotlightAutoplay, showSpotlight, blurUnwatched
@@ -1101,6 +1144,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.stremioAuthKey = try c.decodeIfPresent(String.self, forKey: .stremioAuthKey)
         self.stremioEmail = try c.decodeIfPresent(String.self, forKey: .stremioEmail)
         self.seekIntervalSeconds = try c.decodeIfPresent(Int.self, forKey: .seekIntervalSeconds) ?? 10
+        self.audioLeveler = try c.decodeIfPresent(AudioLeveler.self, forKey: .audioLeveler) ?? .off
         self.hdrMode = try c.decodeIfPresent(HDRMode.self, forKey: .hdrMode) ?? .auto
         self.videoFillMode = try c.decodeIfPresent(VideoFillMode.self, forKey: .videoFillMode) ?? .fit
         self.subtitleScale = try c.decodeIfPresent(Double.self, forKey: .subtitleScale) ?? 1.0

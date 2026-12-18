@@ -32,6 +32,7 @@ public final class KSPlayerController {
     public private(set) var subtitleScale: Double = 1.0
     public private(set) var subtitleOffset: Int = 95
     public private(set) var fillMode: VideoFillMode = .fit
+    public private(set) var audioLeveler: AudioLeveler = .off
     public private(set) var audioChannels: AudioChannels = .auto
     public private(set) var assStyling: Bool = true
     public private(set) var hdrMode: HDRMode = .auto
@@ -112,7 +113,7 @@ public final class KSPlayerController {
         audioChannels = channels
 
         guard let options = currentOptions else { return }
-        options.audioFilters = Self.audioFilters(for: channels)
+        options.audioFilters = Self.combinedAudioFilters(leveler: audioLeveler, channels: channels)
 
         if previous != channels, isReadyToPlay, activeSession != nil {
             reloadCurrentSessionPreservingPosition()
@@ -137,6 +138,7 @@ public final class KSPlayerController {
         session: PlaybackSession,
         hdrMode: HDRMode,
         fillMode: VideoFillMode,
+        audioLeveler: AudioLeveler,
         subtitleScale: Double = 1.0,
         subtitleOffset: Int = 95,
         onProgress: @escaping @MainActor (Double, Double, Bool) -> Void
@@ -150,6 +152,7 @@ public final class KSPlayerController {
 
         self.hdrMode = hdrMode
         self.fillMode = fillMode
+        self.audioLeveler = audioLeveler
         self.subtitleScale = Self.clampSubtitleScale(subtitleScale)
         self.subtitleOffset = Self.clampSubtitleOffset(subtitleOffset)
 
@@ -409,6 +412,22 @@ public final class KSPlayerController {
         }
     }
 
+    public func setAudioLeveler(_ leveler: AudioLeveler) {
+        let previous = audioLeveler
+        audioLeveler = leveler
+
+        guard let options = currentOptions else { return }
+        let hadActiveFilter = !Self.combinedAudioFilters(leveler: previous, channels: audioChannels).isEmpty
+        let nextFilters = Self.combinedAudioFilters(leveler: leveler, channels: audioChannels)
+        options.audioFilters = nextFilters
+
+        // KSPlayer 2.3.4's MEFilter reuses one AVFilterGraph per decoder instance;
+        // reload at the current position when switching between two non-empty filter chains.
+        if hadActiveFilter, !nextFilters.isEmpty, previous != leveler, isReadyToPlay, activeSession != nil {
+            reloadCurrentSessionPreservingPosition()
+        }
+    }
+
     public func setHDRMode(_ mode: HDRMode) {
         let previous = hdrMode
         hdrMode = mode
@@ -483,7 +502,7 @@ public final class KSPlayerController {
             }
         }
 
-        options.audioFilters = Self.audioFilters(for: audioChannels)
+        options.audioFilters = Self.combinedAudioFilters(leveler: audioLeveler, channels: audioChannels)
 
         return options
     }
@@ -1474,17 +1493,28 @@ public final class KSPlayerController {
             .replacingOccurrences(of: "\\n", with: "\n")
     }
 
-    private static func audioFilters(for channels: AudioChannels) -> [String] {
+    private static func ffmpegChannelFilter(for channels: AudioChannels) -> String? {
         switch channels {
         case .auto:
-            return []
+            return nil
         case .stereo:
-            return ["aformat=channel_layouts=stereo"]
+            return "aformat=channel_layouts=stereo"
         case .surround51:
-            return ["aformat=channel_layouts=5.1"]
+            return "aformat=channel_layouts=5.1"
         case .surround71:
-            return ["aformat=channel_layouts=7.1"]
+            return "aformat=channel_layouts=7.1"
         }
+    }
+
+    private static func combinedAudioFilters(leveler: AudioLeveler, channels: AudioChannels) -> [String] {
+        var filters: [String] = []
+        if let channelFilter = ffmpegChannelFilter(for: channels) {
+            filters.append(channelFilter)
+        }
+        if let levelerFilter = ffmpegAudioFilter(from: leveler.mpvAudioFilter) {
+            filters.append(levelerFilter)
+        }
+        return filters
     }
 
     private static func markSelected(_ tracks: [PlayerTrack], id: Int?) -> [PlayerTrack] {
@@ -1516,6 +1546,16 @@ public final class KSPlayerController {
             result[cleanKey] = cleanValue
         }
         return result
+    }
+
+    private static func ffmpegAudioFilter(from mpvFilter: String) -> String? {
+        var trimmed = mpvFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("lavfi=["), trimmed.hasSuffix("]") {
+            trimmed = String(trimmed.dropFirst(7).dropLast())
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private static func codecName(for track: any MediaPlayerTrack) -> String {

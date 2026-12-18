@@ -923,7 +923,7 @@ public struct PlayerView: View {
                     hudQuickPill(
                         title: selectedAudioPillTitle,
                         systemImage: "speaker.wave.2.fill",
-                        isHighlighted: false
+                        isHighlighted: controller.audioLeveler != .off
                     ) {
                         openDrawer(.tracks(.audio))
                     }
@@ -1401,6 +1401,7 @@ public struct PlayerView: View {
             session: session,
             hdrMode: appStore.hdrMode,
             fillMode: appStore.videoFillMode,
+            audioLeveler: appStore.audioLeveler,
             subtitleScale: appStore.subtitleScale,
             subtitleOffset: appStore.subtitleOffset
         ) { position, duration, ended in
