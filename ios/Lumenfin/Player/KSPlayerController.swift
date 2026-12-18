@@ -35,7 +35,6 @@ public final class KSPlayerController {
     public private(set) var audioLeveler: AudioLeveler = .off
     public private(set) var audioChannels: AudioChannels = .auto
     public private(set) var assStyling: Bool = true
-    public private(set) var engine: InternalPlayerEngine = .ksPlayer
     public private(set) var hdrMode: HDRMode = .auto
     public private(set) var telemetry: PlayerTelemetry = PlayerTelemetry()
     public private(set) var telemetrySnapshot: PlayerTelemetrySnapshot = PlayerTelemetrySnapshot()
@@ -122,6 +121,7 @@ public final class KSPlayerController {
     }
 
     public func attachHostView(_ view: UIView) {
+        if hostView === view, playerLayer?.player.view?.superview === view { return }
         view.backgroundColor = .black
         view.isOpaque = true
         view.clipsToBounds = true
@@ -136,7 +136,6 @@ public final class KSPlayerController {
 
     public func load(
         session: PlaybackSession,
-        engine: InternalPlayerEngine = .ksPlayer,
         hdrMode: HDRMode,
         fillMode: VideoFillMode,
         audioLeveler: AudioLeveler,
@@ -151,7 +150,6 @@ public final class KSPlayerController {
         teardownActiveLayer(clearHostSubviews: true)
         cancelSubtitleTasks()
 
-        self.engine = engine
         self.hdrMode = hdrMode
         self.fillMode = fillMode
         self.audioLeveler = audioLeveler
@@ -455,31 +453,22 @@ public final class KSPlayerController {
 
     // MARK: - Playback Setup & Lifecycle
 
-    public func setEngine(_ newEngine: InternalPlayerEngine) {
-        guard engine != newEngine else { return }
-        engine = newEngine
-        reloadCurrentSessionPreservingPosition()
-    }
-
     private static func configureGlobalDefaultsIfNeeded() {
         guard !didConfigureGlobalDefaults else { return }
         didConfigureGlobalDefaults = true
+        // KSPlayer draws at most one frame per display tick. A source-rate
+        // display link cannot catch up after a late tick or during speed boost.
+        KSOptions.preferredFrame = false
+        KSOptions.firstPlayerType = KSMEPlayer.self
+        KSOptions.secondPlayerType = nil
+        // Drive video from the sample-buffer synchronizer's continuous clock.
+        // Audio engine callbacks can advance in bursts on multichannel tracks.
+        KSOptions.audioPlayerType = AudioRendererPlayer.self
         KSOptions.hardwareDecode = true
         KSOptions.isAutoPlay = true
         KSOptions.isAccurateSeek = true
         KSOptions.isPipPopViewController = false
         KSOptions.canStartPictureInPictureAutomaticallyFromInline = true
-    }
-
-    private static func applyEnginePriority(_ engine: InternalPlayerEngine) {
-        switch engine {
-        case .ksPlayer:
-            KSOptions.firstPlayerType = KSMEPlayer.self
-            KSOptions.secondPlayerType = KSAVPlayer.self
-        case .avPlayer:
-            KSOptions.firstPlayerType = KSAVPlayer.self
-            KSOptions.secondPlayerType = KSMEPlayer.self
-        }
     }
 
     private func configureAudioSession() {
@@ -525,7 +514,6 @@ public final class KSPlayerController {
         preserveSubtitleRegistry: Bool
     ) {
         Self.configureGlobalDefaultsIfNeeded()
-        Self.applyEnginePriority(engine)
         configureAudioSession()
         installRouteObserver()
 
@@ -1222,9 +1210,9 @@ public final class KSPlayerController {
         }
 
         if player is KSAVPlayer {
-            updated.hwdec = "avfoundation"
+            updated.hwdec = "AVFoundation"
         } else if currentOptions?.hardwareDecode == true {
-            updated.hwdec = "videotoolbox"
+            updated.hwdec = "HW requested"
         } else {
             updated.hwdec = "software"
         }
@@ -1233,11 +1221,10 @@ public final class KSPlayerController {
         var audioBitrateKbps: Double?
         var avSyncMs: Double?
 
+        updated.fps = 0
         if let dynamicInfo = player.dynamicInfo {
             if dynamicInfo.displayFPS.isFinite && dynamicInfo.displayFPS > 0.5 {
                 updated.fps = dynamicInfo.displayFPS
-            } else if let nominal = activeVideo?.nominalFrameRate, nominal.isFinite && nominal > 0 {
-                updated.fps = Double(nominal)
             }
             updated.droppedFrames = Int(dynamicInfo.droppedVideoFrameCount)
 
@@ -1250,8 +1237,6 @@ public final class KSPlayerController {
             if dynamicInfo.audioVideoSyncDiff.isFinite {
                 avSyncMs = dynamicInfo.audioVideoSyncDiff * 1000.0
             }
-        } else if let nominal = activeVideo?.nominalFrameRate, nominal.isFinite && nominal > 0 {
-            updated.fps = Double(nominal)
         }
 
         let cacheAhead = bufferedTime - currentTime

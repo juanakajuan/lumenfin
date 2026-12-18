@@ -56,7 +56,7 @@ public struct PlayerTelemetryOverlay: View {
     private enum HealthStatus {
         case paused
         case measuring
-        case smooth
+        case noDrops
         case dropping
         case stuttering
 
@@ -64,7 +64,7 @@ public struct PlayerTelemetryOverlay: View {
             switch self {
             case .paused: return "PAUSED"
             case .measuring: return "MEASURING"
-            case .smooth: return "SMOOTH"
+            case .noDrops: return "NO DROPS"
             case .dropping: return "DROPPING"
             case .stuttering: return "STUTTERING"
             }
@@ -74,7 +74,7 @@ public struct PlayerTelemetryOverlay: View {
             switch self {
             case .paused: return LumenfinTheme.fgSecondary
             case .measuring: return LumenfinTheme.accent
-            case .smooth: return LumenfinTheme.action
+            case .noDrops: return LumenfinTheme.action
             case .dropping: return LumenfinTheme.warning
             case .stuttering: return LumenfinTheme.danger
             }
@@ -84,7 +84,7 @@ public struct PlayerTelemetryOverlay: View {
             switch self {
             case .paused: return LumenfinTheme.surfaceStrong
             case .measuring: return LumenfinTheme.accentSoft
-            case .smooth: return LumenfinTheme.actionSoft
+            case .noDrops: return LumenfinTheme.actionSoft
             case .dropping: return LumenfinTheme.warning.opacity(0.16)
             case .stuttering: return LumenfinTheme.dangerSoft
             }
@@ -95,23 +95,23 @@ public struct PlayerTelemetryOverlay: View {
         if snapshot.isPaused {
             return .paused
         }
-        if snapshot.playbackElapsedSeconds < 2.0 {
+        if snapshot.playbackElapsedSeconds < 2.0 || telemetry.fps <= 0 {
             return .measuring
         }
         if snapshot.recentDropRatePerSecond >= 2.0 {
             return .stuttering
         }
-        if snapshot.recentDropRatePerSecond >= 0.2 {
+        if snapshot.recentDropRatePerSecond > 0 {
             return .dropping
         }
-        return .smooth
+        return .noDrops
     }
 
     private var dropsColor: Color {
         if snapshot.recentDropRatePerSecond >= 2.0 {
             return LumenfinTheme.danger
         }
-        if snapshot.recentDropRatePerSecond >= 0.2 || telemetry.droppedFrames > 0 {
+        if snapshot.recentDropRatePerSecond > 0 || telemetry.droppedFrames > 0 {
             return LumenfinTheme.warning
         }
         return LumenfinTheme.action
@@ -121,7 +121,7 @@ public struct PlayerTelemetryOverlay: View {
         if snapshot.recentDropRatePerSecond >= 2.0 {
             return LumenfinTheme.dangerSoft
         }
-        if snapshot.recentDropRatePerSecond >= 0.2 {
+        if snapshot.recentDropRatePerSecond > 0 {
             return LumenfinTheme.warning.opacity(0.16)
         }
         return LumenfinTheme.surface
@@ -141,7 +141,7 @@ public struct PlayerTelemetryOverlay: View {
     private var timingSummaryText: String? {
         var parts: [String] = []
         if let frameTime = snapshot.frameTimeMs, frameTime.isFinite, frameTime > 0 {
-            parts.append(String(format: "%.1fms", frameTime))
+            parts.append(String(format: "Avg %.1fms", frameTime))
         }
         if let avSync = snapshot.avSyncMs, avSync.isFinite {
             parts.append(String(format: "A/V %+.1fms", avSync))
@@ -176,13 +176,8 @@ public struct PlayerTelemetryOverlay: View {
 
         let hw = telemetry.hwdec.trimmingCharacters(in: .whitespacesAndNewlines)
         let hwLower = hw.lowercased()
-        let decodeText = (hwLower.isEmpty || hwLower == "no") ? "SW" : hw
+        let decodeText = (hwLower.isEmpty || hwLower == "no") ? "—" : hw
         return "\(codecText) · \(decodeText)"
-    }
-
-    private var isHardwareDecoded: Bool {
-        let hw = telemetry.hwdec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return !hw.isEmpty && hw != "no" && hw != "software"
     }
 
     private var fpsText: String {
@@ -231,7 +226,7 @@ public struct PlayerTelemetryOverlay: View {
                 kvRow(
                     label: "Decode",
                     value: videoPipelineLabel,
-                    valueColor: isHardwareDecoded ? LumenfinTheme.action : LumenfinTheme.fgPrimary
+                    valueColor: LumenfinTheme.fgPrimary
                 )
 
                 kvRow(
@@ -351,7 +346,7 @@ public struct PlayerTelemetryOverlay: View {
             lines.append("Audio Bitrate: \(formatBitrate(a))")
         }
         if let frameTime = snapshot.frameTimeMs, frameTime.isFinite, frameTime > 0 {
-            lines.append(String(format: "Frame Time: %.2f ms", frameTime))
+            lines.append(String(format: "Average Frame Time: %.2f ms", frameTime))
         }
         if let avSync = snapshot.avSyncMs, avSync.isFinite {
             lines.append(String(format: "A/V Sync: %+.2f ms", avSync))

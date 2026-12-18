@@ -96,8 +96,9 @@ public struct PlayerGestureOverlay: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.94)))
             }
         }
+        .environment(\.layoutDirection, .leftToRight)
         .onDisappear {
-            feedback.cancelAllTasks()
+            feedback.reset()
         }
     }
 }
@@ -289,7 +290,7 @@ private final class OverlayFeedbackState {
         safeAreaInsets = insets
     }
 
-    func cancelAllTasks() {
+    func reset() {
         seekHideTask?.cancel()
         seekHideTask = nil
         centerPulseHideTask?.cancel()
@@ -298,6 +299,11 @@ private final class OverlayFeedbackState {
         toastHideTask = nil
         meterHideTask?.cancel()
         meterHideTask = nil
+        seekFeedback = nil
+        centerPulse = nil
+        centerToast = nil
+        verticalMeter = nil
+        isSpeedBoostActive = false
     }
 }
 
@@ -351,14 +357,11 @@ private final class GestureCaptureView: UIView {
 
     func reportSafeAreaInsets() {
         let uiInsets = window?.safeAreaInsets ?? safeAreaInsets
-        let isRTL = effectiveUserInterfaceLayoutDirection == .rightToLeft
-        let leading = isRTL ? uiInsets.right : uiInsets.left
-        let trailing = isRTL ? uiInsets.left : uiInsets.right
         let mapped = EdgeInsets(
             top: uiInsets.top,
-            leading: leading,
+            leading: uiInsets.left,
             bottom: uiInsets.bottom,
-            trailing: trailing
+            trailing: uiInsets.right
         )
         guard mapped != lastReportedSafeInsets else { return }
         lastReportedSafeInsets = mapped
@@ -517,7 +520,7 @@ private struct GestureCaptureRepresentable: UIViewRepresentable {
             endBoostIfActive()
             activePanKind = nil
             pinchTriggeredThisGesture = false
-            config.feedback.cancelAllTasks()
+            config.feedback.reset()
         }
 
         private func syncRecognizerEnabledState() {

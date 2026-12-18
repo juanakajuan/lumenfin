@@ -67,14 +67,6 @@ public final class AppStore {
         }
     }
 
-    public var internalPlayerEngine: InternalPlayerEngine = .ksPlayer {
-        didSet {
-            if hasLoadedProfile, internalPlayerEngine != oldValue {
-                scheduleSave()
-            }
-        }
-    }
-
     public var seekIntervalSeconds: Int = 10 {
         didSet {
             if hasLoadedProfile, seekIntervalSeconds != oldValue {
@@ -268,12 +260,6 @@ public final class AppStore {
     }
 
     public var verifyShowTelemetry: Bool = false
-    public var verifyEngineOverride: InternalPlayerEngine? = nil
-
-    public var effectivePlayerEngine: InternalPlayerEngine {
-        verifyEngineOverride ?? internalPlayerEngine
-    }
-
     // MARK: - Accounts & Sync State
 
     public private(set) var stremioEmail: String?
@@ -1400,7 +1386,7 @@ public final class AppStore {
         }
         history.insert(entry, at: 0)
         pendingRemovedProgress.removeValue(forKey: entry.id)
-        saveProfile()
+        saveProfile(inBackground: !immediateSync)
 
         pushProgressIfNeeded(for: entry, immediate: immediateSync)
     }
@@ -2721,7 +2707,7 @@ public final class AppStore {
         return Int64(min(ms, Double(Int64.max)))
     }
 
-    private static func sanitizeHistory(_ entries: [WatchHistoryEntry]) -> [WatchHistoryEntry] {
+    nonisolated private static func sanitizeHistory(_ entries: [WatchHistoryEntry]) -> [WatchHistoryEntry] {
         entries.map { entry in
             var copy = entry
             copy.positionSeconds = entry.positionSeconds.isFinite ? max(0, entry.positionSeconds) : 0
@@ -2795,7 +2781,6 @@ public final class AppStore {
             syncEmail: syncEmail,
             syncAccountId: syncAccountId,
             syncCursor: syncCursor,
-            internalPlayerEngine: internalPlayerEngine,
             subtitleAppearance: subtitleAppearance,
             rememberedSeasons: rememberedSeasons,
             themeId: themeId,
@@ -2842,7 +2827,6 @@ public final class AppStore {
         library = profile.library
         history = Self.sanitizeHistory(profile.history).sorted { $0.updatedAt > $1.updatedAt }
         preferredPlayer = profile.preferredPlayer
-        internalPlayerEngine = profile.internalPlayerEngine
         stremioAuthKey = profile.stremioAuthKey
         stremioEmail = profile.stremioEmail
         seekIntervalSeconds = profile.seekIntervalSeconds
@@ -2971,7 +2955,7 @@ public final class AppStore {
         lockState = ProfileLockState.initial(for: defaultStored.meta)
     }
 
-    private static func validateStoreData(_ storeData: MultiProfileStoreData) throws {
+    nonisolated private static func validateStoreData(_ storeData: MultiProfileStoreData) throws {
         guard !storeData.profiles.isEmpty else {
             throw AppStoreProfileError.invalidPersistenceData("Profiles list cannot be empty.")
         }
@@ -3004,25 +2988,38 @@ public final class AppStore {
         }
     }
 
-    private func saveProfile() {
+    // Keep periodic playback saves off the display thread. Synchronous saves
+    // use the same queue so an older snapshot cannot overwrite a final save.
+    private static let profileWriter = DispatchQueue(label: "com.juanix.lumenfin.profile-writer", qos: .utility)
+
+    private func saveProfile(inBackground: Bool = false) {
         syncActiveProfileIntoStore()
 
-        let sanitizedProfiles = profiles.map { stored -> StoredProfile in
-            var copy = stored
-            copy.data.history = Self.sanitizeHistory(stored.data.history)
-            return copy
-        }
         let storeData = MultiProfileStoreData(
             activeProfileId: activeProfileId,
-            profiles: sanitizedProfiles,
+            profiles: profiles,
             themeId: themeId,
             spotlightAutoplay: spotlightAutoplay
         )
 
+        let write: @Sendable () -> Void = { [profileURL] in
+            Self.writeProfile(storeData, to: profileURL)
+        }
+        if inBackground {
+            Self.profileWriter.async(execute: write)
+        } else {
+            Self.profileWriter.sync(execute: write)
+        }
+    }
+
+    nonisolated private static func writeProfile(_ snapshot: MultiProfileStoreData, to profileURL: URL) {
+        var storeData = snapshot
+        for index in storeData.profiles.indices {
+            storeData.profiles[index].data.history = sanitizeHistory(snapshot.profiles[index].data.history)
+        }
         guard (try? Self.validateStoreData(storeData)) != nil else { return }
 
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(storeData) else { return }
         let directory = profileURL.deletingLastPathComponent()

@@ -157,7 +157,7 @@ public struct AddonsSettingsView: View {
 
     private var showAudioPlaybackCard: Bool {
         matchesSearch(
-            "audio", "playback", "player", "engine", "ksplayer", "avplayer", "preferred",
+            "audio", "playback", "player", "engine", "ksplayer", "preferred",
             "infuse", "vlc", "seek", "interval", "hdr", "aspect", "fill", "leveler",
             "channels", "stereo", "surround", "5.1", "7.1", "speed", "clock", "debug",
             "stats", "telemetry", "next episode", "countdown", "language"
@@ -649,10 +649,6 @@ public struct AddonsSettingsView: View {
                 .font(.headline.weight(.semibold))
                 .foregroundStyle(LumenfinTheme.fgPrimary)
 
-            internalPlayerEngineSection
-
-            Divider().overlay(LumenfinTheme.borderSubtle)
-
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Preferred Player")
@@ -916,90 +912,6 @@ public struct AddonsSettingsView: View {
         }
         .padding(16)
         .lumenfinGlassCard(cornerRadius: 18)
-    }
-
-    private var internalPlayerEngineSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Internal Player Engine")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-                Text("Choose the video engine used for in-app playback.")
-                    .font(.caption)
-                    .foregroundStyle(LumenfinTheme.fgTertiary)
-            }
-
-            VStack(spacing: 8) {
-                ForEach(InternalPlayerEngine.allCases) { engine in
-                    let isSelected = store.internalPlayerEngine == engine
-                    Button {
-                        withAnimation(.snappy(duration: 0.18)) {
-                            store.internalPlayerEngine = engine
-                        }
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 18, weight: .semibold))
-                                .foregroundStyle(isSelected ? LumenfinTheme.accent : LumenfinTheme.fgMuted)
-
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(engine.title)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(LumenfinTheme.fgPrimary)
-
-                                    Text(engine.badge)
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(
-                                            engine == .ksPlayer ? LumenfinTheme.accent : LumenfinTheme.fgSecondary
-                                        )
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(
-                                            Capsule(style: .continuous)
-                                                .fill(
-                                                    engine == .ksPlayer
-                                                        ? LumenfinTheme.accentSoft
-                                                        : LumenfinTheme.surfaceStrong
-                                                )
-                                        )
-                                        .overlay(
-                                            Capsule(style: .continuous)
-                                                .strokeBorder(
-                                                    engine == .ksPlayer
-                                                        ? LumenfinTheme.accentBorder
-                                                        : LumenfinTheme.borderSubtle,
-                                                    lineWidth: 1
-                                                )
-                                        )
-                                }
-
-                                Text(engine.subtitle)
-                                    .font(.caption)
-                                    .foregroundStyle(LumenfinTheme.fgSecondary)
-                                    .lineLimit(1)
-                            }
-
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 11)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(isSelected ? LumenfinTheme.accentSoft : LumenfinTheme.surface)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(
-                                    isSelected ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                                    lineWidth: 1
-                                )
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
     }
 
     // MARK: - Subtitles Card
@@ -2501,8 +2413,7 @@ public struct AddonsSettingsView: View {
 
             VStack(spacing: 8) {
                 infoRow(label: "Version", value: "\(appVersion) (\(appBuild))")
-                infoRow(label: "Playback Engines", value: "KSPlayer + AVPlayer")
-                infoRow(label: "Active Engine", value: store.effectivePlayerEngine.title)
+                infoRow(label: "Active Engine", value: "KSPlayer")
                 infoRow(label: "Protocol", value: "Stremio Protocol v3")
             }
 
@@ -2729,7 +2640,7 @@ public struct AddonsSettingsView: View {
         let info = """
         Lumenfin iOS \(version) (\(build))
         Device: \(deviceModel) · iOS \(iosVersion)
-        Player Engine: \(store.effectivePlayerEngine.title) (Preferred: \(store.preferredPlayer.label))
+        Player Engine: KSPlayer (Preferred: \(store.preferredPlayer.label))
         Profiles: \(store.profiles.count) (Active: \(store.activeProfile.name))
         Add-ons: \(store.addons.count) · Library: \(store.library.count) · History: \(store.history.count)
         Cloud Sync: \(store.isSyncSignedIn ? "Connected" : "Signed Out") · Stremio: \(store.isStremioLinked ? "Linked" : "Unlinked")

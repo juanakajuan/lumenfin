@@ -50,7 +50,7 @@ public struct PlayerTracksSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
-    private let controller: UnifiedPlayerController
+    private let controller: KSPlayerController
     private let session: PlaybackSession
     private let initialTab: PlayerTracksTab
     private let trailingSafeInset: CGFloat
@@ -64,7 +64,7 @@ public struct PlayerTracksSheet: View {
     @State private var loadedExternalURLs: Set<URL> = []
 
     public init(
-        controller: UnifiedPlayerController,
+        controller: KSPlayerController,
         session: PlaybackSession,
         initialTab: PlayerTracksTab = .audio,
         trailingSafeInset: CGFloat = 0,
@@ -254,7 +254,7 @@ public struct PlayerTracksSheet: View {
                         let isSelected = store.audioChannels == channel
                         Button {
                             store.audioChannels = channel
-                            controller.ksController.setAudioChannels(channel)
+                            controller.setAudioChannels(channel)
                         } label: {
                             Text(channel.label)
                                 .font(.system(size: 11.5, weight: .semibold))
@@ -649,7 +649,7 @@ public struct PlayerTracksSheet: View {
                         get: { store.assStyling },
                         set: { newValue in
                             store.assStyling = newValue
-                            controller.ksController.setAssStyling(newValue)
+                            controller.setAssStyling(newValue)
                         }
                     )
                 ) {
@@ -918,7 +918,7 @@ public struct PlayerSettingsSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
-    private let controller: UnifiedPlayerController
+    private let controller: KSPlayerController
     private let session: PlaybackSession
     @Binding private var showTelemetry: Bool
     private let copiedURL: Bool
@@ -932,7 +932,7 @@ public struct PlayerSettingsSheet: View {
     private let speedPresets: [Float] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
 
     public init(
-        controller: UnifiedPlayerController,
+        controller: KSPlayerController,
         session: PlaybackSession,
         showTelemetry: Binding<Bool>,
         copiedURL: Bool,
@@ -984,7 +984,6 @@ public struct PlayerSettingsSheet: View {
 
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 16) {
-                    playerEngineSection
                     seekStepSection
                     playbackSpeedSection
                     videoAndColorSection
@@ -998,72 +997,6 @@ public struct PlayerSettingsSheet: View {
             }
         }
         .modifier(PlayerSideDrawerChrome())
-    }
-
-    private var playerEngineSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            sectionTitle("PLAYER ENGINE")
-
-            VStack(spacing: 6) {
-                ForEach(InternalPlayerEngine.allCases) { engine in
-                    let isSelected = controller.activeEngine == engine
-                    Button {
-                        store.verifyEngineOverride = nil
-                        store.internalPlayerEngine = engine
-                        controller.switchEngine(to: engine)
-                    } label: {
-                        HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(engine.title)
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(LumenfinTheme.fgPrimary)
-                                        .lineLimit(1)
-
-                                    Text(engine.badge.uppercased())
-                                        .font(.system(size: 8.5, weight: .bold))
-                                        .foregroundStyle(isSelected ? LumenfinTheme.accent : LumenfinTheme.fgSecondary)
-                                        .fixedSize()
-                                        .padding(.horizontal, 5.5)
-                                        .padding(.vertical, 2)
-                                        .background(
-                                            Capsule(style: .continuous)
-                                                .fill(isSelected ? LumenfinTheme.accentSoft : LumenfinTheme.surfaceStrong)
-                                        )
-                                }
-
-                                Text(engine.subtitle)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(LumenfinTheme.fgSecondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(isSelected ? LumenfinTheme.accent : LumenfinTheme.fgMuted)
-                        }
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 9.5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(isSelected ? LumenfinTheme.accentSoft : LumenfinTheme.surface)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .strokeBorder(
-                                            isSelected ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                                            lineWidth: 1
-                                        )
-                                )
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(10)
-            .lumenfinGlassCard(cornerRadius: 12)
-        }
     }
 
     private var seekStepSection: some View {
@@ -1247,25 +1180,10 @@ public struct PlayerSettingsSheet: View {
     }
 
     private var streamInfoSummaryRow: some View {
-        let engineLabel = controller.activeEngine == .ksPlayer ? "KS" : "AV"
         let resolution = controller.telemetry.resolutionLabel
         let addon = session.stream.addonName.trimmingCharacters(in: .whitespacesAndNewlines)
 
         return HStack(spacing: 8) {
-            Text(engineLabel)
-                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                .foregroundStyle(LumenfinTheme.accent)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2.5)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(LumenfinTheme.accentSoft)
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(LumenfinTheme.accentBorder, lineWidth: 1)
-                        )
-                )
-
             Text(resolution == "—" ? (addon.isEmpty ? "Live Stream" : addon) : "\(resolution) · \(addon.isEmpty ? "Stream" : addon)")
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .foregroundStyle(LumenfinTheme.fgSecondary)

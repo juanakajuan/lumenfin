@@ -32,12 +32,14 @@ public struct PlayerView: View {
         )
     }
 
-    @State private var controller = UnifiedPlayerController()
+    @State private var controller = KSPlayerController()
     @State private var showControls = true
     @State private var isLocked = false
     @State private var showTelemetry = false
     @State private var activeSheet: ActiveSheet?
     @State private var isScrubbing = false
+    @State private var isChoosingSpeed = false
+    @State private var isScrollingActions = false
     @State private var scrubTime: Double = 0
     @State private var hideControlsTask: Task<Void, Never>?
     @State private var isLoadingNextEpisode = false
@@ -55,9 +57,7 @@ public struct PlayerView: View {
         self.session = session
     }
 
-    private var nextEpisode: VideoEpisode? {
-        store.nextEpisode(for: session.meta, after: session.episode)
-    }
+    @State private var nextEpisode: VideoEpisode?
 
     private var isSeriesPlayback: Bool {
         session.meta.isSeries || session.episode != nil || !session.meta.videos.isEmpty
@@ -73,6 +73,11 @@ public struct PlayerView: View {
 
     private var isHUDVisible: Bool {
         !controller.hasError && !isLocked && showControls && activeSheet == nil
+    }
+
+    private var canAutoHide: Bool {
+        showControls && controller.isPlaying && !controller.didEndPlayback && !controller.hasError
+            && !isScrubbing && !isChoosingSpeed && !isScrollingActions && activeSheet == nil
     }
 
     private var upNextWindowSeconds: Double {
@@ -101,10 +106,6 @@ public struct PlayerView: View {
         return controller.duration > max(window, 20)
             && controller.currentTime > 0
             && (controller.duration - controller.currentTime) <= window
-    }
-
-    private var alternateEngine: InternalPlayerEngine {
-        controller.activeEngine == .ksPlayer ? .avPlayer : .ksPlayer
     }
 
     private var displayedTime: Double {
@@ -226,15 +227,15 @@ public struct PlayerView: View {
             LumenfinTheme.pureBlack
                 .ignoresSafeArea()
 
-            // Layer 1: Unified hardware-accelerated video surface (KSPlayer / AVPlayer)
-            PlayerVideoSurface(controller: controller)
+            // Layer 1: Video surface
+            KSPlayerSurfaceView(controller: controller)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
 
             // Layer 1.5: Native styled subtitle overlay
             PlayerSubtitleOverlay(
                 lines: controller.activeSubtitleLines,
-                attributedLines: controller.ksController.activeSubtitleAttributedLines,
+                attributedLines: controller.activeSubtitleAttributedLines,
                 image: controller.activeSubtitleImage,
                 appearance: store.subtitleAppearance,
                 backgroundColor: store.subtitleBackgroundColor,
@@ -255,7 +256,6 @@ public struct PlayerView: View {
                 },
                 onDoubleTapSeek: { delta in
                     controller.seek(by: delta)
-                    persistProgress(immediateSync: false)
                     if showControls {
                         scheduleControlsHide()
                     }
@@ -366,14 +366,12 @@ public struct PlayerView: View {
             startSession(session)
         }
         .onChange(of: controller.isPlaying) { _, isPlaying in
-            if isPlaying {
-                scheduleControlsHide()
-            } else {
-                hideControlsTask?.cancel()
-                if !didStopController && !controller.didEndPlayback {
-                    persistProgress(immediateSync: true)
-                }
+            if !isPlaying && !didStopController && !controller.didEndPlayback {
+                persistProgress()
             }
+        }
+        .onChange(of: canAutoHide) { _, _ in
+            scheduleControlsHide()
         }
         .onChange(of: controller.didEndPlayback) { _, didEnd in
             if didEnd {
@@ -396,18 +394,11 @@ public struct PlayerView: View {
                 }
             }
         }
-        .onChange(of: activeSheet) { _, sheet in
-            if sheet != nil {
-                hideControlsTask?.cancel()
-            } else {
-                scheduleControlsHide()
-            }
-        }
         .onDisappear {
             hideControlsTask?.cancel()
             if !didStopController {
                 if !controller.didEndPlayback {
-                    persistProgress(immediateSync: true)
+                    persistProgress()
                 }
                 controller.stop()
                 didStopController = true
@@ -427,17 +418,12 @@ public struct PlayerView: View {
 
             VStack {
                 HStack {
-                    VStack(alignment: .leading, spacing: 5) {
-                        PlayerTelemetryOverlay(
-                            telemetry: controller.telemetry,
-                            snapshot: controller.ksController.telemetrySnapshot,
-                            engineTitle: controller.activeEngine.title,
-                            streamLabel: session.stream.label,
-                            allowCopyButton: isHUDVisible
-                        )
-                        engineTelemetryBadge
-                            .allowsHitTesting(false)
-                    }
+                    PlayerTelemetryOverlay(
+                        telemetry: controller.telemetry,
+                        snapshot: controller.telemetrySnapshot,
+                        streamLabel: session.stream.label,
+                        allowCopyButton: isHUDVisible
+                    )
                     .padding(.leading, leadingPad)
                     .padding(.top, isHUDVisible ? 64 : 16)
                     Spacer()
@@ -446,38 +432,6 @@ public struct PlayerView: View {
             }
             .animation(.easeInOut(duration: 0.22), value: isHUDVisible)
         }
-    }
-
-    private var engineTelemetryBadge: some View {
-        let shortTag = controller.activeEngine == .ksPlayer ? "KS" : "AV"
-        return HStack(spacing: 6) {
-            Text(shortTag)
-                .font(.system(size: 9, weight: .bold, design: .monospaced))
-                .foregroundStyle(LumenfinTheme.accent)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 2)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(LumenfinTheme.accentSoft)
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(LumenfinTheme.accentBorder, lineWidth: 1)
-                        )
-                )
-
-            Text(controller.activeEngine.title)
-                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .foregroundStyle(LumenfinTheme.fgSecondary)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(
-            Capsule(style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(Capsule(style: .continuous).fill(LumenfinTheme.overlayPanel))
-                .overlay(Capsule(style: .continuous).strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1))
-        )
     }
 
     // MARK: - Side Drawer Content
@@ -675,7 +629,7 @@ public struct PlayerView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            HStack(spacing: 7) {
+            HStack(spacing: 2) {
                 if store.showPlayerClock {
                     wallClockPill
                 }
@@ -752,7 +706,7 @@ public struct PlayerView: View {
 
     private var airPlayGlassButton: some View {
         AirPlayRoutePickerButton()
-            .frame(width: 36, height: 36)
+            .frame(width: 44, height: 44)
             .background(
                 Circle()
                     .fill(.ultraThinMaterial)
@@ -771,7 +725,6 @@ public struct PlayerView: View {
         HStack(spacing: 52) {
             Button {
                 controller.seek(by: -Double(store.seekIntervalSeconds))
-                persistProgress(immediateSync: false)
                 scheduleControlsHide()
             } label: {
                 Image(systemName: seekSymbolName(forward: false, seconds: store.seekIntervalSeconds))
@@ -816,7 +769,6 @@ public struct PlayerView: View {
 
             Button {
                 controller.seek(by: Double(store.seekIntervalSeconds))
-                persistProgress(immediateSync: false)
                 scheduleControlsHide()
             } label: {
                 Image(systemName: seekSymbolName(forward: true, seconds: store.seekIntervalSeconds))
@@ -838,7 +790,7 @@ public struct PlayerView: View {
     }
 
     private var bottomBar: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 4) {
             if let nextEpisodeError {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -870,11 +822,17 @@ public struct PlayerView: View {
                 )
             }
 
-            VStack(spacing: 2) {
+            HStack(spacing: 16) {
+                let timeWidth: CGFloat = controller.duration >= 3600 ? 72 : 48
+                Text(PlayerTimeFormatter.clock(displayedTime))
+                    .foregroundStyle(LumenfinTheme.fgPrimary)
+                    .frame(width: timeWidth, alignment: .leading)
+
                 PlayerScrubBar(
                     currentTime: displayedTime,
                     duration: controller.duration,
                     bufferedTime: controller.bufferedTime,
+                    seekInterval: store.seekIntervalSeconds,
                     onScrubStart: {
                         isScrubbing = true
                         scrubTime = controller.currentTime
@@ -883,44 +841,78 @@ public struct PlayerView: View {
                     onScrubChange: { newTime in
                         scrubTime = newTime
                     },
+                    onScrubCancel: {
+                        isScrubbing = false
+                        scheduleControlsHide()
+                    },
                     onScrubEnd: { finalTime in
                         isScrubbing = false
                         scrubTime = finalTime
                         controller.seek(to: finalTime)
-                        persistProgress(positionOverride: finalTime, immediateSync: true)
                         scheduleControlsHide()
                     }
                 )
 
-                HStack {
-                    Text(PlayerTimeFormatter.clock(displayedTime))
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-
-                    Spacer()
-
-                    let remaining = max(controller.duration - displayedTime, 0)
-                    Button {
-                        showTotalDuration.toggle()
-                        scheduleControlsHide()
-                    } label: {
-                        Text(
-                            showTotalDuration
-                                ? PlayerTimeFormatter.clock(controller.duration)
-                                : "-\(PlayerTimeFormatter.clock(remaining))"
-                        )
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(LumenfinTheme.fgSecondary)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(showTotalDuration ? "Total Duration" : "Time Remaining")
+                let remaining = max(controller.duration - displayedTime, 0)
+                Button {
+                    showTotalDuration.toggle()
+                    scheduleControlsHide()
+                } label: {
+                    Text(
+                        showTotalDuration
+                            ? PlayerTimeFormatter.clock(controller.duration)
+                            : "-\(PlayerTimeFormatter.clock(remaining))"
+                    )
+                    .foregroundStyle(LumenfinTheme.fgSecondary)
+                    .frame(width: timeWidth, height: 44, alignment: .trailing)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(showTotalDuration ? "Total Duration" : "Time Remaining")
             }
+            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+            .lineLimit(1)
 
             quickPillBar
+        }
+    }
+
+    private var speedButton: some View {
+        Button {
+            isChoosingSpeed = true
+        } label: {
+            quickPillLabel(
+                title: speedPillTitle,
+                systemImage: "gauge.with.dots.needle.67percent",
+                isHighlighted: isNonDefaultSpeed
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Playback Speed")
+        .accessibilityValue(speedPillTitle)
+        .popover(isPresented: $isChoosingSpeed) {
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(64), spacing: 8), count: 3), spacing: 8) {
+                ForEach(quickSpeedPresets, id: \.self) { rate in
+                    let selected = abs(controller.playbackRate - rate) < 0.01
+                    Button {
+                        store.defaultPlaybackSpeed = Double(rate)
+                        controller.setRate(rate)
+                        isChoosingSpeed = false
+                    } label: {
+                        Text(formatRate(rate))
+                            .font(.system(size: 15, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .frame(width: 64, height: 44)
+                            .background(selected ? LumenfinTheme.accent : LumenfinTheme.surface, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .frame(width: 208)
+            .padding(12)
+            .presentationCompactAdaptation(.popover)
+            .presentationBackground(LumenfinTheme.pureBlack)
         }
     }
 
@@ -944,28 +936,7 @@ public struct PlayerView: View {
                         openDrawer(.tracks(.subtitles))
                     }
 
-                    Menu {
-                        ForEach(quickSpeedPresets, id: \.self) { rate in
-                            Button {
-                                store.defaultPlaybackSpeed = Double(rate)
-                                controller.setRate(rate)
-                                scheduleControlsHide()
-                            } label: {
-                                HStack {
-                                    Text(formatRate(rate))
-                                    if abs(controller.playbackRate - rate) < 0.01 {
-                                        Image(systemName: "checkmark")
-                                    }
-                                }
-                            }
-                        }
-                    } label: {
-                        quickPillLabel(
-                            title: speedPillTitle,
-                            systemImage: "gauge.with.dots.needle.67percent",
-                            isHighlighted: isNonDefaultSpeed
-                        )
-                    }
+                    speedButton
 
                     hudQuickPill(
                         title: isSeriesPlayback ? "Episodes" : "Streams",
@@ -974,19 +945,15 @@ public struct PlayerView: View {
                     ) {
                         openDrawer(.episodes(isSeriesPlayback ? .episodes : .streams))
                     }
-
-                    hudQuickPill(
-                        title: "Stats",
-                        systemImage: "chart.bar.xaxis",
-                        isHighlighted: isTelemetryVisible
-                    ) {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            showTelemetry.toggle()
-                        }
-                        scheduleControlsHide()
-                    }
                 }
-                .padding(.vertical, 2)
+            }
+            .frame(height: 44)
+            .onScrollPhaseChange { _, phase in
+                isScrollingActions = phase != .idle
+            }
+            .onDisappear {
+                isScrollingActions = false
+                isChoosingSpeed = false
             }
 
             if let nextEpisode {
@@ -1014,7 +981,7 @@ public struct PlayerView: View {
                     }
                     .foregroundStyle(Color.white)
                     .padding(.horizontal, 13)
-                    .padding(.vertical, 8.5)
+                    .frame(height: 36)
                     .background(
                         Capsule(style: .continuous)
                             .fill(.ultraThinMaterial)
@@ -1028,6 +995,8 @@ public struct PlayerView: View {
                             )
                             .shadow(color: LumenfinTheme.action.opacity(0.35), radius: 10, y: 2)
                     )
+                    .frame(height: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(isLoadingNextEpisode)
@@ -1199,9 +1168,9 @@ public struct PlayerView: View {
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(isActive ? LumenfinTheme.accent : LumenfinTheme.fgPrimary)
-                .frame(width: 36, height: 36)
+                .frame(width: 44, height: 44)
                 .background(
                     Circle()
                         .fill(.ultraThinMaterial)
@@ -1245,7 +1214,7 @@ public struct PlayerView: View {
         }
         .foregroundStyle(isHighlighted ? LumenfinTheme.accent : LumenfinTheme.fgPrimary)
         .padding(.horizontal, 12)
-        .padding(.vertical, 8.5)
+        .frame(height: 36)
         .background(
             Capsule(style: .continuous)
                 .fill(.ultraThinMaterial)
@@ -1261,6 +1230,8 @@ public struct PlayerView: View {
                         )
                 )
         )
+        .frame(height: 44)
+        .contentShape(Rectangle())
     }
 
     // MARK: - Error Overlay
@@ -1297,16 +1268,8 @@ public struct PlayerView: View {
             }
 
             VStack(spacing: 8) {
-                HStack(spacing: 8) {
-                    fallbackPlayerButton("Retry", icon: "arrow.clockwise", tint: LumenfinTheme.accent) {
-                        startSession(session)
-                    }
-                    fallbackPlayerButton("Try \(alternateEngine.title)", icon: "arrow.triangle.2.circlepath", tint: LumenfinTheme.surfaceStrong) {
-                        let nextEngine = alternateEngine
-                        store.verifyEngineOverride = nil
-                        store.internalPlayerEngine = nextEngine
-                        controller.switchEngine(to: nextEngine)
-                    }
+                fallbackPlayerButton("Retry", icon: "arrow.clockwise", tint: LumenfinTheme.accent) {
+                    startSession(session)
                 }
 
                 fallbackPlayerButton("Choose Another Stream", icon: "play.square.stack.fill", tint: LumenfinTheme.surfaceStrong) {
@@ -1398,6 +1361,7 @@ public struct PlayerView: View {
     // MARK: - Playback & Persistence Actions
 
     private func startSession(_ session: PlaybackSession) {
+        nextEpisode = store.nextEpisode(for: session.meta, after: session.episode)
         didStopController = false
         copiedURL = false
         nextEpisodeError = nil
@@ -1425,7 +1389,7 @@ public struct PlayerView: View {
             )
         }
 
-        controller.ksController.configurePreferences(
+        controller.configurePreferences(
             audioChannels: appStore.audioChannels,
             playbackRate: Float(appStore.defaultPlaybackSpeed),
             preferredAudioLanguages: [appStore.primaryAudioLanguage, appStore.secondaryAudioLanguage],
@@ -1435,7 +1399,6 @@ public struct PlayerView: View {
 
         controller.load(
             session: session,
-            engine: appStore.effectivePlayerEngine,
             hdrMode: appStore.hdrMode,
             fillMode: appStore.videoFillMode,
             audioLeveler: appStore.audioLeveler,
@@ -1456,10 +1419,10 @@ public struct PlayerView: View {
         scheduleControlsHide()
     }
 
-    private func persistProgress(positionOverride: Double? = nil, immediateSync: Bool) {
+    private func persistProgress() {
         let duration = controller.duration
         guard duration.isFinite, duration > 1 else { return }
-        let position = positionOverride ?? controller.currentTime
+        let position = controller.currentTime
         guard position.isFinite, position >= 0 else { return }
         store.recordProgress(
             meta: session.meta,
@@ -1468,7 +1431,7 @@ public struct PlayerView: View {
             positionSeconds: position,
             durationSeconds: duration,
             watched: nil,
-            immediateSync: immediateSync,
+            immediateSync: true,
             lastStream: SavedStream(from: session.stream)
         )
     }
@@ -1477,6 +1440,9 @@ public struct PlayerView: View {
         let wasPlaying = controller.isPlaying
         controller.togglePlayPause()
         if wasPlaying {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                showControls = true
+            }
             hideControlsTask?.cancel()
         } else {
             scheduleControlsHide()
@@ -1487,7 +1453,7 @@ public struct PlayerView: View {
         hideControlsTask?.cancel()
         if !didStopController {
             if !controller.didEndPlayback {
-                persistProgress(immediateSync: true)
+                persistProgress()
             }
             controller.stop()
             didStopController = true
@@ -1509,14 +1475,12 @@ public struct PlayerView: View {
 
     private func scheduleControlsHide() {
         hideControlsTask?.cancel()
-        guard controller.isPlaying, !isScrubbing, !controller.hasError, activeSheet == nil else {
-            return
-        }
+        guard canAutoHide else { return }
         let delaySeconds: Double = isLocked ? 2.5 : 4.0
         hideControlsTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(delaySeconds))
             guard !Task.isCancelled else { return }
-            if controller.isPlaying, !isScrubbing, !controller.hasError, activeSheet == nil {
+            if canAutoHide {
                 withAnimation(.easeInOut(duration: 0.25)) {
                     showControls = false
                 }
@@ -1527,7 +1491,7 @@ public struct PlayerView: View {
     private func openInExternalPlayer(_ player: PreferredPlayer) {
         guard let externalURL = player.externalURL(for: session.stream.url) else { return }
         controller.pause()
-        persistProgress(immediateSync: true)
+        persistProgress()
         openURL(externalURL)
     }
 
@@ -1539,7 +1503,7 @@ public struct PlayerView: View {
     private func switchToStream(_ chosenStream: StreamSource) {
         if chosenStream.external {
             controller.pause()
-            persistProgress(immediateSync: true)
+            persistProgress()
             activeSheet = nil
             openURL(chosenStream.url)
             return
@@ -1599,7 +1563,7 @@ public struct PlayerView: View {
             }
 
             hideControlsTask?.cancel()
-            persistProgress(immediateSync: true)
+            persistProgress()
             controller.stop()
             didStopController = true
             store.startPlayback(meta: session.meta, episode: episode, stream: chosen)

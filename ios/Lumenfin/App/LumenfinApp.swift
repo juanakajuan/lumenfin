@@ -98,9 +98,6 @@ public struct RootTabView: View {
             if verifyOptions.showStats {
                 store.verifyShowTelemetry = true
             }
-            if let engine = verifyOptions.engine {
-                store.verifyEngineOverride = engine
-            }
             if let tab = verifyOptions.tab {
                 router.openTab(tab)
             }
@@ -568,7 +565,6 @@ private struct VerifyLaunchOptions: Sendable {
     let playURL: URL?
     let playTitle: String?
     let showStats: Bool
-    let engine: InternalPlayerEngine?
 
     static func parse(arguments: [String]) -> VerifyLaunchOptions {
         var addonManifestURL: String?
@@ -576,7 +572,6 @@ private struct VerifyLaunchOptions: Sendable {
         var playURL: URL?
         var playTitle: String?
         var showStats = false
-        var engine: InternalPlayerEngine?
 
         var index = 1
         while index < arguments.count {
@@ -638,17 +633,6 @@ private struct VerifyLaunchOptions: Sendable {
                 } else {
                     showStats = true
                 }
-            case "--verify-engine":
-                if let rawEngine = consumeValue()?.lowercased() {
-                    switch rawEngine {
-                    case "ksplayer", "ks", "ks_player":
-                        engine = .ksPlayer
-                    case "avplayer", "av", "apple", "native":
-                        engine = .avPlayer
-                    default:
-                        break
-                    }
-                }
             default:
                 break
             }
@@ -661,8 +645,7 @@ private struct VerifyLaunchOptions: Sendable {
             tab: tab,
             playURL: playURL,
             playTitle: playTitle,
-            showStats: showStats,
-            engine: engine
+            showStats: showStats
         )
     }
 }

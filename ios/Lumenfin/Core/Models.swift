@@ -578,40 +578,6 @@ public enum PreferredPlayer: String, Codable, CaseIterable, Identifiable, Sendab
     }
 }
 
-public enum InternalPlayerEngine: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
-    case ksPlayer
-    case avPlayer
-
-    public var id: String { rawValue }
-
-    public var title: String {
-        switch self {
-        case .ksPlayer: return "KSPlayer"
-        case .avPlayer: return "Apple AVPlayer"
-        }
-    }
-
-    public var subtitle: String {
-        switch self {
-        case .ksPlayer: return "Stremio default · MKV · Native HDR & PiP"
-        case .avPlayer: return "Native HLS/MP4 · Auto-fallback to KSPlayer"
-        }
-    }
-
-    public var badge: String {
-        switch self {
-        case .ksPlayer: return "Default"
-        case .avPlayer: return "Native"
-        }
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        let raw = (try? container.decode(String.self)) ?? Self.ksPlayer.rawValue
-        self = InternalPlayerEngine(rawValue: raw) ?? .ksPlayer
-    }
-}
-
 public enum SubtitleColorPreset: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case white
     case yellow
@@ -1035,7 +1001,6 @@ public struct ProfileData: Codable, Equatable, Sendable {
     public var library: [MediaMeta]
     public var history: [WatchHistoryEntry]
     public var preferredPlayer: PreferredPlayer
-    public var internalPlayerEngine: InternalPlayerEngine
     public var stremioAuthKey: String?
     public var stremioEmail: String?
     public var seekIntervalSeconds: Int
@@ -1091,7 +1056,6 @@ public struct ProfileData: Codable, Equatable, Sendable {
         syncEmail: String? = nil,
         syncAccountId: String? = nil,
         syncCursor: Int64 = 0,
-        internalPlayerEngine: InternalPlayerEngine = .ksPlayer,
         subtitleAppearance: SubtitleAppearance = SubtitleAppearance(),
         rememberedSeasons: [String: Int] = [:],
         themeId: String = "monochrome",
@@ -1120,7 +1084,6 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.library = library
         self.history = history
         self.preferredPlayer = preferredPlayer
-        self.internalPlayerEngine = internalPlayerEngine
         self.stremioAuthKey = stremioAuthKey
         self.stremioEmail = stremioEmail
         self.seekIntervalSeconds = seekIntervalSeconds
@@ -1160,7 +1123,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case addons, library, history, preferredPlayer, internalPlayerEngine, stremioAuthKey, stremioEmail
+        case addons, library, history, preferredPlayer, stremioAuthKey, stremioEmail
         case seekIntervalSeconds, audioLeveler, hdrMode, videoFillMode, subtitleScale, subtitleOffset
         case subtitleAppearance, rememberedSeasons
         case syncServerURL, syncToken, syncEmail, syncAccountId, syncCursor
@@ -1178,7 +1141,6 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.library = try c.decodeIfPresent([MediaMeta].self, forKey: .library) ?? []
         self.history = try c.decodeIfPresent([WatchHistoryEntry].self, forKey: .history) ?? []
         self.preferredPlayer = try c.decodeIfPresent(PreferredPlayer.self, forKey: .preferredPlayer) ?? .inApp
-        self.internalPlayerEngine = try c.decodeIfPresent(InternalPlayerEngine.self, forKey: .internalPlayerEngine) ?? .ksPlayer
         self.stremioAuthKey = try c.decodeIfPresent(String.self, forKey: .stremioAuthKey)
         self.stremioEmail = try c.decodeIfPresent(String.self, forKey: .stremioEmail)
         self.seekIntervalSeconds = try c.decodeIfPresent(Int.self, forKey: .seekIntervalSeconds) ?? 10

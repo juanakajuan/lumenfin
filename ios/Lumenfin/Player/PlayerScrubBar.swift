@@ -33,10 +33,13 @@ public struct PlayerScrubBar: View {
     private let currentTime: Double
     private let duration: Double
     private let bufferedTime: Double
+    private let seekInterval: Int
     private let onScrubStart: @MainActor () -> Void
     private let onScrubChange: @MainActor (Double) -> Void
+    private let onScrubCancel: @MainActor () -> Void
     private let onScrubEnd: @MainActor (Double) -> Void
 
+    @GestureState private var dragActive = false
     @State private var isDragging = false
     @State private var dragOriginTime: Double = 0
     @State private var dragTargetTime: Double = 0
@@ -46,15 +49,19 @@ public struct PlayerScrubBar: View {
         currentTime: Double,
         duration: Double,
         bufferedTime: Double = 0,
+        seekInterval: Int = 10,
         onScrubStart: @escaping @MainActor () -> Void = {},
         onScrubChange: @escaping @MainActor (Double) -> Void = { _ in },
+        onScrubCancel: @escaping @MainActor () -> Void = {},
         onScrubEnd: @escaping @MainActor (Double) -> Void
     ) {
         self.currentTime = currentTime
         self.duration = duration
         self.bufferedTime = bufferedTime
+        self.seekInterval = max(1, seekInterval)
         self.onScrubStart = onScrubStart
         self.onScrubChange = onScrubChange
+        self.onScrubCancel = onScrubCancel
         self.onScrubEnd = onScrubEnd
     }
 
@@ -156,6 +163,9 @@ public struct PlayerScrubBar: View {
             }
             .highPriorityGesture(
                 DragGesture(minimumDistance: 0)
+                    .updating($dragActive) { _, active, _ in
+                        active = true
+                    }
                     .onChanged { value in
                         guard canScrub else { return }
                         let target = time(for: value.location.x, width: width)
@@ -175,6 +185,10 @@ public struct PlayerScrubBar: View {
                     }
                     .onEnded { value in
                         guard isDragging else { return }
+                        guard canScrub else {
+                            cancelScrub()
+                            return
+                        }
                         let finalTime = time(for: value.location.x, width: width)
                         dragTargetTime = finalTime
                         withAnimation(.spring(response: 0.24, dampingFraction: 0.84)) {
@@ -185,13 +199,21 @@ public struct PlayerScrubBar: View {
             )
             .animation(.spring(response: 0.22, dampingFraction: 0.82), value: isDragging)
         }
-        .frame(height: 36)
+        .frame(height: 44)
+        .environment(\.layoutDirection, .leftToRight)
+        .onChange(of: dragActive) { _, active in
+            if !active { cancelScrub() }
+        }
+        .onChange(of: canScrub) { _, enabled in
+            if !enabled { cancelScrub() }
+        }
+        .onDisappear { cancelScrub() }
         .accessibilityElement()
         .accessibilityLabel("Playback timeline")
         .accessibilityValue("\(PlayerTimeFormatter.clock(displayedTime)) of \(PlayerTimeFormatter.clock(safeDuration))")
         .accessibilityAdjustableAction { direction in
             guard canScrub else { return }
-            let step: Double = 10
+            let step = Double(seekInterval)
             let next: Double
             switch direction {
             case .increment:
@@ -205,6 +227,12 @@ public struct PlayerScrubBar: View {
             onScrubChange(next)
             onScrubEnd(next)
         }
+    }
+
+    private func cancelScrub() {
+        guard isDragging else { return }
+        isDragging = false
+        onScrubCancel()
     }
 
     private var scrubPreviewBubble: some View {
