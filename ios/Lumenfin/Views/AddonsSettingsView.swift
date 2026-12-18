@@ -1,6 +1,87 @@
 import SwiftUI
 import UIKit
 
+private enum SettingsActiveSheet: Identifiable {
+    case createProfile
+    case editProfile(ProfileMeta)
+    case deleteProfile(ProfileMeta)
+    case pinSetup(ProfileMeta)
+    case cloneAddons
+    case changePassword
+    case activeSessions
+    case clearCloudHistory
+    case deleteAccount
+    case stremioDeviceLink
+    case addonDetail(AddonDetailItem)
+    case exportFile(id: UUID = UUID(), url: URL)
+
+    var id: String {
+        switch self {
+        case .createProfile:
+            return "createProfile"
+        case .editProfile(let profile):
+            return "editProfile-\(profile.id.rawValue)"
+        case .deleteProfile(let profile):
+            return "deleteProfile-\(profile.id.rawValue)"
+        case .pinSetup(let profile):
+            return "pinSetup-\(profile.id.rawValue)"
+        case .cloneAddons:
+            return "cloneAddons"
+        case .changePassword:
+            return "changePassword"
+        case .activeSessions:
+            return "activeSessions"
+        case .clearCloudHistory:
+            return "clearCloudHistory"
+        case .deleteAccount:
+            return "deleteAccount"
+        case .stremioDeviceLink:
+            return "stremioDeviceLink"
+        case .addonDetail(let item):
+            return "addonDetail-\(item.id)"
+        case .exportFile(let id, _):
+            return "exportFile-\(id.uuidString)"
+        }
+    }
+}
+
+private struct SettingsSheetContent: View {
+    @Environment(AppStore.self) private var store
+    let sheet: SettingsActiveSheet
+
+    var body: some View {
+        switch sheet {
+        case .createProfile:
+            CreateProfileSheet()
+        case .editProfile(let profile):
+            EditProfileSheet(profile: profile)
+        case .deleteProfile(let profile):
+            DeleteProfileSheet(profile: profile, counts: store.profileCounts(for: profile.id))
+        case .pinSetup(let profile):
+            PinSetupSheet(profile: profile)
+        case .cloneAddons:
+            let targets = store.profiles
+                .map(\.meta)
+                .filter { $0.id != store.activeProfileId }
+            CloneAddonsSheet(sourceProfile: store.activeProfile, targetProfiles: targets)
+        case .changePassword:
+            ChangePasswordSheet()
+        case .activeSessions:
+            ActiveSessionsSheet()
+        case .clearCloudHistory:
+            ClearCloudHistorySheet()
+        case .deleteAccount:
+            DeleteAccountSheet()
+        case .stremioDeviceLink:
+            StremioDeviceLinkSheet()
+        case .addonDetail(let item):
+            AddonDetailSheet(item: item)
+        case .exportFile(_, let url):
+            ActivityShareSheet(activityItems: [url])
+        }
+    }
+}
+
 public struct AddonsSettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.openURL) private var openURL
@@ -61,11 +142,6 @@ public struct AddonsSettingsView: View {
         var id: String { code.isEmpty ? "default" : code }
     }
 
-    private struct ExportedFileItem: Identifiable {
-        let id = UUID()
-        let url: URL
-    }
-
     private static let openSubtitlesManifestURL = "https://opensubtitles-v3.strem.io/manifest.json"
     private static let stremioTermsURL = URL(string: "https://www.stremio.com/tos")!
     private static let stremioPrivacyURL = URL(string: "https://www.stremio.com/privacy")!
@@ -98,7 +174,6 @@ public struct AddonsSettingsView: View {
     @State private var communityListings: [AddonListing] = []
     @State private var isLoadingDirectory = false
     @State private var directoryError: String?
-    @State private var selectedAddonDetail: AddonDetailItem?
 
     // Lumenfin Sync state
     @State private var syncAuthMode: SyncAuthMode = .signIn
@@ -110,7 +185,6 @@ public struct AddonsSettingsView: View {
     @State private var isSigningOutSync = false
     @State private var isExportingData = false
     @State private var exportErrorMessage: String?
-    @State private var exportedFile: ExportedFileItem?
 
     // Stremio state
     @State private var stremioEmailInput = ""
@@ -122,16 +196,7 @@ public struct AddonsSettingsView: View {
     @State private var stremioErrorMessage: String?
 
     // Sheets & Alerts
-    @State private var showCreateProfileSheet = false
-    @State private var editingProfile: ProfileMeta?
-    @State private var deletingProfile: ProfileMeta?
-    @State private var pinSetupProfile: ProfileMeta?
-    @State private var showCloneAddonsSheet = false
-    @State private var showChangePasswordSheet = false
-    @State private var showActiveSessionsSheet = false
-    @State private var showClearCloudHistorySheet = false
-    @State private var showDeleteAccountSheet = false
-    @State private var showStremioDeviceLinkSheet = false
+    @State private var activeSheet: SettingsActiveSheet?
     @State private var showClearHistoryAlert = false
     @State private var diagnosticsCopied = false
 
@@ -253,9 +318,7 @@ public struct AddonsSettingsView: View {
                                 .lumenfinGlassCard(cornerRadius: 16)
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 12)
-                    .padding(.bottom, 120)
+                    .padding(EdgeInsets(top: 12, leading: 16, bottom: 120, trailing: 16))
                 }
             }
             .navigationTitle("Settings")
@@ -274,44 +337,8 @@ public struct AddonsSettingsView: View {
             } message: {
                 Text("This removes all saved playback positions and Continue Watching items on this device.")
             }
-            .sheet(isPresented: $showCreateProfileSheet) {
-                CreateProfileSheet()
-            }
-            .sheet(item: $editingProfile) { profile in
-                EditProfileSheet(profile: profile)
-            }
-            .sheet(item: $deletingProfile) { profile in
-                DeleteProfileSheet(profile: profile, counts: store.profileCounts(for: profile.id))
-            }
-            .sheet(item: $pinSetupProfile) { profile in
-                PinSetupSheet(profile: profile)
-            }
-            .sheet(isPresented: $showCloneAddonsSheet) {
-                let targets = store.profiles
-                    .map(\.meta)
-                    .filter { $0.id != store.activeProfileId }
-                CloneAddonsSheet(sourceProfile: store.activeProfile, targetProfiles: targets)
-            }
-            .sheet(isPresented: $showChangePasswordSheet) {
-                ChangePasswordSheet()
-            }
-            .sheet(isPresented: $showActiveSessionsSheet) {
-                ActiveSessionsSheet()
-            }
-            .sheet(isPresented: $showClearCloudHistorySheet) {
-                ClearCloudHistorySheet()
-            }
-            .sheet(isPresented: $showDeleteAccountSheet) {
-                DeleteAccountSheet()
-            }
-            .sheet(isPresented: $showStremioDeviceLinkSheet) {
-                StremioDeviceLinkSheet()
-            }
-            .sheet(item: $selectedAddonDetail) { item in
-                AddonDetailSheet(item: item)
-            }
-            .sheet(item: $exportedFile) { file in
-                ActivityShareSheet(activityItems: [file.url])
+            .sheet(item: $activeSheet) { sheet in
+                SettingsSheetContent(sheet: sheet)
             }
         }
     }
@@ -359,7 +386,7 @@ public struct AddonsSettingsView: View {
                 Spacer()
 
                 Button {
-                    showCreateProfileSheet = true
+                    activeSheet = .createProfile
                 } label: {
                     Label("New", systemImage: "plus")
                         .font(.caption.weight(.semibold))
@@ -382,7 +409,7 @@ public struct AddonsSettingsView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
                     Button {
-                        pinSetupProfile = store.activeProfile
+                        activeSheet = .pinSetup(store.activeProfile)
                     } label: {
                         Label(
                             store.activeProfile.hasPin ? "Manage PIN" : "Set PIN",
@@ -426,7 +453,7 @@ public struct AddonsSettingsView: View {
 
                     if store.profiles.count > 1 {
                         Button {
-                            showCloneAddonsSheet = true
+                            activeSheet = .cloneAddons
                         } label: {
                             Label("Clone Add-ons", systemImage: "doc.on.doc")
                                 .font(.caption.weight(.semibold))
@@ -537,7 +564,7 @@ public struct AddonsSettingsView: View {
                 }
 
                 Button {
-                    editingProfile = profile
+                    activeSheet = .editProfile(profile)
                 } label: {
                     Image(systemName: "pencil")
                         .font(.caption.weight(.semibold))
@@ -550,7 +577,7 @@ public struct AddonsSettingsView: View {
 
                 if store.profiles.count > 1 {
                     Button(role: .destructive) {
-                        deletingProfile = profile
+                        activeSheet = .deleteProfile(profile)
                     } label: {
                         Image(systemName: "trash")
                             .font(.caption.weight(.semibold))
@@ -1613,7 +1640,7 @@ public struct AddonsSettingsView: View {
 
         return HStack(alignment: .top, spacing: 12) {
             Button {
-                selectedAddonDetail = .installed(addon)
+                activeSheet = .addonDetail(.installed(addon))
             } label: {
                 HStack(alignment: .top, spacing: 12) {
                     addonLogoView(url: addon.logo)
@@ -1695,7 +1722,7 @@ public struct AddonsSettingsView: View {
 
         return HStack(alignment: .top, spacing: 12) {
             Button {
-                selectedAddonDetail = .directory(listing)
+                activeSheet = .addonDetail(.directory(listing))
             } label: {
                 HStack(alignment: .top, spacing: 12) {
                     addonLogoView(url: listing.logo)
@@ -1904,19 +1931,19 @@ public struct AddonsSettingsView: View {
                     VStack(spacing: 8) {
                         HStack(spacing: 8) {
                             accountActionButton(title: "Change Password", systemImage: "key.fill") {
-                                showChangePasswordSheet = true
+                                activeSheet = .changePassword
                             }
                             accountActionButton(title: "Active Sessions", systemImage: "laptopcomputer.and.iphone") {
-                                showActiveSessionsSheet = true
+                                activeSheet = .activeSessions
                             }
                         }
 
                         HStack(spacing: 8) {
                             accountActionButton(title: "Clear Cloud History", systemImage: "clock.badge.xmark", isDestructive: true) {
-                                showClearCloudHistorySheet = true
+                                activeSheet = .clearCloudHistory
                             }
                             accountActionButton(title: "Delete Account", systemImage: "person.crop.circle.badge.xmark", isDestructive: true) {
-                                showDeleteAccountSheet = true
+                                activeSheet = .deleteAccount
                             }
                         }
                     }
@@ -2252,7 +2279,7 @@ public struct AddonsSettingsView: View {
                     .foregroundStyle(LumenfinTheme.fgSecondary)
 
                 Button {
-                    showStremioDeviceLinkSheet = true
+                    activeSheet = .stremioDeviceLink
                 } label: {
                     Label("Link via Browser / Device Code", systemImage: "qrcode")
                         .font(.subheadline.weight(.semibold))
@@ -2602,7 +2629,7 @@ public struct AddonsSettingsView: View {
             let fileURL = FileManager.default.temporaryDirectory
                 .appendingPathComponent("lumenfin-account-export.json")
             try data.write(to: fileURL, options: .atomic)
-            exportedFile = ExportedFileItem(url: fileURL)
+            activeSheet = .exportFile(url: fileURL)
         } catch {
             exportErrorMessage = error.localizedDescription
         }

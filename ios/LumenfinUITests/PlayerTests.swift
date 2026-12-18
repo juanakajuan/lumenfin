@@ -65,6 +65,14 @@ final class PlayerTests: XCTestCase {
         settingsTab.tap()
         XCTAssertTrue(settingsApp.navigationBars["Settings"].waitForExistence(timeout: 10))
 
+        let newProfileButton = settingsApp.buttons["New"]
+        XCTAssertTrue(newProfileButton.waitForExistence(timeout: 3))
+        newProfileButton.tap()
+        let cancelButton = settingsApp.buttons["Cancel"]
+        XCTAssertTrue(cancelButton.waitForExistence(timeout: 3))
+        cancelButton.tap()
+        XCTAssertTrue(cancelButton.waitForNonExistence(timeout: 3))
+
         let audioChannelsLabel = settingsApp.staticTexts["Audio Channels"]
         for _ in 0..<6 where !audioChannelsLabel.exists {
             settingsApp.swipeUp()
