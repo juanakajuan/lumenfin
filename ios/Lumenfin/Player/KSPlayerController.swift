@@ -431,9 +431,8 @@ public final class KSPlayerController {
     private static func configureGlobalDefaultsIfNeeded() {
         guard !didConfigureGlobalDefaults else { return }
         didConfigureGlobalDefaults = true
-        // KSPlayer draws at most one frame per display tick. A source-rate
-        // display link cannot catch up after a late tick or during speed boost.
         KSOptions.preferredFrame = false
+        KSOptions.videoPlayerType = PacedVideoOutput.self
         KSOptions.firstPlayerType = KSMEPlayer.self
         KSOptions.secondPlayerType = nil
         KSOptions.audioPlayerType = AudioRendererPlayer.self
@@ -1623,8 +1622,9 @@ public struct KSPlayerSurfaceView: UIViewRepresentable {
 
 // MARK: - Delegate Proxy & Internal Types
 
-private final class PacedPlayerOptions: KSOptions {
+final class PacedPlayerOptions: KSOptions {
     weak var layer: KSPlayerLayer?
+    var displayTime: CFTimeInterval?
     private var pacer = FramePacer()
 
     override func videoClockSync(
@@ -1641,7 +1641,7 @@ private final class PacedPlayerOptions: KSOptions {
             return (difference, action)
         }
         guard let display = pacer.shouldDisplay(
-            pts: nextVideoTime, hostTime: CACurrentMediaTime(), clockDifference: difference, fps: fps
+            pts: nextVideoTime, hostTime: displayTime ?? CACurrentMediaTime(), clockDifference: difference, fps: fps
         ) else { return (difference, action) }
         return (difference, display ? .next : .remain)
     }

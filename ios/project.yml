@@ -21,6 +21,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.juanix.lumenfin
         DEVELOPMENT_TEAM: TGC3395YKR
         CODE_SIGN_STYLE: Automatic
+        INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Lumenfin
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
