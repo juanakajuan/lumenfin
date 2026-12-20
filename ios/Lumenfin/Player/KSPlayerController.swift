@@ -26,6 +26,7 @@ public final class KSPlayerController {
     public private(set) var isBoostedSpeed: Bool = false
     public private(set) var audioTracks: [PlayerTrack] = []
     public private(set) var subtitleTracks: [PlayerTrack] = []
+    public private(set) var chapters: [MediaChapter] = []
     public private(set) var selectedAudioTrackId: Int? = nil
     public private(set) var selectedSubtitleTrackId: Int? = nil
     public private(set) var subtitleDelay: Double = 0
@@ -659,6 +660,7 @@ public final class KSPlayerController {
         isBoostedSpeed = false
         audioTracks = []
         subtitleTracks = []
+        chapters = []
         selectedAudioTrackId = nil
         selectedSubtitleTrackId = nil
         subtitleDelay = 0
@@ -743,6 +745,7 @@ public final class KSPlayerController {
 
             refreshAudioTracks(from: layer)
             refreshSubtitleTracks(from: layer, allowAutoSelect: true)
+            refreshChapters(from: layer)
             scheduleDelayedEmbeddedSubtitleRefresh(generation: generation)
             refreshTelemetry(from: layer)
             updateNowPlayingMetadata()
@@ -766,6 +769,9 @@ public final class KSPlayerController {
 
             if audioTracks.isEmpty {
                 refreshAudioTracks(from: layer)
+            }
+            if chapters.isEmpty {
+                refreshChapters(from: layer)
             }
             refreshTelemetry(from: layer)
 
@@ -861,7 +867,20 @@ public final class KSPlayerController {
         refreshTelemetry(from: layer)
     }
 
-    // MARK: - Tracks & Subtitles
+    // MARK: - Tracks, Chapters & Subtitles
+
+    private func refreshChapters(from layer: KSPlayerLayer) {
+        let mapped = layer.player.chapters.map { chapter in
+            MediaChapter(
+                start: chapter.start,
+                end: chapter.end,
+                title: chapter.title
+            )
+        }
+        if mapped != chapters {
+            chapters = mapped
+        }
+    }
 
     private func refreshAudioTracks(from layer: KSPlayerLayer) {
         let rawTracks = layer.player.tracks(mediaType: .audio)

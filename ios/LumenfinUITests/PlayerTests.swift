@@ -165,4 +165,47 @@ final class PlayerTests: XCTestCase {
         let portraitFrame = app.windows.firstMatch.frame
         XCTAssertGreaterThan(portraitFrame.height, portraitFrame.width, "Detail view should return to portrait orientation")
     }
+
+    @MainActor
+    func testSkipIntroAndRecap() throws {
+        #if targetEnvironment(simulator)
+        guard let url = ProcessInfo.processInfo.environment["LUMENFIN_SKIP_FIXTURE_URL"],
+              !url.isEmpty else {
+            throw XCTSkip("Set LUMENFIN_SKIP_FIXTURE_URL to a chaptered MKV stream URL.")
+        }
+        #else
+        throw XCTSkip("This test requires the simulator.")
+        #endif
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--verify-play-url", url, "--verify-play-title", "Skip Test"]
+        app.launch()
+
+        let pause = app.buttons["Pause"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 10))
+        pause.tap()
+
+        let timeline = app.sliders["Playback timeline"]
+        XCTAssertTrue(timeline.waitForExistence(timeout: 3))
+
+        // Seek into Recap (0s..3s) -> Skip Recap button appears and jumps past 3s
+        timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5)).tap()
+        let skipRecap = app.buttons["Skip Recap"]
+        XCTAssertTrue(skipRecap.waitForExistence(timeout: 4))
+        skipRecap.tap()
+        XCTAssertTrue(waitForTimestamp("00:03", on: timeline))
+        XCTAssertTrue(skipRecap.waitForNonExistence(timeout: 3))
+
+        // Seek into Intro (5s..9.5s) -> Skip Intro button appears and jumps past 9.5s
+        timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.5)).tap()
+        let skipIntro = app.buttons["Skip Intro"]
+        XCTAssertTrue(skipIntro.waitForExistence(timeout: 4))
+        skipIntro.tap()
+        XCTAssertTrue(waitForTimestamp("00:09", on: timeline))
+        XCTAssertTrue(skipIntro.waitForNonExistence(timeout: 3))
+
+        app.buttons["Close Player"].tap()
+        XCTAssertTrue(timeline.waitForNonExistence(timeout: 3))
+    }
 }

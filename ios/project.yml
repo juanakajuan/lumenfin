@@ -42,6 +42,7 @@ targets:
     sources:
       - path: LumenfinTests
       - path: Lumenfin/Player/FramePacer.swift
+      - path: Lumenfin/Player/SkipSegmentService.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.juanix.lumenfin.tests
@@ -69,3 +70,4 @@ schemes:
       targets: [LumenfinTests, LumenfinUITests]
       environmentVariables:
         LUMENFIN_FIXTURE_PORT: "$(LUMENFIN_FIXTURE_PORT)"
+        LUMENFIN_SKIP_FIXTURE_URL: "$(LUMENFIN_SKIP_FIXTURE_URL)"

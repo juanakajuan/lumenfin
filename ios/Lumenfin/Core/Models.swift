@@ -981,6 +981,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
     public var blurUnwatched: Bool
     public var showPlayerClock: Bool
     public var showPlayerStats: Bool
+    public var skipSegmentsEnabled: Bool
     public var autoplayNextEpisode: Bool
     public var nextVideoCountdownSecs: Int
     public var defaultPlaybackSpeed: Double
@@ -1022,6 +1023,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
         blurUnwatched: Bool = false,
         showPlayerClock: Bool = false,
         showPlayerStats: Bool = false,
+        skipSegmentsEnabled: Bool = true,
         autoplayNextEpisode: Bool = true,
         nextVideoCountdownSecs: Int = 10,
         defaultPlaybackSpeed: Double = 1.0,
@@ -1062,6 +1064,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.blurUnwatched = blurUnwatched
         self.showPlayerClock = showPlayerClock
         self.showPlayerStats = showPlayerStats
+        self.skipSegmentsEnabled = skipSegmentsEnabled
         self.autoplayNextEpisode = autoplayNextEpisode
         self.nextVideoCountdownSecs = nextVideoCountdownSecs
         self.defaultPlaybackSpeed = defaultPlaybackSpeed
@@ -1085,7 +1088,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
         case subtitleAppearance, rememberedSeasons
         case syncServerURL, syncToken, syncEmail, syncAccountId, syncCursor
         case themeId, spotlightAutoplay, showSpotlight, blurUnwatched
-        case showPlayerClock, showPlayerStats, autoplayNextEpisode, nextVideoCountdownSecs
+        case showPlayerClock, showPlayerStats, skipSegmentsEnabled, autoplayNextEpisode, nextVideoCountdownSecs
         case defaultPlaybackSpeed, primaryAudioLanguage, secondaryAudioLanguage
         case primarySubLanguage, secondarySubLanguage, assStyling, audioChannels
         case subtitleBackgroundColor, subtitleOutlineColor, searchHistory
@@ -1118,6 +1121,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.blurUnwatched = try c.decodeIfPresent(Bool.self, forKey: .blurUnwatched) ?? false
         self.showPlayerClock = try c.decodeIfPresent(Bool.self, forKey: .showPlayerClock) ?? false
         self.showPlayerStats = try c.decodeIfPresent(Bool.self, forKey: .showPlayerStats) ?? false
+        self.skipSegmentsEnabled = try c.decodeIfPresent(Bool.self, forKey: .skipSegmentsEnabled) ?? true
         self.autoplayNextEpisode = try c.decodeIfPresent(Bool.self, forKey: .autoplayNextEpisode) ?? true
         self.nextVideoCountdownSecs = try c.decodeIfPresent(Int.self, forKey: .nextVideoCountdownSecs) ?? 10
         self.defaultPlaybackSpeed = try c.decodeIfPresent(Double.self, forKey: .defaultPlaybackSpeed) ?? 1.0
