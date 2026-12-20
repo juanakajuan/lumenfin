@@ -1177,87 +1177,60 @@ public final class AppStore {
             filtered = library
         }
 
-        var lastWatchedByKey: [String: Date] = [:]
-        var timesWatchedByKey: [String: Int] = [:]
-        for entry in history {
-            let key = Self.libraryKey(kind: entry.meta.kind, id: entry.meta.id)
-            if let existing = lastWatchedByKey[key] {
-                if entry.updatedAt > existing {
-                    lastWatchedByKey[key] = entry.updatedAt
-                }
-            } else {
-                lastWatchedByKey[key] = entry.updatedAt
-            }
-            timesWatchedByKey[key, default: 0] += entry.timesWatched
-        }
-
-        let indexed = filtered.enumerated().map { (offset: $0.offset, meta: $0.element) }
+        guard filtered.count > 1 else { return filtered }
 
         switch sort {
-        case .lastWatched:
-            return indexed.sorted { lhs, rhs in
-                let lk = Self.libraryKey(kind: lhs.meta.kind, id: lhs.meta.id)
-                let rk = Self.libraryKey(kind: rhs.meta.kind, id: rhs.meta.id)
-                let ld = lastWatchedByKey[lk] ?? .distantPast
-                let rd = lastWatchedByKey[rk] ?? .distantPast
-                if ld != rd { return ld > rd }
-                return lhs.meta.name.localizedCaseInsensitiveCompare(rhs.meta.name) == .orderedAscending
-            }.map(\.meta)
-
-        case .name:
-            return filtered.sorted { lhs, rhs in
-                lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
-            }
-
-        case .nameReverse:
-            return filtered.sorted { lhs, rhs in
-                lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedDescending
-            }
-
-        case .timesWatched:
-            return indexed.sorted { lhs, rhs in
-                let lk = Self.libraryKey(kind: lhs.meta.kind, id: lhs.meta.id)
-                let rk = Self.libraryKey(kind: rhs.meta.kind, id: rhs.meta.id)
-                let lt = timesWatchedByKey[lk] ?? 0
-                let rt = timesWatchedByKey[rk] ?? 0
-                if lt != rt { return lt > rt }
-                return lhs.meta.name.localizedCaseInsensitiveCompare(rhs.meta.name) == .orderedAscending
-            }.map(\.meta)
-
-        case .notWatched:
-            return indexed.sorted { lhs, rhs in
-                let lw = isMediaWatched(lhs.meta)
-                let rw = isMediaWatched(rhs.meta)
-                if lw != rw { return !lw }
-                let lk = Self.libraryKey(kind: lhs.meta.kind, id: lhs.meta.id)
-                let rk = Self.libraryKey(kind: rhs.meta.kind, id: rhs.meta.id)
-                let ld = lastWatchedByKey[lk] ?? .distantPast
-                let rd = lastWatchedByKey[rk] ?? .distantPast
-                if ld != rd { return ld > rd }
-                return lhs.meta.name.localizedCaseInsensitiveCompare(rhs.meta.name) == .orderedAscending
-            }.map(\.meta)
-
-        case .watched:
-            return indexed.sorted { lhs, rhs in
-                let lw = isMediaWatched(lhs.meta)
-                let rw = isMediaWatched(rhs.meta)
-                if lw != rw { return lw }
-                let lk = Self.libraryKey(kind: lhs.meta.kind, id: lhs.meta.id)
-                let rk = Self.libraryKey(kind: rhs.meta.kind, id: rhs.meta.id)
-                let ld = lastWatchedByKey[lk] ?? .distantPast
-                let rd = lastWatchedByKey[rk] ?? .distantPast
-                if ld != rd { return ld > rd }
-                return lhs.meta.name.localizedCaseInsensitiveCompare(rhs.meta.name) == .orderedAscending
-            }.map(\.meta)
+        case .name, .nameReverse:
+            let order: ComparisonResult = sort == .name ? .orderedAscending : .orderedDescending
+            return filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == order }
 
         case .lastAdded:
-            return indexed.sorted { lhs, rhs in
-                let lk = Self.libraryKey(kind: lhs.meta.kind, id: lhs.meta.id)
-                let rk = Self.libraryKey(kind: rhs.meta.kind, id: rhs.meta.id)
-                let la = libraryUpdatedAtMs[lk] ?? 0
-                let ra = libraryUpdatedAtMs[rk] ?? 0
-                if la != ra { return la > ra }
-                return lhs.offset < rhs.offset
+            return filtered.map { meta in
+                let key = Self.libraryKey(kind: meta.kind, id: meta.id)
+                return (meta: meta, added: libraryUpdatedAtMs[key] ?? 0)
+            }.sorted { $0.added > $1.added }.map(\.meta)
+
+        case .timesWatched:
+            var counts: [String: Int] = [:]
+            for entry in history {
+                let key = Self.libraryKey(kind: entry.meta.kind, id: entry.meta.id)
+                counts[key, default: 0] += entry.timesWatched
+            }
+            return filtered.map { meta in
+                let key = Self.libraryKey(kind: meta.kind, id: meta.id)
+                return (meta: meta, times: counts[key] ?? 0)
+            }.sorted { lhs, rhs in
+                if lhs.times != rhs.times { return lhs.times > rhs.times }
+                return lhs.meta.name.localizedCaseInsensitiveCompare(rhs.meta.name) == .orderedAscending
+            }.map(\.meta)
+
+        case .lastWatched, .watched, .notWatched:
+            let groupByWatched = sort != .lastWatched
+            var latest: [String: Date] = [:]
+            var watchedVideos: [String: [String: Set<String>]] = [:]
+            for entry in history {
+                let key = Self.libraryKey(kind: entry.meta.kind, id: entry.meta.id)
+                latest[key] = max(latest[key] ?? entry.updatedAt, entry.updatedAt)
+                if groupByWatched && entry.watched {
+                    watchedVideos[entry.meta.kind, default: [:]][entry.meta.id, default: []].insert(entry.videoId)
+                }
+            }
+
+            func watched(_ meta: MediaMeta) -> Bool {
+                guard let ids = watchedVideos[meta.kind]?[meta.id] else { return false }
+                if meta.isSeries && !meta.videos.isEmpty {
+                    return Self.releasedEpisodes(for: meta).allSatisfy { ids.contains($0.id) }
+                }
+                return true
+            }
+
+            return filtered.map { meta in
+                let key = Self.libraryKey(kind: meta.kind, id: meta.id)
+                return (meta: meta, date: latest[key] ?? .distantPast, watched: watched(meta))
+            }.sorted { lhs, rhs in
+                if lhs.watched != rhs.watched { return sort == .watched ? lhs.watched : rhs.watched }
+                if lhs.date != rhs.date { return lhs.date > rhs.date }
+                return lhs.meta.name.localizedCaseInsensitiveCompare(rhs.meta.name) == .orderedAscending
             }.map(\.meta)
         }
     }
@@ -2700,13 +2673,19 @@ public final class AppStore {
     }
 
     nonisolated private static func sanitizeHistory(_ entries: [WatchHistoryEntry]) -> [WatchHistoryEntry] {
-        entries.map { entry in
-            var copy = entry
-            copy.positionSeconds = entry.positionSeconds.isFinite ? max(0, entry.positionSeconds) : 0
-            copy.durationSeconds = entry.durationSeconds.isFinite ? max(0, entry.durationSeconds) : 0
-            copy.timesWatched = max(0, entry.timesWatched)
-            return copy
+        var sanitized = entries
+        for index in entries.indices {
+            if !entries[index].positionSeconds.isFinite || entries[index].positionSeconds < 0 {
+                sanitized[index].positionSeconds = 0
+            }
+            if !entries[index].durationSeconds.isFinite || entries[index].durationSeconds < 0 {
+                sanitized[index].durationSeconds = 0
+            }
+            if entries[index].timesWatched < 0 {
+                sanitized[index].timesWatched = 0
+            }
         }
+        return sanitized
     }
 
     // MARK: - Persistence & Profile Switching Helpers

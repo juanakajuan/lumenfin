@@ -159,6 +159,7 @@ public struct LibraryView: View {
 
     @ViewBuilder
     private var savedTabContent: some View {
+        let items = filteredLibrary
         if store.library.isEmpty {
             ScrollView(.vertical, showsIndicators: false) {
                 emptySavedLibraryCard
@@ -166,7 +167,7 @@ public struct LibraryView: View {
                     .padding(.top, 16)
                     .padding(.bottom, 20)
             }
-        } else if filteredLibrary.isEmpty {
+        } else if items.isEmpty {
             ScrollView(.vertical, showsIndicators: false) {
                 emptyFilteredLibraryCard
                     .padding(.horizontal, 16)
@@ -176,7 +177,7 @@ public struct LibraryView: View {
         } else {
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 18) {
-                    ForEach(filteredLibrary) { meta in
+                    ForEach(items) { meta in
                         let watched = store.isMediaWatched(meta)
                         let entry = store.historyEntry(for: meta)
                         let progress: Double? = {

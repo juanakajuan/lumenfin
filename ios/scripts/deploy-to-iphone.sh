@@ -39,7 +39,7 @@ fi
 
 echo "2/4 Generating Xcode project..."
 cd "$DIR"
-xcodegen generate
+xcodegen generate --use-cache
 
 echo "3/4 Building signed Lumenfin.app for iPhone..."
 xcodebuild -project "$DIR/Lumenfin.xcodeproj" \

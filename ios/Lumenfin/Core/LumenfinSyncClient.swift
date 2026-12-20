@@ -550,6 +550,17 @@ public enum LumenfinSyncLogic: Sendable {
 // MARK: - Sync HTTP Client
 
 public actor LumenfinSyncClient {
+    private static let defaultSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 30
+        config.httpAdditionalHeaders = [
+            "User-Agent": "Lumenfin-iOS/1.0",
+            "Accept": "application/json",
+        ]
+        return URLSession(configuration: config)
+    }()
+
     private let baseURL: URL
     private let session: URLSession
     private let encoder: JSONEncoder
@@ -566,18 +577,7 @@ public actor LumenfinSyncClient {
         self.encoder = JSONEncoder()
         self.decoder = JSONDecoder()
 
-        if let session {
-            self.session = session
-        } else {
-            let config = URLSessionConfiguration.default
-            config.timeoutIntervalForRequest = 15
-            config.timeoutIntervalForResource = 30
-            config.httpAdditionalHeaders = [
-                "User-Agent": "Lumenfin-iOS/1.0",
-                "Accept": "application/json",
-            ]
-            self.session = URLSession(configuration: config)
-        }
+        self.session = session ?? Self.defaultSession
     }
 
     public static func normalizeServerURL(_ raw: String) throws -> URL {
