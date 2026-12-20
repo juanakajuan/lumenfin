@@ -30,15 +30,14 @@ public struct PlayerView: View {
     @State private var activeSheet: ActiveSheet?
     @State private var isScrubbing = false
     @State private var isChoosingSpeed = false
-    @State private var scrubTime: Double = 0
     @State private var hideControlsTask: Task<Void, Never>?
     @State private var isLoadingNextEpisode = false
     @State private var nextEpisodeError: String?
     @State private var dismissedNextEpisodePopup = false
     @State private var didTriggerAutoplayNext = false
-    @State private var showTotalDuration = false
     @State private var copiedURL = false
     @State private var didStopController = false
+    @State private var didPersistOnClose = false
 
     private let quickSpeedPresets: [Float] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
 
@@ -72,35 +71,6 @@ public struct PlayerView: View {
 
     private var upNextWindowSeconds: Double {
         Double(max(0, store.nextVideoCountdownSecs))
-    }
-
-    private var upNextCountdownSeconds: Int {
-        guard !controller.didEndPlayback, controller.duration.isFinite, controller.currentTime.isFinite else {
-            return 0
-        }
-        return max(0, Int(ceil(controller.duration - controller.currentTime)))
-    }
-
-    private var isNextEpisodePopupVisible: Bool {
-        guard nextEpisode != nil,
-              !dismissedNextEpisodePopup,
-              !controller.hasError,
-              activeSheet == nil,
-              !isLocked else {
-            return false
-        }
-        if controller.didEndPlayback {
-            return true
-        }
-        let window = upNextWindowSeconds
-        guard window > 0 else { return false }
-        return controller.duration > max(window, 20)
-            && controller.currentTime > 0
-            && (controller.duration - controller.currentTime) <= window
-    }
-
-    private var displayedTime: Double {
-        isScrubbing ? scrubTime : controller.currentTime
     }
 
     private var selectedAudioPillTitle: String {
@@ -279,14 +249,38 @@ public struct PlayerView: View {
                 }
             }
 
-            // Layer 5.5: Stremio "Up Next" floating glass popup card
-            ZStack {
-                if isNextEpisodePopupVisible, let next = nextEpisode {
-                    nextEpisodePopupOverlay(for: next)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
-                }
+            // Layer 5.5: Stremio "Up Next" floating glass popup card (isolated leaf observer so PlayerView never re-evaluates at 10 Hz)
+            if let next = nextEpisode,
+               !dismissedNextEpisodePopup,
+               !controller.hasError,
+               activeSheet == nil,
+               !isLocked
+            {
+                PlayerUpNextOverlay(
+                    controller: controller,
+                    episode: next,
+                    upNextWindowSeconds: upNextWindowSeconds,
+                    autoplayNextEpisode: store.autoplayNextEpisode,
+                    isHUDVisible: isHUDVisible,
+                    isLoadingNextEpisode: isLoadingNextEpisode,
+                    onDismiss: {
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                            dismissedNextEpisodePopup = true
+                        }
+                    },
+                    onPlayNext: {
+                        Task {
+                            let error = await switchToEpisode(next)
+                            if let error {
+                                nextEpisodeError = error
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    showControls = true
+                                }
+                            }
+                        }
+                    }
+                )
             }
-            .animation(.spring(response: 0.30, dampingFraction: 0.86), value: isNextEpisodePopupVisible)
 
             // Layer 6: Playback error recovery card
             if controller.hasError {
@@ -306,12 +300,11 @@ public struct PlayerView: View {
             startSession(session)
         }
         .onChange(of: session.id) { _, _ in
+            didPersistOnClose = false
             startSession(session)
         }
-        .onChange(of: controller.isPlaying) { _, isPlaying in
-            if !isPlaying && !didStopController && !controller.didEndPlayback {
-                persistProgress()
-            }
+        .onChange(of: isTelemetryVisible, initial: true) { _, visible in
+            controller.isLiveTelemetryEnabled = visible
         }
         .onChange(of: canAutoHide) { _, _ in
             scheduleControlsHide()
@@ -340,7 +333,8 @@ public struct PlayerView: View {
         .onDisappear {
             hideControlsTask?.cancel()
             if !didStopController {
-                if !controller.didEndPlayback {
+                if !controller.didEndPlayback && !didPersistOnClose {
+                    didPersistOnClose = true
                     persistProgress()
                 }
                 controller.stop()
@@ -688,56 +682,13 @@ public struct PlayerView: View {
                 )
             }
 
-            HStack(spacing: 16) {
-                let timeWidth: CGFloat = controller.duration >= 3600 ? 72 : 48
-                Text(PlayerTimeFormatter.clock(displayedTime))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .frame(width: timeWidth, alignment: .leading)
-
-                PlayerScrubBar(
-                    currentTime: displayedTime,
-                    duration: controller.duration,
-                    bufferedTime: controller.bufferedTime,
-                    seekInterval: store.seekIntervalSeconds,
-                    onScrubStart: {
-                        isScrubbing = true
-                        scrubTime = controller.currentTime
-                        hideControlsTask?.cancel()
-                    },
-                    onScrubChange: { newTime in
-                        scrubTime = newTime
-                    },
-                    onScrubCancel: {
-                        isScrubbing = false
-                        scheduleControlsHide()
-                    },
-                    onScrubEnd: { finalTime in
-                        isScrubbing = false
-                        scrubTime = finalTime
-                        controller.seek(to: finalTime)
-                        scheduleControlsHide()
-                    }
-                )
-
-                let remaining = max(controller.duration - displayedTime, 0)
-                Button {
-                    showTotalDuration.toggle()
-                    scheduleControlsHide()
-                } label: {
-                    Text(
-                        showTotalDuration
-                            ? PlayerTimeFormatter.clock(controller.duration)
-                            : "-\(PlayerTimeFormatter.clock(remaining))"
-                    )
-                    .foregroundStyle(LumenfinTheme.fgSecondary)
-                    .frame(width: timeWidth, height: 44, alignment: .trailing)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(showTotalDuration ? "Total Duration" : "Time Remaining")
-            }
-            .font(.system(size: 13, weight: .medium).monospacedDigit())
-            .lineLimit(1)
+            PlayerTimelineRow(
+                controller: controller,
+                seekInterval: store.seekIntervalSeconds,
+                isScrubbing: $isScrubbing,
+                onCancelAutoHide: { hideControlsTask?.cancel() },
+                onScheduleAutoHide: { scheduleControlsHide() }
+            )
 
             playbackToolbar
         }
@@ -837,127 +788,6 @@ public struct PlayerView: View {
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .onDisappear { isChoosingSpeed = false }
-    }
-
-    // MARK: - Next Episode Floating Glass Popup
-
-    private func nextEpisodePopupOverlay(for episode: VideoEpisode) -> some View {
-        GeometryReader { proxy in
-            let hInset = max(proxy.safeAreaInsets.leading, proxy.safeAreaInsets.trailing, 24)
-            let bottomInset = max(proxy.safeAreaInsets.bottom, 14)
-            let trailingPad = max(0, hInset - proxy.safeAreaInsets.trailing)
-            let bottomPad = max(0, bottomInset - proxy.safeAreaInsets.bottom)
-            let popupBottomOffset = isHUDVisible ? (bottomPad + 114) : (bottomPad + 20)
-
-            VStack {
-                Spacer(minLength: 0)
-                HStack {
-                    Spacer(minLength: 0)
-                    nextEpisodePopupCard(for: episode)
-                        .padding(.trailing, trailingPad)
-                        .padding(.bottom, popupBottomOffset)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .animation(.easeInOut(duration: 0.22), value: isHUDVisible)
-        }
-    }
-
-    private func nextEpisodePopupCard(for episode: VideoEpisode) -> some View {
-        let code = episode.shortCode
-        let trimmedTitle = episode.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let episodeDisplayTitle: String = {
-            if !trimmedTitle.isEmpty {
-                return trimmedTitle
-            }
-            return episode.episode > 0 ? "Episode \(episode.episode)" : "Next Episode"
-        }()
-
-        let countdownBadgeText: String = {
-            if store.autoplayNextEpisode {
-                if controller.didEndPlayback || upNextCountdownSeconds == 0 {
-                    return isLoadingNextEpisode ? "Starting..." : "Playing next"
-                }
-                return "Playing in \(upNextCountdownSeconds)s"
-            }
-            return "Next Episode"
-        }()
-
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                HStack(spacing: 5) {
-                    Text(countdownBadgeText)
-                        .font(.system(size: 10, weight: .bold).monospacedDigit())
-                        .tracking(0.3)
-                        .foregroundStyle(LumenfinTheme.accent)
-                        .lineLimit(1)
-
-                    if !code.isEmpty {
-                        Text(code)
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .foregroundStyle(LumenfinTheme.fgPrimary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(LumenfinTheme.surfaceStrong)
-                            )
-                    }
-                }
-
-                Spacer(minLength: 6)
-
-                Button {
-                    withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
-                        dismissedNextEpisodePopup = true
-                    }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .bold))
-                        .frame(width: 24, height: 24)
-                }
-                .lumenfinIconButton(size: .small, foreground: LumenfinTheme.fgSecondary)
-                .accessibilityLabel("Dismiss Up Next")
-            }
-
-            Text(episodeDisplayTitle)
-                .font(.system(size: 13.5, weight: .bold))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Button {
-                Task {
-                    let error = await switchToEpisode(episode)
-                    if let error {
-                        nextEpisodeError = error
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            showControls = true
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 7) {
-                    if isLoadingNextEpisode {
-                        ProgressView()
-                            .progressViewStyle(.circular)
-                            .tint(.white)
-                            .scaleEffect(0.75)
-                    } else {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 11.5, weight: .bold))
-                    }
-                    Text(isLoadingNextEpisode ? "Loading..." : "Play Next")
-                        .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .lumenfinButton(.primary, size: .small)
-            .disabled(isLoadingNextEpisode)
-        }
-        .padding(12)
-        .frame(maxWidth: 276, alignment: .leading)
-        .nativeGlassSurface(in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func hudIconButton(
@@ -1086,7 +916,6 @@ public struct PlayerView: View {
         dismissedNextEpisodePopup = false
         didTriggerAutoplayNext = false
         isScrubbing = false
-        scrubTime = session.resumeSeconds
         showControls = true
 
         let appStore = store
@@ -1173,14 +1002,16 @@ public struct PlayerView: View {
             // onDisappear stops and tears down KSPlayer once fully covered.
             if !didStopController {
                 controller.pause()
-                if !controller.didEndPlayback {
+                if !controller.didEndPlayback && !didPersistOnClose {
+                    didPersistOnClose = true
                     persistProgress()
                 }
             }
             onClose()
         } else {
             if !didStopController {
-                if !controller.didEndPlayback {
+                if !controller.didEndPlayback && !didPersistOnClose {
+                    didPersistOnClose = true
                     persistProgress()
                 }
                 controller.stop()
@@ -1324,5 +1155,220 @@ public struct PlayerView: View {
             return String(format: "%.1fx", rate)
         }
         return String(format: "%gx", rate)
+    }
+}
+
+// MARK: - Isolated 10 Hz Leaf Observers
+
+/// Isolates 10 Hz `currentTime` / `bufferedTime` observation from `PlayerView.body`.
+private struct PlayerTimelineRow: View {
+    let controller: KSPlayerController
+    let seekInterval: Int
+    @Binding var isScrubbing: Bool
+    let onCancelAutoHide: () -> Void
+    let onScheduleAutoHide: () -> Void
+
+    @State private var scrubTime: Double = 0
+    @State private var showTotalDuration = false
+
+    private var displayedTime: Double {
+        isScrubbing ? scrubTime : controller.currentTime
+    }
+
+    var body: some View {
+        let duration = controller.duration
+        let timeWidth: CGFloat = duration >= 3600 ? 72 : 48
+        let remaining = max(duration - displayedTime, 0)
+
+        HStack(spacing: 16) {
+            Text(PlayerTimeFormatter.clock(displayedTime))
+                .foregroundStyle(LumenfinTheme.fgPrimary)
+                .frame(width: timeWidth, alignment: .leading)
+
+            PlayerScrubBar(
+                currentTime: displayedTime,
+                duration: duration,
+                bufferedTime: controller.bufferedTime,
+                seekInterval: seekInterval,
+                onScrubStart: {
+                    isScrubbing = true
+                    scrubTime = controller.currentTime
+                    onCancelAutoHide()
+                },
+                onScrubChange: { newTime in
+                    scrubTime = newTime
+                },
+                onScrubCancel: {
+                    isScrubbing = false
+                    onScheduleAutoHide()
+                },
+                onScrubEnd: { finalTime in
+                    isScrubbing = false
+                    scrubTime = finalTime
+                    controller.seek(to: finalTime)
+                    onScheduleAutoHide()
+                }
+            )
+
+            Button {
+                showTotalDuration.toggle()
+                onScheduleAutoHide()
+            } label: {
+                Text(
+                    showTotalDuration
+                        ? PlayerTimeFormatter.clock(duration)
+                        : "-\(PlayerTimeFormatter.clock(remaining))"
+                )
+                .foregroundStyle(LumenfinTheme.fgSecondary)
+                .frame(width: timeWidth, height: 44, alignment: .trailing)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(showTotalDuration ? "Total Duration" : "Time Remaining")
+        }
+        .font(.system(size: 13, weight: .medium).monospacedDigit())
+        .lineLimit(1)
+    }
+}
+
+/// Isolates Up Next countdown time checks from `PlayerView.body` so hidden-HUD series playback
+/// does not re-evaluate the entire 1,300-line player view hierarchy at 10 Hz.
+private struct PlayerUpNextOverlay: View {
+    let controller: KSPlayerController
+    let episode: VideoEpisode
+    let upNextWindowSeconds: Double
+    let autoplayNextEpisode: Bool
+    let isHUDVisible: Bool
+    let isLoadingNextEpisode: Bool
+    let onDismiss: () -> Void
+    let onPlayNext: () -> Void
+
+    private var isVisible: Bool {
+        if controller.didEndPlayback {
+            return true
+        }
+        guard upNextWindowSeconds > 0 else { return false }
+        return controller.duration > max(upNextWindowSeconds, 20)
+            && controller.currentTime > 0
+            && (controller.duration - controller.currentTime) <= upNextWindowSeconds
+    }
+
+    private var countdownSeconds: Int {
+        guard !controller.didEndPlayback, controller.duration.isFinite, controller.currentTime.isFinite else {
+            return 0
+        }
+        return max(0, Int(ceil(controller.duration - controller.currentTime)))
+    }
+
+    var body: some View {
+        let visible = isVisible
+        ZStack {
+            if visible {
+                GeometryReader { proxy in
+                    let hInset = max(proxy.safeAreaInsets.leading, proxy.safeAreaInsets.trailing, 24)
+                    let bottomInset = max(proxy.safeAreaInsets.bottom, 14)
+                    let trailingPad = max(0, hInset - proxy.safeAreaInsets.trailing)
+                    let bottomPad = max(0, bottomInset - proxy.safeAreaInsets.bottom)
+                    let popupBottomOffset = isHUDVisible ? (bottomPad + 114) : (bottomPad + 20)
+
+                    VStack {
+                        Spacer(minLength: 0)
+                        HStack {
+                            Spacer(minLength: 0)
+                            popupCard
+                                .padding(.trailing, trailingPad)
+                                .padding(.bottom, popupBottomOffset)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .animation(.easeInOut(duration: 0.22), value: isHUDVisible)
+                }
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: visible)
+    }
+
+    private var popupCard: some View {
+        let code = episode.shortCode
+        let trimmedTitle = episode.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let episodeDisplayTitle: String = {
+            if !trimmedTitle.isEmpty {
+                return trimmedTitle
+            }
+            return episode.episode > 0 ? "Episode \(episode.episode)" : "Next Episode"
+        }()
+
+        let countdownBadgeText: String = {
+            if autoplayNextEpisode {
+                if controller.didEndPlayback || countdownSeconds == 0 {
+                    return isLoadingNextEpisode ? "Starting..." : "Playing next"
+                }
+                return "Playing in \(countdownSeconds)s"
+            }
+            return "Next Episode"
+        }()
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                HStack(spacing: 5) {
+                    Text(countdownBadgeText)
+                        .font(.system(size: 10, weight: .bold).monospacedDigit())
+                        .tracking(0.3)
+                        .foregroundStyle(LumenfinTheme.accent)
+                        .lineLimit(1)
+
+                    if !code.isEmpty {
+                        Text(code)
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundStyle(LumenfinTheme.fgPrimary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(LumenfinTheme.surfaceStrong)
+                            )
+                    }
+                }
+
+                Spacer(minLength: 6)
+
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .frame(width: 24, height: 24)
+                }
+                .lumenfinIconButton(size: .small, foreground: LumenfinTheme.fgSecondary)
+                .accessibilityLabel("Dismiss Up Next")
+            }
+
+            Text(episodeDisplayTitle)
+                .font(.system(size: 13.5, weight: .bold))
+                .foregroundStyle(LumenfinTheme.fgPrimary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Button(action: onPlayNext) {
+                HStack(spacing: 7) {
+                    if isLoadingNextEpisode {
+                        ProgressView()
+                            .progressViewStyle(.circular)
+                            .tint(.white)
+                            .scaleEffect(0.75)
+                    } else {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 11.5, weight: .bold))
+                    }
+                    Text(isLoadingNextEpisode ? "Loading..." : "Play Next")
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .lumenfinButton(.primary, size: .small)
+            .disabled(isLoadingNextEpisode)
+        }
+        .padding(12)
+        .frame(maxWidth: 276, alignment: .leading)
+        .nativeGlassSurface(in: RoundedRectangle(cornerRadius: 16))
     }
 }

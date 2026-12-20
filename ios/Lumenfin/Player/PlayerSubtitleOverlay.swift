@@ -168,12 +168,9 @@ private struct SubtitleOutlineModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         if let outlineColor {
+            // Single-pass GPU shadow avoids 5× cascaded offscreen blur passes over live 4K/HDR video.
             content
-                .shadow(color: outlineColor.opacity(0.95), radius: 0.8, x: -1, y: 0)
-                .shadow(color: outlineColor.opacity(0.95), radius: 0.8, x: 1, y: 0)
-                .shadow(color: outlineColor.opacity(0.95), radius: 0.8, x: 0, y: -1)
-                .shadow(color: outlineColor.opacity(0.95), radius: 0.8, x: 0, y: 1)
-                .shadow(color: outlineColor.opacity(0.82), radius: 3.5, x: 0, y: 1.5)
+                .shadow(color: outlineColor.opacity(0.95), radius: 1.8, x: 0, y: 1.0)
         } else {
             content
         }

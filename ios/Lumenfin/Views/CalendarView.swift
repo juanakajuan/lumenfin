@@ -18,6 +18,10 @@ public struct CalendarView: View {
         "January", "February", "March", "April", "May", "June",
         "July", "August", "September", "October", "November", "December"
     ]
+    private static let shortMonthNames = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+    ]
 
     private let gridColumns: [GridItem] = Array(
         repeating: GridItem(.flexible(), spacing: 4),
@@ -66,6 +70,7 @@ public struct CalendarView: View {
     }
 
     public var body: some View {
+        let currentToday = CalendarYMD.today()
         let episodesByDay = store.monthCalendarEpisodes(year: displayedYear, month: displayedMonth)
         let selectedEpisodes = episodesByDay[clampedSelectedDay] ?? []
         let upcomingAndRecent = store.upcomingAndRecentCalendarEpisodes(windowDays: 14)
@@ -89,21 +94,23 @@ public struct CalendarView: View {
                         } else {
                             calendarHeader
 
-                            monthGridCard(episodesByDay: episodesByDay)
+                            monthGridCard(episodesByDay: episodesByDay, today: currentToday)
 
-                            selectedDaySection(episodes: selectedEpisodes)
+                            selectedDaySection(episodes: selectedEpisodes, today: currentToday)
 
                             if !upcoming.isEmpty {
                                 episodeListSection(
                                     title: "UPCOMING (NEXT 14 DAYS)",
-                                    episodes: upcoming
+                                    episodes: upcoming,
+                                    today: currentToday
                                 )
                             }
 
                             if !recent.isEmpty {
                                 episodeListSection(
                                     title: "RECENTLY AIRED",
-                                    episodes: recent
+                                    episodes: recent,
+                                    today: currentToday
                                 )
                             }
 
@@ -167,9 +174,9 @@ public struct CalendarView: View {
 
     // MARK: - Monthly Grid
 
-    private func monthGridCard(episodesByDay: [Int: [CalendarEpisode]]) -> some View {
+    private func monthGridCard(episodesByDay: [Int: [CalendarEpisode]], today: CalendarYMD) -> some View {
         VStack(spacing: 6) {
-            LazyVGrid(columns: gridColumns, spacing: 4) {
+            HStack(spacing: 4) {
                 ForEach(Self.weekdayLabels, id: \.self) { label in
                     Text(label)
                         .font(.system(size: 11, weight: .semibold))
@@ -196,6 +203,7 @@ public struct CalendarView: View {
                     dayCell(
                         day: day,
                         date: cellDate,
+                        today: today,
                         episodes: dayEpisodes,
                         isToday: isToday,
                         isSelected: isSelected
@@ -217,6 +225,7 @@ public struct CalendarView: View {
     private func dayCell(
         day: Int,
         date: CalendarYMD,
+        today: CalendarYMD,
         episodes: [CalendarEpisode],
         isToday: Bool,
         isSelected: Bool
@@ -269,7 +278,7 @@ public struct CalendarView: View {
                     HStack(spacing: 3) {
                         ForEach(Array(episodes.prefix(4).enumerated()), id: \.offset) { _, ep in
                             Circle()
-                                .fill(statusDotColor(for: ep))
+                                .fill(statusDotColor(for: ep, today: today))
                                 .frame(width: 4.5, height: 4.5)
                         }
                     }
@@ -299,25 +308,16 @@ public struct CalendarView: View {
 
     @ViewBuilder
     private func miniPoster(for meta: MediaMeta) -> some View {
-        if let url = meta.poster {
-            AsyncImage(url: url) { phase in
-                switch phase {
-                case let .success(image):
-                    image
-                        .resizable()
-                        .scaledToFill()
-                case .empty, .failure:
-                    LumenfinTheme.cardBg
-                @unknown default:
-                    LumenfinTheme.cardBg
-                }
-            }
-        } else {
+        CachedAsyncImage(url: meta.poster, maxPixelSize: 96) { image in
+            image
+                .resizable()
+                .scaledToFill()
+        } placeholder: {
             LumenfinTheme.cardBg
         }
     }
 
-    private func statusDotColor(for ep: CalendarEpisode) -> Color {
+    private func statusDotColor(for ep: CalendarEpisode, today: CalendarYMD) -> Color {
         if ep.watched {
             return LumenfinTheme.action
         }
@@ -329,7 +329,7 @@ public struct CalendarView: View {
 
     // MARK: - Episode Lists
 
-    private func selectedDaySection(episodes: [CalendarEpisode]) -> some View {
+    private func selectedDaySection(episodes: [CalendarEpisode], today: CalendarYMD) -> some View {
         let heading = "\(selectedDate.formattedRelative(from: today)) · \(formattedShortDate(selectedDate))"
 
         return VStack(alignment: .leading, spacing: 10) {
@@ -360,16 +360,16 @@ public struct CalendarView: View {
                 .padding(14)
                 .groupedCard(cornerRadius: 14)
             } else {
-                VStack(spacing: 10) {
+                LazyVStack(spacing: 10) {
                     ForEach(episodes) { ep in
-                        episodeRowLink(ep)
+                        episodeRowLink(ep, today: today)
                     }
                 }
             }
         }
     }
 
-    private func episodeListSection(title: String, episodes: [CalendarEpisode]) -> some View {
+    private func episodeListSection(title: String, episodes: [CalendarEpisode], today: CalendarYMD) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text(title)
@@ -384,15 +384,15 @@ public struct CalendarView: View {
                     .foregroundStyle(LumenfinTheme.fgTertiary)
             }
 
-            VStack(spacing: 10) {
+            LazyVStack(spacing: 10) {
                 ForEach(episodes) { ep in
-                    episodeRowLink(ep)
+                    episodeRowLink(ep, today: today)
                 }
             }
         }
     }
 
-    private func episodeRowLink(_ ep: CalendarEpisode) -> some View {
+    private func episodeRowLink(_ ep: CalendarEpisode, today: CalendarYMD) -> some View {
         NavigationLink(value: EpisodeTarget(meta: ep.meta, videoId: ep.videoId)) {
             CalendarEpisodeRow(
                 episode: ep,
@@ -496,16 +496,15 @@ public struct CalendarView: View {
     }
 
     private func formattedShortDate(_ ymd: CalendarYMD) -> String {
-        let shortMonths = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-        let monthName = (1...12).contains(ymd.month) ? shortMonths[ymd.month - 1] : "\(ymd.month)"
+        let monthName = (1...12).contains(ymd.month) ? Self.shortMonthNames[ymd.month - 1] : "\(ymd.month)"
         return "\(monthName) \(ymd.day)"
     }
 
-    private static var utcGregorian: Calendar {
+    private static let utcGregorian: Calendar = {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
         return cal
-    }
+    }()
 
     private static func daysInMonth(year: Int, month: Int) -> Int {
         var comps = DateComponents()
@@ -562,7 +561,6 @@ private struct CalendarEpisodeRow: View {
                     .frame(width: 108, height: 64)
                     .overlay {
                         thumbnailImage
-                            .blur(radius: shouldBlur ? 12 : 0)
                     }
                     .overlay {
                         LumenfinTheme.thumbScrim
@@ -654,20 +652,11 @@ private struct CalendarEpisodeRow: View {
 
     @ViewBuilder
     private var thumbnailImage: some View {
-        if let url = episode.thumbnail {
-            AsyncImage(url: url, transaction: Transaction(animation: .easeInOut(duration: 0.2))) { phase in
-                switch phase {
-                case let .success(image):
-                    image
-                        .resizable()
-                        .scaledToFill()
-                case .empty, .failure:
-                    thumbnailPlaceholder
-                @unknown default:
-                    thumbnailPlaceholder
-                }
-            }
-        } else {
+        CachedAsyncImage(url: episode.thumbnail, maxPixelSize: 320, blur: shouldBlur) { image in
+            image
+                .resizable()
+                .scaledToFill()
+        } placeholder: {
             thumbnailPlaceholder
         }
     }

@@ -78,8 +78,18 @@ public final class KSPlayerController {
     @ObservationIgnored private var playbackStartDate: Date?
     @ObservationIgnored private var dropHistory: [(date: Date, drops: Int)] = []
     @ObservationIgnored private var routeObserverToken = KSSystemHooksToken()
+    @ObservationIgnored public var isLiveTelemetryEnabled: Bool = false {
+        didSet {
+            if isLiveTelemetryEnabled && !oldValue, let layer = playerLayer {
+                lastTelemetrySyncDate = .distantPast
+                refreshTelemetry(from: layer)
+            }
+        }
+    }
+    @ObservationIgnored private var isAudioSessionActive: Bool = false
 
     @ObservationIgnored private static var didConfigureGlobalDefaults: Bool = false
+    private static let audioSessionQueue = DispatchQueue(label: "com.juanix.lumenfin.audio-session", qos: .userInitiated)
 
     private static let progressReportIntervalSeconds: TimeInterval = 8.0
     private static let telemetrySyncIntervalSeconds: TimeInterval = 0.5
@@ -217,7 +227,7 @@ public final class KSPlayerController {
         resetSessionState(keepBuffering: false)
 
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        deactivateAudioSessionAsync()
         UIApplication.shared.isIdleTimerDisabled = false
     }
 
@@ -431,6 +441,11 @@ public final class KSPlayerController {
     private static func configureGlobalDefaultsIfNeeded() {
         guard !didConfigureGlobalDefaults else { return }
         didConfigureGlobalDefaults = true
+        #if DEBUG
+        KSOptions.logLevel = .error
+        #else
+        KSOptions.logLevel = .panic
+        #endif
         KSOptions.preferredFrame = false
         KSOptions.videoPlayerType = PacedVideoOutput.self
         KSOptions.firstPlayerType = KSMEPlayer.self
@@ -444,13 +459,25 @@ public final class KSPlayerController {
     }
 
     private func configureAudioSession() {
-        let audioSession = AVAudioSession.sharedInstance()
-        do {
-            try audioSession.setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay])
-        } catch {
-            try? audioSession.setCategory(.playback, mode: .moviePlayback, options: [])
+        guard !isAudioSessionActive else { return }
+        isAudioSessionActive = true
+        Self.audioSessionQueue.async {
+            let audioSession = AVAudioSession.sharedInstance()
+            do {
+                try audioSession.setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay])
+            } catch {
+                try? audioSession.setCategory(.playback, mode: .moviePlayback, options: [])
+            }
+            try? audioSession.setActive(true)
         }
-        try? audioSession.setActive(true)
+    }
+
+    private func deactivateAudioSessionAsync() {
+        guard isAudioSessionActive else { return }
+        isAudioSessionActive = false
+        Self.audioSessionQueue.async {
+            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        }
     }
 
     private func makeOptions(for session: PlaybackSession, startPlayTime: TimeInterval) -> PacedPlayerOptions {
@@ -460,6 +487,9 @@ public final class KSPlayerController {
         options.registerRemoteControll = true
         options.canStartPictureInPictureAutomaticallyFromInline = true
         options.isAccurateSeek = true
+        options.isSecondOpen = true
+        options.preferredForwardBufferDuration = 1.5
+        options.maxBufferDuration = 15.0
         options.autoSelectEmbedSubtitle = true
         options.startPlayRate = isBoostedSpeed ? Self.boostRate : playbackRate
         options.destinationDynamicRange = (hdrMode == .toneMapSDR) ? .sdr : nil
@@ -584,6 +614,9 @@ public final class KSPlayerController {
             layer.delegate = nil
             if layer.isPipActive {
                 layer.isPipActive = false
+            }
+            if let pacedView = layer.player.view as? PacedVideoOutput {
+                pacedView.pause()
             }
             layer.pause()
             layer.stop()
@@ -821,11 +854,16 @@ public final class KSPlayerController {
 
         let playable = layer.player.playableTime
         if playable.isFinite && playable >= 0 {
-            bufferedTime = duration > 0 ? min(playable, duration) : playable
+            let clampedBuffered = duration > 0 ? min(playable, duration) : playable
+            if abs(clampedBuffered - bufferedTime) >= 0.5 || (duration > 0 && clampedBuffered >= duration && bufferedTime < duration) {
+                bufferedTime = clampedBuffered
+            }
         }
 
         evaluateSubtitles(at: currentTime, forceRefresh: false)
-        maybeRefreshLiveTelemetry(from: layer)
+        if isLiveTelemetryEnabled {
+            maybeRefreshLiveTelemetry(from: layer)
+        }
         maybeReportPeriodicProgress()
     }
 
@@ -858,7 +896,9 @@ public final class KSPlayerController {
         guard generation == sessionGeneration else { return }
         _ = bufferedCount
         _ = consumeTime
-        refreshTelemetry(from: layer)
+        if isLiveTelemetryEnabled {
+            refreshTelemetry(from: layer)
+        }
     }
 
     // MARK: - Tracks & Subtitles
@@ -1626,6 +1666,20 @@ final class PacedPlayerOptions: KSOptions {
     weak var layer: KSPlayerLayer?
     var displayTime: CFTimeInterval?
     private var pacer = FramePacer()
+
+    override func videoFrameMaxCount(fps: Float, naturalSize: CGSize, isLive: Bool) -> UInt8 {
+        if isLive {
+            return 4
+        }
+        // Cap decoded IOSurface count on 4K streams to prevent Jetsam OOM (~25 MB per 10-bit 4K surface).
+        if naturalSize.width >= 3000 || naturalSize.height >= 2000 {
+            return 8
+        }
+        if naturalSize.width >= 1800 || naturalSize.height >= 1000 {
+            return 12
+        }
+        return super.videoFrameMaxCount(fps: fps, naturalSize: naturalSize, isLive: isLive)
+    }
 
     override func videoClockSync(
         main: KSClock,

@@ -144,19 +144,23 @@ public struct HomeView: View {
     // MARK: - Board Content
 
     private var boardContent: some View {
-        ScrollView(.vertical, showsIndicators: false) {
+        let cwEntries = store.continueWatchingEntries
+        return ScrollView(.vertical, showsIndicators: false) {
             LazyVStack(alignment: .leading, spacing: 26) {
                 if let error = store.boardError {
                     boardErrorBanner(error)
                         .padding(.horizontal, 16)
                 }
 
-                if !continueWatchingEntries.isEmpty {
-                    continueWatchingSection
+                if !cwEntries.isEmpty {
+                    continueWatchingSection(entries: cwEntries)
                 }
 
                 if store.isLoadingBoard && store.boardRails.isEmpty {
-                    skeletonRailsSection
+                    HomeSkeletonRails(
+                        posterWidth: Self.boardPosterWidth,
+                        posterSpacing: Self.boardPosterSpacing
+                    )
                 } else if store.boardRails.isEmpty && store.boardError == nil {
                     emptyBoardState
                         .padding(.horizontal, 16)
@@ -178,7 +182,7 @@ public struct HomeView: View {
 
     // MARK: - Continue Watching
 
-    private var continueWatchingSection: some View {
+    private func continueWatchingSection(entries: [WatchHistoryEntry]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Text("Continue Watching")
@@ -196,7 +200,7 @@ public struct HomeView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: Self.boardPosterSpacing) {
-                    ForEach(continueWatchingEntries) { entry in
+                    ForEach(entries) { entry in
                         let progress: Double? = {
                             guard entry.durationSeconds.isFinite, entry.durationSeconds > 0 else { return nil }
                             return min(max(entry.progress, 0.02), 0.99)
@@ -405,26 +409,6 @@ public struct HomeView: View {
         .groupedCard(cornerRadius: 14)
     }
 
-    private var skeletonRailsSection: some View {
-        VStack(alignment: .leading, spacing: 26) {
-            ForEach(0..<3, id: \.self) { _ in
-                VStack(alignment: .leading, spacing: 12) {
-                    SkeletonBlock(width: 180, height: 22, cornerRadius: 6)
-                        .padding(.horizontal, 16)
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: Self.boardPosterSpacing) {
-                            ForEach(0..<4, id: \.self) { _ in
-                                SkeletonBlock(width: Self.boardPosterWidth, height: 173, cornerRadius: 12)
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                    }
-                }
-            }
-        }
-    }
-
     private var emptyBoardState: some View {
         ContentUnavailableView {
             Label("No Catalogs Yet", systemImage: "film.stack")
@@ -619,22 +603,33 @@ private struct NativeToolbarSearchBar: UIViewRepresentable {
     }
 }
 
-private struct SkeletonBlock: View {
-    let width: CGFloat
-    let height: CGFloat
-    let cornerRadius: CGFloat
-
-    @State private var isPulsing = false
+private struct HomeSkeletonRails: View {
+    let posterWidth: CGFloat
+    let posterSpacing: CGFloat
 
     var body: some View {
-        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .fill(LumenfinTheme.surface)
-            .frame(width: width, height: height)
-            .opacity(isPulsing ? 0.45 : 0.95)
-            .onAppear {
-                withAnimation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true)) {
-                    isPulsing = true
+        VStack(alignment: .leading, spacing: 26) {
+            ForEach(0..<3, id: \.self) { _ in
+                VStack(alignment: .leading, spacing: 12) {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(LumenfinTheme.surface)
+                        .frame(width: 180, height: 22)
+                        .padding(.horizontal, 16)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: posterSpacing) {
+                            ForEach(0..<4, id: \.self) { _ in
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(LumenfinTheme.surface)
+                                    .frame(width: posterWidth, height: 173)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
                 }
             }
+        }
+        .opacity(0.75)
+        .accessibilityHidden(true)
     }
 }

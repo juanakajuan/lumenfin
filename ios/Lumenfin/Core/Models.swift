@@ -170,6 +170,34 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
             .sorted { $0.episode < $1.episode }
     }
 
+    /// Lightweight summary copy without episode lists, cast, or long text for compact watch history storage.
+    public func slimSummary() -> MediaMeta {
+        if videos.isEmpty && cast.isEmpty && directors.isEmpty && writers.isEmpty && description == nil && awards == nil && trailer == nil {
+            return self
+        }
+        return MediaMeta(
+            id: id,
+            kind: kind,
+            name: name,
+            poster: poster,
+            background: background,
+            logo: logo,
+            description: nil,
+            year: year,
+            rating: rating,
+            genres: genres,
+            videos: [],
+            defaultVideo: defaultVideo,
+            runtime: runtime,
+            cast: [],
+            directors: [],
+            posterShape: posterShape,
+            writers: [],
+            awards: nil,
+            trailer: nil
+        )
+    }
+
     public init(
         id: String,
         kind: String,
@@ -862,29 +890,30 @@ public struct PlayerTrack: Identifiable, Hashable, Sendable {
         return "\(cleanTitle) (\(cleanLang))"
     }
 
+    private static let languageMap: [String: String] = [
+        "en": "English", "eng": "English",
+        "es": "Spanish", "spa": "Spanish",
+        "fr": "French", "fra": "French", "fre": "French",
+        "de": "German", "deu": "German", "ger": "German",
+        "ja": "Japanese", "jpn": "Japanese",
+        "pt": "Portuguese", "por": "Portuguese",
+        "it": "Italian", "ita": "Italian",
+        "ko": "Korean", "kor": "Korean",
+        "zh": "Chinese", "zho": "Chinese", "chi": "Chinese",
+        "ru": "Russian", "rus": "Russian",
+        "ar": "Arabic", "ara": "Arabic",
+        "hi": "Hindi", "hin": "Hindi",
+        "nl": "Dutch", "nld": "Dutch", "dut": "Dutch",
+        "pl": "Polish", "pol": "Polish",
+        "tr": "Turkish", "tur": "Turkish",
+        "sv": "Swedish", "swe": "Swedish"
+    ]
+
     public static func formatLanguage(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
         let base = trimmed.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init)?.lowercased() ?? trimmed.lowercased()
-        let map: [String: String] = [
-            "en": "English", "eng": "English",
-            "es": "Spanish", "spa": "Spanish",
-            "fr": "French", "fra": "French", "fre": "French",
-            "de": "German", "deu": "German", "ger": "German",
-            "ja": "Japanese", "jpn": "Japanese",
-            "pt": "Portuguese", "por": "Portuguese",
-            "it": "Italian", "ita": "Italian",
-            "ko": "Korean", "kor": "Korean",
-            "zh": "Chinese", "zho": "Chinese", "chi": "Chinese",
-            "ru": "Russian", "rus": "Russian",
-            "ar": "Arabic", "ara": "Arabic",
-            "hi": "Hindi", "hin": "Hindi",
-            "nl": "Dutch", "nld": "Dutch", "dut": "Dutch",
-            "pl": "Polish", "pol": "Polish",
-            "tr": "Turkish", "tur": "Turkish",
-            "sv": "Swedish", "swe": "Swedish"
-        ]
-        if let full = map[base] {
+        if let full = Self.languageMap[base] {
             return full
         }
         return trimmed.count <= 3 ? trimmed.uppercased() : trimmed.capitalized

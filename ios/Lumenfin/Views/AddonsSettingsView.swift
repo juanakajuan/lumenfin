@@ -1147,11 +1147,11 @@ public struct AddonsSettingsView: View {
             }
         }
         .pickerStyle(.segmented)
-        .onChange(of: addonTab) { _, tab in
-            if tab == .official && officialListings.isEmpty {
-                Task { await loadAddonDirectory(official: true) }
-            } else if tab == .community && communityListings.isEmpty {
-                Task { await loadAddonDirectory(official: false) }
+        .task(id: addonTab) {
+            if addonTab == .official && officialListings.isEmpty {
+                await loadAddonDirectory(official: true)
+            } else if addonTab == .community && communityListings.isEmpty {
+                await loadAddonDirectory(official: false)
             }
         }
     }
@@ -1318,9 +1318,10 @@ public struct AddonsSettingsView: View {
                         )
                 )
         } else {
-            VStack(spacing: 10) {
+            let installedURLs = Set(store.addons.map(\.url))
+            LazyVStack(spacing: 10) {
                 ForEach(listings) { listing in
-                    directoryListingRow(listing)
+                    directoryListingRow(listing, isInstalled: installedURLs.contains(listing.manifestURL))
                 }
             }
         }
@@ -1408,9 +1409,7 @@ public struct AddonsSettingsView: View {
         )
     }
 
-    private func directoryListingRow(_ listing: AddonListing) -> some View {
-        let isInstalled = store.addons.contains { $0.url == listing.manifestURL }
-
+    private func directoryListingRow(_ listing: AddonListing, isInstalled: Bool) -> some View {
         return HStack(alignment: .top, spacing: 12) {
             Button {
                 selectedAddonDetail = .directory(listing)
@@ -1479,17 +1478,14 @@ public struct AddonsSettingsView: View {
     }
 
     private func addonLogoView(url: URL?) -> some View {
-        AsyncImage(url: url) { phase in
-            switch phase {
-            case .success(let image):
-                image
-                    .resizable()
-                    .scaledToFill()
-            default:
-                Image(systemName: "puzzlepiece.extension.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.accent)
-            }
+        CachedAsyncImage(url: url, maxPixelSize: 132) { image in
+            image
+                .resizable()
+                .scaledToFill()
+        } placeholder: {
+            Image(systemName: "puzzlepiece.extension.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(LumenfinTheme.accent)
         }
         .frame(width: 44, height: 44)
         .background(LumenfinTheme.surface)

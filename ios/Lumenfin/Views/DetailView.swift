@@ -280,20 +280,11 @@ public struct DetailView: View {
 
     @ViewBuilder
     private var heroBackdropImage: some View {
-        if let url = fullMeta.background ?? fullMeta.poster {
-            AsyncImage(url: url) { phase in
-                switch phase {
-                case .success(let image):
-                    image
-                        .resizable()
-                        .scaledToFill()
-                case .failure, .empty:
-                    LumenfinTheme.bgElevated
-                @unknown default:
-                    LumenfinTheme.bgElevated
-                }
-            }
-        } else {
+        CachedAsyncImage(url: fullMeta.background ?? fullMeta.poster, maxPixelSize: 1080) { image in
+            image
+                .resizable()
+                .scaledToFill()
+        } placeholder: {
             LumenfinTheme.bgElevated
         }
     }
@@ -301,17 +292,12 @@ public struct DetailView: View {
     private var heroForegroundContent: some View {
         HStack(alignment: .bottom, spacing: 14) {
             if let posterURL = fullMeta.poster {
-                AsyncImage(url: posterURL) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image
-                            .resizable()
-                            .scaledToFill()
-                    case .failure, .empty:
-                        posterPlaceholder
-                    @unknown default:
-                        posterPlaceholder
-                    }
+                CachedAsyncImage(url: posterURL, maxPixelSize: 300) { image in
+                    image
+                        .resizable()
+                        .scaledToFill()
+                } placeholder: {
+                    posterPlaceholder
                 }
                 .frame(width: 86, height: 128)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -319,7 +305,11 @@ public struct DetailView: View {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
                 )
-                .shadow(color: Color.black.opacity(0.45), radius: 10, y: 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(LumenfinTheme.cardBg)
+                        .shadow(color: Color.black.opacity(0.45), radius: 10, y: 4)
+                )
             }
 
             VStack(alignment: .leading, spacing: 8) {
@@ -347,18 +337,13 @@ public struct DetailView: View {
     @ViewBuilder
     private var titleOrLogoView: some View {
         if let logoURL = fullMeta.logo {
-            AsyncImage(url: logoURL) { phase in
-                switch phase {
-                case .success(let image):
-                    image
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: 220, maxHeight: 54, alignment: .leading)
-                case .failure, .empty:
-                    titleText
-                @unknown default:
-                    titleText
-                }
+            CachedAsyncImage(url: logoURL, maxPixelSize: 660) { image in
+                image
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 220, maxHeight: 54, alignment: .leading)
+            } placeholder: {
+                titleText
             }
         } else {
             titleText
@@ -609,6 +594,7 @@ public struct DetailView: View {
                 }
 
                 let episodes = displayedEpisodes
+                let today = CalendarYMD.today()
                 if episodes.isEmpty {
                     Text("No episodes match \"\(trimmedEpisodeQuery)\".")
                         .font(.subheadline)
@@ -619,7 +605,7 @@ public struct DetailView: View {
                 } else {
                     LazyVStack(spacing: 10) {
                         ForEach(episodes) { episode in
-                            episodeRow(episode, showSeasonCode: !trimmedEpisodeQuery.isEmpty)
+                            episodeRow(episode, showSeasonCode: !trimmedEpisodeQuery.isEmpty, today: today)
                         }
                     }
                 }
@@ -704,13 +690,12 @@ public struct DetailView: View {
         .lumenfinButton(.secondary, size: .small)
     }
 
-    private func episodeRow(_ episode: VideoEpisode, showSeasonCode: Bool) -> some View {
+    private func episodeRow(_ episode: VideoEpisode, showSeasonCode: Bool, today: CalendarYMD) -> some View {
         let episodeHistory = store.historyEntry(for: fullMeta, videoId: episode.id)
         let watched = episodeHistory?.watched ?? store.isEpisodeWatched(metaId: fullMeta.id, videoId: episode.id)
         let progress = episodeHistory?.progress ?? 0
         let shouldBlurSpoiler = store.blurUnwatched && !watched
         let parsedReleaseDate = episode.released.flatMap { CalendarYMD.parse($0) }
-        let today = CalendarYMD.today()
         let isUpcoming = parsedReleaseDate?.isFuture(from: today) ?? false
         let isTBA = parsedReleaseDate == nil
         let badgeCode = showSeasonCode && !episode.shortCode.isEmpty
@@ -837,25 +822,17 @@ public struct DetailView: View {
         return Color.clear
             .frame(width: 112, height: 63)
             .overlay {
-                Group {
-                    if let thumbURL {
-                        AsyncImage(url: thumbURL) { phase in
-                            switch phase {
-                            case .success(let image):
-                                image
-                                    .resizable()
-                                    .scaledToFill()
-                            case .failure, .empty:
-                                episodeThumbnailFallback
-                            @unknown default:
-                                episodeThumbnailFallback
-                            }
-                        }
-                    } else {
-                        episodeThumbnailFallback
-                    }
+                CachedAsyncImage(
+                    url: thumbURL,
+                    maxPixelSize: 340,
+                    blur: blurSpoiler
+                ) { image in
+                    image
+                        .resizable()
+                        .scaledToFill()
+                } placeholder: {
+                    episodeThumbnailFallback
                 }
-                .blur(radius: blurSpoiler ? 14 : 0)
             }
             .overlay {
                 if blurSpoiler {

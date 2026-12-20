@@ -432,20 +432,11 @@ private struct HistoryEntryRow: View {
 
     @ViewBuilder
     private var thumbnailImage: some View {
-        if let url = artworkURL {
-            AsyncImage(url: url, transaction: Transaction(animation: .easeInOut(duration: 0.2))) { phase in
-                switch phase {
-                case let .success(image):
-                    image
-                        .resizable()
-                        .scaledToFill()
-                case .empty, .failure:
-                    thumbnailPlaceholder
-                @unknown default:
-                    thumbnailPlaceholder
-                }
-            }
-        } else {
+        CachedAsyncImage(url: artworkURL, maxPixelSize: 320) { image in
+            image
+                .resizable()
+                .scaledToFill()
+        } placeholder: {
             thumbnailPlaceholder
         }
     }

@@ -421,9 +421,7 @@ public struct DiscoverView: View {
 
     private func triggerPaginationIfNeeded(for meta: MediaMeta) {
         guard canLoadMore, !isLoadingInitial, !isLoadingMore, loadMoreError == nil else { return }
-        guard let index = items.firstIndex(where: { $0.id == meta.id }) else { return }
-        let thresholdIndex = max(items.count - 6, 0)
-        if index >= thresholdIndex {
+        if items.suffix(6).contains(where: { $0.id == meta.id }) {
             startLoadMore()
         }
     }
@@ -616,12 +614,14 @@ public struct CatalogGridView: View {
         }
         .onDisappear {
             loadMoreTask?.cancel()
+            loadMoreTask = nil
+            isLoadingMore = false
         }
     }
 
     private var genreFilterRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
+            LazyHStack(spacing: 8) {
                 if !isGenreRequired {
                     genreChip(title: "All", isSelected: effectiveGenre == nil) {
                         selectedGenre = nil
@@ -693,9 +693,7 @@ public struct CatalogGridView: View {
 
     private func triggerPaginationIfNeeded(for meta: MediaMeta) {
         guard canLoadMore, !isLoadingInitial, !isLoadingMore, loadMoreError == nil else { return }
-        guard let index = items.firstIndex(where: { $0.id == meta.id }) else { return }
-        let thresholdIndex = max(items.count - 6, 0)
-        if index >= thresholdIndex {
+        if items.suffix(6).contains(where: { $0.id == meta.id }) {
             startLoadMore()
         }
     }
@@ -883,8 +881,6 @@ private struct DiscoverPosterGrid: View {
 }
 
 private struct DiscoverSkeletonGrid: View {
-    @State private var isPulsing = false
-
     private let columns: [GridItem] = [
         GridItem(.flexible(), spacing: 12),
         GridItem(.flexible(), spacing: 12),
@@ -908,14 +904,10 @@ private struct DiscoverSkeletonGrid: View {
                         .fill(LumenfinTheme.surface)
                         .frame(width: 58, height: 10)
                 }
-                .opacity(isPulsing ? 0.45 : 0.95)
             }
         }
-        .onAppear {
-            withAnimation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true)) {
-                isPulsing = true
-            }
-        }
+        .opacity(0.75)
+        .accessibilityHidden(true)
     }
 }
 

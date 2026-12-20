@@ -1309,17 +1309,14 @@ public struct AddonDetailSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     HStack(alignment: .center, spacing: 14) {
-                        AsyncImage(url: logoURL) { phase in
-                            switch phase {
-                            case .success(let image):
-                                image
-                                    .resizable()
-                                    .scaledToFill()
-                            default:
-                                Image(systemName: "puzzlepiece.extension.fill")
-                                    .font(.title2)
-                                    .foregroundStyle(LumenfinTheme.accent)
-                            }
+                        CachedAsyncImage(url: logoURL, maxPixelSize: 168) { image in
+                            image
+                                .resizable()
+                                .scaledToFill()
+                        } placeholder: {
+                            Image(systemName: "puzzlepiece.extension.fill")
+                                .font(.title2)
+                                .foregroundStyle(LumenfinTheme.accent)
                         }
                         .frame(width: 56, height: 56)
                         .background(LumenfinTheme.surface)

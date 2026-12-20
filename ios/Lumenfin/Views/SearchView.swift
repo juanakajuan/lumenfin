@@ -65,7 +65,6 @@ public struct SearchContentView: View {
     private struct SuggestionKey: Hashable, Sendable {
         let query: String
         let kindFilter: String
-        let isFocused: Bool
     }
 
     @Environment(AppStore.self) private var store
@@ -79,13 +78,12 @@ public struct SearchContentView: View {
     @State private var shelves: [SearchCatalogShelf] = []
     @State private var searchGeneration: Int = 0
     @State private var suggestionGeneration: Int = 0
+    @State private var activeSearchTask: Task<Void, Never>?
     @State private var autocompleteItems: [MediaMeta] = []
     @State private var isLoadingSuggestions: Bool = false
     @State private var addonFeedback: (message: String, isError: Bool)?
     @State private var isResolvingIMDb: Bool = false
     @State private var imdbResolveError: String?
-
-    private static let searchClient = StremioClient()
 
     private static let kindFilters: [(id: String, label: String)] = [
         ("all", "All"),
@@ -195,7 +193,8 @@ public struct SearchContentView: View {
                 .padding(.top, 10)
                 .onChange(of: store.searchKindFilter) {
                     if case .query(let q) = inputAction, !submittedQuery.isEmpty {
-                        Task { await runGroupedSearch(for: q) }
+                        activeSearchTask?.cancel()
+                        activeSearchTask = Task { await runGroupedSearch(for: q) }
                     }
                 }
 
@@ -266,10 +265,13 @@ public struct SearchContentView: View {
         }
         .task(id: SuggestionKey(
             query: trimmedQuery,
-            kindFilter: store.searchKindFilter,
-            isFocused: isSearchFocused.wrappedValue
+            kindFilter: store.searchKindFilter
         )) {
             await updateLiveSuggestions()
+        }
+        .onDisappear {
+            activeSearchTask?.cancel()
+            activeSearchTask = nil
         }
     }
 
@@ -490,7 +492,7 @@ public struct SearchContentView: View {
     private var groupedResultsSection: some View {
         let allLoadedEmpty = shelves.allSatisfy { !$0.isLoading && $0.items.isEmpty && $0.error == nil }
 
-        return VStack(alignment: .leading, spacing: 22) {
+        return LazyVStack(alignment: .leading, spacing: 22) {
             if allLoadedEmpty {
                 noResultsState
             } else {
@@ -803,7 +805,8 @@ public struct SearchContentView: View {
         case .query(let query):
             store.rememberSearch(query)
             submittedQuery = query
-            Task {
+            activeSearchTask?.cancel()
+            activeSearchTask = Task {
                 await runGroupedSearch(for: query)
             }
         }
@@ -904,8 +907,12 @@ public struct SearchContentView: View {
             return
         }
         guard !Task.isCancelled, generation == suggestionGeneration else { return }
+        guard submittedQuery.caseInsensitiveCompare(query) != .orderedSame else {
+            isLoadingSuggestions = false
+            return
+        }
 
-        let client = Self.searchClient
+        let client = store.stremioClient
         var remoteItems: [MediaMeta] = []
 
         await withTaskGroup(of: [MediaMeta].self) { group in
@@ -959,7 +966,7 @@ public struct SearchContentView: View {
             )
         }
 
-        let client = Self.searchClient
+        let client = store.stremioClient
         await withTaskGroup(of: (String, Result<[MediaMeta], any Error>).self) { group in
             for target in targets {
                 group.addTask {
@@ -1013,9 +1020,10 @@ public struct SearchContentView: View {
         shelves[idx].isLoading = true
         shelves[idx].error = nil
 
+        let client = store.stremioClient
         Task {
             do {
-                let page = try await Self.searchClient.fetchCatalog(
+                let page = try await client.fetchCatalog(
                     addon: shelf.addon,
                     catalog: shelf.catalog,
                     search: query,
@@ -1064,9 +1072,10 @@ public struct SearchContentView: View {
         shelves[idx].isLoadingMore = true
         shelves[idx].error = nil
 
+        let client = store.stremioClient
         Task {
             do {
-                let page = try await Self.searchClient.fetchCatalog(
+                let page = try await client.fetchCatalog(
                     addon: shelf.addon,
                     catalog: shelf.catalog,
                     search: query,
@@ -1147,6 +1156,7 @@ public struct SearchContentView: View {
         kindFilter: String
     ) -> [MediaMeta] {
         let q = query.lowercased()
+        let needle = q.filter { !$0.isWhitespace }
         var seen = Set<String>()
         var scored: [(score: Int, order: Int, meta: MediaMeta)] = []
 
@@ -1163,7 +1173,7 @@ public struct SearchContentView: View {
                 score = 1
             } else if name.contains(q) {
                 score = 2
-            } else if fuzzySubsequenceMatch(query: q, target: name) {
+            } else if fuzzySubsequenceMatch(needle: needle, target: name) {
                 score = 3
             } else {
                 score = remote ? 4 : nil
@@ -1182,8 +1192,7 @@ public struct SearchContentView: View {
         return Array(scored.prefix(6).map(\.meta))
     }
 
-    private static func fuzzySubsequenceMatch(query: String, target: String) -> Bool {
-        let needle = query.filter { !$0.isWhitespace }
+    private static func fuzzySubsequenceMatch(needle: String, target: String) -> Bool {
         guard !needle.isEmpty else { return false }
         var targetIndex = target.startIndex
         for ch in needle {
@@ -1229,23 +1238,12 @@ private struct AutocompleteMetaRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Group {
-                if let url = meta.poster {
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case let .success(image):
-                            image
-                                .resizable()
-                                .scaledToFill()
-                        case .empty, .failure:
-                            posterPlaceholder
-                        @unknown default:
-                            posterPlaceholder
-                        }
-                    }
-                } else {
-                    posterPlaceholder
-                }
+            CachedAsyncImage(url: meta.poster, maxPixelSize: 160) { image in
+                image
+                    .resizable()
+                    .scaledToFill()
+            } placeholder: {
+                posterPlaceholder
             }
             .frame(width: 38, height: 56)
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))

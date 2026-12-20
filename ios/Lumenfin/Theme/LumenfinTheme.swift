@@ -91,6 +91,12 @@ public enum LumenfinTheme {
         startPoint: .top,
         endPoint: .bottom
     )
+
+    public static let posterProgressScrim = LinearGradient(
+        colors: [.clear, Color.black.opacity(0.65)],
+        startPoint: .top,
+        endPoint: .bottom
+    )
 }
 
 public extension Color {
@@ -209,10 +215,18 @@ public enum LumenfinButtonSize: Sendable {
 
 public enum LumenfinColorSwatch {
     @MainActor
+    private static var cache: [UInt64: Image] = [:]
+
+    @MainActor
     public static func circleImage(hex: UInt32, diameter: CGFloat = 14) -> Image {
+        let scaledDiameter = UInt64((diameter * 10).rounded())
+        let cacheKey = (UInt64(hex) << 16) | (scaledDiameter & 0xFFFF)
+        if let cached = cache[cacheKey] {
+            return cached
+        }
         let size = CGSize(width: diameter, height: diameter)
         let renderer = UIGraphicsImageRenderer(size: size)
-        let uiImage = renderer.image { ctx in
+        let uiImage = renderer.image { _ in
             let rect = CGRect(origin: .zero, size: size).insetBy(dx: 0.75, dy: 0.75)
             let r = CGFloat((hex >> 16) & 0xFF) / 255.0
             let g = CGFloat((hex >> 8) & 0xFF) / 255.0
@@ -224,7 +238,9 @@ public enum LumenfinColorSwatch {
             strokePath.lineWidth = 1.0
             strokePath.stroke()
         }
-        return Image(uiImage: uiImage.withRenderingMode(.alwaysOriginal))
+        let image = Image(uiImage: uiImage.withRenderingMode(.alwaysOriginal))
+        cache[cacheKey] = image
+        return image
     }
 }
 

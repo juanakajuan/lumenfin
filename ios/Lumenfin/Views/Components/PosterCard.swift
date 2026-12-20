@@ -56,11 +56,7 @@ public struct PosterCard: View {
                 }
                 .overlay(alignment: .bottom) {
                     if let pct = visibleProgress {
-                        LinearGradient(
-                            colors: [.clear, Color.black.opacity(0.65)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
+                        LumenfinTheme.posterProgressScrim
                         .frame(height: 36)
                         .overlay(alignment: .bottom) {
                             posterProgressBar(progress: pct)
@@ -88,20 +84,12 @@ public struct PosterCard: View {
 
     @ViewBuilder
     private var posterImage: some View {
-        if let url = posterArtworkURL {
-            AsyncImage(url: url, transaction: Transaction(animation: .easeInOut(duration: 0.2))) { phase in
-                switch phase {
-                case let .success(image):
-                    image
-                        .resizable()
-                        .scaledToFill()
-                case .empty, .failure:
-                    posterPlaceholder
-                @unknown default:
-                    posterPlaceholder
-                }
-            }
-        } else {
+        let maxPixels = max(360, (width ?? 160) * 3.0)
+        CachedAsyncImage(url: posterArtworkURL, maxPixelSize: maxPixels) { image in
+            image
+                .resizable()
+                .scaledToFill()
+        } placeholder: {
             posterPlaceholder
         }
     }
@@ -297,20 +285,11 @@ public struct ContinueWatchingCard: View {
 
     @ViewBuilder
     private var backdropImage: some View {
-        if let url = artworkURL {
-            AsyncImage(url: url, transaction: Transaction(animation: .easeInOut(duration: 0.2))) { phase in
-                switch phase {
-                case let .success(image):
-                    image
-                        .resizable()
-                        .scaledToFill()
-                case .empty, .failure:
-                    backdropPlaceholder
-                @unknown default:
-                    backdropPlaceholder
-                }
-            }
-        } else {
+        CachedAsyncImage(url: artworkURL, maxPixelSize: 480) { image in
+            image
+                .resizable()
+                .scaledToFill()
+        } placeholder: {
             backdropPlaceholder
         }
     }

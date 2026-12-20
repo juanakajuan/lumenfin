@@ -551,9 +551,10 @@ public enum LumenfinSyncLogic: Sendable {
 
 public actor LumenfinSyncClient {
     private static let defaultSession: URLSession = {
-        let config = URLSessionConfiguration.default
+        let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 30
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.httpAdditionalHeaders = [
             "User-Agent": "Lumenfin-iOS/1.0",
             "Accept": "application/json",
@@ -1144,6 +1145,10 @@ public actor LumenfinSyncClient {
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: authorizedRequest)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
         } catch {
             throw SyncError.networkFailure(error.localizedDescription)
         }
@@ -1162,14 +1167,6 @@ public actor LumenfinSyncClient {
             throw SyncError.httpStatus(httpResponse.statusCode)
         }
 
-        if !data.isEmpty,
-           let envelope = try? decoder.decode(ErrorEnvelope.self, from: data),
-           let rawError = envelope.error?.message,
-           let sanitized = Self.sanitizeAPIError(rawError)
-        {
-            throw SyncError.serverError(statusCode: httpResponse.statusCode, message: sanitized)
-        }
-
         if ResponsePayload.self == EmptyOrOkResponse.self, data.isEmpty {
             guard let empty = EmptyOrOkResponse(ok: true) as? ResponsePayload else {
                 throw SyncError.invalidResponse
@@ -1177,10 +1174,18 @@ public actor LumenfinSyncClient {
             return empty
         }
 
+        // Decode the expected success payload first (single-pass); only inspect ErrorEnvelope on decode failure.
         do {
             return try decoder.decode(ResponsePayload.self, from: data)
-        } catch {
-            throw SyncError.decodingFailure(error.localizedDescription)
+        } catch let decodeError {
+            if !data.isEmpty,
+               let envelope = try? decoder.decode(ErrorEnvelope.self, from: data),
+               let rawError = envelope.error?.message,
+               let sanitized = Self.sanitizeAPIError(rawError)
+            {
+                throw SyncError.serverError(statusCode: httpResponse.statusCode, message: sanitized)
+            }
+            throw SyncError.decodingFailure(decodeError.localizedDescription)
         }
     }
 }

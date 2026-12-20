@@ -9,6 +9,9 @@ public final class OrientationManager {
     private init() {}
 
     public func lock(_ mask: UIInterfaceOrientationMask) {
+        if mask == allowedOrientations && isOrientationSatisfied(mask) {
+            return
+        }
         allowedOrientations = mask
 
         let windowScenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -219,6 +222,20 @@ public final class PlaybackTransitionCurtain {
 }
 
 public final class LumenfinAppDelegate: NSObject, UIApplicationDelegate {
+    @MainActor
+    public func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        // Configure a generously sized shared URLCache so artwork and API responses persist across views.
+        URLCache.shared = URLCache(
+            memoryCapacity: 50 * 1024 * 1024,
+            diskCapacity: 250 * 1024 * 1024,
+            diskPath: "lumenfin-url-cache"
+        )
+        return true
+    }
+
     @MainActor
     public func application(
         _ application: UIApplication,

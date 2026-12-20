@@ -16,16 +16,49 @@ public struct StreamPickerSheet: View {
         case addon(String)
     }
 
-    private enum LoadState {
-        case loading
-        case loaded([StreamSource])
-        case failed(String)
+    private struct StreamRowModel: Identifiable {
+        let stream: StreamSource
+        let trimmedName: String
+        let formattedDescription: String
+        let badges: [String]
+        let normalizedAddon: String
+        let isLastUsed: Bool
+        var id: String { stream.id }
     }
 
     private struct AddonStreamGroup: Identifiable {
         let addonName: String
-        let streams: [StreamSource]
+        let rows: [StreamRowModel]
         var id: String { addonName }
+    }
+
+    private struct StreamPickerSnapshot {
+        let allRows: [StreamRowModel]
+        let torBoxRows: [StreamRowModel]
+        let groupedRows: [AddonStreamGroup]
+        let rowsByAddon: [String: [StreamRowModel]]
+        let uniqueAddonNames: [String]
+
+        var shouldShowFilterBar: Bool {
+            uniqueAddonNames.count > 1 || !torBoxRows.isEmpty
+        }
+
+        func filteredRows(for filter: StreamFilter) -> [StreamRowModel] {
+            switch filter {
+            case .all:
+                return allRows
+            case .torbox:
+                return torBoxRows
+            case .addon(let addonName):
+                return rowsByAddon[addonName] ?? []
+            }
+        }
+    }
+
+    private enum LoadState {
+        case loading
+        case loaded(StreamPickerSnapshot)
+        case failed(String)
     }
 
     @State private var loadState: LoadState = .loading
@@ -58,71 +91,19 @@ public struct StreamPickerSheet: View {
         return meta.year
     }
 
-    private var allStreams: [StreamSource] {
-        if case let .loaded(streams) = loadState {
-            return streams
+    private var snapshot: StreamPickerSnapshot? {
+        if case let .loaded(snap) = loadState {
+            return snap
         }
-        return []
-    }
-
-    private var torBoxStreams: [StreamSource] {
-        allStreams.filter(\.isTorBox)
-    }
-
-    private var uniqueAddonNames: [String] {
-        var seen = Set<String>()
-        var ordered: [String] = []
-        for stream in allStreams {
-            let name = normalizedAddonName(stream.addonName)
-            if seen.insert(name).inserted {
-                ordered.append(name)
-            }
-        }
-        return ordered
-    }
-
-    private var shouldShowFilterBar: Bool {
-        uniqueAddonNames.count > 1 || !torBoxStreams.isEmpty
+        return nil
     }
 
     private var shouldGroupByAddon: Bool {
-        uniqueAddonNames.count > 1 && filter == .all
+        (snapshot?.uniqueAddonNames.count ?? 0) > 1 && filter == .all
     }
 
-    private var filteredStreams: [StreamSource] {
-        switch filter {
-        case .all:
-            return allStreams
-        case .torbox:
-            return torBoxStreams
-        case .addon(let addonName):
-            return allStreams.filter { normalizedAddonName($0.addonName) == addonName }
-        }
-    }
-
-    private var groupedStreams: [AddonStreamGroup] {
-        var order: [String] = []
-        var buckets: [String: [StreamSource]] = [:]
-        for stream in allStreams {
-            let key = normalizedAddonName(stream.addonName)
-            if buckets[key] == nil {
-                order.append(key)
-            }
-            buckets[key, default: []].append(stream)
-        }
-        return order.map { name in
-            AddonStreamGroup(addonName: name, streams: buckets[name] ?? [])
-        }
-    }
-
-    private var lastUsedStreamId: String? {
-        guard let saved = store.historyEntry(for: meta, videoId: videoId)?.lastStream,
-              let matchIndex = StreamSource.findMatchIndex(in: allStreams, saved: saved),
-              allStreams.indices.contains(matchIndex)
-        else {
-            return nil
-        }
-        return allStreams[matchIndex].id
+    private var filteredRows: [StreamRowModel] {
+        snapshot?.filteredRows(for: filter) ?? []
     }
 
     private var isLoading: Bool {
@@ -139,10 +120,10 @@ public struct StreamPickerSheet: View {
     public var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if case .loaded = loadState {
+                if let snap = snapshot {
                     HStack {
-                        if shouldShowFilterBar {
-                            filterMenu
+                        if snap.shouldShowFilterBar {
+                            filterMenu(snap: snap)
                         }
                         Spacer()
                         Text(streamCountText)
@@ -200,38 +181,38 @@ public struct StreamPickerSheet: View {
     }
 
     private var streamCountText: String {
-        let count = filteredStreams.count
+        let count = filteredRows.count
         return count == 1 ? "1 stream" : "\(count) streams"
     }
 
-    private var filterLabelText: String {
+    private func filterLabelText(snap: StreamPickerSnapshot) -> String {
         switch filter {
         case .all:
-            return "All Add-ons (\(allStreams.count))"
+            return "All Add-ons (\(snap.allRows.count))"
         case .torbox:
-            return "TorBox (\(torBoxStreams.count))"
+            return "TorBox (\(snap.torBoxRows.count))"
         case .addon(let name):
-            let count = groupedStreams.first(where: { $0.addonName == name })?.streams.count ?? 0
+            let count = snap.rowsByAddon[name]?.count ?? 0
             return "\(name) (\(count))"
         }
     }
 
-    private var filterMenu: some View {
+    private func filterMenu(snap: StreamPickerSnapshot) -> some View {
         Menu {
             Picker("Add-on", selection: $filter) {
-                Text("All Add-ons (\(allStreams.count))").tag(StreamFilter.all)
-                if !torBoxStreams.isEmpty {
-                    Text("TorBox (\(torBoxStreams.count))").tag(StreamFilter.torbox)
+                Text("All Add-ons (\(snap.allRows.count))").tag(StreamFilter.all)
+                if !snap.torBoxRows.isEmpty {
+                    Text("TorBox (\(snap.torBoxRows.count))").tag(StreamFilter.torbox)
                 }
-                if uniqueAddonNames.count > 1 {
-                    ForEach(groupedStreams) { group in
-                        Text("\(group.addonName) (\(group.streams.count))")
+                if snap.uniqueAddonNames.count > 1 {
+                    ForEach(snap.groupedRows) { group in
+                        Text("\(group.addonName) (\(group.rows.count))")
                             .tag(StreamFilter.addon(group.addonName))
                     }
                 }
             }
         } label: {
-            Label(filterLabelText, systemImage: "line.3.horizontal.decrease")
+            Label(filterLabelText(snap: snap), systemImage: "line.3.horizontal.decrease")
         }
         .lumenfinButton(filter == .all ? .secondary : .primary, size: .small)
     }
@@ -243,11 +224,11 @@ public struct StreamPickerSheet: View {
             loadingView
         case .failed(let message):
             errorView(message: message)
-        case .loaded:
-            if filteredStreams.isEmpty {
+        case .loaded(let snap):
+            if snap.filteredRows(for: filter).isEmpty {
                 emptyView
             } else {
-                streamListView
+                streamListView(snap: snap)
             }
         }
     }
@@ -298,46 +279,47 @@ public struct StreamPickerSheet: View {
         .lumenfinButton(.primary)
     }
 
-    private var streamListView: some View {
-        List {
-            if shouldGroupByAddon {
-                ForEach(groupedStreams) { group in
-                    Section("\(group.addonName) (\(group.streams.count))") {
-                        ForEach(group.streams) { stream in
-                            streamRow(stream)
+    private func streamListView(snap: StreamPickerSnapshot) -> some View {
+        let grouped = shouldGroupByAddon
+        return List {
+            if grouped {
+                ForEach(snap.groupedRows) { group in
+                    Section("\(group.addonName) (\(group.rows.count))") {
+                        ForEach(group.rows) { row in
+                            streamRow(row, hideAddonBadge: true)
                         }
                     }
                 }
             } else {
-                ForEach(filteredStreams) { stream in
-                    streamRow(stream)
+                ForEach(snap.filteredRows(for: filter)) { row in
+                    streamRow(row, hideAddonBadge: false)
                 }
             }
         }
         .scrollContentBackground(.hidden)
     }
 
-    private func streamRow(_ stream: StreamSource) -> some View {
-        let isLastUsed = stream.id == lastUsedStreamId
+    private func streamRow(_ row: StreamRowModel, hideAddonBadge: Bool) -> some View {
+        let stream = row.stream
+        let isLastUsed = row.isLastUsed
 
         return Button {
             handleSelection(stream)
         } label: {
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 6) {
-                    badgeRow(for: stream, isLastUsed: isLastUsed)
+                    badgeRow(for: row, hideAddonBadge: hideAddonBadge)
 
-                    if !stream.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text(stream.name.trimmingCharacters(in: .whitespacesAndNewlines))
+                    if !row.trimmedName.isEmpty {
+                        Text(row.trimmedName)
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(LumenfinTheme.fgPrimary)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
                     }
 
-                    let formattedDesc = formattedDescription(stream.description)
-                    if !formattedDesc.isEmpty {
-                        Text(formattedDesc)
+                    if !row.formattedDescription.isEmpty {
+                        Text(row.formattedDescription)
                             .font(.caption)
                             .foregroundStyle(LumenfinTheme.fgSecondary)
                             .lineLimit(3)
@@ -392,9 +374,10 @@ public struct StreamPickerSheet: View {
         [.infuse, .vlc, .outplayer, .vidhub]
     }
 
-    private func badgeRow(for stream: StreamSource, isLastUsed: Bool) -> some View {
-        HStack(spacing: 6) {
-            if isLastUsed {
+    private func badgeRow(for row: StreamRowModel, hideAddonBadge: Bool) -> some View {
+        let stream = row.stream
+        return HStack(spacing: 6) {
+            if row.isLastUsed {
                 Text("Last used")
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(LumenfinTheme.accent)
@@ -428,11 +411,11 @@ public struct StreamPickerSheet: View {
                     )
             }
 
-            ForEach(stream.qualityBadges.prefix(4), id: \.self) { badge in
+            ForEach(row.badges, id: \.self) { badge in
                 qualityBadge(badge)
             }
 
-            if !stream.addonName.isEmpty && !shouldGroupByAddon {
+            if !stream.addonName.isEmpty && !hideAddonBadge {
                 Text(stream.addonName)
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(LumenfinTheme.fgTertiary)
@@ -523,7 +506,54 @@ public struct StreamPickerSheet: View {
         filter = .all
         do {
             let streams = try await store.fetchStreams(kind: meta.kind, videoId: videoId)
-            loadState = .loaded(streams)
+            let savedStream = store.historyEntry(for: meta, videoId: videoId)?.lastStream
+            let matchedId: String?
+            if let savedStream,
+               let matchIndex = StreamSource.findMatchIndex(in: streams, saved: savedStream),
+               streams.indices.contains(matchIndex)
+            {
+                matchedId = streams[matchIndex].id
+            } else {
+                matchedId = nil
+            }
+
+            var allRows: [StreamRowModel] = []
+            allRows.reserveCapacity(streams.count)
+            var torBoxRows: [StreamRowModel] = []
+            var addonOrder: [String] = []
+            var rowsByAddon: [String: [StreamRowModel]] = [:]
+
+            for stream in streams {
+                let addonKey = normalizedAddonName(stream.addonName)
+                let row = StreamRowModel(
+                    stream: stream,
+                    trimmedName: stream.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                    formattedDescription: formattedDescription(stream.description),
+                    badges: Array(stream.qualityBadges.prefix(4)),
+                    normalizedAddon: addonKey,
+                    isLastUsed: stream.id == matchedId
+                )
+                allRows.append(row)
+                if stream.isTorBox {
+                    torBoxRows.append(row)
+                }
+                if rowsByAddon[addonKey] == nil {
+                    addonOrder.append(addonKey)
+                }
+                rowsByAddon[addonKey, default: []].append(row)
+            }
+
+            let grouped = addonOrder.map { name in
+                AddonStreamGroup(addonName: name, rows: rowsByAddon[name] ?? [])
+            }
+            let snap = StreamPickerSnapshot(
+                allRows: allRows,
+                torBoxRows: torBoxRows,
+                groupedRows: grouped,
+                rowsByAddon: rowsByAddon,
+                uniqueAddonNames: addonOrder
+            )
+            loadState = .loaded(snap)
         } catch is CancellationError {
             return
         } catch {

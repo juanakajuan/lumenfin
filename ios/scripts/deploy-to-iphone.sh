@@ -5,6 +5,7 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DEVICE="${1:-00008150-000E54910AD9401C}"
+CONFIGURATION="${LUMENFIN_IOS_CONFIGURATION:-Release}"
 BUILD_KEYCHAIN="${LUMENFIN_BUILD_KEYCHAIN:-$HOME/Library/Keychains/ios-build.keychain-db}"
 BUILD_KEYCHAIN_PASS_FILE="${LUMENFIN_BUILD_KEYCHAIN_PASS_FILE:-$HOME/.config/lumenfin/ios-build-keychain.pass}"
 XCODEBUILD_EXTRA_ARGS=()
@@ -41,10 +42,10 @@ echo "2/4 Generating Xcode project..."
 cd "$DIR"
 xcodegen generate --use-cache
 
-echo "3/4 Building signed Lumenfin.app for iPhone..."
+echo "3/4 Building signed Lumenfin.app ($CONFIGURATION) for iPhone..."
 xcodebuild -project "$DIR/Lumenfin.xcodeproj" \
   -scheme Lumenfin \
-  -configuration Debug \
+  -configuration "$CONFIGURATION" \
   -destination "id=$DEVICE" \
   -derivedDataPath "$DIR/DerivedData" \
   -allowProvisioningUpdates \
@@ -53,6 +54,6 @@ xcodebuild -project "$DIR/Lumenfin.xcodeproj" \
 
 echo "4/4 Installing and launching Lumenfin on iPhone..."
 xcrun devicectl device install app --device "$DEVICE" \
-  "$DIR/DerivedData/Build/Products/Debug-iphoneos/Lumenfin.app"
+  "$DIR/DerivedData/Build/Products/${CONFIGURATION}-iphoneos/Lumenfin.app"
 xcrun devicectl device process launch --device "$DEVICE" com.juanix.lumenfin
 echo "Done! Lumenfin is running on your iPhone."

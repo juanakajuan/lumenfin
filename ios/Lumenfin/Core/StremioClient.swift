@@ -185,6 +185,43 @@ public enum JSONValue: Decodable, Hashable, Sendable {
         }
     }
 
+    /// Fast zero-exception parser backed by Foundation's C `JSONSerialization` parser.
+    public static func parse(from data: Data) throws -> JSONValue {
+        let obj = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+        return fromFoundation(obj)
+    }
+
+    private static func fromFoundation(_ obj: Any) -> JSONValue {
+        switch obj {
+        case let str as String:
+            return .string(str)
+        case let num as NSNumber:
+            if CFGetTypeID(num) == CFBooleanGetTypeID() {
+                return .bool(num.boolValue)
+            }
+            let doubleVal = num.doubleValue
+            if doubleVal.isFinite, doubleVal.rounded() == doubleVal,
+               doubleVal >= Double(Int.min), doubleVal < Double(Int.max)
+            {
+                return .int(num.intValue)
+            }
+            return .double(doubleVal)
+        case let arr as [Any]:
+            return .array(arr.map(fromFoundation))
+        case let dict as [String: Any]:
+            var result: [String: JSONValue] = [:]
+            result.reserveCapacity(dict.count)
+            for (k, v) in dict {
+                result[k] = fromFoundation(v)
+            }
+            return .object(result)
+        case is NSNull:
+            return .null
+        default:
+            return .null
+        }
+    }
+
     public subscript(_ key: String) -> JSONValue? {
         guard case .object(let dict) = self else { return nil }
         return dict[key]
@@ -262,9 +299,83 @@ public enum JSONValue: Decodable, Hashable, Sendable {
     }
 }
 
-public actor StremioClient {
+private actor StremioResponseCache {
+    struct Entry {
+        let value: JSONValue
+        let expiresAt: ContinuousClock.Instant
+    }
+
+    private var entries: [URL: Entry] = [:]
+    private var inFlight: [URL: Task<JSONValue, any Error>] = [:]
+    private let maxEntries = 120
+
+    func cachedValue(for url: URL) -> JSONValue? {
+        guard let entry = entries[url] else { return nil }
+        if ContinuousClock.now >= entry.expiresAt {
+            entries.removeValue(forKey: url)
+            return nil
+        }
+        return entry.value
+    }
+
+    func store(_ value: JSONValue, for url: URL, ttl: Duration) {
+        if entries.count >= maxEntries {
+            let now = ContinuousClock.now
+            entries = entries.filter { $0.value.expiresAt > now }
+            if entries.count >= maxEntries, let oldestKey = entries.min(by: { $0.value.expiresAt < $1.value.expiresAt })?.key {
+                entries.removeValue(forKey: oldestKey)
+            }
+        }
+        entries[url] = Entry(value: value, expiresAt: ContinuousClock.now.advanced(by: ttl))
+    }
+
+    func coalescedFetch(
+        for url: URL,
+        ttl: Duration?,
+        loader: @escaping @Sendable () async throws -> JSONValue
+    ) async throws -> JSONValue {
+        if ttl != nil, let hit = cachedValue(for: url) {
+            return hit
+        }
+        if let existing = inFlight[url] {
+            return try await existing.value
+        }
+        let task = Task<JSONValue, any Error> {
+            try await loader()
+        }
+        inFlight[url] = task
+        do {
+            let value = try await task.value
+            inFlight.removeValue(forKey: url)
+            if let ttl {
+                store(value, for: url, ttl: ttl)
+            }
+            return value
+        } catch {
+            inFlight.removeValue(forKey: url)
+            throw error
+        }
+    }
+
+    func clear() {
+        entries.removeAll(keepingCapacity: false)
+    }
+}
+
+public final class StremioClient: Sendable {
     public static let defaultCinemetaManifestURL = "https://v3-cinemeta.strem.io/manifest.json"
     private static let maxResponseBytes = 16 * 1024 * 1024
+
+    private static let defaultSession: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 45
+        config.httpAdditionalHeaders = [
+            "User-Agent": "Lumenfin-iOS/1.0",
+            "Accept": "application/json",
+        ]
+        return URLSession(configuration: config)
+    }()
 
     private static let pathSegmentAllowed: CharacterSet = {
         var set = CharacterSet.urlPathAllowed
@@ -279,23 +390,17 @@ public actor StremioClient {
     }()
 
     private let session: URLSession
+    private let responseCache = StremioResponseCache()
 
     public init(session: URLSession? = nil) {
-        if let session {
-            self.session = session
-        } else {
-            let config = URLSessionConfiguration.default
-            config.timeoutIntervalForRequest = 15
-            config.timeoutIntervalForResource = 45
-            config.httpAdditionalHeaders = [
-                "User-Agent": "Lumenfin-iOS/1.0",
-                "Accept": "application/json",
-            ]
-            self.session = URLSession(configuration: config)
-        }
+        self.session = session ?? Self.defaultSession
     }
 
-    public nonisolated func normalizeManifestURL(_ input: String) throws -> URL {
+    public func clearCache() async {
+        await responseCache.clear()
+    }
+
+    public func normalizeManifestURL(_ input: String) throws -> URL {
         try Self.normalizeManifestURL(input)
     }
 
@@ -380,7 +485,7 @@ public actor StremioClient {
             id: id,
             extras: []
         )
-        let root = try await fetchJSON(from: url)
+        let root = try await fetchJSON(from: url, cacheTTL: .seconds(300))
         guard let metaValue = root["meta"],
               let parsed = parseMeta(metaValue, fallbackKind: kind)
         else {
@@ -413,7 +518,7 @@ public actor StremioClient {
         guard let url = URL(string: "https://v3-cinemeta.strem.io/addon_catalog/all/\(group).json") else {
             throw StremioClientError.invalidEndpointURL
         }
-        let root = try await fetchJSON(from: url)
+        let root = try await fetchJSON(from: url, cacheTTL: .seconds(600))
         guard let entries = root["addons"]?.arrayValue else {
             throw StremioClientError.missingPayload("addons")
         }
@@ -479,43 +584,49 @@ public actor StremioClient {
 
     // MARK: - Networking
 
-    private func fetchJSON(from url: URL) async throws -> JSONValue {
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
+    private func fetchJSON(from url: URL, cacheTTL: Duration? = nil) async throws -> JSONValue {
+        return try await responseCache.coalescedFetch(for: url, ttl: cacheTTL) { [session] in
+            var request = URLRequest(url: url)
+            request.httpMethod = "GET"
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
 
-        let redirectGuard = StremioRedirectGuard(initialURL: url)
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request, delegate: redirectGuard)
-        } catch let error as URLError where error.code == .timedOut {
-            throw StremioClientError.networkFailure("Add-on timed out.")
-        } catch {
+            let redirectGuard = StremioRedirectGuard(initialURL: url)
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await session.data(for: request, delegate: redirectGuard)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as URLError where error.code == .cancelled {
+                throw CancellationError()
+            } catch let error as URLError where error.code == .timedOut {
+                throw StremioClientError.networkFailure("Add-on timed out.")
+            } catch {
+                if let blocked = redirectGuard.blockedReason {
+                    throw StremioClientError.networkFailure(blocked)
+                }
+                throw StremioClientError.networkFailure("Cannot reach add-on: \(error.localizedDescription)")
+            }
+
             if let blocked = redirectGuard.blockedReason {
                 throw StremioClientError.networkFailure(blocked)
             }
-            throw StremioClientError.networkFailure("Cannot reach add-on: \(error.localizedDescription)")
-        }
 
-        if let blocked = redirectGuard.blockedReason {
-            throw StremioClientError.networkFailure(blocked)
-        }
+            guard let http = response as? HTTPURLResponse else {
+                throw StremioClientError.invalidResponse
+            }
+            guard (200...299).contains(http.statusCode) else {
+                throw StremioClientError.httpStatus(http.statusCode)
+            }
+            if http.expectedContentLength > Int64(Self.maxResponseBytes) || data.count > Self.maxResponseBytes {
+                throw StremioClientError.responseTooLarge
+            }
 
-        guard let http = response as? HTTPURLResponse else {
-            throw StremioClientError.invalidResponse
-        }
-        guard (200...299).contains(http.statusCode) else {
-            throw StremioClientError.httpStatus(http.statusCode)
-        }
-        guard data.count <= Self.maxResponseBytes else {
-            throw StremioClientError.responseTooLarge
-        }
-
-        do {
-            return try JSONDecoder().decode(JSONValue.self, from: data)
-        } catch {
-            throw StremioClientError.invalidResponse
+            do {
+                return try JSONValue.parse(from: data)
+            } catch {
+                throw StremioClientError.invalidResponse
+            }
         }
     }
 

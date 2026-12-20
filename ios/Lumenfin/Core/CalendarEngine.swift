@@ -21,10 +21,53 @@ public struct CalendarYMD: Hashable, Comparable, Codable, Sendable {
         String(format: "%04d-%02d-%02d", year, month, day)
     }
 
-    private static var utcGregorian: Calendar {
+    private static let utcGregorian: Calendar = {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
         return cal
+    }()
+
+    private static let monthAbbreviations = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+    ]
+
+    private static func isLeapYear(_ year: Int) -> Bool {
+        (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+    }
+
+    private static func daysInMonth(year: Int, month: Int) -> Int {
+        switch month {
+        case 1, 3, 5, 7, 8, 10, 12: return 31
+        case 4, 6, 9, 11: return 30
+        case 2: return isLeapYear(year) ? 29 : 28
+        default: return 0
+        }
+    }
+
+    // Howard Hinnant's exact civil-date <-> days-since-1970-01-01 algorithms (zero ICU allocations).
+    private static func daysFromCivil(year: Int, month: Int, day: Int) -> Int {
+        let y = year - (month <= 2 ? 1 : 0)
+        let era = (y >= 0 ? y : y - 399) / 400
+        let yoe = y - era * 400
+        let mAdj = month + (month > 2 ? -3 : 9)
+        let doy = (153 * mAdj + 2) / 5 + day - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return era * 146_097 + doe - 719_468
+    }
+
+    private static func civilFromDays(_ z: Int) -> CalendarYMD {
+        let shifted = z + 719_468
+        let era = (shifted >= 0 ? shifted : shifted - 146_096) / 146_097
+        let doe = shifted - era * 146_097
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+        let y = yoe + era * 400
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        let mp = (5 * doy + 2) / 153
+        let day = doy - (153 * mp + 2) / 5 + 1
+        let month = mp + (mp < 10 ? 3 : -9)
+        let year = y + (month <= 2 ? 1 : 0)
+        return CalendarYMD(year: year, month: month, day: day)
     }
 
     public static func parse(_ raw: String) -> CalendarYMD? {
@@ -52,21 +95,13 @@ public struct CalendarYMD: Hashable, Comparable, Codable, Sendable {
         guard let year = parseDigits(0, 4),
               let month = parseDigits(5, 2),
               let day = parseDigits(8, 2),
-              (1...12).contains(month),
-              (1...31).contains(day)
+              (1...12).contains(month)
         else {
             return nil
         }
 
-        let cal = utcGregorian
-        var comps = DateComponents()
-        comps.year = year
-        comps.month = month
-        comps.day = day
-        comps.hour = 12
-        guard let date = cal.date(from: comps) else { return nil }
-        let verified = cal.dateComponents([.year, .month, .day], from: date)
-        guard verified.year == year, verified.month == month, verified.day == day else {
+        let maxDay = daysInMonth(year: year, month: month)
+        guard day >= 1 && day <= maxDay else {
             return nil
         }
         return CalendarYMD(year: year, month: month, day: day)
@@ -91,26 +126,14 @@ public struct CalendarYMD: Hashable, Comparable, Codable, Sendable {
     }
 
     public func addingDays(_ days: Int) -> CalendarYMD {
-        let cal = Self.utcGregorian
-        guard let base = toUTCDate(),
-              let shifted = cal.date(byAdding: .day, value: days, to: base)
-        else {
-            return self
-        }
-        let comps = cal.dateComponents([.year, .month, .day], from: shifted)
-        return CalendarYMD(
-            year: comps.year ?? year,
-            month: comps.month ?? month,
-            day: comps.day ?? day
-        )
+        guard days != 0 else { return self }
+        let ordinal = Self.daysFromCivil(year: year, month: month, day: day)
+        return Self.civilFromDays(ordinal + days)
     }
 
     public func daysFrom(_ other: CalendarYMD) -> Int {
-        let cal = Self.utcGregorian
-        guard let start = other.toUTCDate(), let end = toUTCDate() else {
-            return 0
-        }
-        return cal.dateComponents([.day], from: start, to: end).day ?? 0
+        Self.daysFromCivil(year: year, month: month, day: day)
+            - Self.daysFromCivil(year: other.year, month: other.month, day: other.day)
     }
 
     public func isFuture(from today: CalendarYMD) -> Bool {
@@ -131,8 +154,7 @@ public struct CalendarYMD: Hashable, Comparable, Codable, Sendable {
         case -6...(-2):
             return "\(-delta) days ago"
         default:
-            let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-            let monthName = (1...12).contains(month) ? months[month - 1] : "\(month)"
+            let monthName = (1...12).contains(month) ? Self.monthAbbreviations[month - 1] : "\(month)"
             if year == today.year {
                 return "\(monthName) \(day)"
             }
@@ -214,9 +236,8 @@ public enum CalendarEngine {
 
     private static func sortAscending(_ a: CalendarEpisode, _ b: CalendarEpisode) -> Bool {
         if a.released != b.released { return a.released < b.released }
-        let aName = a.meta.name.lowercased()
-        let bName = b.meta.name.lowercased()
-        if aName != bName { return aName < bName }
+        let nameOrder = a.meta.name.localizedCaseInsensitiveCompare(b.meta.name)
+        if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
         if a.season != b.season { return a.season < b.season }
         if a.episode != b.episode { return a.episode < b.episode }
         return a.videoId < b.videoId
@@ -224,9 +245,8 @@ public enum CalendarEngine {
 
     private static func sortDescending(_ a: CalendarEpisode, _ b: CalendarEpisode) -> Bool {
         if a.released != b.released { return a.released > b.released }
-        let aName = a.meta.name.lowercased()
-        let bName = b.meta.name.lowercased()
-        if aName != bName { return aName < bName }
+        let nameOrder = a.meta.name.localizedCaseInsensitiveCompare(b.meta.name)
+        if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
         if a.season != b.season { return a.season > b.season }
         if a.episode != b.episode { return a.episode > b.episode }
         return a.videoId < b.videoId
@@ -378,6 +398,8 @@ public enum CalendarEngine {
                     failed += 1
                 }
 
+                guard !Task.isCancelled else { break }
+
                 if nextIndex < targets.count {
                     let target = targets[nextIndex]
                     nextIndex += 1
@@ -398,6 +420,7 @@ public enum CalendarEngine {
         client: StremioClient
     ) async -> (kind: String, id: String, videos: [VideoEpisode])? {
         for addon in addons where addon.supports(resource: "meta", kind: kind, id: id) {
+            guard !Task.isCancelled else { return nil }
             if let fetched = try? await client.fetchMeta(addon: addon, kind: kind, id: id),
                fetched.kind == kind,
                fetched.id == id

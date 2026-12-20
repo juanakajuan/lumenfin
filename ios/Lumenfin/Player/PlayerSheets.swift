@@ -109,7 +109,8 @@ public struct PlayerTracksSheet: View {
         .onChange(of: initialTab) { _, newTab in
             selectedTab = newTab
         }
-        .task(id: session.videoId) {
+        .task(id: "\(session.videoId)::\(selectedTab == .subtitles)") {
+            guard selectedTab == .subtitles, !hasLoadedOnlineSubtitles else { return }
             await loadOnlineSubtitles()
         }
     }
@@ -227,7 +228,7 @@ public struct PlayerTracksSheet: View {
                         : "Add-on subtitles will appear here."
                 )
             } else {
-                VStack(spacing: 6) {
+                LazyVStack(spacing: 6) {
                     ForEach(onlineSubtitles) { sub in
                         let formattedLang = PlayerTrack.formatLanguage(sub.lang)
                         let displayTitle = formattedLang.isEmpty ? "Subtitle" : formattedLang
@@ -1497,20 +1498,11 @@ public struct PlayerEpisodesSheet: View {
         return Color.clear
             .frame(width: 88, height: 50)
             .overlay {
-                if let thumbURL {
-                    AsyncImage(url: thumbURL) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image
-                                .resizable()
-                                .scaledToFill()
-                        case .failure, .empty:
-                            LumenfinTheme.cardBg
-                        @unknown default:
-                            LumenfinTheme.cardBg
-                        }
-                    }
-                } else {
+                CachedAsyncImage(url: thumbURL, maxPixelSize: 264) { image in
+                    image
+                        .resizable()
+                        .scaledToFill()
+                } placeholder: {
                     LumenfinTheme.cardBg
                 }
             }

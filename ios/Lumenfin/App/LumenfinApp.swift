@@ -62,6 +62,11 @@ public struct RootTabView: View {
     @State private var isTransitioningPlayback = false
     @State private var playbackTransitionTask: Task<Void, Never>?
 
+    private var inactivityMonitorKey: String {
+        let active = store.activeProfile
+        return "\(scenePhase == .active)::\(active.id.rawValue)::\(active.hasPin)::\(active.lockTimeout.rawValue)"
+    }
+
     public init() {}
 
     public var body: some View {
@@ -138,22 +143,35 @@ public struct RootTabView: View {
                 await store.installAddon(from: addonURL)
             }
         }
-        .task {
+        .task(id: inactivityMonitorKey) {
+            guard scenePhase == .active,
+                  store.activeProfile.hasPin,
+                  store.activeProfile.lockTimeout != .never
+            else {
+                return
+            }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
                 guard !Task.isCancelled else { break }
                 store.checkInactivityLock(activelyPlaying: store.activePlayback != nil)
             }
         }
-        .onChange(of: scenePhase, initial: true) { _, newPhase in
-            guard newPhase == .active else { return }
-            store.checkInactivityLock(activelyPlaying: store.activePlayback != nil)
-            if !isTransitioningPlayback {
-                OrientationManager.shared.lock(presentedPlayback != nil ? .landscape : .portrait)
-            }
-            store.startSyncPollingIfNeeded()
-            Task {
-                await store.syncNow()
+        .onChange(of: scenePhase, initial: true) { oldPhase, newPhase in
+            if newPhase == .active {
+                store.checkInactivityLock(activelyPlaying: store.activePlayback != nil)
+                if !isTransitioningPlayback {
+                    OrientationManager.shared.lock(presentedPlayback != nil ? .landscape : .portrait)
+                }
+                store.startSyncPollingIfNeeded()
+                // Only sync here when returning from background/inactive (cold launch already syncs in bootstrap()).
+                if oldPhase != .active && store.isSyncSignedIn {
+                    Task {
+                        await store.syncNow(backgroundPoll: true)
+                    }
+                }
+            } else {
+                store.pauseSyncPolling()
+                store.flushPendingSave()
             }
         }
         .onChange(of: store.activePlayback?.id) { _, _ in

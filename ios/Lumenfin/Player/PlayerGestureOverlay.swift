@@ -313,6 +313,7 @@ private final class GestureCaptureView: UIView {
     let volumeView: MPVolumeView
     var onSafeAreaInsetsChange: (@MainActor (EdgeInsets) -> Void)?
     private var lastReportedSafeInsets: EdgeInsets?
+    private weak var cachedVolumeSlider: UISlider?
 
     override init(frame: CGRect) {
         let hiddenVolume = MPVolumeView(frame: CGRect(x: -2000, y: -2000, width: 120, height: 32))
@@ -371,7 +372,12 @@ private final class GestureCaptureView: UIView {
     }
 
     func findVolumeSlider() -> UISlider? {
-        Self.searchVolumeSlider(in: volumeView)
+        if let cachedVolumeSlider {
+            return cachedVolumeSlider
+        }
+        let found = Self.searchVolumeSlider(in: volumeView)
+        cachedVolumeSlider = found
+        return found
     }
 
     private static func searchVolumeSlider(in root: UIView) -> UISlider? {

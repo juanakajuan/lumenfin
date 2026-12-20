@@ -114,7 +114,7 @@ public struct StremioLibraryUploadItem: Codable, Hashable, Sendable {
     }
 }
 
-public actor StremioAccountClient {
+public final class StremioAccountClient: Sendable {
     private static let loginURL = URL(string: "https://api.strem.io/api/login")!
     private static let addonCollectionURL = URL(string: "https://api.strem.io/api/addonCollectionGet")!
     private static let datastoreGetURL = URL(string: "https://api.strem.io/api/datastoreGet")!
@@ -122,23 +122,24 @@ public actor StremioAccountClient {
     private static let linkCreateURL = URL(string: "https://link.stremio.com/api/v2/create?type=Create")!
     private static let linkReadBaseURL = "https://link.stremio.com/api/v2/read"
 
+    private static let defaultSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 30
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpAdditionalHeaders = [
+            "User-Agent": "Lumenfin-iOS/1.0",
+            "Accept": "application/json",
+        ]
+        return URLSession(configuration: config)
+    }()
+
+    private static let iso8601FractionalStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+
     private let session: URLSession
-    private let encoder = JSONEncoder()
-    private let decoder = JSONDecoder()
 
     public init(session: URLSession? = nil) {
-        if let session {
-            self.session = session
-        } else {
-            let config = URLSessionConfiguration.default
-            config.timeoutIntervalForRequest = 15
-            config.timeoutIntervalForResource = 30
-            config.httpAdditionalHeaders = [
-                "User-Agent": "Lumenfin-iOS/1.0",
-                "Accept": "application/json",
-            ]
-            self.session = URLSession(configuration: config)
-        }
+        self.session = session ?? Self.defaultSession
     }
 
     public func login(email: String, password: String) async throws -> String {
@@ -213,6 +214,7 @@ public actor StremioAccountClient {
 
         let (data, http) = try await perform(request)
 
+        let decoder = JSONDecoder()
         if let envelope = try? decoder.decode(APIEnvelope<ReadLinkCodeResult>.self, from: data) {
             if let apiError = envelope.error {
                 if Self.isLinkPendingError(apiError) {
@@ -315,7 +317,7 @@ public actor StremioAccountClient {
             return
         }
 
-        let nowISO = Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(Date())
+        let nowISO = Self.iso8601FractionalStyle.format(Date())
         let changes = items.map { item -> DatastorePutChange in
             let timeOffsetMs = Self.secondsToMilliseconds(item.state?.timeOffset ?? 0)
             let durationMs = Self.secondsToMilliseconds(item.state?.duration ?? 0)
@@ -324,7 +326,7 @@ public actor StremioAccountClient {
             let mtimeISO: String
             if let mtimeMs = item.state?.mtimeMs {
                 let date = Date(timeIntervalSince1970: Double(mtimeMs) / 1000.0)
-                mtimeISO = Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(date)
+                mtimeISO = Self.iso8601FractionalStyle.format(date)
             } else {
                 mtimeISO = nowISO
             }
@@ -383,7 +385,7 @@ public actor StremioAccountClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.httpBody = try encoder.encode(body)
+        request.httpBody = try JSONEncoder().encode(body)
         return try await decodeEnvelope(from: request)
     }
 
@@ -392,6 +394,10 @@ public actor StremioAccountClient {
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: request)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
         } catch let error as URLError where error.code == .timedOut {
             throw StremioAccountError.networkFailure("Stremio API request timed out.")
         } catch {
@@ -409,6 +415,7 @@ public actor StremioAccountClient {
     ) async throws -> ResultPayload {
         let (data, http) = try await perform(request)
 
+        let decoder = JSONDecoder()
         if let envelope = try? decoder.decode(APIEnvelope<ResultPayload>.self, from: data) {
             if let apiError = envelope.error {
                 let sanitized = apiError.rawMessage.flatMap(Self.sanitizeAPIError)
@@ -816,6 +823,9 @@ private enum LossyInt: Decodable, Sendable {
 private enum LossyTimestampMs: Decodable, Sendable {
     case value(Int64?)
 
+    private static let iso8601Fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let iso8601Standard = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+
     init(from decoder: any Decoder) throws {
         let container = try decoder.singleValueContainer()
         if container.decodeNil() {
@@ -831,9 +841,9 @@ private enum LossyTimestampMs: Decodable, Sendable {
             }
         } else if let strVal = try? container.decode(String.self) {
             let trimmed = strVal.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(trimmed) {
+            if let date = try? Self.iso8601Fractional.parse(trimmed) {
                 self = .value(Int64((date.timeIntervalSince1970 * 1000.0).rounded()))
-            } else if let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: false).parse(trimmed) {
+            } else if let date = try? Self.iso8601Standard.parse(trimmed) {
                 self = .value(Int64((date.timeIntervalSince1970 * 1000.0).rounded()))
             } else {
                 self = .value(nil)

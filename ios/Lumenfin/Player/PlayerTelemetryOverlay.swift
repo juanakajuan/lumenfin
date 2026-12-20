@@ -291,8 +291,11 @@ public struct PlayerTelemetryOverlay: View {
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(LumenfinTheme.overlayPanel)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
+                )
         )
-        .nativeGlassSurface(in: RoundedRectangle(cornerRadius: 14))
         .allowsHitTesting(allowCopyButton)
         .onDisappear {
             resetCopyTask?.cancel()
