@@ -79,15 +79,16 @@ public struct CalendarView: View {
 
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 18) {
-                        calendarHeader
-
                         if let error = store.calendarError {
                             calendarErrorBanner(error)
                         }
 
                         if !hasLibrarySeries {
                             emptyCalendarState
+                                .padding(.top, 40)
                         } else {
+                            calendarHeader
+
                             monthGridCard(episodesByDay: episodesByDay)
 
                             selectedDaySection(episodes: selectedEpisodes)
@@ -119,18 +120,22 @@ public struct CalendarView: View {
             }
             .navigationTitle("Calendar")
             .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button("Today", action: jumpToToday)
-                    Button {
-                        Task { await store.refreshCalendar() }
-                    } label: {
-                        if store.calendarLoading {
-                            ProgressView().accessibilityLabel("Syncing…")
-                        } else {
-                            Label("Refresh", systemImage: "arrow.clockwise")
+                if hasLibrarySeries {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button("Today", action: jumpToToday)
+                            .tint(LumenfinTheme.fgPrimary)
+                        Button {
+                            Task { await store.refreshCalendar() }
+                        } label: {
+                            if store.calendarLoading {
+                                ProgressView().accessibilityLabel("Syncing…")
+                            } else {
+                                Label("Refresh", systemImage: "arrow.clockwise")
+                            }
                         }
+                        .tint(LumenfinTheme.fgPrimary)
+                        .disabled(store.calendarLoading)
                     }
-                    .disabled(store.calendarLoading)
                 }
             }
             .navigationDestination(for: EpisodeTarget.self) { target in
@@ -149,14 +154,15 @@ public struct CalendarView: View {
     private var calendarHeader: some View {
         HStack {
             Button("Previous month", systemImage: "chevron.left") { stepMonth(by: -1) }
+                .lumenfinIconButton(size: .small)
             Spacer()
-            Text(monthTitle).font(.headline)
+            Text(monthTitle)
+                .font(.headline)
+                .foregroundStyle(LumenfinTheme.fgPrimary)
             Spacer()
             Button("Next month", systemImage: "chevron.right") { stepMonth(by: 1) }
+                .lumenfinIconButton(size: .small)
         }
-        .labelStyle(.iconOnly)
-        .buttonBorderShape(.circle)
-        .nativeGlassButton()
     }
 
     // MARK: - Monthly Grid
@@ -435,16 +441,12 @@ public struct CalendarView: View {
 
             Spacer(minLength: 8)
 
-            Button {
+            Button("Retry") {
                 Task {
                     await store.refreshCalendar()
                 }
-            } label: {
-                Text("Retry")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
             }
-            .nativeGlassButton()
+            .lumenfinButton(.secondary, size: .small)
         }
         .padding(14)
         .groupedCard(cornerRadius: 14)
@@ -460,10 +462,9 @@ public struct CalendarView: View {
                 router.openDiscover(kind: "series")
             } label: {
                 Text("Discover Series")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color.white)
+                    .frame(minWidth: 180)
             }
-            .nativeGlassButton(prominent: true)
+            .lumenfinButton(.primary)
             .padding(.top, 4)
         }
     }

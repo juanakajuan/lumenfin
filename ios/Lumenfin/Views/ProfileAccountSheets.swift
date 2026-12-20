@@ -36,17 +36,27 @@ private struct AvatarColorPicker: View {
     @Binding var selectedColor: ProfileAvatarColor
 
     var body: some View {
-        Picker("Avatar Color", selection: $selectedColor) {
-            ForEach(ProfileAvatarColor.allCases) { color in
-                Label {
-                    Text(color.label)
-                } icon: {
-                    Image(systemName: "circle.fill").foregroundStyle(color.swiftUIColor)
+        HStack {
+            Text("Avatar Color")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(LumenfinTheme.fgPrimary)
+            Spacer()
+            Picker("Avatar Color", selection: $selectedColor) {
+                ForEach(ProfileAvatarColor.allCases) { color in
+                    Label {
+                        Text(color.label)
+                    } icon: {
+                        LumenfinColorSwatch.circleImage(hex: color.hexValue)
+                    }
+                    .tag(color)
                 }
-                .tag(color)
             }
+            .pickerStyle(.menu)
+            .labelsHidden()
+            .tint(LumenfinTheme.accent)
         }
-        .pickerStyle(.menu)
+        .padding(14)
+        .groupedCard(cornerRadius: 14)
     }
 }
 
@@ -102,12 +112,9 @@ public struct CreateProfileSheet: View {
                         submit()
                     } label: {
                         Text("Create Profile")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
                     }
-                    .nativeGlassButton(prominent: true)
-                    .tint(LumenfinTheme.accent)
+                    .lumenfinButton(.primary)
                     .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .opacity(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.55 : 1)
                 }
@@ -179,12 +186,9 @@ public struct EditProfileSheet: View {
                         submit()
                     } label: {
                         Text("Save Changes")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
                     }
-                    .nativeGlassButton(prominent: true)
-                    .tint(LumenfinTheme.accent)
+                    .lumenfinButton(.primary)
                     .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .opacity(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.55 : 1)
                 }
@@ -293,12 +297,9 @@ public struct DeleteProfileSheet: View {
                         submit()
                     } label: {
                         Text("Delete Profile")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
                     }
-                    .nativeGlassButton(prominent: true)
-                    .tint(LumenfinTheme.danger)
+                    .lumenfinButton(.destructiveProminent)
                     .disabled(profile.hasPin && pinInput.count != 4)
                     .opacity(profile.hasPin && pinInput.count != 4 ? 0.55 : 1)
                 }
@@ -394,12 +395,9 @@ public struct PinSetupSheet: View {
                         submit()
                     } label: {
                         Text(primaryButtonTitle)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
                     }
-                    .nativeGlassButton(prominent: true)
-                    .tint(profile.hasPin && mode == .remove ? LumenfinTheme.danger : LumenfinTheme.accent)
+                    .lumenfinButton(profile.hasPin && mode == .remove ? .destructiveProminent : .primary)
                 }
                 .padding(20)
             }
@@ -541,12 +539,9 @@ public struct CloneAddonsSheet: View {
                         submit()
                     } label: {
                         Text("Clone Add-ons")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
                     }
-                    .nativeGlassButton(prominent: true)
-                    .tint(LumenfinTheme.accent)
+                    .lumenfinButton(.primary)
                     .disabled(selectedTargetId == nil)
                     .opacity(selectedTargetId == nil ? 0.55 : 1)
                 }
@@ -629,7 +624,7 @@ public struct ChangePasswordSheet: View {
                     Button {
                         Task { await submit() }
                     } label: {
-                        HStack(spacing: 8) {
+                        HStack(spacing: 6) {
                             if isSubmitting {
                                 ProgressView()
                                     .tint(.white)
@@ -637,12 +632,9 @@ public struct ChangePasswordSheet: View {
                             }
                             Text("Update Password")
                         }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
                     }
-                    .nativeGlassButton(prominent: true)
-                    .tint(LumenfinTheme.accent)
+                    .lumenfinButton(.primary)
                     .disabled(isDisabled)
                     .opacity(isDisabled ? 0.55 : 1)
                 }
@@ -745,11 +737,9 @@ public struct ActiveSessionsSheet: View {
                                 Task { await revokeOthers() }
                             } label: {
                                 Label("Sign Out Other Devices", systemImage: "rectangle.portrait.and.arrow.right")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(LumenfinTheme.danger)
                                     .frame(maxWidth: .infinity)
                             }
-                            .nativeGlassButton()
+                            .lumenfinButton(.destructive)
                             .disabled(isMutating)
                         }
                     }
@@ -811,14 +801,10 @@ public struct ActiveSessionsSheet: View {
 
             Spacer(minLength: 8)
 
-            Button(role: .destructive) {
+            Button("Revoke", role: .destructive) {
                 Task { await revoke(session: session) }
-            } label: {
-                Text("Revoke")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(LumenfinTheme.danger)
             }
-            .nativeGlassButton()
+            .lumenfinButton(.destructive, size: .small)
             .disabled(isMutating)
         }
         .padding(14)
@@ -920,7 +906,7 @@ public struct ClearCloudHistorySheet: View {
                 Button(role: .destructive) {
                     Task { await submit() }
                 } label: {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         if isSubmitting {
                             ProgressView()
                                 .tint(.white)
@@ -928,12 +914,9 @@ public struct ClearCloudHistorySheet: View {
                         }
                         Text("Clear Cloud History")
                     }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
                 }
-                .nativeGlassButton(prominent: true)
-                .tint(LumenfinTheme.danger)
+                .lumenfinButton(.destructiveProminent)
                 .disabled(isSubmitting)
 
                 Spacer()
@@ -1022,7 +1005,7 @@ public struct DeleteAccountSheet: View {
                 Button(role: .destructive) {
                     Task { await submit() }
                 } label: {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         if isSubmitting {
                             ProgressView()
                                 .tint(.white)
@@ -1030,12 +1013,9 @@ public struct DeleteAccountSheet: View {
                         }
                         Text("Permanently Delete Account")
                     }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
                 }
-                .nativeGlassButton(prominent: true)
-                .tint(LumenfinTheme.danger)
+                .lumenfinButton(.destructiveProminent)
                 .disabled(isSubmitting || password.isEmpty)
                 .opacity(isSubmitting || password.isEmpty ? 0.55 : 1)
 
@@ -1118,10 +1098,9 @@ public struct StremioDeviceLinkSheet: View {
                                 copiedCode = true
                             } label: {
                                 Label(copiedCode ? "Copied" : "Copy Code", systemImage: copiedCode ? "checkmark" : "doc.on.doc")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(LumenfinTheme.accent)
+                                    .foregroundStyle(copiedCode ? LumenfinTheme.action : LumenfinTheme.fgPrimary)
                             }
-                            .nativeGlassButton()
+                            .lumenfinButton(.secondary, size: .small)
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 20)
@@ -1131,12 +1110,9 @@ public struct StremioDeviceLinkSheet: View {
                             openURL(linkCode.link)
                         } label: {
                             Label("Open Stremio Link in Browser", systemImage: "safari.fill")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.white)
                                 .frame(maxWidth: .infinity)
                         }
-                        .nativeGlassButton(prominent: true)
-                        .tint(LumenfinTheme.accent)
+                        .lumenfinButton(.primary)
 
                         if linkedSuccessfully {
                             sheetStatusBanner(text: "Stremio account linked and synced!", isError: false)
@@ -1165,11 +1141,8 @@ public struct StremioDeviceLinkSheet: View {
                             Task { await createCode() }
                         } label: {
                             Label("Try Again", systemImage: "arrow.clockwise")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.white)
                         }
-                        .nativeGlassButton(prominent: true)
-                        .tint(LumenfinTheme.accent)
+                        .lumenfinButton(.primary)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -1404,15 +1377,11 @@ public struct AddonDetailSheet: View {
 
                             Spacer(minLength: 4)
 
-                            Button {
+                            Button("Copy manifest URL", systemImage: "doc.on.doc") {
                                 UIPasteboard.general.string = manifestURL.absoluteString
                                 statusMessage = "Copied manifest URL."
-                            } label: {
-                                Image(systemName: "doc.on.doc")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(LumenfinTheme.fgPrimary)
                             }
-                            .nativeGlassButton()
+                            .lumenfinIconButton(size: .small)
                         }
                         .padding(12)
                         .groupedCard(cornerRadius: 12)
@@ -1475,27 +1444,23 @@ public struct AddonDetailSheet: View {
                                     openURL(configureURL)
                                 } label: {
                                     Label("Configure", systemImage: "slider.horizontal.3")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(LumenfinTheme.fgPrimary)
                                         .frame(maxWidth: .infinity)
                                 }
-                                .nativeGlassButton()
+                                .lumenfinButton(.secondary)
                             }
 
                             ShareLink(item: manifestURL) {
                                 Label("Share", systemImage: "square.and.arrow.up")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(LumenfinTheme.fgPrimary)
                                     .frame(maxWidth: .infinity)
                             }
-                            .nativeGlassButton()
+                            .lumenfinButton(.secondary)
                         }
 
                         if let installed = installedAddon {
                             Button {
                                 Task { await refresh(installed) }
                             } label: {
-                                HStack(spacing: 8) {
+                                HStack(spacing: 6) {
                                     if isWorking {
                                         ProgressView()
                                             .tint(.white)
@@ -1505,12 +1470,9 @@ public struct AddonDetailSheet: View {
                                     }
                                     Text("Refresh Manifest")
                                 }
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.white)
                                 .frame(maxWidth: .infinity)
                             }
-                            .nativeGlassButton(prominent: true)
-                            .tint(LumenfinTheme.accent)
+                            .lumenfinButton(.primary)
                             .disabled(isWorking)
 
                             if !isCore {
@@ -1519,17 +1481,15 @@ public struct AddonDetailSheet: View {
                                     dismiss()
                                 } label: {
                                     Label("Uninstall Add-on", systemImage: "trash")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(LumenfinTheme.danger)
                                         .frame(maxWidth: .infinity)
                                 }
-                                .nativeGlassButton()
+                                .lumenfinButton(.destructive)
                             }
                         } else {
                             Button {
                                 Task { await installListing() }
                             } label: {
-                                HStack(spacing: 8) {
+                                HStack(spacing: 6) {
                                     if isWorking {
                                         ProgressView()
                                             .tint(.white)
@@ -1539,12 +1499,9 @@ public struct AddonDetailSheet: View {
                                     }
                                     Text("Install Add-on")
                                 }
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.white)
                                 .frame(maxWidth: .infinity)
                             }
-                            .nativeGlassButton(prominent: true)
-                            .tint(LumenfinTheme.action)
+                            .lumenfinButton(.primary)
                             .disabled(isWorking)
                         }
                     }

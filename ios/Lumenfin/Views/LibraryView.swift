@@ -82,6 +82,8 @@ public struct LibraryView: View {
                         Button("Clear All", systemImage: "trash", role: .destructive) {
                             showClearConfirmation = true
                         }
+                        .foregroundStyle(LumenfinTheme.danger)
+                        .tint(LumenfinTheme.danger)
                     }
                 }
             }
@@ -141,7 +143,7 @@ public struct LibraryView: View {
         } label: {
             Label(Self.kindLabel(for: selectedKindFilter), systemImage: selectedKindFilter == "series" ? "tv" : "film")
         }
-        .nativeGlassButton()
+        .lumenfinButton(selectedKindFilter == "all" ? .secondary : .primary, size: .small)
     }
 
     private var sortMenu: some View {
@@ -154,7 +156,7 @@ public struct LibraryView: View {
         } label: {
             Label(selectedSort.label, systemImage: "arrow.up.arrow.down")
         }
-        .nativeGlassButton()
+        .lumenfinButton(.secondary, size: .small)
     }
 
     @ViewBuilder
@@ -278,22 +280,19 @@ public struct LibraryView: View {
                     router.openTab(.discover)
                 } label: {
                     Text("Open Discover")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Color.white)
                         .frame(maxWidth: .infinity)
                 }
-                .nativeGlassButton(prominent: true)
+                .lumenfinButton(.primary)
 
                 Button {
                     router.openSettings()
                 } label: {
                     Text("Link Stremio Account")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
                         .frame(maxWidth: .infinity)
                 }
-                .nativeGlassButton()
+                .lumenfinButton(.secondary)
             }
+            .frame(maxWidth: 240)
             .padding(.top, 4)
         }
     }
@@ -304,14 +303,10 @@ public struct LibraryView: View {
         } description: {
             Text("None of your saved titles match the current filter.")
         } actions: {
-            Button {
+            Button("Show All") {
                 selectedKindFilter = "all"
-            } label: {
-                Text("Show All")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
             }
-            .nativeGlassButton()
+            .lumenfinButton(.secondary)
             .padding(.top, 4)
         }
     }
@@ -326,10 +321,9 @@ public struct LibraryView: View {
                 router.openTab(.discover)
             } label: {
                 Text("Open Discover")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(Color.white)
+                    .frame(minWidth: 180)
             }
-            .nativeGlassButton(prominent: true)
+            .lumenfinButton(.primary)
             .padding(.top, 4)
         }
     }
@@ -429,17 +423,8 @@ private struct HistoryEntryRow: View {
 
             Spacer(minLength: 4)
 
-            Button {
-                onRemove()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(LumenfinTheme.fgTertiary)
-            }
-            .buttonBorderShape(.circle)
-            .nativeGlassButton()
-            .controlSize(.small)
-            .accessibilityLabel("Remove \(entry.meta.name) from history")
+            Button("Remove \(entry.meta.name) from history", systemImage: "xmark", action: onRemove)
+                .lumenfinIconButton(size: .small, foreground: LumenfinTheme.fgSecondary)
         }
         .padding(11)
         .groupedCard(cornerRadius: 14)

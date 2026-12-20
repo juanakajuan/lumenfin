@@ -18,12 +18,42 @@ public final class OrientationManager {
                 notifySupportedOrientationsChanged(from: window.rootViewController, visited: &visited)
             }
 
-            guard let targetOrientations = Self.targetOrientations(for: mask, current: scene.interfaceOrientation) else {
+            guard let targetOrientations = Self.targetOrientations(for: mask, current: scene.effectiveGeometry.interfaceOrientation) else {
                 continue
             }
 
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: targetOrientations)) { _ in }
         }
+    }
+
+    public func lockAndWait(
+        _ mask: UIInterfaceOrientationMask,
+        timeout: Duration = .milliseconds(550)
+    ) async {
+        let alreadySatisfied = isOrientationSatisfied(mask)
+        lock(mask)
+        guard !alreadySatisfied else { return }
+
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        while clock.now < deadline {
+            if isOrientationSatisfied(mask) {
+                // UIWindowScene updates effectiveGeometry at the start of the rotation animation (~0.32s).
+                // Keep the black curtain closed until the rotation animation has fully completed.
+                try? await Task.sleep(for: .milliseconds(340))
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(16))
+        }
+    }
+
+    public func isOrientationSatisfied(_ mask: UIInterfaceOrientationMask) -> Bool {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        guard let current = activeScene?.effectiveGeometry.interfaceOrientation else {
+            return true
+        }
+        return Self.matches(current, mask: mask)
     }
 
     private func notifySupportedOrientationsChanged(
@@ -77,6 +107,113 @@ public final class OrientationManager {
             return false
         @unknown default:
             return false
+        }
+    }
+}
+
+@MainActor
+public final class PlaybackTransitionCurtain {
+    public static let shared = PlaybackTransitionCurtain()
+
+    private var curtainView: UIView?
+
+    private init() {}
+
+    private var activeWindow: UIWindow? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        return activeScene?.windows.first(where: \.isKeyWindow) ?? activeScene?.windows.first
+    }
+
+    public func fadeIn(duration: TimeInterval = 0.16) async {
+        guard let window = activeWindow else { return }
+
+        let view: UIView
+        if let existing = curtainView, existing.superview === window {
+            view = existing
+            view.frame = window.bounds
+            window.bringSubviewToFront(view)
+        } else {
+            curtainView?.removeFromSuperview()
+            let overlay = UIView(frame: window.bounds)
+            overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            overlay.backgroundColor = .black
+            overlay.alpha = 0
+            overlay.isOpaque = false
+            overlay.isUserInteractionEnabled = true
+            overlay.isAccessibilityElement = false
+            overlay.accessibilityElementsHidden = true
+            overlay.layer.zPosition = 10_000
+            window.addSubview(overlay)
+            curtainView = overlay
+            view = overlay
+        }
+
+        guard duration > 0 else {
+            view.alpha = 1
+            return
+        }
+
+        await withCheckedContinuation { continuation in
+            UIView.animate(
+                withDuration: duration,
+                delay: 0,
+                options: [.curveEaseOut, .beginFromCurrentState]
+            ) {
+                view.alpha = 1
+            } completion: { _ in
+                continuation.resume()
+            }
+        }
+    }
+
+    public func keepOnTop() {
+        guard let window = activeWindow, let view = curtainView else { return }
+        if view.superview !== window {
+            view.frame = window.bounds
+            window.addSubview(view)
+        } else {
+            view.frame = window.bounds
+            window.bringSubviewToFront(view)
+        }
+    }
+
+    public func dismissPresentedModalsWithoutAnimation() {
+        guard let root = activeWindow?.rootViewController else { return }
+        if root.presentedViewController != nil {
+            root.dismiss(animated: false)
+        }
+        keepOnTop()
+    }
+
+    public func fadeOut(duration: TimeInterval = 0.22) async {
+        guard let view = curtainView else { return }
+        keepOnTop()
+
+        guard duration > 0 else {
+            view.removeFromSuperview()
+            if curtainView === view {
+                curtainView = nil
+            }
+            return
+        }
+
+        await withCheckedContinuation { continuation in
+            UIView.animate(
+                withDuration: duration,
+                delay: 0,
+                options: [.curveEaseInOut, .beginFromCurrentState]
+            ) {
+                view.alpha = 0
+            } completion: { _ in
+                Task { @MainActor in
+                    view.removeFromSuperview()
+                    if self.curtainView === view {
+                        self.curtainView = nil
+                    }
+                    continuation.resume()
+                }
+            }
         }
     }
 }

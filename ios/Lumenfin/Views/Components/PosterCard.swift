@@ -138,10 +138,7 @@ public struct PosterCard: View {
 
     private func dismissButton(action: @escaping () -> Void) -> some View {
         Button("Remove", systemImage: "xmark", action: action)
-            .labelStyle(.iconOnly)
-            .buttonBorderShape(.circle)
-            .nativeGlassButton()
-            .controlSize(.small)
+            .lumenfinIconButton(size: .small)
     }
 
     private func posterProgressBar(progress: Double) -> some View {
@@ -329,10 +326,7 @@ public struct ContinueWatchingCard: View {
 
     private func dismissButton(action: @escaping () -> Void) -> some View {
         Button("Remove", systemImage: "xmark", action: action)
-            .labelStyle(.iconOnly)
-            .buttonBorderShape(.circle)
-            .nativeGlassButton()
-            .controlSize(.small)
+            .lumenfinIconButton(size: .small)
             .accessibilityLabel("Dismiss from Continue Watching")
     }
 

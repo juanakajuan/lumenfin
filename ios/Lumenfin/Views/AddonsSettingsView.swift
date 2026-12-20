@@ -323,12 +323,12 @@ public struct AddonsSettingsView: View {
                 Button {
                     showCreateProfileSheet = true
                 } label: {
-                    Label("New", systemImage: "plus")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus")
+                        Text("New")
+                    }
                 }
-                .nativeGlassButton(prominent: true)
-                .tint(LumenfinTheme.accent)
+                .lumenfinButton(.primary, size: .small)
             }
 
             VStack(spacing: 10) {
@@ -340,42 +340,46 @@ public struct AddonsSettingsView: View {
             Divider().overlay(LumenfinTheme.borderSubtle)
 
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     Button {
                         pinSetupProfile = store.activeProfile
                     } label: {
-                        Label(
-                            store.activeProfile.hasPin ? "Manage PIN" : "Set PIN",
-                            systemImage: store.activeProfile.hasPin ? "lock.fill" : "lock.open"
-                        )
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
+                        HStack(spacing: 5) {
+                            Image(systemName: store.activeProfile.hasPin ? "lock.fill" : "lock.open")
+                            Text(store.activeProfile.hasPin ? "Manage PIN" : "Set PIN")
+                                .lineLimit(1)
+                        }
                         .frame(maxWidth: .infinity)
                     }
-                    .nativeGlassButton()
+                    .lumenfinButton(.secondary, size: .small)
 
                     if store.activeProfile.hasPin {
                         Button {
                             store.lockActiveProfile()
                         } label: {
-                            Label("Lock Now", systemImage: "lock.shield.fill")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(LumenfinTheme.notice)
-                                .frame(maxWidth: .infinity)
+                            HStack(spacing: 5) {
+                                Image(systemName: "lock.shield.fill")
+                                    .foregroundStyle(LumenfinTheme.notice)
+                                Text("Lock Now")
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
                         }
-                        .nativeGlassButton()
+                        .lumenfinButton(.secondary, size: .small)
                     }
 
                     if store.profiles.count > 1 {
                         Button {
                             showCloneAddonsSheet = true
                         } label: {
-                            Label("Clone Add-ons", systemImage: "doc.on.doc")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(LumenfinTheme.fgPrimary)
-                                .frame(maxWidth: .infinity)
+                            HStack(spacing: 5) {
+                                Image(systemName: "doc.on.doc")
+                                Text("Clone Add-ons")
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity)
                         }
-                        .nativeGlassButton()
+                        .lumenfinButton(.secondary, size: .small)
                     }
                 }
 
@@ -456,37 +460,22 @@ public struct AddonsSettingsView: View {
 
             HStack(spacing: 6) {
                 if !isActive {
-                    Button {
+                    Button("Switch") {
                         store.switchProfile(to: profile.id)
-                    } label: {
-                        Text("Switch")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.white)
                     }
-                    .nativeGlassButton(prominent: true)
-                    .tint(LumenfinTheme.accent)
+                    .lumenfinButton(.primary, size: .small)
                 }
 
-                Button {
+                Button("Edit \(profile.name)", systemImage: "pencil") {
                     editingProfile = profile
-                } label: {
-                    Image(systemName: "pencil")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
                 }
-                .nativeGlassButton()
-                .accessibilityLabel("Edit \(profile.name)")
+                .lumenfinIconButton(size: .small)
 
                 if store.profiles.count > 1 {
-                    Button(role: .destructive) {
+                    Button("Delete \(profile.name)", systemImage: "trash", role: .destructive) {
                         deletingProfile = profile
-                    } label: {
-                        Image(systemName: "trash")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(LumenfinTheme.danger)
                     }
-                    .nativeGlassButton()
-                    .accessibilityLabel("Delete \(profile.name)")
+                    .lumenfinIconButton(size: .small, foreground: LumenfinTheme.danger)
                 }
             }
         }
@@ -777,18 +766,14 @@ public struct AddonsSettingsView: View {
                     || store.subtitleBackgroundColor != .translucentBlack
                     || store.subtitleOutlineColor != .black
                 {
-                    Button {
+                    Button("Reset") {
                         withAnimation(.snappy(duration: 0.18)) {
                             store.subtitleAppearance = SubtitleAppearance()
                             store.subtitleBackgroundColor = .translucentBlack
                             store.subtitleOutlineColor = .black
                         }
-                    } label: {
-                        Text("Reset")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(LumenfinTheme.accent)
                     }
-                    .nativeGlassButton()
+                    .lumenfinButton(.secondary, size: .small)
                 }
             }
 
@@ -857,7 +842,7 @@ public struct AddonsSettingsView: View {
                     Label {
                         Text(preset.title)
                     } icon: {
-                        Image(systemName: "circle.fill").foregroundStyle(Color(hex: preset.hexRGB))
+                        LumenfinColorSwatch.circleImage(hex: preset.hexRGB)
                     }
                     .tag(preset)
                 }
@@ -1026,8 +1011,10 @@ public struct AddonsSettingsView: View {
     // MARK: - Add-ons Management
 
     private var addonsManagementSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 16) {
             installAddonCard
+
+            Divider().overlay(LumenfinTheme.borderSubtle)
 
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -1044,7 +1031,6 @@ public struct AddonsSettingsView: View {
                         .padding(.vertical, 4)
                         .background(Capsule().fill(LumenfinTheme.surface))
                 }
-                .padding(.horizontal, 4)
 
                 addonCatalogTabPicker
                 addonFilterControls
@@ -1059,6 +1045,7 @@ public struct AddonsSettingsView: View {
                 }
             }
         }
+        .padding(.vertical, 6)
     }
 
     private var installAddonCard: some View {
@@ -1082,30 +1069,30 @@ public struct AddonsSettingsView: View {
                 .foregroundStyle(LumenfinTheme.fgPrimary)
                 .textFieldStyle(.roundedBorder)
 
-            HStack(spacing: 8) {
-                Text("Quick Presets:")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(LumenfinTheme.fgTertiary)
-
-                Button {
-                    manifestInput = StremioClient.defaultCinemetaManifestURL
-                } label: {
-                    Text("Cinemeta")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Text("Presets:")
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-                }
-                .nativeGlassButton()
+                        .foregroundStyle(LumenfinTheme.fgTertiary)
 
-                Button {
-                    manifestInput = Self.openSubtitlesManifestURL
-                } label: {
-                    Text("OpenSubtitles v3")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-                }
-                .nativeGlassButton()
+                    Button {
+                        manifestInput = StremioClient.defaultCinemetaManifestURL
+                    } label: {
+                        Text("Cinemeta")
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .lumenfinButton(.secondary, size: .small)
 
-                Spacer(minLength: 0)
+                    Button {
+                        manifestInput = Self.openSubtitlesManifestURL
+                    } label: {
+                        Text("OpenSubtitles v3")
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .lumenfinButton(.secondary, size: .small)
+                }
             }
 
             HStack(spacing: 10) {
@@ -1114,17 +1101,18 @@ public struct AddonsSettingsView: View {
                         manifestInput = clipboard.trimmingCharacters(in: .whitespacesAndNewlines)
                     }
                 } label: {
-                    Label("Paste", systemImage: "doc.on.clipboard")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-                        .frame(maxWidth: .infinity)
+                    HStack(spacing: 6) {
+                        Image(systemName: "doc.on.clipboard")
+                        Text("Paste")
+                    }
+                    .frame(maxWidth: .infinity)
                 }
-                .nativeGlassButton()
+                .lumenfinButton(.secondary)
 
                 Button {
                     submitAddonInstall()
                 } label: {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         if store.isInstallingAddon {
                             ProgressView()
                                 .progressViewStyle(.circular)
@@ -1135,12 +1123,9 @@ public struct AddonsSettingsView: View {
                         }
                         Text("Install")
                     }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
                 }
-                .nativeGlassButton(prominent: true)
-                .tint(LumenfinTheme.action)
+                .lumenfinButton(.primary)
                 .disabled(store.isInstallingAddon || manifestInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .opacity(manifestInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.55 : 1)
             }
@@ -1153,8 +1138,6 @@ public struct AddonsSettingsView: View {
                 statusBanner(text: error, isError: true)
             }
         }
-        .padding(16)
-        .groupedCard(cornerRadius: 18)
     }
 
     private var addonCatalogTabPicker: some View {
@@ -1174,14 +1157,14 @@ public struct AddonsSettingsView: View {
     }
 
     private var addonFilterControls: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
-                    .font(.caption)
+                    .font(.subheadline)
                     .foregroundStyle(LumenfinTheme.fgTertiary)
 
                 TextField("Filter add-ons...", text: $addonSearchQuery)
-                    .font(.caption)
+                    .font(.subheadline)
                     .foregroundStyle(LumenfinTheme.fgPrimary)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -1191,13 +1174,23 @@ public struct AddonsSettingsView: View {
                         addonSearchQuery = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.caption)
+                            .font(.subheadline)
                             .foregroundStyle(LumenfinTheme.fgTertiary)
                     }
-                    .nativeGlassButton()
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear add-on filter")
                 }
             }
-            .textFieldStyle(.roundedBorder)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(LumenfinTheme.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
+                    )
+            )
 
             Picker("Add-on Type", selection: $addonTypeFilter) {
                 ForEach(AddonTypeFilter.allCases) { filter in
@@ -1253,11 +1246,20 @@ public struct AddonsSettingsView: View {
                 .font(.subheadline)
                 .foregroundStyle(LumenfinTheme.fgTertiary)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
-                .groupedCard(cornerRadius: 16)
+                .padding(14)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(LumenfinTheme.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
+                        )
+                )
         } else {
-            ForEach(items) { addon in
-                addonRow(addon)
+            VStack(spacing: 10) {
+                ForEach(items) { addon in
+                    addonRow(addon)
+                }
             }
         }
     }
@@ -1273,8 +1275,15 @@ public struct AddonsSettingsView: View {
                     .foregroundStyle(LumenfinTheme.fgSecondary)
             }
             .frame(maxWidth: .infinity)
-            .padding(24)
-            .groupedCard(cornerRadius: 16)
+            .padding(20)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(LumenfinTheme.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
+                    )
+            )
         } else if let directoryError, listings.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 statusBanner(text: directoryError, isError: true)
@@ -1282,24 +1291,37 @@ public struct AddonsSettingsView: View {
                     Task { await loadAddonDirectory(official: official) }
                 } label: {
                     Label("Retry", systemImage: "arrow.clockwise")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
                 }
-                .nativeGlassButton(prominent: true)
-                .tint(LumenfinTheme.accent)
+                .lumenfinButton(.secondary, size: .small)
             }
             .padding(14)
-            .groupedCard(cornerRadius: 16)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(LumenfinTheme.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
+                    )
+            )
         } else if listings.isEmpty {
             Text("No directory add-ons match your filter.")
                 .font(.subheadline)
                 .foregroundStyle(LumenfinTheme.fgTertiary)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
-                .groupedCard(cornerRadius: 16)
+                .padding(14)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(LumenfinTheme.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
+                        )
+                )
         } else {
-            ForEach(listings) { listing in
-                directoryListingRow(listing)
+            VStack(spacing: 10) {
+                ForEach(listings) { listing in
+                    directoryListingRow(listing)
+                }
             }
         }
     }
@@ -1369,19 +1391,21 @@ public struct AddonsSettingsView: View {
                     .background(Capsule().fill(LumenfinTheme.accentSoft))
                     .overlay(Capsule().strokeBorder(LumenfinTheme.accentBorder, lineWidth: 1))
             } else {
-                Button(role: .destructive) {
+                Button("Remove \(addon.name)", systemImage: "trash", role: .destructive) {
                     store.removeAddon(addon)
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(LumenfinTheme.danger)
                 }
-                .nativeGlassButton()
-                .accessibilityLabel("Remove \(addon.name)")
+                .lumenfinIconButton(size: .small, foreground: LumenfinTheme.danger)
             }
         }
-        .padding(14)
-        .groupedCard(cornerRadius: 16)
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(LumenfinTheme.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
+                )
+        )
     }
 
     private func directoryListingRow(_ listing: AddonListing) -> some View {
@@ -1434,22 +1458,24 @@ public struct AddonsSettingsView: View {
                     .background(Capsule().fill(LumenfinTheme.actionSoft))
                     .overlay(Capsule().strokeBorder(LumenfinTheme.actionBorder, lineWidth: 1))
             } else {
-                Button {
+                Button("Install") {
                     Task {
                         await store.installAddon(from: listing.manifestURL.absoluteString)
                     }
-                } label: {
-                    Text("Install")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.white)
                 }
-                .nativeGlassButton(prominent: true)
-                .tint(LumenfinTheme.action)
+                .lumenfinButton(.primary, size: .small)
                 .disabled(store.isInstallingAddon)
             }
         }
-        .padding(14)
-        .groupedCard(cornerRadius: 16)
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(LumenfinTheme.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
+                )
+        )
     }
 
     private func addonLogoView(url: URL?) -> some View {
@@ -1543,7 +1569,7 @@ public struct AddonsSettingsView: View {
                         Button {
                             Task { await store.syncNow() }
                         } label: {
-                            HStack(spacing: 8) {
+                            HStack(spacing: 6) {
                                 if store.isSyncing {
                                     ProgressView()
                                         .progressViewStyle(.circular)
@@ -1554,12 +1580,9 @@ public struct AddonsSettingsView: View {
                                 }
                                 Text("Sync Now")
                             }
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
                         }
-                        .nativeGlassButton(prominent: true)
-                        .tint(LumenfinTheme.accent)
+                        .lumenfinButton(.primary)
                         .disabled(store.isSyncing || isSigningOutSync)
 
                         Button {
@@ -1574,10 +1597,8 @@ public struct AddonsSettingsView: View {
                                 }
                                 Text("Sign Out")
                             }
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(LumenfinTheme.danger)
                         }
-                        .nativeGlassButton()
+                        .lumenfinButton(.destructive)
                         .disabled(isSigningOutSync)
                     }
 
@@ -1647,7 +1668,7 @@ public struct AddonsSettingsView: View {
                     Button {
                         Task { await submitLumenfinSyncAuth() }
                     } label: {
-                        HStack(spacing: 8) {
+                        HStack(spacing: 6) {
                             if isSubmittingSyncAuth {
                                 ProgressView()
                                     .progressViewStyle(.circular)
@@ -1658,12 +1679,9 @@ public struct AddonsSettingsView: View {
                             }
                             Text(syncAuthMode.title)
                         }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
                     }
-                    .nativeGlassButton(prominent: true)
-                    .tint(LumenfinTheme.accent)
+                    .lumenfinButton(.primary)
                     .disabled(isSyncAuthSubmitDisabled)
                     .opacity(isSyncAuthSubmitDisabled ? 0.55 : 1)
                 }
@@ -1674,7 +1692,7 @@ public struct AddonsSettingsView: View {
             Button {
                 Task { await exportAccountData() }
             } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     if isExportingData {
                         ProgressView()
                             .tint(LumenfinTheme.fgPrimary)
@@ -1684,11 +1702,9 @@ public struct AddonsSettingsView: View {
                     }
                     Text("Export Account Data (JSON)")
                 }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
                 .frame(maxWidth: .infinity)
             }
-            .nativeGlassButton()
+            .lumenfinButton(.secondary)
             .disabled(isExportingData)
 
             if let exportErrorMessage {
@@ -1743,14 +1759,15 @@ public struct AddonsSettingsView: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(isDestructive ? LumenfinTheme.danger : LumenfinTheme.fgPrimary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .frame(maxWidth: .infinity)
+            HStack(spacing: 5) {
+                Image(systemName: systemImage)
+                Text(title)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .frame(maxWidth: .infinity)
         }
-        .nativeGlassButton()
+        .lumenfinButton(isDestructive ? .destructive : .secondary, size: .small)
     }
 
     private var syncModePicker: some View {
@@ -1807,16 +1824,12 @@ public struct AddonsSettingsView: View {
                         .background(Capsule().fill(LumenfinTheme.actionSoft))
                         .overlay(Capsule().strokeBorder(LumenfinTheme.actionBorder, lineWidth: 1))
                 } else {
-                    Button {
+                    Button(isStremioFormExpanded ? "Hide" : "Email Sign In") {
                         withAnimation(.snappy) {
                             isStremioFormExpanded.toggle()
                         }
-                    } label: {
-                        Text(isStremioFormExpanded ? "Hide" : "Email Sign In")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(LumenfinTheme.accent)
                     }
-                    .nativeGlassButton()
+                    .lumenfinButton(.secondary, size: .small)
                 }
             }
 
@@ -1830,7 +1843,7 @@ public struct AddonsSettingsView: View {
                         Button {
                             Task { await syncStremio() }
                         } label: {
-                            HStack(spacing: 8) {
+                            HStack(spacing: 6) {
                                 if isSyncingStremio {
                                     ProgressView()
                                         .progressViewStyle(.circular)
@@ -1841,24 +1854,17 @@ public struct AddonsSettingsView: View {
                                 }
                                 Text("Sync Now")
                             }
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
                         }
-                        .nativeGlassButton(prominent: true)
-                        .tint(LumenfinTheme.accent)
+                        .lumenfinButton(.primary)
                         .disabled(isSyncingStremio)
 
-                        Button {
+                        Button("Unlink") {
                             stremioStatusMessage = nil
                             stremioErrorMessage = nil
                             store.unlinkStremio()
-                        } label: {
-                            Text("Unlink")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(LumenfinTheme.danger)
                         }
-                        .nativeGlassButton()
+                        .lumenfinButton(.destructive)
                     }
                 }
             } else {
@@ -1869,13 +1875,13 @@ public struct AddonsSettingsView: View {
                 Button {
                     showStremioDeviceLinkSheet = true
                 } label: {
-                    Label("Link via Browser / Device Code", systemImage: "qrcode")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
+                    HStack(spacing: 6) {
+                        Image(systemName: "qrcode")
+                        Text("Link via Browser / Device Code")
+                    }
+                    .frame(maxWidth: .infinity)
                 }
-                .nativeGlassButton(prominent: true)
-                .tint(LumenfinTheme.accent)
+                .lumenfinButton(.primary)
 
                 if isStremioFormExpanded {
                     VStack(spacing: 10) {
@@ -1895,7 +1901,7 @@ public struct AddonsSettingsView: View {
                         Button {
                             Task { await signInStremio() }
                         } label: {
-                            HStack(spacing: 8) {
+                            HStack(spacing: 6) {
                                 if isSigningInStremio {
                                     ProgressView()
                                         .progressViewStyle(.circular)
@@ -1906,11 +1912,9 @@ public struct AddonsSettingsView: View {
                                 }
                                 Text("Sign In & Import Add-ons")
                             }
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
                         }
-                        .nativeGlassButton()
+                        .lumenfinButton(.secondary)
                         .disabled(
                             isSigningInStremio
                                 || stremioEmailInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1952,15 +1956,13 @@ public struct AddonsSettingsView: View {
             Button(role: .destructive) {
                 showClearHistoryAlert = true
             } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Image(systemName: "trash")
                     Text("Clear Watch History")
                 }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(LumenfinTheme.danger)
                 .frame(maxWidth: .infinity)
             }
-            .nativeGlassButton()
+            .lumenfinButton(.destructive)
         }
         .padding(.vertical, 6)
     }
@@ -1989,36 +1991,41 @@ public struct AddonsSettingsView: View {
             Button {
                 copyDiagnosticInfo(version: appVersion, build: appBuild)
             } label: {
-                Label(
-                    diagnosticsCopied ? "Diagnostic Info Copied" : "Copy Diagnostic Info",
-                    systemImage: diagnosticsCopied ? "checkmark.circle.fill" : "doc.on.clipboard"
-                )
-                .font(.subheadline.weight(.semibold))
+                HStack(spacing: 6) {
+                    Image(systemName: diagnosticsCopied ? "checkmark.circle.fill" : "doc.on.clipboard")
+                    Text(diagnosticsCopied ? "Diagnostic Info Copied" : "Copy Diagnostic Info")
+                }
                 .foregroundStyle(diagnosticsCopied ? LumenfinTheme.action : LumenfinTheme.fgPrimary)
                 .frame(maxWidth: .infinity)
             }
-            .nativeGlassButton()
+            .lumenfinButton(.secondary)
 
             HStack(spacing: 10) {
                 Button {
                     openURL(Self.stremioTermsURL)
                 } label: {
-                    Label("Stremio Terms", systemImage: "arrow.up.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(LumenfinTheme.fgSecondary)
-                        .frame(maxWidth: .infinity)
+                    HStack(spacing: 5) {
+                        Text("Stremio Terms")
+                        Image(systemName: "arrow.up.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(LumenfinTheme.fgTertiary)
+                    }
+                    .frame(maxWidth: .infinity)
                 }
-                .nativeGlassButton()
+                .lumenfinButton(.secondary, size: .small)
 
                 Button {
                     openURL(Self.stremioPrivacyURL)
                 } label: {
-                    Label("Stremio Privacy", systemImage: "arrow.up.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(LumenfinTheme.fgSecondary)
-                        .frame(maxWidth: .infinity)
+                    HStack(spacing: 5) {
+                        Text("Stremio Privacy")
+                        Image(systemName: "arrow.up.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(LumenfinTheme.fgTertiary)
+                    }
+                    .frame(maxWidth: .infinity)
                 }
-                .nativeGlassButton()
+                .lumenfinButton(.secondary, size: .small)
             }
         }
         .padding(.vertical, 6)

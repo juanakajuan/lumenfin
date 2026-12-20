@@ -279,9 +279,7 @@ public struct PlayerTracksSheet: View {
                             Button("Reset") {
                                 updateSubtitleAppearance { $0.fontSize = 24.0 }
                             }
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(LumenfinTheme.fgSecondary)
-                            .nativeGlassButton()
+                            .lumenfinButton(.secondary, size: .small)
                         }
                     }
 
@@ -312,21 +310,30 @@ public struct PlayerTracksSheet: View {
                         get: { store.subtitleAppearance.isBold },
                         set: { bold in updateSubtitleAppearance { $0.isBold = bold } }
                     ))
+                    .tint(LumenfinTheme.accent)
 
-                    Picker("Text Color", selection: Binding(
-                        get: { store.subtitleAppearance.color },
-                        set: { value in updateSubtitleAppearance { $0.color = value } }
-                    )) {
-                        ForEach(SubtitleColorPreset.allCases) { preset in
-                            Label {
-                                Text(preset.title)
-                            } icon: {
-                                Image(systemName: "circle.fill").foregroundStyle(Color(hex: preset.hexRGB))
+                    HStack {
+                        Text("Text Color")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(LumenfinTheme.fgPrimary)
+                        Spacer()
+                        Picker("Text Color", selection: Binding(
+                            get: { store.subtitleAppearance.color },
+                            set: { value in updateSubtitleAppearance { $0.color = value } }
+                        )) {
+                            ForEach(SubtitleColorPreset.allCases) { preset in
+                                Label {
+                                    Text(preset.title)
+                                } icon: {
+                                    LumenfinColorSwatch.circleImage(hex: preset.hexRGB)
+                                }
+                                .tag(preset)
                             }
-                            .tag(preset)
                         }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                        .tint(LumenfinTheme.accent)
                     }
-                    .pickerStyle(.menu)
                 }
 
                 Divider().overlay(LumenfinTheme.borderSubtle)
@@ -349,12 +356,20 @@ public struct PlayerTracksSheet: View {
 
                 // Background Color & Opacity (0% - 85%)
                 VStack(alignment: .leading, spacing: 8) {
-                    Picker("Background Color", selection: Binding(get: { store.subtitleBackgroundColor }, set: { store.subtitleBackgroundColor = $0 })) {
-                        ForEach(SubtitleBackgroundColor.allCases) { bg in
-                            Text(bg.label).tag(bg)
+                    HStack {
+                        Text("Background Color")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(LumenfinTheme.fgPrimary)
+                        Spacer()
+                        Picker("Background Color", selection: Binding(get: { store.subtitleBackgroundColor }, set: { store.subtitleBackgroundColor = $0 })) {
+                            ForEach(SubtitleBackgroundColor.allCases) { bg in
+                                Text(bg.label).tag(bg)
+                            }
                         }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                        .tint(LumenfinTheme.accent)
                     }
-                    .pickerStyle(.menu)
 
                     HStack(spacing: 6) {
                         Text("Background Opacity")
@@ -397,9 +412,7 @@ public struct PlayerTracksSheet: View {
                             Button("Reset") {
                                 updateSubtitleAppearance { $0.verticalMargin = 28.0 }
                             }
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(LumenfinTheme.fgSecondary)
-                            .nativeGlassButton()
+                            .lumenfinButton(.secondary, size: .small)
                         }
                     }
 
@@ -459,7 +472,7 @@ public struct PlayerTracksSheet: View {
 
                     HStack {
                         Button("Reset") { controller.setSubtitleDelay(0) }
-                            .nativeGlassButton()
+                            .lumenfinButton(.secondary, size: .small)
                         Spacer()
                         Stepper("Sync Delay", value: Binding(
                             get: { clampDelay(controller.subtitleDelay) },
@@ -716,18 +729,32 @@ public struct PlayerSettingsSheet: View {
 
     private var playbackSpeedSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Picker("Playback Speed", selection: Binding(
-                get: { controller.playbackRate },
-                set: {
-                    store.defaultPlaybackSpeed = Double($0)
-                    controller.setRate($0)
+            sectionTitle("PLAYBACK SPEED")
+
+            HStack {
+                Text("Speed")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(LumenfinTheme.fgPrimary)
+
+                Spacer()
+
+                Picker("Playback Speed", selection: Binding(
+                    get: { controller.playbackRate },
+                    set: {
+                        store.defaultPlaybackSpeed = Double($0)
+                        controller.setRate($0)
+                    }
+                )) {
+                    ForEach(speedPresets, id: \.self) { rate in
+                        Text(formatRate(rate)).tag(rate)
+                    }
                 }
-            )) {
-                ForEach(speedPresets, id: \.self) { rate in
-                    Text(formatRate(rate)).tag(rate)
-                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .tint(LumenfinTheme.accent)
             }
-            .pickerStyle(.menu)
+            .padding(11)
+            .groupedCard(cornerRadius: 12)
         }
     }
 
@@ -766,21 +793,32 @@ public struct PlayerSettingsSheet: View {
                 Divider().overlay(LumenfinTheme.borderSubtle)
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Picker("HDR & Tone-Mapping", selection: Binding(
-                        get: { controller.hdrMode },
-                        set: {
-                            store.hdrMode = $0
-                            controller.setHDRMode($0)
+                    HStack {
+                        Text("HDR & Tone-Mapping")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(LumenfinTheme.fgPrimary)
+
+                        Spacer(minLength: 8)
+
+                        Picker("HDR & Tone-Mapping", selection: Binding(
+                            get: { controller.hdrMode },
+                            set: {
+                                store.hdrMode = $0
+                                controller.setHDRMode($0)
+                            }
+                        )) {
+                            ForEach(HDRMode.allCases) { mode in
+                                Text(mode.label).tag(mode)
+                            }
                         }
-                    )) {
-                        ForEach(HDRMode.allCases) { mode in
-                            Text(mode.label).tag(mode)
-                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                        .tint(LumenfinTheme.accent)
                     }
-                    .pickerStyle(.menu)
+
                     Text(controller.hdrMode.summary)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(LumenfinTheme.fgTertiary)
                 }
 
                 Divider().overlay(LumenfinTheme.borderSubtle)
@@ -873,12 +911,9 @@ public struct PlayerSettingsSheet: View {
             HStack(spacing: 7) {
                 Image(systemName: icon)
                     .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
                     .frame(width: 18)
 
                 Text(title)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
                     .lineLimit(1)
 
                 Spacer(minLength: 2)
@@ -887,8 +922,9 @@ public struct PlayerSettingsSheet: View {
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(LumenfinTheme.fgTertiary)
             }
+            .frame(maxWidth: .infinity)
         }
-        .nativeGlassButton()
+        .lumenfinButton(.secondary, size: .small)
     }
 
     private func externalPlayerRow(
@@ -905,7 +941,6 @@ public struct PlayerSettingsSheet: View {
                     .frame(width: 20)
 
                 Text(title)
-                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(accentColor)
 
                 Spacer()
@@ -914,8 +949,9 @@ public struct PlayerSettingsSheet: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(LumenfinTheme.fgTertiary)
             }
+            .frame(maxWidth: .infinity)
         }
-        .nativeGlassButton()
+        .lumenfinButton(.secondary)
     }
 
     private func formatRate(_ rate: Float) -> String {
@@ -1212,10 +1248,8 @@ public struct PlayerEpisodesSheet: View {
             streamReloadToken = UUID()
         } label: {
             Label("Retry", systemImage: "arrow.clockwise")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
         }
-        .nativeGlassButton()
+        .lumenfinButton(.secondary, size: .small)
     }
 
     private func streamRow(_ stream: StreamSource) -> some View {
@@ -1378,6 +1412,7 @@ public struct PlayerEpisodesSheet: View {
             }
         }
         .pickerStyle(.menu)
+        .lumenfinButton(.secondary, size: .small)
     }
 
     private func episodeRow(_ episode: VideoEpisode) -> some View {
@@ -1526,9 +1561,12 @@ private struct PlayerSheetNavigation: ViewModifier {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close", systemImage: "xmark", action: onClose)
+                        .tint(LumenfinTheme.fgPrimary)
                 }
             }
         }
+        .tint(LumenfinTheme.accent)
+        .preferredColorScheme(.dark)
     }
 }
 

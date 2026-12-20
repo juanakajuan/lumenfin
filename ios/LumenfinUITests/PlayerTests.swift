@@ -110,4 +110,59 @@ final class PlayerTests: XCTestCase {
         boardTab.tap()
         XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 4))
     }
+
+    @MainActor
+    func testStreamPickerToLandscapeTransition() throws {
+        #if targetEnvironment(simulator)
+        guard let portValue = ProcessInfo.processInfo.environment["LUMENFIN_FIXTURE_PORT"],
+              let port = UInt16(portValue), port > 0 else {
+            throw XCTSkip("Set LUMENFIN_FIXTURE_PORT to the verify-ios server port.")
+        }
+        #else
+        throw XCTSkip("This test requires the simulator.")
+        #endif
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--verify-addon", "http://127.0.0.1:\(port)/stremio/fixture/manifest.json",
+            "--verify-tab", "home"
+        ]
+        app.launch()
+
+        let searchField = app.searchFields.firstMatch
+        XCTAssertTrue(searchField.waitForExistence(timeout: 6))
+        searchField.tap()
+        searchField.typeText("Fixture")
+
+        let fixtureRow = app.staticTexts["Fixture MKV Test"].firstMatch
+        XCTAssertTrue(fixtureRow.waitForExistence(timeout: 6))
+        fixtureRow.tap()
+
+        let chooseStream = app.buttons["Choose Stream"].firstMatch
+        let findStreams = app.buttons["Find Streams"].firstMatch
+        if chooseStream.waitForExistence(timeout: 2) {
+            chooseStream.tap()
+        } else {
+            XCTAssertTrue(findStreams.waitForExistence(timeout: 5))
+            findStreams.tap()
+        }
+
+        // Tap the stream row directly (including badge area) to verify no ScrollView swallows taps.
+        let streamRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '1080p'")).firstMatch
+        XCTAssertTrue(streamRow.waitForExistence(timeout: 5))
+        streamRow.tap()
+
+        let closePlayer = app.buttons["Close Player"].firstMatch
+        XCTAssertTrue(closePlayer.waitForExistence(timeout: 10))
+
+        // Verify the player settled in landscape geometry (width > height).
+        let windowFrame = app.windows.firstMatch.frame
+        XCTAssertGreaterThan(windowFrame.width, windowFrame.height, "Player should be in landscape orientation")
+
+        closePlayer.tap()
+        XCTAssertTrue(app.buttons["Choose Stream"].waitForExistence(timeout: 6) || app.buttons["Find Streams"].waitForExistence(timeout: 6))
+        let portraitFrame = app.windows.firstMatch.frame
+        XCTAssertGreaterThan(portraitFrame.height, portraitFrame.width, "Detail view should return to portrait orientation")
+    }
 }

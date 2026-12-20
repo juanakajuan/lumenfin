@@ -307,12 +307,10 @@ public struct SearchContentView: View {
                             .font(.system(size: 14, weight: .semibold))
                     }
                     Text(store.isInstallingAddon ? "Installing Add-on..." : "Install Add-on")
-                        .font(.system(size: 14, weight: .semibold))
                 }
-                .foregroundStyle(Color.white)
                 .frame(maxWidth: .infinity)
             }
-            .nativeGlassButton(prominent: true)
+            .lumenfinButton(.primary)
             .disabled(store.isInstallingAddon)
         }
         .padding(16)
@@ -345,12 +343,10 @@ public struct SearchContentView: View {
                     Image(systemName: "play.fill")
                         .font(.system(size: 13, weight: .bold))
                     Text("Play Stream URL")
-                        .font(.system(size: 14, weight: .semibold))
                 }
-                .foregroundStyle(Color.white)
                 .frame(maxWidth: .infinity)
             }
-            .nativeGlassButton(prominent: true)
+            .lumenfinButton(.primary)
         }
         .padding(16)
         .groupedCard(cornerRadius: 16)
@@ -385,23 +381,19 @@ public struct SearchContentView: View {
                                 .tint(Color.white)
                         }
                         Text("Open Movie")
-                            .font(.system(size: 13.5, weight: .semibold))
                     }
-                    .foregroundStyle(Color.white)
                     .frame(maxWidth: .infinity)
                 }
-                .nativeGlassButton(prominent: true)
+                .lumenfinButton(.primary)
                 .disabled(isResolvingIMDb)
 
                 Button {
                     openIMDbId(imdbId, preferredKind: "series")
                 } label: {
                     Text("Open Series")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
                         .frame(maxWidth: .infinity)
                 }
-                .nativeGlassButton()
+                .lumenfinButton(.secondary)
                 .disabled(isResolvingIMDb)
             }
         }
@@ -538,11 +530,9 @@ public struct SearchContentView: View {
                                     .tint(LumenfinTheme.fgPrimary)
                             }
                             Text(shelf.isLoadingMore ? "Loading…" : "Load more")
-                                .font(.system(size: 12, weight: .semibold))
                         }
-                        .foregroundStyle(LumenfinTheme.fgSecondary)
                     }
-                    .nativeGlassButton()
+                    .lumenfinButton(.secondary, size: .small)
                     .disabled(shelf.isLoadingMore)
                 }
             }
@@ -599,12 +589,8 @@ public struct SearchContentView: View {
 
             Spacer(minLength: 8)
 
-            Button(action: onRetry) {
-                Text("Retry")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-            }
-            .nativeGlassButton()
+            Button("Retry", action: onRetry)
+                .lumenfinButton(.secondary, size: .small)
         }
         .padding(12)
         .groupedCard(cornerRadius: 13)
@@ -624,15 +610,10 @@ public struct SearchContentView: View {
 
                         Spacer(minLength: 0)
 
-                        Button {
+                        Button("Clear history") {
                             store.clearSearchHistory()
-                        } label: {
-                            Text("Clear history")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(LumenfinTheme.fgSecondary)
                         }
-                        .nativeGlassButton()
-                        .controlSize(.small)
+                        .lumenfinButton(.secondary, size: .small)
                     }
 
                     LazyVGrid(
@@ -651,13 +632,11 @@ public struct SearchContentView: View {
                                         .foregroundStyle(LumenfinTheme.fgTertiary)
 
                                     Text(historyItem)
-                                        .font(.system(size: 12.5, weight: .medium))
-                                        .foregroundStyle(LumenfinTheme.fgPrimary)
                                         .lineLimit(1)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             }
-                            .nativeGlassButton()
+                            .lumenfinButton(.secondary, size: .small)
                         }
                     }
                 }
@@ -717,13 +696,11 @@ public struct SearchContentView: View {
                                     .foregroundStyle(LumenfinTheme.accent)
 
                                 Text(suggestion)
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundStyle(LumenfinTheme.fgPrimary)
                                     .lineLimit(1)
                             }
                             .frame(maxWidth: .infinity)
                         }
-                        .nativeGlassButton()
+                        .lumenfinButton(.secondary, size: .small)
                     }
                 }
             }
@@ -770,10 +747,9 @@ public struct SearchContentView: View {
                 router.openSettings()
             } label: {
                 Text("Open Add-ons")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(Color.white)
+                    .frame(minWidth: 180)
             }
-            .nativeGlassButton(prominent: true)
+            .lumenfinButton(.primary)
             .padding(.top, 4)
         }
     }

@@ -109,11 +109,16 @@ public struct PlayerScrubBar: View {
             }
         )
         .background {
-            if bufferedTime.isFinite && bufferedTime > clampedCurrentTime && canScrub {
-                ProgressView(value: min(bufferedTime, safeDuration), total: safeDuration)
-                    .tint(.white.opacity(0.4))
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+            if bufferedTime.isFinite && bufferedTime > clampedCurrentTime && canScrub && trackWidth > 0 {
+                let bufferedFraction = min(max(bufferedTime / safeDuration, 0), 1)
+                HStack(spacing: 0) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.32))
+                        .frame(width: max(0, trackWidth * bufferedFraction), height: 4)
+                    Spacer(minLength: 0)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
         }
         .overlay {

@@ -276,20 +276,22 @@ public struct PlayerTelemetryOverlay: View {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: copiedReport ? "checkmark.circle.fill" : "doc.on.doc")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: 11, weight: .semibold))
                         Text(copiedReport ? "Copied" : "Copy Debug Report")
-                            .font(.system(size: 10, weight: .semibold))
                             .lineLimit(1)
                     }
                     .foregroundStyle(copiedReport ? LumenfinTheme.action : LumenfinTheme.fgPrimary)
                     .frame(maxWidth: .infinity)
                 }
-                .nativeGlassButton()
-                .controlSize(.small)
+                .lumenfinButton(.secondary, size: .small)
             }
         }
         .padding(10)
         .frame(width: 244, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(LumenfinTheme.overlayPanel)
+        )
         .nativeGlassSurface(in: RoundedRectangle(cornerRadius: 14))
         .allowsHitTesting(allowCopyButton)
         .onDisappear {

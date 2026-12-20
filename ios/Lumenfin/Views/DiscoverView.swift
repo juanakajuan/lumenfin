@@ -157,15 +157,6 @@ public struct DiscoverView: View {
                 }
             }
             .navigationTitle("Discover")
-            .toolbar {
-                if let catalog = activeCatalog, !items.isEmpty {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Text("\(items.count)\(canLoadMore ? "+" : "")")
-                            .monospacedDigit()
-                            .accessibilityLabel("\(items.count) titles in \(catalog.displayTitle)")
-                    }
-                }
-            }
             .navigationDestination(for: MediaMeta.self) { meta in
                 DetailView(meta: meta)
             }
@@ -254,7 +245,7 @@ public struct DiscoverView: View {
             Label(activeType.map(DiscoverFormatting.typeLabel(for:)) ?? "Type",
                   systemImage: activeType?.lowercased() == "series" ? "tv" : "film")
         }
-        .nativeGlassButton()
+        .lumenfinButton(.secondary, size: .small)
     }
 
     private var catalogFilterMenu: some View {
@@ -275,7 +266,7 @@ public struct DiscoverView: View {
         } label: {
             Label(activeCatalog?.displayTitle ?? "Catalog", systemImage: "square.stack.3d.up.fill")
         }
-        .nativeGlassButton()
+        .lumenfinButton(.secondary, size: .small)
     }
 
     private var genreFilterMenu: some View {
@@ -306,7 +297,7 @@ public struct DiscoverView: View {
         } label: {
             Label(effectiveGenre ?? "All Genres", systemImage: "line.3.horizontal.decrease")
         }
-        .nativeGlassButton(prominent: effectiveGenre != nil)
+        .lumenfinButton(effectiveGenre != nil ? .primary : .secondary, size: .small)
     }
 
     private func reconcileSelections() {
@@ -650,7 +641,7 @@ public struct CatalogGridView: View {
 
     private func genreChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
-            .nativeGlassButton(prominent: isSelected)
+            .lumenfinButton(isSelected ? .primary : .secondary, size: .small)
             .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
@@ -881,15 +872,9 @@ private struct DiscoverPosterGrid: View {
                 Button {
                     onLoadMore()
                 } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "arrow.down.circle.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                        Text("Load More")
-                            .font(.system(size: 13.5, weight: .semibold))
-                    }
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
+                    Label("Load More", systemImage: "arrow.down.circle.fill")
                 }
-                .nativeGlassButton()
+                .lumenfinButton(.secondary)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
             }
@@ -952,12 +937,8 @@ private struct DiscoverErrorBanner: View {
 
             Spacer(minLength: 8)
 
-            Button(action: onRetry) {
-                Text(actionTitle)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-            }
-            .nativeGlassButton()
+            Button(actionTitle, action: onRetry)
+                .lumenfinButton(.secondary, size: .small)
         }
         .padding(14)
         .groupedCard(cornerRadius: 14)
@@ -978,7 +959,7 @@ private struct DiscoverEmptyCard: View {
             Text(subtitle)
         } actions: {
             Button(actionTitle, action: onAction)
-                .nativeGlassButton()
+                .lumenfinButton(.primary)
         }
     }
 }

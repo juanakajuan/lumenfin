@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 public enum LumenfinTheme {
     // Pure monochrome dark background and surface tokens (exact match to desktop theme.rs)
@@ -177,7 +178,132 @@ public struct IMDbBadge: View {
     }
 }
 
+public enum LumenfinButtonVariant: Sendable {
+    case primary
+    case secondary
+    case destructive
+    case destructiveProminent
+}
+
+public enum LumenfinButtonSize: Sendable {
+    case small
+    case regular
+    case large
+
+    var controlSize: ControlSize {
+        switch self {
+        case .small: return .small
+        case .regular: return .regular
+        case .large: return .large
+        }
+    }
+
+    var font: Font {
+        switch self {
+        case .small: return .caption.weight(.semibold)
+        case .regular: return .subheadline.weight(.semibold)
+        case .large: return .headline.weight(.semibold)
+        }
+    }
+}
+
+public enum LumenfinColorSwatch {
+    @MainActor
+    public static func circleImage(hex: UInt32, diameter: CGFloat = 14) -> Image {
+        let size = CGSize(width: diameter, height: diameter)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let uiImage = renderer.image { ctx in
+            let rect = CGRect(origin: .zero, size: size).insetBy(dx: 0.75, dy: 0.75)
+            let r = CGFloat((hex >> 16) & 0xFF) / 255.0
+            let g = CGFloat((hex >> 8) & 0xFF) / 255.0
+            let b = CGFloat(hex & 0xFF) / 255.0
+            UIColor(red: r, green: g, blue: b, alpha: 1.0).setFill()
+            UIBezierPath(ovalIn: rect).fill()
+            UIColor.white.withAlphaComponent(0.28).setStroke()
+            let strokePath = UIBezierPath(ovalIn: rect)
+            strokePath.lineWidth = 1.0
+            strokePath.stroke()
+        }
+        return Image(uiImage: uiImage.withRenderingMode(.alwaysOriginal))
+    }
+}
+
+private struct LumenfinButtonModifier: ViewModifier {
+    let variant: LumenfinButtonVariant
+    let size: LumenfinButtonSize
+
+    private var foregroundColor: Color {
+        switch variant {
+        case .primary, .destructiveProminent:
+            return .white
+        case .secondary:
+            return LumenfinTheme.fgPrimary
+        case .destructive:
+            return LumenfinTheme.danger
+        }
+    }
+
+    private var isProminent: Bool {
+        switch variant {
+        case .primary, .destructiveProminent:
+            return true
+        case .secondary, .destructive:
+            return false
+        }
+    }
+
+    private var resolvedTint: Color {
+        switch variant {
+        case .primary:
+            return LumenfinTheme.accent
+        case .secondary:
+            return LumenfinTheme.fgPrimary
+        case .destructive, .destructiveProminent:
+            return LumenfinTheme.danger
+        }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .font(size.font)
+            .foregroundStyle(foregroundColor)
+            .controlSize(size.controlSize)
+            .buttonBorderShape(.capsule)
+            .nativeGlassButton(prominent: isProminent)
+            .tint(resolvedTint)
+    }
+}
+
+private struct LumenfinIconButtonModifier: ViewModifier {
+    let size: LumenfinButtonSize
+    let foreground: Color
+
+    func body(content: Content) -> some View {
+        content
+            .labelStyle(.iconOnly)
+            .foregroundStyle(foreground)
+            .controlSize(size.controlSize)
+            .buttonBorderShape(.circle)
+            .nativeGlassButton()
+            .tint(foreground)
+    }
+}
+
 extension View {
+    func lumenfinButton(
+        _ variant: LumenfinButtonVariant = .secondary,
+        size: LumenfinButtonSize = .regular
+    ) -> some View {
+        modifier(LumenfinButtonModifier(variant: variant, size: size))
+    }
+
+    func lumenfinIconButton(
+        size: LumenfinButtonSize = .regular,
+        foreground: Color = LumenfinTheme.fgPrimary
+    ) -> some View {
+        modifier(LumenfinIconButtonModifier(size: size, foreground: foreground))
+    }
+
     @ViewBuilder
     func nativeGlassButton(prominent: Bool = false) -> some View {
         if #available(iOS 26, *) {

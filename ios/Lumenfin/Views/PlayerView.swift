@@ -7,6 +7,7 @@ public struct PlayerView: View {
     @Environment(\.openURL) private var openURL
 
     private let session: PlaybackSession
+    private let onClose: (@MainActor () -> Void)?
 
     private enum ActiveSheet: Identifiable, Hashable {
         case tracks(PlayerTracksTab)
@@ -41,8 +42,9 @@ public struct PlayerView: View {
 
     private let quickSpeedPresets: [Float] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
 
-    public init(session: PlaybackSession) {
+    public init(session: PlaybackSession, onClose: (@MainActor () -> Void)? = nil) {
         self.session = session
+        self.onClose = onClose
     }
 
     @State private var nextEpisode: VideoEpisode?
@@ -69,7 +71,7 @@ public struct PlayerView: View {
     }
 
     private var upNextWindowSeconds: Double {
-        Double(max(15, store.nextVideoCountdownSecs))
+        Double(max(0, store.nextVideoCountdownSecs))
     }
 
     private var upNextCountdownSeconds: Int {
@@ -91,6 +93,7 @@ public struct PlayerView: View {
             return true
         }
         let window = upNextWindowSeconds
+        guard window > 0 else { return false }
         return controller.duration > max(window, 20)
             && controller.currentTime > 0
             && (controller.duration - controller.currentTime) <= window
@@ -294,16 +297,15 @@ public struct PlayerView: View {
         }
         .sheet(item: $activeSheet) { sheet in
             playerSheet(for: sheet)
+                .tint(LumenfinTheme.accent)
                 .presentationSizing(.form)
         }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         .onAppear {
-            OrientationManager.shared.lock(.landscape)
             startSession(session)
         }
         .onChange(of: session.id) { _, _ in
-            OrientationManager.shared.lock(.landscape)
             startSession(session)
         }
         .onChange(of: controller.isPlaying) { _, isPlaying in
@@ -343,9 +345,6 @@ public struct PlayerView: View {
                 }
                 controller.stop()
                 didStopController = true
-            }
-            if store.activePlayback == nil || store.activePlayback?.id == session.id {
-                OrientationManager.shared.lock(.portrait)
             }
         }
     }
@@ -440,8 +439,7 @@ public struct PlayerView: View {
                 } label: {
                     Label("Unlock", systemImage: "lock.fill")
                 }
-                .nativeGlassButton()
-                .controlSize(.large)
+                .lumenfinButton(.secondary, size: .large)
                 .padding(.bottom, bottomPad + 10)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -497,10 +495,7 @@ public struct PlayerView: View {
     private var topBar: some View {
         HStack(spacing: 10) {
             Button("Close Player", systemImage: "chevron.left", action: closePlayer)
-                .labelStyle(.iconOnly)
-                .buttonBorderShape(.circle)
-                .controlSize(.large)
-                .nativeGlassButton()
+                .lumenfinIconButton(size: .large)
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
@@ -777,11 +772,9 @@ public struct PlayerView: View {
                     } label: {
                         Text(formatRate(rate))
                             .font(.system(size: 15, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(.white)
                             .frame(minHeight: 30)
                     }
-                    .nativeGlassButton(prominent: selected)
-                    .tint(LumenfinTheme.accent)
+                    .lumenfinButton(selected ? .primary : .secondary)
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
@@ -832,15 +825,15 @@ public struct PlayerView: View {
                     controller.setFillMode(next)
                     scheduleControlsHide()
                 }
+
+                hudIconButton(
+                    systemImage: isSeriesPlayback ? "list.bullet.rectangle" : "play.square.stack",
+                    accessibilityLabel: isSeriesPlayback ? "Episodes" : "Streams"
+                ) {
+                    activeSheet = .episodes(isSeriesPlayback ? .episodes : .streams)
+                }
             }
             .nativeGlassSurface(in: Capsule())
-
-            hudIconButton(
-                systemImage: isSeriesPlayback ? "list.bullet.rectangle" : "play.square.stack",
-                accessibilityLabel: isSeriesPlayback ? "Episodes" : "Streams"
-            ) {
-                activeSheet = .episodes(isSeriesPlayback ? .episodes : .streams)
-            }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .onDisappear { isChoosingSpeed = false }
@@ -921,11 +914,9 @@ public struct PlayerView: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(LumenfinTheme.fgSecondary)
                         .frame(width: 24, height: 24)
                 }
-                .buttonBorderShape(.circle)
-                .nativeGlassButton()
+                .lumenfinIconButton(size: .small, foreground: LumenfinTheme.fgSecondary)
                 .accessibilityLabel("Dismiss Up Next")
             }
 
@@ -957,14 +948,11 @@ public struct PlayerView: View {
                             .font(.system(size: 11.5, weight: .bold))
                     }
                     Text(isLoadingNextEpisode ? "Loading..." : "Play Next")
-                        .font(.system(size: 12.5, weight: .bold))
                         .lineLimit(1)
                 }
-                .foregroundStyle(Color.white)
                 .frame(maxWidth: .infinity)
             }
-            .nativeGlassButton(prominent: true)
-            .tint(LumenfinTheme.accent)
+            .lumenfinButton(.primary, size: .small)
             .disabled(isLoadingNextEpisode)
         }
         .padding(12)
@@ -1009,53 +997,56 @@ public struct PlayerView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                Button {
-                    closePlayer()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(LumenfinTheme.fgSecondary)
-                        .frame(width: 30, height: 30)
-                }
-                .buttonBorderShape(.circle)
-                .nativeGlassButton()
-                .accessibilityLabel("Close")
+                Button("Close", systemImage: "xmark", action: closePlayer)
+                    .lumenfinIconButton(size: .small, foreground: LumenfinTheme.fgSecondary)
             }
 
             VStack(spacing: 8) {
-                fallbackPlayerButton("Retry", icon: "arrow.clockwise", tint: LumenfinTheme.accent) {
+                Button {
                     startSession(session)
+                } label: {
+                    Label("Retry", systemImage: "arrow.clockwise")
+                        .frame(maxWidth: .infinity)
                 }
+                .lumenfinButton(.primary)
 
-                fallbackPlayerButton("Choose Another Stream", icon: "play.square.stack.fill", tint: LumenfinTheme.surfaceStrong) {
+                Button {
                     activeSheet = .episodes(.streams)
+                } label: {
+                    Label("Choose Another Stream", systemImage: "play.square.stack.fill")
+                        .frame(maxWidth: .infinity)
                 }
+                .lumenfinButton(.secondary)
 
                 LazyVGrid(
                     columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2),
                     spacing: 8
                 ) {
-                    fallbackPlayerButton("Infuse", icon: "play.rectangle.fill", tint: LumenfinTheme.surfaceStrong) {
+                    externalFallbackButton("Infuse", icon: "play.rectangle.fill") {
                         openInExternalPlayer(.infuse)
                     }
-                    fallbackPlayerButton("VLC", icon: "film.fill", tint: LumenfinTheme.surfaceStrong) {
+                    externalFallbackButton("VLC", icon: "film.fill") {
                         openInExternalPlayer(.vlc)
                     }
-                    fallbackPlayerButton("Outplayer", icon: "play.circle.fill", tint: LumenfinTheme.surfaceStrong) {
+                    externalFallbackButton("Outplayer", icon: "play.circle.fill") {
                         openInExternalPlayer(.outplayer)
                     }
-                    fallbackPlayerButton("VidHub", icon: "tv.fill", tint: LumenfinTheme.surfaceStrong) {
+                    externalFallbackButton("VidHub", icon: "tv.fill") {
                         openInExternalPlayer(.vidhub)
                     }
                 }
 
-                fallbackPlayerButton(
-                    copiedURL ? "Stream URL Copied" : "Copy Stream URL",
-                    icon: copiedURL ? "checkmark.circle.fill" : "doc.on.doc",
-                    tint: copiedURL ? LumenfinTheme.action : LumenfinTheme.surface
-                ) {
+                Button {
                     copyStreamURL()
+                } label: {
+                    Label(
+                        copiedURL ? "Stream URL Copied" : "Copy Stream URL",
+                        systemImage: copiedURL ? "checkmark.circle.fill" : "doc.on.doc"
+                    )
+                    .foregroundStyle(copiedURL ? LumenfinTheme.action : LumenfinTheme.fgPrimary)
+                    .frame(maxWidth: .infinity)
                 }
+                .lumenfinButton(.secondary)
             }
         }
         .padding(18)
@@ -1064,28 +1055,25 @@ public struct PlayerView: View {
         .padding(.horizontal, 24)
     }
 
-    private func fallbackPlayerButton(
+    private func externalFallbackButton(
         _ title: String,
         icon: String,
-        tint: Color,
         action: @escaping @MainActor () -> Void
     ) -> some View {
         Button(action: action) {
             HStack(spacing: 8) {
                 Image(systemName: icon)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 13.5, weight: .semibold))
                 Text(title)
-                    .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 Image(systemName: "arrow.up.right")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.fgSecondary)
+                    .foregroundStyle(LumenfinTheme.fgTertiary)
             }
-            .foregroundStyle(LumenfinTheme.fgPrimary)
+            .frame(maxWidth: .infinity)
         }
-        .nativeGlassButton(prominent: true)
-        .tint(tint)
+        .lumenfinButton(.secondary, size: .small)
     }
 
     // MARK: - Playback & Persistence Actions
@@ -1180,15 +1168,27 @@ public struct PlayerView: View {
 
     private func closePlayer() {
         hideControlsTask?.cancel()
-        if !didStopController {
-            if !controller.didEndPlayback {
-                persistProgress()
+        if let onClose {
+            // Pause on the current frame while the transition curtain fades to black;
+            // onDisappear stops and tears down KSPlayer once fully covered.
+            if !didStopController {
+                controller.pause()
+                if !controller.didEndPlayback {
+                    persistProgress()
+                }
             }
-            controller.stop()
-            didStopController = true
+            onClose()
+        } else {
+            if !didStopController {
+                if !controller.didEndPlayback {
+                    persistProgress()
+                }
+                controller.stop()
+                didStopController = true
+            }
+            OrientationManager.shared.lock(.portrait)
+            dismiss()
         }
-        OrientationManager.shared.lock(.portrait)
-        dismiss()
     }
 
     private func toggleControls() {

@@ -47,6 +47,7 @@ public struct LumenfinApp: App {
         WindowGroup {
             RootTabView()
                 .environment(store)
+                .tint(LumenfinTheme.accent)
                 .preferredColorScheme(.dark)
         }
     }
@@ -57,12 +58,13 @@ public struct RootTabView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var router = AppNavigationRouter()
+    @State private var presentedPlayback: PlaybackSession?
+    @State private var isTransitioningPlayback = false
+    @State private var playbackTransitionTask: Task<Void, Never>?
 
     public init() {}
 
     public var body: some View {
-        @Bindable var bindableStore = store
-
         @Bindable var navigation = router
 
         ZStack {
@@ -102,8 +104,8 @@ public struct RootTabView: View {
             }
 
             if let playURL = verifyOptions.playURL {
-                // Let the native tab controller finish presenting before rotating into playback.
-                try? await Task.sleep(for: .seconds(1))
+                // Let the native tab controller finish presenting before transitioning into playback.
+                try? await Task.sleep(for: .milliseconds(450))
                 guard !Task.isCancelled else { return }
                 let title = verifyOptions.playTitle ?? "Verify Stream"
                 let meta = MediaMeta(
@@ -118,7 +120,6 @@ public struct RootTabView: View {
                     label: title,
                     url: playURL
                 )
-                OrientationManager.shared.lock(.landscape)
                 store.startPlayback(meta: meta, episode: nil, stream: stream)
                 Task {
                     await store.bootstrap()
@@ -147,28 +148,118 @@ public struct RootTabView: View {
         .onChange(of: scenePhase, initial: true) { _, newPhase in
             guard newPhase == .active else { return }
             store.checkInactivityLock(activelyPlaying: store.activePlayback != nil)
-            OrientationManager.shared.lock(store.activePlayback != nil ? .landscape : .portrait)
+            if !isTransitioningPlayback {
+                OrientationManager.shared.lock(presentedPlayback != nil ? .landscape : .portrait)
+            }
             store.startSyncPollingIfNeeded()
             Task {
                 await store.syncNow()
             }
         }
-        .onChange(of: store.activePlayback?.id) { _, newSessionId in
-            OrientationManager.shared.lock(newSessionId != nil ? .landscape : .portrait)
+        .onChange(of: store.activePlayback?.id) { _, _ in
+            handlePlaybackChange(to: store.activePlayback)
         }
         .fullScreenCover(
-            item: $bindableStore.activePlayback,
+            item: $presentedPlayback,
             onDismiss: {
-                if store.activePlayback == nil {
+                if store.activePlayback != nil && !isTransitioningPlayback {
+                    store.activePlayback = nil
+                }
+                if store.activePlayback == nil && !isTransitioningPlayback {
                     OrientationManager.shared.lock(.portrait)
                 }
             }
         ) { session in
-            PlayerView(session: session)
-                .id(session.id)
-                .onAppear {
-                    OrientationManager.shared.lock(.landscape)
+            PlayerView(session: session) {
+                store.activePlayback = nil
+            }
+            .id(session.id)
+            .tint(LumenfinTheme.accent)
+        }
+    }
+
+    private func handlePlaybackChange(to newSession: PlaybackSession?) {
+        // Switching episodes or streams while already playing in landscape: update in place.
+        if let newSession, presentedPlayback != nil, !isTransitioningPlayback {
+            presentedPlayback = newSession
+            return
+        }
+
+        playbackTransitionTask?.cancel()
+        playbackTransitionTask = Task { @MainActor in
+            isTransitioningPlayback = true
+            defer {
+                UIView.setAnimationsEnabled(true)
+                isTransitioningPlayback = false
+            }
+
+            let curtain = PlaybackTransitionCurtain.shared
+
+            if let newSession {
+                await curtain.fadeIn(duration: 0.16)
+                guard !Task.isCancelled else {
+                    await curtain.fadeOut(duration: 0.12)
+                    return
                 }
+
+                // Dismiss any open sheet (e.g. StreamPickerSheet) silently behind the black curtain.
+                curtain.dismissPresentedModalsWithoutAnimation()
+                try? await Task.sleep(for: .milliseconds(32))
+                guard !Task.isCancelled else {
+                    await curtain.fadeOut(duration: 0.12)
+                    return
+                }
+
+                // Present the fullScreenCover without a portrait slide-up animation.
+                UIView.setAnimationsEnabled(false)
+                var noAnim = Transaction()
+                noAnim.disablesAnimations = true
+                withTransaction(noAnim) {
+                    presentedPlayback = newSession
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+                curtain.keepOnTop()
+                UIView.setAnimationsEnabled(true)
+
+                await OrientationManager.shared.lockAndWait(.landscape)
+                guard !Task.isCancelled else {
+                    await curtain.fadeOut(duration: 0.12)
+                    return
+                }
+                curtain.keepOnTop()
+
+                await curtain.fadeOut(duration: 0.22)
+            } else {
+                guard presentedPlayback != nil else {
+                    OrientationManager.shared.lock(.portrait)
+                    return
+                }
+
+                await curtain.fadeIn(duration: 0.15)
+                guard !Task.isCancelled else {
+                    await curtain.fadeOut(duration: 0.12)
+                    return
+                }
+
+                UIView.setAnimationsEnabled(false)
+                var noAnim = Transaction()
+                noAnim.disablesAnimations = true
+                withTransaction(noAnim) {
+                    presentedPlayback = nil
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+                curtain.keepOnTop()
+                UIView.setAnimationsEnabled(true)
+
+                await OrientationManager.shared.lockAndWait(.portrait)
+                guard !Task.isCancelled else {
+                    await curtain.fadeOut(duration: 0.12)
+                    return
+                }
+                curtain.keepOnTop()
+
+                await curtain.fadeOut(duration: 0.20)
+            }
         }
     }
 
@@ -356,7 +447,7 @@ private struct PinLockGateOverlay: View {
                     } label: {
                         Label("Switch Profile", systemImage: "person.2")
                     }
-                    .nativeGlassButton()
+                    .lumenfinButton(.secondary)
                 }
             }
             .padding(.horizontal, 28)

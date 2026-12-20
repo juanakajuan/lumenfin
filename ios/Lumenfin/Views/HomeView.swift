@@ -92,6 +92,7 @@ public struct HomeView: View {
                         Button("Cancel", systemImage: "xmark") {
                             dismissSearch()
                         }
+                        .tint(LumenfinTheme.fgPrimary)
                     } else {
                         ProfileMenuButton()
                     }
@@ -189,8 +190,7 @@ public struct HomeView: View {
                 NavigationLink(value: HomeRoute.continueWatching) {
                     seeAllLabel
                 }
-                .nativeGlassButton()
-                .controlSize(.small)
+                .lumenfinButton(.secondary, size: .small)
             }
             .padding(.horizontal, 16)
 
@@ -248,8 +248,7 @@ public struct HomeView: View {
                     NavigationLink(value: option) {
                         seeAllLabel
                     }
-                    .nativeGlassButton()
-                    .controlSize(.small)
+                    .lumenfinButton(.secondary, size: .small)
                 }
             }
             .padding(.horizontal, 16)
@@ -289,9 +288,8 @@ public struct HomeView: View {
         HStack(spacing: 3) {
             Text("See All")
             Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
+                .font(.caption2.weight(.semibold))
         }
-        .foregroundStyle(.primary)
     }
 
     private func formattedShelfTitle(rail: CatalogRail, option: DiscoverCatalogOption?) -> String {
@@ -366,11 +364,9 @@ public struct HomeView: View {
                             .tint(LumenfinTheme.fgPrimary)
                     }
                     Text(isRetrying ? "Retrying" : "Retry")
-                        .font(.system(size: 12, weight: .semibold))
                 }
-                .foregroundStyle(LumenfinTheme.fgPrimary)
             }
-            .nativeGlassButton()
+            .lumenfinButton(.secondary, size: .small)
             .disabled(isRetrying)
         }
         .padding(14)
@@ -398,16 +394,12 @@ public struct HomeView: View {
 
             Spacer(minLength: 8)
 
-            Button {
+            Button("Retry") {
                 Task {
                     await store.refreshBoard()
                 }
-            } label: {
-                Text("Retry")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
             }
-            .nativeGlassButton()
+            .lumenfinButton(.secondary, size: .small)
         }
         .padding(14)
         .groupedCard(cornerRadius: 14)
@@ -458,12 +450,10 @@ public struct HomeView: View {
                                 .font(.system(size: 14, weight: .semibold))
                         }
                         Text(isInstallingCinemeta ? "Installing Cinemeta..." : "Install Cinemeta")
-                            .font(.system(size: 14, weight: .semibold))
                     }
-                    .foregroundStyle(Color.white)
                     .frame(maxWidth: .infinity)
                 }
-                .nativeGlassButton(prominent: true)
+                .lumenfinButton(.primary)
                 .disabled(isInstallingCinemeta)
 
                 HStack(spacing: 10) {
@@ -471,11 +461,9 @@ public struct HomeView: View {
                         router.openSettings()
                     } label: {
                         Text("Browse Add-ons")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(LumenfinTheme.fgPrimary)
                             .frame(maxWidth: .infinity)
                     }
-                    .nativeGlassButton()
+                    .lumenfinButton(.secondary)
 
                     Button {
                         Task {
@@ -483,11 +471,9 @@ public struct HomeView: View {
                         }
                     } label: {
                         Text("Refresh Board")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(LumenfinTheme.fgPrimary)
                             .frame(maxWidth: .infinity)
                     }
-                    .nativeGlassButton()
+                    .lumenfinButton(.secondary)
                 }
             }
             .padding(.top, 4)

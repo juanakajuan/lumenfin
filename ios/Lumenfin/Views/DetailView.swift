@@ -224,6 +224,8 @@ public struct DetailView: View {
                        systemImage: inLibrary ? "bookmark.fill" : "bookmark") {
                     store.toggleLibrary(fullMeta)
                 }
+                .tint(inLibrary ? LumenfinTheme.accent : LumenfinTheme.fgPrimary)
+
                 Button(isMediaWatched ? "Mark as Unwatched" : "Mark as Watched",
                        systemImage: isMediaWatched ? "checkmark.circle.fill" : "checkmark.circle") {
                     if fullMeta.isSeries {
@@ -232,7 +234,10 @@ public struct DetailView: View {
                         store.markWatched(meta: fullMeta, episode: nil, watched: !isMediaWatched)
                     }
                 }
+                .tint(isMediaWatched ? LumenfinTheme.action : LumenfinTheme.fgPrimary)
+
                 shareButton
+                    .tint(LumenfinTheme.fgPrimary)
             }
         }
         .preferredColorScheme(.dark)
@@ -329,8 +334,7 @@ public struct DetailView: View {
                                 Button(genre) {
                                     router.openDiscover(kind: fullMeta.kind, genre: genre)
                                 }
-                                .controlSize(.small)
-                                .nativeGlassButton()
+                                .lumenfinButton(.secondary, size: .small)
                             }
                         }
                     }
@@ -418,27 +422,30 @@ public struct DetailView: View {
         VStack(spacing: 10) {
             Button(action: handlePrimaryPlay) {
                 Label(primaryActionTitle, systemImage: "play.fill")
-                    .font(.headline)
                     .frame(maxWidth: .infinity)
             }
-            .controlSize(.large)
-            .nativeGlassButton(prominent: true)
+            .lumenfinButton(.primary, size: .large)
 
             if canDirectResume || fullMeta.trailer != nil {
-                HStack {
+                HStack(spacing: 10) {
                     if canDirectResume {
-                        Button("Choose Stream", systemImage: "list.bullet.rectangle") {
+                        Button {
                             streamPickerTarget = StreamPickerTarget(meta: fullMeta, episode: primaryEpisode)
+                        } label: {
+                            Label("Choose Stream", systemImage: "list.bullet.rectangle")
+                                .frame(maxWidth: .infinity)
                         }
+                        .lumenfinButton(.secondary)
                     }
 
                     if let trailerURL = fullMeta.trailer {
                         Link(destination: trailerURL) {
                             Label("Trailer", systemImage: "play.rectangle.fill")
+                                .frame(maxWidth: .infinity)
                         }
+                        .lumenfinButton(.secondary)
                     }
                 }
-                .nativeGlassButton()
             }
         }
     }
@@ -470,8 +477,7 @@ public struct DetailView: View {
             Button("Retry") {
                 Task { await loadFullMeta() }
             }
-            .controlSize(.small)
-            .nativeGlassButton()
+            .lumenfinButton(.secondary, size: .small)
         }
         .padding(12)
         .background(
@@ -511,10 +517,9 @@ public struct DetailView: View {
                     } label: {
                         Text(isSynopsisExpanded ? "Show Less" : "Read More")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(LumenfinTheme.fgPrimary)
+                            .foregroundStyle(LumenfinTheme.accent)
                     }
-                    .controlSize(.small)
-                    .nativeGlassButton()
+                    .buttonStyle(.plain)
                 }
             }
 
@@ -566,11 +571,12 @@ public struct DetailView: View {
                         Button(person) {
                             router.openSearch(query: person)
                         }
-                        .controlSize(.small)
-                        .nativeGlassButton()
+                        .lumenfinButton(.secondary, size: .small)
                     }
                 }
+                .padding(.horizontal, 14)
             }
+            .padding(.horizontal, -14)
         }
     }
 
@@ -629,21 +635,33 @@ public struct DetailView: View {
     }
 
     private var episodeSearchBar: some View {
-        HStack {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.subheadline)
+                .foregroundStyle(LumenfinTheme.fgTertiary)
+
             TextField("Search episodes (title, S01E02, date)…", text: $episodeSearchQuery)
-                .textFieldStyle(.roundedBorder)
+                .font(.subheadline)
+                .foregroundStyle(LumenfinTheme.fgPrimary)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
 
             if !episodeSearchQuery.isEmpty {
-                Button("Clear episode search", systemImage: "xmark") {
+                Button {
                     episodeSearchQuery = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(LumenfinTheme.fgTertiary)
                 }
-                .labelStyle(.iconOnly)
-                .nativeGlassButton()
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear episode search")
             }
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .groupedCard(cornerRadius: 12)
     }
 
     private var episodeSkeletonList: some View {
@@ -683,7 +701,7 @@ public struct DetailView: View {
             }
         }
         .pickerStyle(.menu)
-        .nativeGlassButton()
+        .lumenfinButton(.secondary, size: .small)
     }
 
     private func episodeRow(_ episode: VideoEpisode, showSeasonCode: Bool) -> some View {
@@ -789,10 +807,9 @@ public struct DetailView: View {
                 store.markWatched(meta: fullMeta, episode: episode, watched: !watched)
             } label: {
                 Image(systemName: watched ? "checkmark.circle.fill" : "checkmark.circle")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(watched ? LumenfinTheme.action : LumenfinTheme.fgTertiary)
+                    .font(.system(size: 16, weight: .semibold))
             }
-            .nativeGlassButton()
+            .lumenfinIconButton(size: .small, foreground: watched ? LumenfinTheme.action : LumenfinTheme.fgSecondary)
             .accessibilityLabel(watched ? "Mark as Unwatched" : "Mark as Watched")
         }
         .padding(10)
