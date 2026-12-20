@@ -278,4 +278,122 @@ final class PlayerTests: XCTestCase {
         app.buttons["Close Player"].tap()
         XCTAssertTrue(timeline.waitForNonExistence(timeout: 3))
     }
+
+    @MainActor
+    func testSubtitleDrawerAndPlaybackSettings() throws {
+        let url = try fixtureURL()
+        let subURL = ProcessInfo.processInfo.environment["LUMENFIN_SUB_FIXTURE_URL"]
+        let captureDir = ProcessInfo.processInfo.environment["LUMENFIN_CAPTURE_DIR"]
+
+        func saveShot(_ name: String) {
+            let shot = XCUIScreen.main.screenshot()
+            let attachment = XCTAttachment(screenshot: shot)
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            if let captureDir, !captureDir.isEmpty {
+                let path = URL(fileURLWithPath: captureDir).appendingPathComponent("\(name).png")
+                try? shot.pngRepresentation.write(to: path)
+            }
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        var args = ["--verify-play-url", url, "--verify-play-title", "Dune: Part Two"]
+        if let subURL, !subURL.isEmpty {
+            args += ["--verify-sub-url", subURL]
+        }
+        app.launchArguments = args
+        app.launch()
+
+        let pause = app.buttons["Pause"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 10))
+        // Let playback advance ~1.5s so subtitle cue is active on screen
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        pause.tap()
+        XCTAssertTrue(app.buttons["Play"].waitForExistence(timeout: 3))
+
+        // Capture live video with HUD hidden so we inspect clean subtitle rendering
+        let window = app.windows.firstMatch
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.45)).tap()
+        XCTAssertTrue(app.buttons["Play"].waitForNonExistence(timeout: 3))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        saveShot("01-live-subtitles-stremio-default")
+
+        // Tap to reveal HUD, open Subtitles drawer
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.45)).tap()
+        let subtitlesBtn = app.buttons["Subtitles"]
+        XCTAssertTrue(subtitlesBtn.waitForExistence(timeout: 4))
+        subtitlesBtn.tap()
+
+        XCTAssertTrue(app.navigationBars["Audio & Subtitles"].waitForExistence(timeout: 4))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        saveShot("02-player-subtitles-tracks-drawer")
+
+        // Switch to Style tab
+        let styleTab = app.buttons["Style"]
+        XCTAssertTrue(styleTab.waitForExistence(timeout: 3))
+        styleTab.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        saveShot("03-player-subtitles-style-drawer")
+
+        // Tap Cinema preset (yellow text) and verify live subtitle updates immediately on left
+        let cinemaPreset = app.buttons["Cinema"]
+        XCTAssertTrue(cinemaPreset.waitForExistence(timeout: 3))
+        cinemaPreset.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        saveShot("04-player-subtitles-style-cinema-live")
+
+        // Switch to Sync tab
+        let syncTab = app.buttons["Sync"]
+        XCTAssertTrue(syncTab.waitForExistence(timeout: 3))
+        syncTab.tap()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        saveShot("05-player-subtitles-sync-drawer")
+
+        // Restore Stremio preset before closing
+        styleTab.tap()
+        let stremioPreset = app.buttons["Stremio"]
+        if stremioPreset.waitForExistence(timeout: 2) {
+            stremioPreset.tap()
+        }
+
+        // Close Subtitles drawer and open Playback Settings drawer
+        app.buttons["Close"].tap()
+        let settingsBtn = app.buttons["Playback Settings"]
+        XCTAssertTrue(settingsBtn.waitForExistence(timeout: 4))
+        settingsBtn.tap()
+        XCTAssertTrue(app.navigationBars["Playback Settings"].waitForExistence(timeout: 4))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        saveShot("06-player-settings-drawer")
+
+        app.buttons["Close"].tap()
+        app.buttons["Close Player"].tap()
+
+        // Navigate to App Settings -> Subtitles section in portrait
+        let settingsTab = app.tabBars.buttons["Settings"].firstMatch
+        XCTAssertTrue(settingsTab.waitForExistence(timeout: 6))
+        settingsTab.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 4))
+
+        // Scroll down until the Subtitles section in App Settings is cleanly framed
+        let subtitlesHeader = app.staticTexts["Subtitles"].firstMatch
+        for _ in 0..<5 {
+            if subtitlesHeader.exists && subtitlesHeader.isHittable {
+                break
+            }
+            app.swipeUp()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        }
+        // One small nudge up to bring the preview & presets well into view
+        let startCoord = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+        let endCoord = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+        startCoord.press(forDuration: 0.05, thenDragTo: endCoord)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        saveShot("07-app-settings-subtitles-top")
+
+        app.swipeUp()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        saveShot("08-app-settings-subtitles-scrolled")
+    }
 }

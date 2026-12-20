@@ -41,7 +41,7 @@ public final class KSPlayerController {
     public private(set) var isPipSupported: Bool = false
     public private(set) var isPipActive: Bool = false
     public private(set) var activeSubtitleLines: [String] = []
-    public private(set) var activeSubtitleAttributedLines: [AttributedString] = []
+    public private(set) var activeSubtitleCues: [SubtitleCueLine] = []
     public private(set) var activeSubtitleImage: UIImage? = nil
 
     @ObservationIgnored private weak var hostView: UIView?
@@ -307,7 +307,7 @@ public final class KSPlayerController {
             selectedSubtitleTrackId = nil
             subtitleTracks = Self.markSelected(subtitleTracks, id: nil)
             activeSubtitleLines = []
-            activeSubtitleAttributedLines = []
+            activeSubtitleCues = []
             activeSubtitleImage = nil
             return
         }
@@ -669,7 +669,7 @@ public final class KSPlayerController {
         isPipSupported = false
         isPipActive = false
         activeSubtitleLines = []
-        activeSubtitleAttributedLines = []
+        activeSubtitleCues = []
         activeSubtitleImage = nil
 
         isReadyToPlay = false
@@ -694,7 +694,7 @@ public final class KSPlayerController {
         subtitleMetadataById.removeAll()
         nextSubtitleTrackId = 1
         activeSubtitleLines = []
-        activeSubtitleAttributedLines = []
+        activeSubtitleCues = []
         activeSubtitleImage = nil
     }
 
@@ -1086,8 +1086,8 @@ public final class KSPlayerController {
             if !activeSubtitleLines.isEmpty {
                 activeSubtitleLines = []
             }
-            if !activeSubtitleAttributedLines.isEmpty {
-                activeSubtitleAttributedLines = []
+            if !activeSubtitleCues.isEmpty {
+                activeSubtitleCues = []
             }
             if activeSubtitleImage != nil {
                 activeSubtitleImage = nil
@@ -1098,32 +1098,38 @@ public final class KSPlayerController {
         let changed = subtitleModel.subtitle(currentTime: time)
         guard changed || forceRefresh else { return }
 
+        let adjustedTime = time - selected.delay - subtitleDelay
         let parts: [SubtitlePart]
         if forceRefresh {
-            let adjustedTime = time - selected.delay - subtitleDelay
-            parts = selected.search(for: adjustedTime)
+            let searched = selected.search(for: adjustedTime)
+            if !searched.isEmpty {
+                parts = searched
+            } else {
+                parts = subtitleModel.parts.filter { $0 == adjustedTime }
+            }
         } else {
             parts = subtitleModel.parts
         }
 
+        let selectedMeta = selectedSubtitleTrackId.flatMap { subtitleMetadataById[$0] }
+        let isASSTrack = SubtitleCueParser.isNativeASSTrack(
+            codec: selectedMeta?.codec ?? "",
+            isExternal: selectedMeta?.isExternal ?? false
+        )
+
+        var parsedCues: [SubtitleCueLine] = []
         var plainLines: [String] = []
-        var styledLines: [AttributedString] = []
 
         for part in parts {
             guard let attrText = part.text else { continue }
-            let rawString = attrText.string
-            let cleanedPlain = assStyling
-                ? rawString.trimmingCharacters(in: .whitespacesAndNewlines)
-                : Self.stripASSTags(from: rawString).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !cleanedPlain.isEmpty else { continue }
-            plainLines.append(cleanedPlain)
-
-            if assStyling {
-                if let converted = try? AttributedString(attrText, including: \.uiKit) {
-                    styledLines.append(converted)
-                } else {
-                    styledLines.append(AttributedString(cleanedPlain))
-                }
+            let lines = SubtitleCueParser.parse(
+                attributedText: attrText,
+                isASSTrack: isASSTrack,
+                preserveASSStyling: assStyling
+            )
+            for line in lines {
+                parsedCues.append(line)
+                plainLines.append(line.plainText)
             }
         }
 
@@ -1132,8 +1138,8 @@ public final class KSPlayerController {
         if activeSubtitleLines != plainLines {
             activeSubtitleLines = plainLines
         }
-        if activeSubtitleAttributedLines != styledLines {
-            activeSubtitleAttributedLines = styledLines
+        if activeSubtitleCues != parsedCues {
+            activeSubtitleCues = parsedCues
         }
         if activeSubtitleImage !== image {
             activeSubtitleImage = image
@@ -1463,22 +1469,6 @@ public final class KSPlayerController {
             }
         }
         return nil
-    }
-
-    private static func stripASSTags(from text: String) -> String {
-        var result = ""
-        var inTag = false
-        for char in text {
-            if char == "{" {
-                inTag = true
-            } else if char == "}" {
-                inTag = false
-            } else if !inTag {
-                result.append(char)
-            }
-        }
-        return result.replacingOccurrences(of: "\\N", with: "\n")
-            .replacingOccurrences(of: "\\n", with: "\n")
     }
 
     private static func ffmpegChannelFilter(for channels: AudioChannels) -> String? {

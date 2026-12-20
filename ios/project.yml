@@ -41,8 +41,11 @@ targets:
     platform: iOS
     sources:
       - path: LumenfinTests
+      - path: Lumenfin/Core/Models.swift
+      - path: Lumenfin/Core/Profiles.swift
       - path: Lumenfin/Player/FramePacer.swift
       - path: Lumenfin/Player/SkipSegmentService.swift
+      - path: Lumenfin/Player/SubtitleCueParser.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.juanix.lumenfin.tests
@@ -71,3 +74,5 @@ schemes:
       environmentVariables:
         LUMENFIN_FIXTURE_PORT: "$(LUMENFIN_FIXTURE_PORT)"
         LUMENFIN_SKIP_FIXTURE_URL: "$(LUMENFIN_SKIP_FIXTURE_URL)"
+        LUMENFIN_SUB_FIXTURE_URL: "$(LUMENFIN_SUB_FIXTURE_URL)"
+        LUMENFIN_CAPTURE_DIR: "$(LUMENFIN_CAPTURE_DIR)"

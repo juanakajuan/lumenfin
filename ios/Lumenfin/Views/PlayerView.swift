@@ -235,119 +235,132 @@ public struct PlayerView: View {
     }
 
     public var body: some View {
-        ZStack {
-            // Layer 0: True OLED black backdrop
-            LumenfinTheme.pureBlack
-                .ignoresSafeArea()
+        GeometryReader { viewport in
+            let drawerWidth = sideDrawerWidth(for: viewport.size)
+            let drawerTrailingMargin = max(viewport.safeAreaInsets.trailing, 10)
+            let subtitleTrailingObstruction: CGFloat = activeSheet != nil
+                ? (drawerWidth + drawerTrailingMargin)
+                : 0
 
-            // Layer 1: Video surface
-            KSPlayerSurfaceView(controller: controller)
-                .ignoresSafeArea()
+            ZStack {
+                // Layer 0: True OLED black backdrop
+                LumenfinTheme.pureBlack
+                    .ignoresSafeArea()
+
+                // Layer 1: Video surface
+                KSPlayerSurfaceView(controller: controller)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+
+                // Layer 1.5: Native styled subtitle overlay
+                PlayerSubtitleOverlay(
+                    cueLines: controller.activeSubtitleCues,
+                    image: controller.activeSubtitleImage,
+                    appearance: store.subtitleAppearance,
+                    backgroundColor: store.subtitleBackgroundColor,
+                    outlineColor: store.subtitleOutlineColor,
+                    assStyling: store.assStyling,
+                    isHUDVisible: isHUDVisible,
+                    trailingObstruction: subtitleTrailingObstruction
+                )
                 .allowsHitTesting(false)
 
-            // Layer 1.5: Native styled subtitle overlay
-            PlayerSubtitleOverlay(
-                lines: controller.activeSubtitleLines,
-                attributedLines: controller.activeSubtitleAttributedLines,
-                image: controller.activeSubtitleImage,
-                appearance: store.subtitleAppearance,
-                backgroundColor: store.subtitleBackgroundColor,
-                outlineColor: store.subtitleOutlineColor,
-                assStyling: store.assStyling,
-                subtitleScale: 1.0,
-                subtitleOffset: 95,
-                isHUDVisible: isHUDVisible
-            )
-            .allowsHitTesting(false)
-
-            // Layer 2: Full-screen landscape gesture layer
-            PlayerGestureOverlay(
-                isLocked: isLocked,
-                seekInterval: store.seekIntervalSeconds,
-                onSingleTap: {
-                    toggleControls()
-                },
-                onDoubleTapSeek: { delta in
-                    controller.seek(by: delta)
-                    if showControls {
-                        scheduleControlsHide()
+                // Layer 2: Full-screen landscape gesture layer
+                PlayerGestureOverlay(
+                    isLocked: isLocked,
+                    seekInterval: store.seekIntervalSeconds,
+                    onSingleTap: {
+                        toggleControls()
+                    },
+                    onDoubleTapSeek: { delta in
+                        controller.seek(by: delta)
+                        if showControls {
+                            scheduleControlsHide()
+                        }
+                    },
+                    onDoubleTapCenter: {
+                        togglePlayPauseAndPersist()
+                    },
+                    onPinchFillMode: { shouldFill in
+                        let mode: VideoFillMode = shouldFill ? .fill : .fit
+                        store.videoFillMode = mode
+                        controller.setFillMode(mode)
+                    },
+                    onLongPressBoost: { active in
+                        controller.setTemporaryBoostRate(active)
                     }
-                },
-                onDoubleTapCenter: {
-                    togglePlayPauseAndPersist()
-                },
-                onPinchFillMode: { shouldFill in
-                    let mode: VideoFillMode = shouldFill ? .fill : .fit
-                    store.videoFillMode = mode
-                    controller.setFillMode(mode)
-                },
-                onLongPressBoost: { active in
-                    controller.setTemporaryBoostRate(active)
-                }
-            )
-            .ignoresSafeArea()
+                )
+                .ignoresSafeArea()
+                .allowsHitTesting(activeSheet == nil)
 
-            // Layer 3: Quality telemetry inspector card (interactive copy button when HUD visible)
-            if isTelemetryVisible {
-                telemetryOverlay
-                    .allowsHitTesting(isHUDVisible)
-                    .transition(.opacity)
-            }
-
-            // Layer 4: Buffering / caching spinner when HUD center button is not shown
-            if isBufferingIndicatorVisible && (!isHUDVisible) {
-                ProgressView()
-                    .progressViewStyle(.circular)
-                    .tint(.white)
-                    .scaleEffect(1.3)
-                    .padding(20)
-                    .nativeGlassSurface(in: Circle())
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-            }
-
-            // Layer 5: Lock indicator OR full landscape frosted-glass HUD (hidden while drawer is open)
-            if !controller.hasError && activeSheet == nil {
-                if isLocked {
-                    if showControls {
-                        lockedUnlockOverlay
-                            .transition(.opacity.combined(with: .scale(scale: 0.94)))
-                    }
-                } else if showControls {
-                    hudOverlay
+                // Layer 3: Quality telemetry inspector card (interactive copy button when HUD visible)
+                if isTelemetryVisible {
+                    telemetryOverlay
+                        .allowsHitTesting(isHUDVisible)
                         .transition(.opacity)
                 }
-            }
 
-            // Layer 5.25: Floating "Skip Intro" / "Skip Recap" glass pill
-            ZStack {
-                if let segment = activeSkipSegment {
-                    skipSegmentOverlay(for: segment)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                // Layer 4: Buffering / caching spinner when HUD center button is not shown
+                if isBufferingIndicatorVisible && (!isHUDVisible) && activeSheet == nil {
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .tint(.white)
+                        .scaleEffect(1.3)
+                        .padding(20)
+                        .nativeGlassSurface(in: Circle())
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
+
+                // Layer 5: Lock indicator OR full landscape frosted-glass HUD (hidden while drawer is open)
+                if !controller.hasError && activeSheet == nil {
+                    if isLocked {
+                        if showControls {
+                            lockedUnlockOverlay
+                                .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                        }
+                    } else if showControls {
+                        hudOverlay
+                            .transition(.opacity)
+                    }
+                }
+
+                // Layer 5.25: Floating "Skip Intro" / "Skip Recap" glass pill
+                ZStack {
+                    if let segment = activeSkipSegment {
+                        skipSegmentOverlay(for: segment)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
+                .animation(.spring(response: 0.28, dampingFraction: 0.86), value: activeSkipSegment?.id)
+
+                // Layer 5.5: Stremio "Up Next" floating glass popup card
+                ZStack {
+                    if isNextEpisodePopupVisible, let next = nextEpisode {
+                        nextEpisodePopupOverlay(for: next)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
+                .animation(.spring(response: 0.30, dampingFraction: 0.86), value: isNextEpisodePopupVisible)
+
+                // Layer 6: Playback error recovery card
+                if controller.hasError {
+                    errorOverlayCard
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                }
+
+                // Layer 7: Landscape trailing side drawer (Tracks / Subtitles / Settings / Episodes)
+                if let sheet = activeSheet {
+                    sideDrawerOverlay(
+                        for: sheet,
+                        drawerWidth: drawerWidth,
+                        safeAreaInsets: viewport.safeAreaInsets
+                    )
+                    .transition(.opacity)
+                    .zIndex(50)
                 }
             }
-            .animation(.spring(response: 0.28, dampingFraction: 0.86), value: activeSkipSegment?.id)
-
-            // Layer 5.5: Stremio "Up Next" floating glass popup card
-            ZStack {
-                if isNextEpisodePopupVisible, let next = nextEpisode {
-                    nextEpisodePopupOverlay(for: next)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
-                }
-            }
-            .animation(.spring(response: 0.30, dampingFraction: 0.86), value: isNextEpisodePopupVisible)
-
-            // Layer 6: Playback error recovery card
-            if controller.hasError {
-                errorOverlayCard
-                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
-            }
-
-        }
-        .sheet(item: $activeSheet) { sheet in
-            playerSheet(for: sheet)
-                .tint(LumenfinTheme.accent)
-                .presentationSizing(.form)
+            .animation(.spring(response: 0.28, dampingFraction: 0.88), value: activeSheet)
         }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
@@ -424,7 +437,62 @@ public struct PlayerView: View {
         }
     }
 
-    // MARK: - Playback sheets
+    // MARK: - Playback Side Drawer
+
+    private func sideDrawerWidth(for viewportSize: CGSize) -> CGFloat {
+        let totalWidth = viewportSize.width
+        let preferred = totalWidth * 0.47
+        return min(max(preferred, 336), 400)
+    }
+
+    private func sideDrawerOverlay(
+        for sheet: ActiveSheet,
+        drawerWidth: CGFloat,
+        safeAreaInsets: EdgeInsets
+    ) -> some View {
+        let trailingPad = max(12 - safeAreaInsets.trailing, 4)
+
+        return ZStack(alignment: .trailing) {
+            Color.black.opacity(0.28)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    dismissSideDrawer()
+                }
+                .accessibilityHidden(true)
+
+            playerSheet(for: sheet)
+                .tint(LumenfinTheme.accent)
+                .frame(width: drawerWidth)
+                .frame(maxHeight: .infinity)
+                .background {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                .fill(Color(hex: 0x0C0C11, alpha: 0.84))
+                        )
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
+                )
+                .shadow(color: Color.black.opacity(0.55), radius: 24, x: -6, y: 0)
+                .padding(.top, 10)
+                .padding(.bottom, 10)
+                .padding(.trailing, trailingPad)
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+        }
+    }
+
+    private func dismissSideDrawer() {
+        withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
+            activeSheet = nil
+        }
+        if showControls {
+            scheduleControlsHide()
+        }
+    }
 
     @ViewBuilder
     private func playerSheet(for sheet: ActiveSheet) -> some View {
@@ -435,7 +503,7 @@ public struct PlayerView: View {
                 session: session,
                 initialTab: initialTab,
                 onClose: {
-                    activeSheet = nil
+                    dismissSideDrawer()
                 }
             )
         case .settings:
@@ -451,7 +519,7 @@ public struct PlayerView: View {
                     copyStreamURL()
                 },
                 onClose: {
-                    activeSheet = nil
+                    dismissSideDrawer()
                 }
             )
         case .episodes(let initialTab):
@@ -459,7 +527,7 @@ public struct PlayerView: View {
                 session: session,
                 initialTab: initialTab,
                 onClose: {
-                    activeSheet = nil
+                    dismissSideDrawer()
                 },
                 onSelectEpisode: { episode in
                     await switchToEpisode(episode)
