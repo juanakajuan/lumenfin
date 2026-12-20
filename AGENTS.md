@@ -15,10 +15,9 @@ When the user says **"ship it"** (case-insensitive):
 
 Only run this sequence when checks for the current change have already passed. If a check fails or the merge cannot proceed cleanly, stop and report the blocker instead of forcing it.
 
-## Visual Changes (Before & After Screenshots)
+## Visual Progress Screenshots (Required)
 
-Whenever making UI, layout, styling, icon, or other visual changes in either the Linux desktop app or the iOS app:
+For any UI, visual, HUD, shader, or layout work in Deepvein:
 
-1. Capture **before** and **after** screenshots of the affected screens/elements (using the `verify` skill for Linux desktop and `verify-ios` for iOS, or before/after asset renders when changing standalone icons/artwork).
-2. Show the before and after images directly inline in the conversation (for example, side-by-side in an `html_render` visual or embedded Markdown images) so the user can inspect the visual difference immediately without opening the app themselves.
-3. If a screenshot cannot be captured in the current environment (for example, a simulator or display host is unreachable), state the exact blocker instead of skipping silently.
+1. **Share progress screenshots** whenever there is visual progress to show (at milestones and when changes are ready), embedded using Markdown image syntax with absolute file paths. Do not capture or compare before/after screenshots.
+2. **Inspect every screenshot yourself** (`read_file` on the `.png`) before showing it to the user to catch clipping, overlap, low contrast, or unreadable text.
