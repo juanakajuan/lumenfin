@@ -892,21 +892,8 @@ public struct DetailView: View {
 
     private func handlePrimaryPlay() {
         if canDirectResume,
-           let saved = activeHistoryEntry?.lastStream,
-           let streamURL = saved.url
+           let directStream = activeHistoryEntry?.lastStream?.asStreamSource()
         {
-            let directStream = StreamSource(
-                addonName: saved.name.isEmpty ? "Saved Stream" : saved.name,
-                bingeGroup: saved.bingeGroup,
-                name: saved.name,
-                description: saved.description,
-                label: saved.label,
-                url: streamURL,
-                external: false,
-                headers: saved.headers,
-                subtitles: [],
-                providerURL: saved.providerURL
-            )
             store.startPlayback(meta: fullMeta, episode: primaryEpisode, stream: directStream)
             return
         }
