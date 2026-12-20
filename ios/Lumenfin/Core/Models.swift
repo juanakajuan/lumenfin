@@ -506,6 +506,7 @@ public struct WatchHistoryEntry: Codable, Hashable, Identifiable, Sendable {
     public var meta: MediaMeta
     public var videoId: String
     public var episodeTitle: String?
+    public var episodeThumbnail: URL?
     public var season: Int?
     public var episode: Int?
     public var positionSeconds: Double
@@ -526,11 +527,69 @@ public struct WatchHistoryEntry: Codable, Hashable, Identifiable, Sendable {
         watched
     }
 
-    public var subtitleLabel: String {
+    public var isSeriesEpisode: Bool {
+        if meta.isSeries || videoId != meta.primaryVideoId {
+            return true
+        }
         if let season, let episode, season > 0 || episode > 0 {
-            let code = String(format: "S%02dE%02d", season, episode)
-            if let episodeTitle, !episodeTitle.isEmpty {
-                return "\(code) · \(episodeTitle)"
+            return true
+        }
+        return Self.parseSeasonEpisode(from: videoId, metaId: meta.id) != nil
+    }
+
+    public var matchedVideo: VideoEpisode? {
+        if let exact = meta.videos.first(where: { $0.id == videoId }) {
+            return exact
+        }
+        let parsed = Self.parseSeasonEpisode(from: videoId, metaId: meta.id)
+        let targetSeason = season ?? parsed?.season
+        let targetEpisode = episode ?? parsed?.episode
+        if let targetSeason, let targetEpisode, targetSeason > 0 || targetEpisode > 0 {
+            return meta.videos.first(where: { $0.season == targetSeason && $0.episode == targetEpisode })
+        }
+        return nil
+    }
+
+    public var resolvedEpisodeThumbnail: URL? {
+        episodeThumbnail ?? matchedVideo?.thumbnail
+    }
+
+    /// Ordered artwork candidates for Continue Watching: episode still -> widescreen backdrop -> poster.
+    public var continueWatchingArtworkURLs: [URL] {
+        var urls: [URL] = []
+        for candidate in [resolvedEpisodeThumbnail, meta.background, meta.poster] {
+            if let candidate, !urls.contains(candidate) {
+                urls.append(candidate)
+            }
+        }
+        return urls
+    }
+
+    /// Episode preview still when available, falling back to widescreen backdrop, then poster.
+    public var continueWatchingArtworkURL: URL? {
+        continueWatchingArtworkURLs.first
+    }
+
+    public var needsContinueWatchingMetadataHydration: Bool {
+        if isSeriesEpisode {
+            let trimmedTitle = (episodeTitle ?? matchedVideo?.title)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let hasTitle = !trimmedTitle.isEmpty && trimmedTitle != meta.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return resolvedEpisodeThumbnail == nil || !hasTitle || meta.background == nil
+        }
+        return meta.background == nil
+    }
+
+    public var subtitleLabel: String {
+        let parsed = Self.parseSeasonEpisode(from: videoId, metaId: meta.id)
+        let resolvedSeason = season ?? matchedVideo?.season ?? parsed?.season
+        let resolvedEpisodeNumber = episode ?? matchedVideo?.episode ?? parsed?.episode
+        if let resolvedSeason, let resolvedEpisodeNumber, resolvedSeason > 0 || resolvedEpisodeNumber > 0 {
+            let code = String(format: "S%02dE%02d", resolvedSeason, resolvedEpisodeNumber)
+            let rawTitle = (episodeTitle ?? matchedVideo?.title)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let rawTitle, !rawTitle.isEmpty, rawTitle != meta.name.trimmingCharacters(in: .whitespacesAndNewlines) {
+                return "\(code) · \(rawTitle)"
             }
             return code
         }
@@ -565,22 +624,19 @@ public struct WatchHistoryEntry: Codable, Hashable, Identifiable, Sendable {
     }
 
     public var resolvedEpisode: VideoEpisode? {
-        if let matched = meta.videos.first(where: { $0.id == videoId }) {
+        if let matched = matchedVideo {
             return matched
         }
         let parsed = Self.parseSeasonEpisode(from: videoId, metaId: meta.id)
         let resolvedSeason = season ?? parsed?.season
         let resolvedEpisodeNumber = episode ?? parsed?.episode
-        let isSeriesEpisode = meta.isSeries
-            || videoId != meta.primaryVideoId
-            || resolvedSeason != nil
-            || resolvedEpisodeNumber != nil
         guard isSeriesEpisode else { return nil }
         return VideoEpisode(
             id: videoId,
             title: episodeTitle ?? "",
             season: resolvedSeason ?? 0,
-            episode: resolvedEpisodeNumber ?? 0
+            episode: resolvedEpisodeNumber ?? 0,
+            thumbnail: episodeThumbnail
         )
     }
 
@@ -588,6 +644,7 @@ public struct WatchHistoryEntry: Codable, Hashable, Identifiable, Sendable {
         meta: MediaMeta,
         videoId: String,
         episodeTitle: String? = nil,
+        episodeThumbnail: URL? = nil,
         season: Int? = nil,
         episode: Int? = nil,
         positionSeconds: Double = 0,
@@ -601,6 +658,7 @@ public struct WatchHistoryEntry: Codable, Hashable, Identifiable, Sendable {
         self.meta = meta
         self.videoId = videoId
         self.episodeTitle = episodeTitle
+        self.episodeThumbnail = episodeThumbnail
         self.season = season
         self.episode = episode
         self.positionSeconds = positionSeconds
@@ -613,7 +671,7 @@ public struct WatchHistoryEntry: Codable, Hashable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case meta, videoId, episodeTitle, season, episode, positionSeconds, durationSeconds, watched, timesWatched, updatedAt, bingeGroup, lastStream
+        case meta, videoId, episodeTitle, episodeThumbnail, season, episode, positionSeconds, durationSeconds, watched, timesWatched, updatedAt, bingeGroup, lastStream
     }
 
     public init(from decoder: Decoder) throws {
@@ -621,6 +679,7 @@ public struct WatchHistoryEntry: Codable, Hashable, Identifiable, Sendable {
         self.meta = try c.decode(MediaMeta.self, forKey: .meta)
         self.videoId = try c.decode(String.self, forKey: .videoId)
         self.episodeTitle = try c.decodeIfPresent(String.self, forKey: .episodeTitle)
+        self.episodeThumbnail = try c.decodeIfPresent(URL.self, forKey: .episodeThumbnail)
         self.season = try c.decodeIfPresent(Int.self, forKey: .season)
         self.episode = try c.decodeIfPresent(Int.self, forKey: .episode)
         self.positionSeconds = try c.decodeIfPresent(Double.self, forKey: .positionSeconds) ?? 0

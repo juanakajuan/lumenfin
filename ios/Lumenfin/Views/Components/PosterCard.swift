@@ -137,19 +137,25 @@ public struct PosterCard: View {
 
 public struct ContinueWatchingCard: View {
     public let entry: WatchHistoryEntry
+    public let width: CGFloat?
     public let onDismiss: (() -> Void)?
 
-    public init(entry: WatchHistoryEntry, onDismiss: (() -> Void)? = nil) {
+    public init(
+        entry: WatchHistoryEntry,
+        width: CGFloat? = 240,
+        onDismiss: (() -> Void)? = nil
+    ) {
         self.entry = entry
+        self.width = width
         self.onDismiss = onDismiss
     }
 
     private var matchedVideo: VideoEpisode? {
-        entry.meta.videos.first(where: { $0.id == entry.videoId })
+        entry.matchedVideo
     }
 
-    private var artworkURL: URL? {
-        matchedVideo?.thumbnail ?? entry.meta.background ?? entry.meta.poster
+    private var artworkURLs: [URL] {
+        entry.continueWatchingArtworkURLs
     }
 
     private var episodeCodeLabel: String? {
@@ -159,21 +165,8 @@ public struct ContinueWatchingCard: View {
         if let season = entry.season, let episode = entry.episode, season > 0 || episode > 0 {
             return "S\(season) E\(episode)"
         }
-        guard entry.videoId != entry.meta.id else { return nil }
-        let prefix = "\(entry.meta.id):"
-        if entry.videoId.hasPrefix(prefix) {
-            let rest = entry.videoId.dropFirst(prefix.count)
-            let parts = rest.split(separator: ":")
-            if parts.count == 2, let season = Int(parts[0]), let episode = Int(parts[1]) {
-                return "S\(season) E\(episode)"
-            }
-        }
-        if entry.meta.isSeries {
-            let parts = entry.videoId.split(separator: ":")
-            if parts.count == 3, !parts[0].isEmpty,
-               let season = Int(parts[1]), let episode = Int(parts[2]) {
-                return "S\(season) E\(episode)"
-            }
+        if let parsed = WatchHistoryEntry.parseSeasonEpisode(from: entry.videoId, metaId: entry.meta.id) {
+            return "S\(parsed.season) E\(parsed.episode)"
         }
         return nil
     }
@@ -215,77 +208,78 @@ public struct ContinueWatchingCard: View {
     }
 
     public var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            Color.clear
-                .frame(width: 240, height: 135)
-                .overlay {
-                    backdropImage
-                }
-                .overlay {
-                    LumenfinTheme.cardBottomScrim
-                }
-                .overlay(alignment: .topLeading) {
-                    if let onDismiss {
-                        dismissButton(action: onDismiss)
-                            .padding(10)
-                    }
-                }
-                .overlay(alignment: .topTrailing) {
-                    if let remaining = remainingTimeLabel {
-                        Text(remaining)
-                            .font(.system(size: 11, weight: .bold).monospacedDigit())
-                            .foregroundStyle(LumenfinTheme.fgPrimary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(Color(hex: 0x0B0B0B, alpha: 0.80))
-                            )
-                            .padding(10)
-                    }
-                }
-
-            VStack(alignment: .leading, spacing: 8) {
-                VStack(alignment: .leading, spacing: 1) {
-                    if let code = episodeCodeLabel {
-                        Text(code)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(LumenfinTheme.fgSecondary)
-                            .lineLimit(1)
-                    }
-
-                    Text(entry.meta.name)
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-                        .lineLimit(1)
-
-                    if let epTitle = episodeTitleLabel {
-                        Text(epTitle)
-                            .font(.system(size: 12, weight: .regular))
-                            .foregroundStyle(LumenfinTheme.fgSecondary)
-                            .lineLimit(1)
-                    }
-                }
-
-                if let progress = clampedProgress {
-                    progressBar(progress: progress)
+        Color.clear
+            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            .overlay {
+                backdropImage
+            }
+            .overlay {
+                LumenfinTheme.cardBottomScrim
+            }
+            .overlay(alignment: .topLeading) {
+                if let onDismiss {
+                    dismissButton(action: onDismiss)
+                        .padding(10)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 10)
-        }
-        .frame(width: 240, height: 135)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1.5)
-        }
-        .contentShape(Rectangle())
+            .overlay(alignment: .topTrailing) {
+                if let remaining = remainingTimeLabel {
+                    Text(remaining)
+                        .font(.system(size: 11, weight: .bold).monospacedDigit())
+                        .foregroundStyle(LumenfinTheme.fgPrimary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color(hex: 0x0B0B0B, alpha: 0.80))
+                        )
+                        .padding(10)
+                }
+            }
+            .overlay(alignment: .bottomLeading) {
+                VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        if let code = episodeCodeLabel {
+                            Text(code)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(LumenfinTheme.fgSecondary)
+                                .lineLimit(1)
+                        }
+
+                        Text(entry.meta.name)
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(LumenfinTheme.fgPrimary)
+                            .lineLimit(1)
+
+                        if let epTitle = episodeTitleLabel {
+                            Text(epTitle)
+                                .font(.system(size: 12, weight: .regular))
+                                .foregroundStyle(LumenfinTheme.fgSecondary)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    if let progress = clampedProgress {
+                        progressBar(progress: progress)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
+            }
+            .frame(width: width)
+            .frame(maxWidth: width == nil ? .infinity : nil)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1.5)
+            }
+            .contentShape(Rectangle())
     }
 
     @ViewBuilder
     private var backdropImage: some View {
-        CachedAsyncImage(url: artworkURL, maxPixelSize: 480) { image in
+        let maxPixels = max(480, (width ?? 360) * 3.0)
+        CachedAsyncImage(urls: artworkURLs, maxPixelSize: maxPixels) { image in
             image
                 .resizable()
                 .scaledToFill()

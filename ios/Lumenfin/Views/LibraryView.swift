@@ -66,6 +66,14 @@ public struct LibraryView: View {
         store.continueWatchingEntries
     }
 
+    private var continueWatchingHydrationKey: String {
+        guard selectedSegment == .history else { return "" }
+        return continueWatchingEntries
+            .filter(\.needsContinueWatchingMetadataHydration)
+            .map(\.id)
+            .joined(separator: "|")
+    }
+
     public var body: some View {
         NavigationStack(path: $navigationPath) {
             ZStack {
@@ -103,6 +111,10 @@ public struct LibraryView: View {
             }
             .sheet(item: $streamPickerTarget) { target in
                 StreamPickerSheet(meta: target.meta, episode: target.episode)
+            }
+            .task(id: continueWatchingHydrationKey) {
+                guard !continueWatchingHydrationKey.isEmpty else { return }
+                await store.hydrateContinueWatchingMetadataIfNeeded()
             }
             .confirmationDialog(
                 "Clear Watch History?",
@@ -375,8 +387,8 @@ private struct HistoryEntryRow: View {
     let onResume: () -> Void
     let onRemove: () -> Void
 
-    private var artworkURL: URL? {
-        entry.meta.background ?? entry.meta.poster
+    private var artworkURLs: [URL] {
+        entry.continueWatchingArtworkURLs
     }
 
     private var clampedProgress: Double {
@@ -468,7 +480,7 @@ private struct HistoryEntryRow: View {
 
     @ViewBuilder
     private var thumbnailImage: some View {
-        CachedAsyncImage(url: artworkURL, maxPixelSize: 320) { image in
+        CachedAsyncImage(urls: artworkURLs, maxPixelSize: 320) { image in
             image
                 .resizable()
                 .scaledToFill()

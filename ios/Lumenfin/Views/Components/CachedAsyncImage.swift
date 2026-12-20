@@ -124,7 +124,7 @@ public final class ImagePipeline: @unchecked Sendable {
 }
 
 public struct CachedAsyncImage<Content: View, Placeholder: View>: View {
-    private let url: URL?
+    private let urls: [URL]
     private let maxPixelSize: Int
     private let blur: Bool
     private let content: (Image) -> Content
@@ -140,7 +140,21 @@ public struct CachedAsyncImage<Content: View, Placeholder: View>: View {
         @ViewBuilder content: @escaping (Image) -> Content,
         @ViewBuilder placeholder: @escaping () -> Placeholder
     ) {
-        self.url = url
+        self.urls = url.map { [$0] } ?? []
+        self.maxPixelSize = max(32, Int(maxPixelSize.rounded()))
+        self.blur = blur
+        self.content = content
+        self.placeholder = placeholder
+    }
+
+    public init(
+        urls: [URL],
+        maxPixelSize: CGFloat = 420,
+        blur: Bool = false,
+        @ViewBuilder content: @escaping (Image) -> Content,
+        @ViewBuilder placeholder: @escaping () -> Placeholder
+    ) {
+        self.urls = urls
         self.maxPixelSize = max(32, Int(maxPixelSize.rounded()))
         self.blur = blur
         self.content = content
@@ -148,18 +162,33 @@ public struct CachedAsyncImage<Content: View, Placeholder: View>: View {
     }
 
     private var requestKey: String {
-        guard let url else { return "" }
-        return "\(url.absoluteString)#\(maxPixelSize)#\(blur ? 1 : 0)"
+        guard !urls.isEmpty else { return "" }
+        let joined = urls.map(\.absoluteString).joined(separator: "|")
+        return "\(joined)#\(maxPixelSize)#\(blur ? 1 : 0)"
+    }
+
+    private func firstCachedImage() -> UIImage? {
+        for url in urls {
+            if let cached = ImagePipeline.shared.cachedImage(for: url, maxPixelSize: maxPixelSize, blur: blur) {
+                return cached
+            }
+        }
+        return nil
     }
 
     public var body: some View {
         let key = requestKey
         let resolvedImage: UIImage? = {
-            if let url, let cached = ImagePipeline.shared.cachedImage(for: url, maxPixelSize: maxPixelSize, blur: blur) {
+            if let primary = urls.first,
+               let cached = ImagePipeline.shared.cachedImage(for: primary, maxPixelSize: maxPixelSize, blur: blur)
+            {
                 return cached
             }
-            if loadedKey == key {
+            if loadedKey == key, let loadedImage {
                 return loadedImage
+            }
+            if let fallbackCached = firstCachedImage() {
+                return fallbackCached
             }
             return nil
         }()
@@ -172,23 +201,28 @@ public struct CachedAsyncImage<Content: View, Placeholder: View>: View {
             }
         }
         .task(id: key) {
-            guard let url else {
+            guard !urls.isEmpty else {
                 loadedImage = nil
                 loadedKey = nil
                 return
             }
-            if let cached = ImagePipeline.shared.cachedImage(for: url, maxPixelSize: maxPixelSize, blur: blur) {
+            if let primary = urls.first,
+               let cached = ImagePipeline.shared.cachedImage(for: primary, maxPixelSize: maxPixelSize, blur: blur)
+            {
                 if loadedKey != key || loadedImage !== cached {
                     loadedImage = cached
                     loadedKey = key
                 }
                 return
             }
-            let fetched = await ImagePipeline.shared.image(for: url, maxPixelSize: maxPixelSize, blur: blur)
-            guard !Task.isCancelled else { return }
-            if let fetched {
-                loadedImage = fetched
-                loadedKey = key
+            for url in urls {
+                guard !Task.isCancelled else { return }
+                if let fetched = await ImagePipeline.shared.image(for: url, maxPixelSize: maxPixelSize, blur: blur) {
+                    guard !Task.isCancelled else { return }
+                    loadedImage = fetched
+                    loadedKey = key
+                    return
+                }
             }
         }
     }

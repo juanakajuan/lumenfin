@@ -349,6 +349,7 @@ public final class AppStore {
     @ObservationIgnored private var discoverCacheDirty: Bool = true
     @ObservationIgnored private var cachedDiscoverTypes: [String] = []
     @ObservationIgnored private var cachedDiscoverCatalogsByKind: [String: [DiscoverCatalogOption]] = [:]
+    @ObservationIgnored private var attemptedContinueWatchingHydrationKeys: Set<String> = []
 
     public init() {
         self.stremioClient = StremioClient()
@@ -990,10 +991,156 @@ public final class AppStore {
                 kind: meta.kind,
                 id: meta.id
             ) {
+                enrichHistoryMetadata(with: full)
                 return full
             }
         }
         return meta
+    }
+
+    /// Backfills episode preview thumbnails, episode titles, and widescreen backdrops
+    /// onto slim or synced Continue Watching entries so cards show episode stills instead of posters.
+    public func hydrateContinueWatchingMetadataIfNeeded() async {
+        let entries = continueWatchingEntries
+        guard !entries.isEmpty else { return }
+
+        // First apply any already-loaded library metadata without network calls.
+        let libraryByKey = Dictionary(
+            library.map { (Self.libraryKey(kind: $0.kind, id: $0.id), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var libraryMetasToApply: [MediaMeta] = []
+        var seenLibraryKeys = Set<String>()
+        for entry in entries where entry.needsContinueWatchingMetadataHydration {
+            let key = Self.libraryKey(kind: entry.meta.kind, id: entry.meta.id)
+            if seenLibraryKeys.insert(key).inserted,
+               let libMeta = libraryByKey[key],
+               !libMeta.videos.isEmpty || libMeta.background != nil
+            {
+                libraryMetasToApply.append(libMeta)
+            }
+        }
+        if !libraryMetasToApply.isEmpty {
+            enrichHistoryMetadata(with: libraryMetasToApply)
+        }
+
+        // Now fetch full meta for any Continue Watching titles still missing episode stills/backdrops.
+        let remainingEntries = continueWatchingEntries
+        var metasToFetchByKey: [String: MediaMeta] = [:]
+        var newlyAttemptedKeys: [String] = []
+        for entry in remainingEntries where entry.needsContinueWatchingMetadataHydration {
+            guard !attemptedContinueWatchingHydrationKeys.contains(entry.id) else { continue }
+            newlyAttemptedKeys.append(entry.id)
+            let mediaKey = Self.libraryKey(kind: entry.meta.kind, id: entry.meta.id)
+            if metasToFetchByKey[mediaKey] == nil {
+                metasToFetchByKey[mediaKey] = entry.meta
+            }
+        }
+
+        guard !metasToFetchByKey.isEmpty else { return }
+        for key in newlyAttemptedKeys {
+            attemptedContinueWatchingHydrationKeys.insert(key)
+        }
+
+        let addonsSnapshot = addons
+        let client = stremioClient
+        let targets = Array(metasToFetchByKey.values)
+        var fetchedMetas: [MediaMeta] = []
+
+        await withTaskGroup(of: MediaMeta?.self) { group in
+            for targetMeta in targets {
+                let supporting = addonsSnapshot.filter {
+                    $0.supports(resource: "meta", kind: targetMeta.kind, id: targetMeta.id)
+                }
+                guard !supporting.isEmpty else { continue }
+                group.addTask {
+                    for addon in supporting {
+                        if let full = try? await client.fetchMeta(
+                            addon: addon,
+                            kind: targetMeta.kind,
+                            id: targetMeta.id
+                        ) {
+                            return full
+                        }
+                    }
+                    return nil
+                }
+            }
+
+            for await result in group {
+                if let full = result {
+                    fetchedMetas.append(full)
+                }
+            }
+        }
+
+        if !fetchedMetas.isEmpty {
+            enrichHistoryMetadata(with: fetchedMetas)
+        }
+    }
+
+    public func enrichHistoryMetadata(with fullMeta: MediaMeta) {
+        enrichHistoryMetadata(with: [fullMeta])
+    }
+
+    public func enrichHistoryMetadata(with fullMetas: [MediaMeta]) {
+        guard !fullMetas.isEmpty, !history.isEmpty else { return }
+        let byKey = Dictionary(
+            fullMetas.map { (Self.libraryKey(kind: $0.kind, id: $0.id), $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+
+        var updatedHistory = history
+        var didChange = false
+
+        for index in updatedHistory.indices {
+            var entry = updatedHistory[index]
+            let key = Self.libraryKey(kind: entry.meta.kind, id: entry.meta.id)
+            guard let fullMeta = byKey[key] else { continue }
+
+            let mergedMeta = Self.preservingArtwork(fullMeta.slimSummary(), fallback: entry.meta)
+            if mergedMeta != entry.meta {
+                entry.meta = mergedMeta
+                didChange = true
+            }
+
+            let parsed = Self.parseSeasonEpisode(from: entry.videoId, metaId: entry.meta.id)
+            let targetSeason = entry.season ?? parsed?.season
+            let targetEpisode = entry.episode ?? parsed?.episode
+
+            let matchedVideo = fullMeta.videos.first(where: { $0.id == entry.videoId })
+                ?? (targetSeason != nil && targetEpisode != nil
+                    ? fullMeta.videos.first(where: { $0.season == targetSeason && $0.episode == targetEpisode })
+                    : nil)
+
+            if let matchedVideo {
+                if let thumb = matchedVideo.thumbnail, entry.episodeThumbnail != thumb {
+                    entry.episodeThumbnail = thumb
+                    didChange = true
+                }
+                let trimmedMatchedTitle = matchedVideo.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                let currentTitleEmpty = entry.episodeTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
+                if currentTitleEmpty && !trimmedMatchedTitle.isEmpty {
+                    entry.episodeTitle = trimmedMatchedTitle
+                    didChange = true
+                }
+                if entry.season == nil && matchedVideo.season > 0 {
+                    entry.season = matchedVideo.season
+                    didChange = true
+                }
+                if entry.episode == nil && matchedVideo.episode > 0 {
+                    entry.episode = matchedVideo.episode
+                    didChange = true
+                }
+            }
+
+            updatedHistory[index] = entry
+        }
+
+        if didChange {
+            history = updatedHistory
+            scheduleSave()
+        }
     }
 
     public func fetchStreams(kind: String, videoId: String) async throws -> [StreamSource] {
@@ -1098,6 +1245,7 @@ public final class AppStore {
         }
         addonStatusMessage = "Refreshed \(refreshed.name)."
         addonErrorMessage = nil
+        attemptedContinueWatchingHydrationKeys.removeAll()
         saveProfile()
         await refreshBoard()
     }
@@ -1117,6 +1265,7 @@ public final class AppStore {
                 addons.append(addon)
                 addonStatusMessage = "Installed \(addon.name)."
             }
+            attemptedContinueWatchingHydrationKeys.removeAll()
             saveProfile()
             await refreshBoard()
         } catch {
@@ -1127,6 +1276,7 @@ public final class AppStore {
     public func removeAddon(_ addon: Addon) {
         guard !isCoreAddon(addon) else { return }
         addons.removeAll { $0.id == addon.id }
+        attemptedContinueWatchingHydrationKeys.removeAll()
         saveProfile()
         Task { [weak self] in
             await self?.refreshBoard()
@@ -1442,13 +1592,18 @@ public final class AppStore {
             ? durationSeconds
             : (existing?.durationSeconds ?? 0)
         let resolvedSavedStream = lastStream ?? SavedStream(from: stream)
+        let matchedMetaVideo = meta.videos.first(where: { $0.id == videoId })
+        let resolvedEpisodeThumbnail = episode?.thumbnail
+            ?? matchedMetaVideo?.thumbnail
+            ?? existing?.resolvedEpisodeThumbnail
 
         let entry = WatchHistoryEntry(
-            meta: meta.slimSummary(),
+            meta: Self.preservingArtwork(meta.slimSummary(), fallback: existing?.meta),
             videoId: videoId,
-            episodeTitle: episode?.title ?? existing?.episodeTitle,
-            season: episode?.season ?? existing?.season,
-            episode: episode?.episode ?? existing?.episode,
+            episodeTitle: episode?.title ?? matchedMetaVideo?.title ?? existing?.episodeTitle,
+            episodeThumbnail: resolvedEpisodeThumbnail,
+            season: episode?.season ?? matchedMetaVideo?.season ?? existing?.season,
+            episode: episode?.episode ?? matchedMetaVideo?.episode ?? existing?.episode,
             positionSeconds: sanitizedPosition,
             durationSeconds: sanitizedDuration,
             watched: resolvedWatched,
@@ -1503,12 +1658,14 @@ public final class AppStore {
     ) {
         let videoId = episode?.id ?? meta.primaryVideoId
         let existing = historyEntry(for: meta, videoId: videoId)
+        let matchedMetaVideo = meta.videos.first(where: { $0.id == videoId })
         let entry = WatchHistoryEntry(
-            meta: meta.slimSummary(),
+            meta: Self.preservingArtwork(meta.slimSummary(), fallback: existing?.meta),
             videoId: videoId,
-            episodeTitle: episode?.title ?? existing?.episodeTitle,
-            season: episode?.season ?? existing?.season,
-            episode: episode?.episode ?? existing?.episode,
+            episodeTitle: episode?.title ?? matchedMetaVideo?.title ?? existing?.episodeTitle,
+            episodeThumbnail: episode?.thumbnail ?? matchedMetaVideo?.thumbnail ?? existing?.resolvedEpisodeThumbnail,
+            season: episode?.season ?? matchedMetaVideo?.season ?? existing?.season,
+            episode: episode?.episode ?? matchedMetaVideo?.episode ?? existing?.episode,
             positionSeconds: existing?.positionSeconds ?? 0,
             durationSeconds: existing?.durationSeconds ?? 0,
             watched: existing?.watched ?? false,
@@ -1539,12 +1696,14 @@ public final class AppStore {
             timesWatched = existing?.timesWatched ?? 0
         }
 
+        let matchedMetaVideo = meta.videos.first(where: { $0.id == videoId })
         let entry = WatchHistoryEntry(
-            meta: meta.slimSummary(),
+            meta: Self.preservingArtwork(meta.slimSummary(), fallback: existing?.meta),
             videoId: videoId,
-            episodeTitle: episode?.title ?? existing?.episodeTitle,
-            season: episode?.season ?? existing?.season,
-            episode: episode?.episode ?? existing?.episode,
+            episodeTitle: episode?.title ?? matchedMetaVideo?.title ?? existing?.episodeTitle,
+            episodeThumbnail: episode?.thumbnail ?? matchedMetaVideo?.thumbnail ?? existing?.resolvedEpisodeThumbnail,
+            season: episode?.season ?? matchedMetaVideo?.season ?? existing?.season,
+            episode: episode?.episode ?? matchedMetaVideo?.episode ?? existing?.episode,
             positionSeconds: existing?.positionSeconds ?? 0,
             durationSeconds: existing?.durationSeconds ?? 0,
             watched: watched,
@@ -1594,9 +1753,10 @@ public final class AppStore {
             }
 
             let entry = WatchHistoryEntry(
-                meta: slimMeta,
+                meta: Self.preservingArtwork(slimMeta, fallback: existing?.meta),
                 videoId: episode.id,
                 episodeTitle: episode.title,
+                episodeThumbnail: episode.thumbnail ?? existing?.resolvedEpisodeThumbnail,
                 season: episode.season,
                 episode: episode.episode,
                 positionSeconds: existing?.positionSeconds ?? 0,
@@ -1656,6 +1816,7 @@ public final class AppStore {
     public func clearHistory() {
         let removedEntries = history
         history = []
+        attemptedContinueWatchingHydrationKeys.removeAll()
         saveProfile()
 
         guard !removedEntries.isEmpty else { return }
@@ -1856,12 +2017,14 @@ public final class AppStore {
                 let existing = historyEntry(for: item.meta, videoId: videoId)
                 if existing == nil || remoteUpdatedAt > (existing?.updatedAt ?? .distantPast) {
                     let parsedEpisode = Self.parseSeasonEpisode(from: videoId, metaId: item.meta.id)
+                    let matchedVideo = (existing?.meta ?? item.meta).videos.first(where: { $0.id == videoId })
                     let entry = WatchHistoryEntry(
                         meta: existing?.meta ?? item.meta,
                         videoId: videoId,
-                        episodeTitle: existing?.episodeTitle,
-                        season: existing?.season ?? parsedEpisode?.season,
-                        episode: existing?.episode ?? parsedEpisode?.episode,
+                        episodeTitle: existing?.episodeTitle ?? matchedVideo?.title,
+                        episodeThumbnail: existing?.resolvedEpisodeThumbnail ?? matchedVideo?.thumbnail,
+                        season: existing?.season ?? matchedVideo?.season ?? parsedEpisode?.season,
+                        episode: existing?.episode ?? matchedVideo?.episode ?? parsedEpisode?.episode,
                         positionSeconds: item.state.timeOffset.isFinite ? max(0, item.state.timeOffset) : 0,
                         durationSeconds: item.state.duration.isFinite && item.state.duration > 0
                             ? item.state.duration
@@ -2488,6 +2651,7 @@ public final class AppStore {
                 existing.timesWatched = record.timesWatched
                 existing.updatedAt = updatedAt
                 existing.episodeTitle = existing.episodeTitle ?? matchedVideo?.title
+                existing.episodeThumbnail = existing.resolvedEpisodeThumbnail ?? matchedVideo?.thumbnail
                 existing.season = existing.season ?? matchedVideo?.season ?? parsedEpisode?.season
                 existing.episode = existing.episode ?? matchedVideo?.episode ?? parsedEpisode?.episode
                 rebuilt.append(existing)
@@ -2517,6 +2681,7 @@ public final class AppStore {
                         meta: meta,
                         videoId: record.videoId,
                         episodeTitle: matchedVideo?.title,
+                        episodeThumbnail: matchedVideo?.thumbnail,
                         season: matchedVideo?.season ?? parsedEpisode?.season,
                         episode: matchedVideo?.episode ?? parsedEpisode?.episode,
                         positionSeconds: positionSeconds,
@@ -2757,6 +2922,58 @@ public final class AppStore {
         return url
     }
 
+    private static func preservingArtwork(_ primary: MediaMeta, fallback: MediaMeta?) -> MediaMeta {
+        guard let fallback else { return primary }
+        let resolvedName = primary.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? fallback.name
+            : primary.name
+        let resolvedPoster = primary.poster ?? fallback.poster
+        let resolvedBackground = primary.background ?? fallback.background
+        let resolvedLogo = primary.logo ?? fallback.logo
+        let resolvedYear = primary.year ?? fallback.year
+        let resolvedRating = primary.rating ?? fallback.rating
+        let resolvedGenres = primary.genres.isEmpty ? fallback.genres : primary.genres
+        let resolvedRuntime = primary.runtime ?? fallback.runtime
+        let resolvedPosterShape = primary.posterShape ?? fallback.posterShape
+        let resolvedDefaultVideo = primary.defaultVideo ?? fallback.defaultVideo
+
+        if resolvedName == primary.name,
+           resolvedPoster == primary.poster,
+           resolvedBackground == primary.background,
+           resolvedLogo == primary.logo,
+           resolvedYear == primary.year,
+           resolvedRating == primary.rating,
+           resolvedGenres == primary.genres,
+           resolvedRuntime == primary.runtime,
+           resolvedPosterShape == primary.posterShape,
+           resolvedDefaultVideo == primary.defaultVideo
+        {
+            return primary
+        }
+
+        return MediaMeta(
+            id: primary.id,
+            kind: primary.kind,
+            name: resolvedName,
+            poster: resolvedPoster,
+            background: resolvedBackground,
+            logo: resolvedLogo,
+            description: primary.description,
+            year: resolvedYear,
+            rating: resolvedRating,
+            genres: resolvedGenres,
+            videos: primary.videos,
+            defaultVideo: resolvedDefaultVideo,
+            runtime: resolvedRuntime,
+            cast: primary.cast,
+            directors: primary.directors,
+            posterShape: resolvedPosterShape,
+            writers: primary.writers,
+            awards: primary.awards,
+            trailer: primary.trailer
+        )
+    }
+
     private static func mergeMeta(existing: MediaMeta, title: String, poster: String?) -> MediaMeta {
         let resolvedName = existing.name.isEmpty && !title.isEmpty ? title : existing.name
         let resolvedPoster = existing.poster ?? sanitizedPosterURL(poster)
@@ -2869,6 +3086,7 @@ public final class AppStore {
         calendarLoading = false
         calendarError = nil
         calendarLastUpdated = nil
+        attemptedContinueWatchingHydrationKeys.removeAll()
     }
 
     private func scheduleSave() {

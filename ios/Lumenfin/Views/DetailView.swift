@@ -64,7 +64,8 @@ public struct DetailView: View {
                 id: history.videoId,
                 title: history.episodeTitle ?? "",
                 season: history.season ?? 0,
-                episode: history.episode ?? 0
+                episode: history.episode ?? 0,
+                thumbnail: history.resolvedEpisodeThumbnail
             )
         }
 

@@ -32,11 +32,20 @@ public struct HomeView: View {
 
     private static let boardPosterWidth: CGFloat = 118
     private static let boardPosterSpacing: CGFloat = 10
+    private static let continueWatchingCardWidth: CGFloat = 248
+    private static let continueWatchingCardSpacing: CGFloat = 12
 
     public init() {}
 
     private var continueWatchingEntries: [WatchHistoryEntry] {
         store.continueWatchingEntries
+    }
+
+    private var continueWatchingHydrationKey: String {
+        store.continueWatchingEntries
+            .filter(\.needsContinueWatchingMetadataHydration)
+            .map(\.id)
+            .joined(separator: "|")
     }
 
     private var isShowingSearch: Bool {
@@ -131,6 +140,10 @@ public struct HomeView: View {
             .onAppear {
                 activatePendingSearchIfNeeded()
             }
+            .task(id: continueWatchingHydrationKey) {
+                guard !continueWatchingHydrationKey.isEmpty else { return }
+                await store.hydrateContinueWatchingMetadataIfNeeded()
+            }
             .onChange(of: router.pendingSearchQuery) { _, _ in
                 activatePendingSearchIfNeeded()
             }
@@ -211,26 +224,18 @@ public struct HomeView: View {
             .padding(.horizontal, 16)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: Self.boardPosterSpacing) {
+                LazyHStack(alignment: .top, spacing: Self.continueWatchingCardSpacing) {
                     ForEach(entries) { entry in
-                        let progress: Double? = {
-                            guard entry.durationSeconds.isFinite, entry.durationSeconds > 0 else { return nil }
-                            return min(max(entry.progress, 0.02), 0.99)
-                        }()
-
                         Button {
                             resumeContinueWatching(entry)
                         } label: {
-                            PosterCard(
-                                meta: entry.meta,
-                                width: Self.boardPosterWidth,
-                                showWatchedBadge: entry.watched || store.isMediaWatched(entry.meta),
-                                progress: progress,
-                                showTitle: false
+                            ContinueWatchingCard(
+                                entry: entry,
+                                width: Self.continueWatchingCardWidth
                             )
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(entry.meta.name)
+                        .accessibilityLabel(continueWatchingAccessibilityLabel(for: entry))
                         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .contextMenu {
                             Button {
@@ -250,6 +255,13 @@ public struct HomeView: View {
                 .padding(.horizontal, 16)
             }
         }
+    }
+
+    private func continueWatchingAccessibilityLabel(for entry: WatchHistoryEntry) -> String {
+        if entry.isSeriesEpisode {
+            return "\(entry.meta.name), \(entry.subtitleLabel)"
+        }
+        return entry.meta.name
     }
 
     private func resumeContinueWatching(_ entry: WatchHistoryEntry) {
@@ -512,9 +524,7 @@ public struct ContinueWatchingListView: View {
     @State private var streamPickerTarget: StreamPickerTarget?
 
     private let columns: [GridItem] = [
-        GridItem(.flexible(), spacing: 10),
-        GridItem(.flexible(), spacing: 10),
-        GridItem(.flexible(), spacing: 10)
+        GridItem(.adaptive(minimum: 280), spacing: 14)
     ]
 
     public init(onOpenDetails: ((MediaMeta, String?) -> Void)? = nil) {
@@ -523,6 +533,13 @@ public struct ContinueWatchingListView: View {
 
     private var entries: [WatchHistoryEntry] {
         store.continueWatchingEntries
+    }
+
+    private var hydrationKey: String {
+        entries
+            .filter(\.needsContinueWatchingMetadataHydration)
+            .map(\.id)
+            .joined(separator: "|")
     }
 
     private func resumeContinueWatching(_ entry: WatchHistoryEntry) {
@@ -552,25 +569,22 @@ public struct ContinueWatchingListView: View {
                 )
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
-                    LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
                         ForEach(entries) { entry in
-                            let progress: Double? = {
-                                guard entry.durationSeconds.isFinite, entry.durationSeconds > 0 else { return nil }
-                                return min(max(entry.progress, 0.02), 0.99)
-                            }()
-
                             Button {
                                 resumeContinueWatching(entry)
                             } label: {
-                                PosterCard(
-                                    meta: entry.meta,
-                                    showWatchedBadge: entry.watched || store.isMediaWatched(entry.meta),
-                                    progress: progress,
-                                    showTitle: false
+                                ContinueWatchingCard(
+                                    entry: entry,
+                                    width: nil
                                 )
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel(entry.meta.name)
+                            .accessibilityLabel(
+                                entry.isSeriesEpisode
+                                    ? "\(entry.meta.name), \(entry.subtitleLabel)"
+                                    : entry.meta.name
+                            )
                             .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .contextMenu {
                                 Button {
@@ -597,6 +611,10 @@ public struct ContinueWatchingListView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .toolbarColorScheme(.dark, for: .navigationBar)
+        .task(id: hydrationKey) {
+            guard !hydrationKey.isEmpty else { return }
+            await store.hydrateContinueWatchingMetadataIfNeeded()
+        }
         .navigationDestination(item: $fallbackDetailTarget) { target in
             DetailView(meta: target.meta, initialEpisodeId: target.initialEpisodeId)
         }
