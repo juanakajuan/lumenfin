@@ -243,7 +243,7 @@ public final class AppStore {
         }
     }
 
-    public var subtitleBackgroundColor: SubtitleBackgroundColor = .translucentBlack {
+    public var subtitleBackgroundColor: SubtitleBackgroundColor = .none {
         didSet {
             if hasLoadedProfile, subtitleBackgroundColor != oldValue {
                 scheduleSave()

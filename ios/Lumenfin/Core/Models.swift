@@ -621,29 +621,203 @@ public enum SubtitleColorPreset: String, Codable, CaseIterable, Identifiable, Ha
 public typealias SubtitleTextColor = SubtitleColorPreset
 
 public enum SubtitleBackgroundColor: String, CaseIterable, Codable, Identifiable, Hashable, Sendable {
-    case translucentBlack = "#000000B3"
     case none = "#00000000"
-    case solidBlack = "#000000FF"
+    case translucentBlack = "#000000B3"
     case charcoal = "#151515CC"
+    case solidBlack = "#000000FF"
 
     public var id: String { rawValue }
 
     public var label: String {
         switch self {
-        case .translucentBlack: return "Semi-Black"
         case .none: return "None"
-        case .solidBlack: return "Solid Black"
+        case .translucentBlack: return "Black"
         case .charcoal: return "Charcoal"
+        case .solidBlack: return "Solid"
         }
     }
 
     public var hexRGBA: UInt32 {
         switch self {
-        case .translucentBlack: return 0x000000B3
         case .none: return 0x00000000
-        case .solidBlack: return 0x000000FF
+        case .translucentBlack: return 0x000000B3
         case .charcoal: return 0x151515CC
+        case .solidBlack: return 0x000000FF
         }
+    }
+
+    public var rgbHex: UInt32 {
+        hexRGBA >> 8
+    }
+}
+
+public enum SubtitleFontFamily: String, CaseIterable, Codable, Identifiable, Hashable, Sendable {
+    case system
+    case rounded
+    case serif
+    case monospaced
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .system: return "Sans"
+        case .rounded: return "Rounded"
+        case .serif: return "Serif"
+        case .monospaced: return "Mono"
+        }
+    }
+}
+
+public enum SubtitleOutlineThickness: String, CaseIterable, Codable, Identifiable, Hashable, Sendable {
+    case none
+    case thin
+    case medium
+    case thick
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .none: return "Off"
+        case .thin: return "Thin"
+        case .medium: return "Med"
+        case .thick: return "Thick"
+        }
+    }
+
+    public var strokeRadius: Double {
+        switch self {
+        case .none: return 0.0
+        case .thin: return 1.15
+        case .medium: return 1.85
+        case .thick: return 2.7
+        }
+    }
+}
+
+public enum SubtitleStylePreset: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case stremio
+    case cinema
+    case boxed
+    case minimal
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .stremio: return "Stremio"
+        case .cinema: return "Cinema"
+        case .boxed: return "Boxed"
+        case .minimal: return "Minimal"
+        }
+    }
+
+    public var appearance: SubtitleAppearance {
+        switch self {
+        case .stremio:
+            return SubtitleAppearance(
+                fontSize: 24.0,
+                isBold: false,
+                color: .white,
+                backgroundOpacity: 0.0,
+                verticalMargin: 28.0,
+                fontFamily: .system,
+                outlineThickness: .medium,
+                dropShadow: true
+            )
+        case .cinema:
+            return SubtitleAppearance(
+                fontSize: 24.0,
+                isBold: false,
+                color: .yellow,
+                backgroundOpacity: 0.0,
+                verticalMargin: 28.0,
+                fontFamily: .system,
+                outlineThickness: .medium,
+                dropShadow: true
+            )
+        case .boxed:
+            return SubtitleAppearance(
+                fontSize: 22.0,
+                isBold: false,
+                color: .white,
+                backgroundOpacity: 0.65,
+                verticalMargin: 28.0,
+                fontFamily: .system,
+                outlineThickness: .thin,
+                dropShadow: false
+            )
+        case .minimal:
+            return SubtitleAppearance(
+                fontSize: 24.0,
+                isBold: false,
+                color: .white,
+                backgroundOpacity: 0.0,
+                verticalMargin: 28.0,
+                fontFamily: .rounded,
+                outlineThickness: .none,
+                dropShadow: true
+            )
+        }
+    }
+
+    public var backgroundColor: SubtitleBackgroundColor {
+        switch self {
+        case .boxed: return .translucentBlack
+        case .stremio, .cinema, .minimal: return .none
+        }
+    }
+
+    public var outlineColor: SubtitleOutlineColor {
+        switch self {
+        case .minimal: return .none
+        case .stremio, .cinema, .boxed: return .black
+        }
+    }
+}
+
+public struct SubtitleCueSpan: Equatable, Hashable, Sendable {
+    public let text: String
+    public let isItalic: Bool
+    public let isBold: Bool
+    public let isUnderline: Bool
+    public let isStrikethrough: Bool
+    public let customColorHex: UInt32?
+    public let relativeSizeScale: Double?
+
+    public init(
+        text: String,
+        isItalic: Bool = false,
+        isBold: Bool = false,
+        isUnderline: Bool = false,
+        isStrikethrough: Bool = false,
+        customColorHex: UInt32? = nil,
+        relativeSizeScale: Double? = nil
+    ) {
+        self.text = text
+        self.isItalic = isItalic
+        self.isBold = isBold
+        self.isUnderline = isUnderline
+        self.isStrikethrough = isStrikethrough
+        self.customColorHex = customColorHex
+        self.relativeSizeScale = relativeSizeScale
+    }
+}
+
+public struct SubtitleCueLine: Equatable, Hashable, Sendable {
+    public let spans: [SubtitleCueSpan]
+
+    public var plainText: String {
+        spans.map(\.text).joined()
+    }
+
+    public init(spans: [SubtitleCueSpan]) {
+        self.spans = spans
+    }
+
+    public init(plainText: String) {
+        self.spans = [SubtitleCueSpan(text: plainText)]
     }
 }
 
@@ -741,7 +915,7 @@ public struct SubtitleAppearance: Codable, Hashable, Sendable {
 
     public var backgroundOpacity: Double {
         didSet {
-            let clamped = Self.clamp(backgroundOpacity, to: Self.backgroundOpacityRange, fallback: 0.45)
+            let clamped = Self.clamp(backgroundOpacity, to: Self.backgroundOpacityRange, fallback: 0.0)
             if backgroundOpacity != clamped {
                 backgroundOpacity = clamped
             }
@@ -757,34 +931,48 @@ public struct SubtitleAppearance: Codable, Hashable, Sendable {
         }
     }
 
+    public var fontFamily: SubtitleFontFamily
+    public var outlineThickness: SubtitleOutlineThickness
+    public var dropShadow: Bool
+
     public init(
         fontSize: Double = 24.0,
         isBold: Bool = false,
         color: SubtitleColorPreset = .white,
-        backgroundOpacity: Double = 0.45,
-        verticalMargin: Double = 28.0
+        backgroundOpacity: Double = 0.0,
+        verticalMargin: Double = 28.0,
+        fontFamily: SubtitleFontFamily = .system,
+        outlineThickness: SubtitleOutlineThickness = .medium,
+        dropShadow: Bool = true
     ) {
         self.fontSize = Self.clamp(fontSize, to: Self.fontSizeRange, fallback: 24.0)
         self.isBold = isBold
         self.color = color
-        self.backgroundOpacity = Self.clamp(backgroundOpacity, to: Self.backgroundOpacityRange, fallback: 0.45)
+        self.backgroundOpacity = Self.clamp(backgroundOpacity, to: Self.backgroundOpacityRange, fallback: 0.0)
         self.verticalMargin = Self.clamp(verticalMargin, to: Self.verticalMarginRange, fallback: 28.0)
+        self.fontFamily = fontFamily
+        self.outlineThickness = outlineThickness
+        self.dropShadow = dropShadow
     }
 
     private enum CodingKeys: String, CodingKey {
         case fontSize, isBold, color, backgroundOpacity, verticalMargin
+        case fontFamily, outlineThickness, dropShadow
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let rawFontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? 24.0
-        let rawOpacity = try c.decodeIfPresent(Double.self, forKey: .backgroundOpacity) ?? 0.45
+        let rawOpacity = try c.decodeIfPresent(Double.self, forKey: .backgroundOpacity) ?? 0.0
         let rawMargin = try c.decodeIfPresent(Double.self, forKey: .verticalMargin) ?? 28.0
         self.fontSize = Self.clamp(rawFontSize, to: Self.fontSizeRange, fallback: 24.0)
         self.isBold = try c.decodeIfPresent(Bool.self, forKey: .isBold) ?? false
         self.color = try c.decodeIfPresent(SubtitleColorPreset.self, forKey: .color) ?? .white
-        self.backgroundOpacity = Self.clamp(rawOpacity, to: Self.backgroundOpacityRange, fallback: 0.45)
+        self.backgroundOpacity = Self.clamp(rawOpacity, to: Self.backgroundOpacityRange, fallback: 0.0)
         self.verticalMargin = Self.clamp(rawMargin, to: Self.verticalMarginRange, fallback: 28.0)
+        self.fontFamily = try c.decodeIfPresent(SubtitleFontFamily.self, forKey: .fontFamily) ?? .system
+        self.outlineThickness = try c.decodeIfPresent(SubtitleOutlineThickness.self, forKey: .outlineThickness) ?? .medium
+        self.dropShadow = try c.decodeIfPresent(Bool.self, forKey: .dropShadow) ?? true
     }
 
     private static func clamp(_ value: Double, to range: ClosedRange<Double>, fallback: Double) -> Double {
@@ -1033,7 +1221,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
         secondarySubLanguage: String = "",
         assStyling: Bool = true,
         audioChannels: AudioChannels = .auto,
-        subtitleBackgroundColor: SubtitleBackgroundColor = .translucentBlack,
+        subtitleBackgroundColor: SubtitleBackgroundColor = .none,
         subtitleOutlineColor: SubtitleOutlineColor = .black,
         searchHistory: [String] = [],
         libraryUpdatedAtMs: [String: Int64] = [:],
@@ -1131,7 +1319,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.secondarySubLanguage = try c.decodeIfPresent(String.self, forKey: .secondarySubLanguage) ?? ""
         self.assStyling = try c.decodeIfPresent(Bool.self, forKey: .assStyling) ?? true
         self.audioChannels = try c.decodeIfPresent(AudioChannels.self, forKey: .audioChannels) ?? .auto
-        self.subtitleBackgroundColor = try c.decodeIfPresent(SubtitleBackgroundColor.self, forKey: .subtitleBackgroundColor) ?? .translucentBlack
+        self.subtitleBackgroundColor = try c.decodeIfPresent(SubtitleBackgroundColor.self, forKey: .subtitleBackgroundColor) ?? .none
         self.subtitleOutlineColor = try c.decodeIfPresent(SubtitleOutlineColor.self, forKey: .subtitleOutlineColor) ?? .black
         self.searchHistory = try c.decodeIfPresent([String].self, forKey: .searchHistory) ?? []
         self.libraryUpdatedAtMs = try c.decodeIfPresent([String: Int64].self, forKey: .libraryUpdatedAtMs) ?? [:]
