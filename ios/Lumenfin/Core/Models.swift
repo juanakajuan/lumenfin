@@ -352,6 +352,22 @@ public struct SavedStream: Codable, Hashable, Sendable {
         self.providerURL = stream.providerURL
     }
 
+    public func asStreamSource() -> StreamSource? {
+        guard let url else { return nil }
+        return StreamSource(
+            addonName: name.isEmpty ? "Saved Stream" : name,
+            bingeGroup: bingeGroup,
+            name: name,
+            description: description,
+            label: label,
+            url: url,
+            external: false,
+            headers: headers,
+            subtitles: [],
+            providerURL: providerURL
+        )
+    }
+
     private enum CodingKeys: String, CodingKey {
         case url, name, description, label, bingeGroup, headers, providerURL
     }
@@ -519,6 +535,53 @@ public struct WatchHistoryEntry: Codable, Hashable, Identifiable, Sendable {
             return code
         }
         return meta.year ?? meta.kind.capitalized
+    }
+
+    public static func parseSeasonEpisode(from videoId: String, metaId: String) -> (season: Int, episode: Int)? {
+        guard videoId != metaId else { return nil }
+        if videoId.hasPrefix(metaId + ":") {
+            let suffix = videoId.dropFirst(metaId.count + 1)
+            let tail = suffix.split(separator: ":")
+            if tail.count == 2,
+               let season = Int(tail[0]),
+               let episode = Int(tail[1]),
+               season >= 0, episode >= 0,
+               season > 0 || episode > 0
+            {
+                return (season, episode)
+            }
+            return nil
+        }
+        let parts = videoId.split(separator: ":")
+        guard parts.count == 3,
+              let season = Int(parts[1]),
+              let episode = Int(parts[2]),
+              season >= 0, episode >= 0,
+              season > 0 || episode > 0
+        else {
+            return nil
+        }
+        return (season, episode)
+    }
+
+    public var resolvedEpisode: VideoEpisode? {
+        if let matched = meta.videos.first(where: { $0.id == videoId }) {
+            return matched
+        }
+        let parsed = Self.parseSeasonEpisode(from: videoId, metaId: meta.id)
+        let resolvedSeason = season ?? parsed?.season
+        let resolvedEpisodeNumber = episode ?? parsed?.episode
+        let isSeriesEpisode = meta.isSeries
+            || videoId != meta.primaryVideoId
+            || resolvedSeason != nil
+            || resolvedEpisodeNumber != nil
+        guard isSeriesEpisode else { return nil }
+        return VideoEpisode(
+            id: videoId,
+            title: episodeTitle ?? "",
+            season: resolvedSeason ?? 0,
+            episode: resolvedEpisodeNumber ?? 0
+        )
     }
 
     public init(

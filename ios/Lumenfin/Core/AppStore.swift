@@ -1685,6 +1685,15 @@ public final class AppStore {
 
     // MARK: - Playback
 
+    @discardableResult
+    public func resumeContinueWatching(_ entry: WatchHistoryEntry) -> Bool {
+        guard let stream = entry.lastStream?.asStreamSource() else {
+            return false
+        }
+        startPlayback(meta: entry.meta, episode: entry.resolvedEpisode, stream: stream)
+        return true
+    }
+
     public func startPlayback(meta: MediaMeta, episode: VideoEpisode?, stream: StreamSource) {
         let videoId = episode?.id ?? meta.primaryVideoId
         let existing = historyEntry(for: meta, videoId: videoId)
@@ -2778,30 +2787,7 @@ public final class AppStore {
     }
 
     private static func parseSeasonEpisode(from videoId: String, metaId: String) -> (season: Int, episode: Int)? {
-        guard videoId != metaId else { return nil }
-        if videoId.hasPrefix(metaId + ":") {
-            let suffix = videoId.dropFirst(metaId.count + 1)
-            let tail = suffix.split(separator: ":")
-            if tail.count == 2,
-               let season = Int(tail[0]),
-               let episode = Int(tail[1]),
-               season >= 0, episode >= 0,
-               season > 0 || episode > 0
-            {
-                return (season, episode)
-            }
-            return nil
-        }
-        let parts = videoId.split(separator: ":")
-        guard parts.count == 3,
-              let season = Int(parts[1]),
-              let episode = Int(parts[2]),
-              season >= 0, episode >= 0,
-              season > 0 || episode > 0
-        else {
-            return nil
-        }
-        return (season, episode)
+        WatchHistoryEntry.parseSeasonEpisode(from: videoId, metaId: metaId)
     }
 
     private static func normalizedOptionalString(_ raw: String?) -> String? {

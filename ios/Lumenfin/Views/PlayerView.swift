@@ -51,6 +51,15 @@ public struct PlayerView: View {
     }
 
     @State private var nextEpisode: VideoEpisode?
+    @State private var hydratedMeta: MediaMeta?
+    @State private var metaHydrationTask: Task<Void, Never>?
+
+    private var effectiveMeta: MediaMeta {
+        if let hydratedMeta, hydratedMeta.id == session.meta.id, hydratedMeta.kind == session.meta.kind {
+            return hydratedMeta
+        }
+        return session.meta
+    }
 
     private var isSeriesPlayback: Bool {
         session.meta.isSeries || session.episode != nil || !session.meta.videos.isEmpty
@@ -414,6 +423,7 @@ public struct PlayerView: View {
         .onDisappear {
             hideControlsTask?.cancel()
             skipLookupTask?.cancel()
+            metaHydrationTask?.cancel()
             if !didStopController {
                 if !controller.didEndPlayback && !didPersistOnClose {
                     didPersistOnClose = true
@@ -1126,7 +1136,32 @@ public struct PlayerView: View {
     // MARK: - Playback & Persistence Actions
 
     private func startSession(_ session: PlaybackSession) {
-        nextEpisode = store.nextEpisode(for: session.meta, after: session.episode)
+        metaHydrationTask?.cancel()
+        if hydratedMeta?.id != session.meta.id || hydratedMeta?.kind != session.meta.kind {
+            hydratedMeta = session.meta.videos.isEmpty ? nil : session.meta
+        } else if !session.meta.videos.isEmpty {
+            hydratedMeta = session.meta
+        }
+        let resolvedMeta = effectiveMeta
+        nextEpisode = store.nextEpisode(for: resolvedMeta, after: session.episode)
+        if isSeriesPlayback && resolvedMeta.videos.isEmpty {
+            let sessionId = session.id
+            let targetMeta = session.meta
+            let currentEpisode = session.episode
+            metaHydrationTask = Task {
+                guard let loaded = try? await store.fetchFullMeta(for: targetMeta),
+                      !Task.isCancelled,
+                      !loaded.videos.isEmpty
+                else {
+                    return
+                }
+                await MainActor.run {
+                    guard self.session.id == sessionId else { return }
+                    self.hydratedMeta = loaded
+                    self.nextEpisode = self.store.nextEpisode(for: loaded, after: currentEpisode)
+                }
+            }
+        }
         didStopController = false
         copiedURL = false
         nextEpisodeError = nil
@@ -1322,7 +1357,7 @@ public struct PlayerView: View {
             )
         }
 
-        store.startPlayback(meta: session.meta, episode: session.episode, stream: chosenStream)
+        store.startPlayback(meta: effectiveMeta, episode: session.episode, stream: chosenStream)
     }
 
     private func switchToEpisode(_ episode: VideoEpisode) async -> String? {
@@ -1347,7 +1382,7 @@ public struct PlayerView: View {
             persistProgress()
             controller.stop()
             didStopController = true
-            store.startPlayback(meta: session.meta, episode: episode, stream: chosen)
+            store.startPlayback(meta: effectiveMeta, episode: episode, stream: chosen)
             return nil
         } catch {
             return error.localizedDescription

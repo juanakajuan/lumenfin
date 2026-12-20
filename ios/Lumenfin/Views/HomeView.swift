@@ -11,6 +11,12 @@ public struct HomeView: View {
         let initialEpisodeId: String?
     }
 
+    private struct StreamPickerTarget: Identifiable, Hashable {
+        let id = UUID()
+        let meta: MediaMeta
+        let episode: VideoEpisode?
+    }
+
     @Environment(AppStore.self) private var store
     @Environment(AppNavigationRouter.self) private var router
 
@@ -22,6 +28,7 @@ public struct HomeView: View {
     @State private var shelfErrors: [String: String] = [:]
     @State private var retryingShelves: Set<String> = []
     @State private var isInstallingCinemeta: Bool = false
+    @State private var streamPickerTarget: StreamPickerTarget?
 
     private static let boardPosterWidth: CGFloat = 118
     private static let boardPosterSpacing: CGFloat = 10
@@ -107,7 +114,9 @@ public struct HomeView: View {
             .navigationDestination(for: HomeRoute.self) { route in
                 switch route {
                 case .continueWatching:
-                    ContinueWatchingListView()
+                    ContinueWatchingListView { meta, episodeId in
+                        navigationPath.append(DetailTarget(meta: meta, initialEpisodeId: episodeId))
+                    }
                 }
             }
             .navigationDestination(for: DiscoverCatalogOption.self) { option in
@@ -115,6 +124,9 @@ public struct HomeView: View {
                     store.catalogOption(for: rail)?.id == option.id
                 }?.items ?? []
                 CatalogGridView(option: option, initialItems: seedItems)
+            }
+            .sheet(item: $streamPickerTarget) { target in
+                StreamPickerSheet(meta: target.meta, episode: target.episode)
             }
             .onAppear {
                 activatePendingSearchIfNeeded()
@@ -206,7 +218,9 @@ public struct HomeView: View {
                             return min(max(entry.progress, 0.02), 0.99)
                         }()
 
-                        NavigationLink(value: DetailTarget(meta: entry.meta, initialEpisodeId: entry.videoId)) {
+                        Button {
+                            resumeContinueWatching(entry)
+                        } label: {
                             PosterCard(
                                 meta: entry.meta,
                                 width: Self.boardPosterWidth,
@@ -216,7 +230,15 @@ public struct HomeView: View {
                             )
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(entry.meta.name)
+                        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .contextMenu {
+                            Button {
+                                navigationPath.append(DetailTarget(meta: entry.meta, initialEpisodeId: entry.videoId))
+                            } label: {
+                                Label("Details", systemImage: "info.circle")
+                            }
+
                             Button(role: .destructive) {
                                 store.dismissContinueWatching(entry: entry)
                             } label: {
@@ -227,6 +249,12 @@ public struct HomeView: View {
                 }
                 .padding(.horizontal, 16)
             }
+        }
+    }
+
+    private func resumeContinueWatching(_ entry: WatchHistoryEntry) {
+        if !store.resumeContinueWatching(entry) {
+            streamPickerTarget = StreamPickerTarget(meta: entry.meta, episode: entry.resolvedEpisode)
         }
     }
 
@@ -471,7 +499,17 @@ public struct ContinueWatchingListView: View {
         let initialEpisodeId: String?
     }
 
+    private struct StreamPickerTarget: Identifiable, Hashable {
+        let id = UUID()
+        let meta: MediaMeta
+        let episode: VideoEpisode?
+    }
+
     @Environment(AppStore.self) private var store
+
+    private let onOpenDetails: ((MediaMeta, String?) -> Void)?
+    @State private var fallbackDetailTarget: EpisodeTarget?
+    @State private var streamPickerTarget: StreamPickerTarget?
 
     private let columns: [GridItem] = [
         GridItem(.flexible(), spacing: 10),
@@ -479,10 +517,26 @@ public struct ContinueWatchingListView: View {
         GridItem(.flexible(), spacing: 10)
     ]
 
-    public init() {}
+    public init(onOpenDetails: ((MediaMeta, String?) -> Void)? = nil) {
+        self.onOpenDetails = onOpenDetails
+    }
 
     private var entries: [WatchHistoryEntry] {
         store.continueWatchingEntries
+    }
+
+    private func resumeContinueWatching(_ entry: WatchHistoryEntry) {
+        if !store.resumeContinueWatching(entry) {
+            streamPickerTarget = StreamPickerTarget(meta: entry.meta, episode: entry.resolvedEpisode)
+        }
+    }
+
+    private func openDetails(for entry: WatchHistoryEntry) {
+        if let onOpenDetails {
+            onOpenDetails(entry.meta, entry.videoId)
+        } else {
+            fallbackDetailTarget = EpisodeTarget(meta: entry.meta, initialEpisodeId: entry.videoId)
+        }
     }
 
     public var body: some View {
@@ -505,7 +559,9 @@ public struct ContinueWatchingListView: View {
                                 return min(max(entry.progress, 0.02), 0.99)
                             }()
 
-                            NavigationLink(value: EpisodeTarget(meta: entry.meta, initialEpisodeId: entry.videoId)) {
+                            Button {
+                                resumeContinueWatching(entry)
+                            } label: {
                                 PosterCard(
                                     meta: entry.meta,
                                     showWatchedBadge: entry.watched || store.isMediaWatched(entry.meta),
@@ -514,7 +570,15 @@ public struct ContinueWatchingListView: View {
                                 )
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(entry.meta.name)
+                            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .contextMenu {
+                                Button {
+                                    openDetails(for: entry)
+                                } label: {
+                                    Label("Details", systemImage: "info.circle")
+                                }
+
                                 Button(role: .destructive) {
                                     store.dismissContinueWatching(entry: entry)
                                 } label: {
@@ -533,8 +597,11 @@ public struct ContinueWatchingListView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .toolbarColorScheme(.dark, for: .navigationBar)
-        .navigationDestination(for: EpisodeTarget.self) { target in
+        .navigationDestination(item: $fallbackDetailTarget) { target in
             DetailView(meta: target.meta, initialEpisodeId: target.initialEpisodeId)
+        }
+        .sheet(item: $streamPickerTarget) { target in
+            StreamPickerSheet(meta: target.meta, episode: target.episode)
         }
     }
 }

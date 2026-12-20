@@ -20,13 +20,21 @@ public struct LibraryView: View {
         let initialEpisodeId: String?
     }
 
+    private struct StreamPickerTarget: Identifiable, Hashable {
+        let id = UUID()
+        let meta: MediaMeta
+        let episode: VideoEpisode?
+    }
+
     @Environment(AppStore.self) private var store
     @Environment(AppNavigationRouter.self) private var router
 
+    @State private var navigationPath = NavigationPath()
     @State private var selectedSegment: LibrarySegment = .saved
     @State private var selectedKindFilter: String = "all"
     @State private var selectedSort: LibrarySort = .lastWatched
     @State private var showClearConfirmation = false
+    @State private var streamPickerTarget: StreamPickerTarget?
 
     private let gridColumns: [GridItem] = [
         GridItem(.flexible(), spacing: 12),
@@ -59,7 +67,7 @@ public struct LibraryView: View {
     }
 
     public var body: some View {
-        NavigationStack {
+        NavigationStack(path: $navigationPath) {
             ZStack {
                 LumenfinTheme.pageBackgroundGradient
                     .ignoresSafeArea()
@@ -92,6 +100,9 @@ public struct LibraryView: View {
             }
             .navigationDestination(for: EpisodeTarget.self) { target in
                 DetailView(meta: target.meta, initialEpisodeId: target.initialEpisodeId)
+            }
+            .sheet(item: $streamPickerTarget) { target in
+                StreamPickerSheet(meta: target.meta, episode: target.episode)
             }
             .confirmationDialog(
                 "Clear Watch History?",
@@ -236,14 +247,27 @@ public struct LibraryView: View {
         } else {
             List {
                 ForEach(continueWatchingEntries) { entry in
-                    ZStack {
-                        NavigationLink(value: EpisodeTarget(meta: entry.meta, initialEpisodeId: entry.videoId)) {
-                            EmptyView()
-                        }
-                        .opacity(0)
-
-                        HistoryEntryRow(entry: entry) {
+                    HistoryEntryRow(
+                        entry: entry,
+                        onResume: {
+                            resumeContinueWatching(entry)
+                        },
+                        onRemove: {
                             store.dismissContinueWatching(entry: entry)
+                        }
+                    )
+                    .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .contextMenu {
+                        Button {
+                            navigationPath.append(EpisodeTarget(meta: entry.meta, initialEpisodeId: entry.videoId))
+                        } label: {
+                            Label("Details", systemImage: "info.circle")
+                        }
+
+                        Button(role: .destructive) {
+                            store.dismissContinueWatching(entry: entry)
+                        } label: {
+                            Label("Remove from Continue Watching", systemImage: "xmark.circle")
                         }
                     }
                     .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
@@ -266,6 +290,12 @@ public struct LibraryView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+        }
+    }
+
+    private func resumeContinueWatching(_ entry: WatchHistoryEntry) {
+        if !store.resumeContinueWatching(entry) {
+            streamPickerTarget = StreamPickerTarget(meta: entry.meta, episode: entry.resolvedEpisode)
         }
     }
 
@@ -342,6 +372,7 @@ public struct LibraryView: View {
 
 private struct HistoryEntryRow: View {
     let entry: WatchHistoryEntry
+    let onResume: () -> Void
     let onRemove: () -> Void
 
     private var artworkURL: URL? {
@@ -366,62 +397,67 @@ private struct HistoryEntryRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Color.clear
-                .frame(width: 108, height: 62)
-                .overlay {
-                    thumbnailImage
-                }
-                .overlay {
-                    LumenfinTheme.thumbScrim
-                }
-                .overlay {
-                    Circle()
-                        .fill(LumenfinTheme.overlayBadge)
-                        .frame(width: 26, height: 26)
+            Button(action: onResume) {
+                HStack(spacing: 12) {
+                    Color.clear
+                        .frame(width: 108, height: 62)
                         .overlay {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(LumenfinTheme.fgPrimary)
-                                .offset(x: 1)
+                            thumbnailImage
                         }
+                        .overlay {
+                            LumenfinTheme.thumbScrim
+                        }
+                        .overlay {
+                            Circle()
+                                .fill(LumenfinTheme.overlayBadge)
+                                .frame(width: 26, height: 26)
+                                .overlay {
+                                    Image(systemName: "play.fill")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(LumenfinTheme.fgPrimary)
+                                        .offset(x: 1)
+                                }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
+                        }
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(entry.meta.name)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(LumenfinTheme.fgPrimary)
+                            .lineLimit(1)
+
+                        Text(entry.subtitleLabel)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(LumenfinTheme.fgSecondary)
+                            .lineLimit(1)
+
+                        ProgressView(value: clampedProgress)
+                            .tint(entry.isCompleted ? LumenfinTheme.action : LumenfinTheme.accent)
+
+                        HStack(spacing: 5) {
+                            Text(percentWatchedLabel)
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(entry.isCompleted ? LumenfinTheme.action : LumenfinTheme.fgSecondary)
+
+                            Text("·")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(LumenfinTheme.fgMuted)
+
+                            Text(relativeTimeLabel)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(LumenfinTheme.fgTertiary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                }
-
-            VStack(alignment: .leading, spacing: 5) {
-                Text(entry.meta.name)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .lineLimit(1)
-
-                Text(entry.subtitleLabel)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(LumenfinTheme.fgSecondary)
-                    .lineLimit(1)
-
-                ProgressView(value: clampedProgress)
-                    .tint(entry.isCompleted ? LumenfinTheme.action : LumenfinTheme.accent)
-
-                HStack(spacing: 5) {
-                    Text(percentWatchedLabel)
-                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(entry.isCompleted ? LumenfinTheme.action : LumenfinTheme.fgSecondary)
-
-                    Text("·")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(LumenfinTheme.fgMuted)
-
-                    Text(relativeTimeLabel)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(LumenfinTheme.fgTertiary)
-                        .lineLimit(1)
-                }
+                .contentShape(Rectangle())
             }
-
-            Spacer(minLength: 4)
+            .buttonStyle(.plain)
 
             Button("Remove \(entry.meta.name) from history", systemImage: "xmark", action: onRemove)
                 .lumenfinIconButton(size: .small, foreground: LumenfinTheme.fgSecondary)
