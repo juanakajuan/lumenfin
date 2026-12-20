@@ -351,7 +351,7 @@ impl Session {
                     if self.player_menu != PlayerMenu::None {
                         self.player_menu = PlayerMenu::None;
                     } else if self.player_stats_open {
-                        self.player_stats_open = false;
+                        self.set_player_stats_open(false);
                     } else if window.is_fullscreen() {
                         window.toggle_fullscreen();
                     } else {
@@ -360,7 +360,7 @@ impl Session {
                     }
                 }
                 "d" => {
-                    self.player_stats_open = !self.player_stats_open;
+                    self.set_player_stats_open(!self.player_stats_open);
                 }
                 "s" => {
                     self.player_menu = if self.player_menu == PlayerMenu::Subtitles {

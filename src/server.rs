@@ -74,6 +74,20 @@ struct Cast<'a> {
     time: u64,
 }
 
+fn shared_http_client() -> Result<Client, String> {
+    static SHARED: OnceLock<Result<Client, String>> = OnceLock::new();
+    SHARED
+        .get_or_init(|| {
+            Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|e| format!("Cannot initialize HTTP client: {e}"))
+        })
+        .clone()
+}
+
+#[cfg(test)]
 fn http_client(timeout: Duration) -> Result<Client, String> {
     Client::builder()
         .no_proxy()
@@ -96,8 +110,14 @@ fn relay_http_client() -> Result<Client, String> {
 }
 
 pub fn devices() -> Result<Vec<Device>, String> {
-    let dlna = discover_dlna();
-    let stremio = discover_stremio_service(LOCAL);
+    let (dlna, stremio) = thread::scope(|scope| {
+        let dlna_handle = scope.spawn(discover_dlna);
+        let stremio = discover_stremio_service(LOCAL);
+        let dlna = dlna_handle
+            .join()
+            .unwrap_or_else(|_| Err("LAN discovery failed.".to_owned()));
+        (dlna, stremio)
+    });
     match (dlna, stremio) {
         (Ok(dlna_devices), Ok(stremio_devices)) => Ok(merge_devices(dlna_devices, stremio_devices)),
         (Ok(dlna_devices), Err(_)) => Ok(dlna_devices),
@@ -154,8 +174,9 @@ fn merge_devices(mut dlna: Vec<Device>, stremio: Vec<Device>) -> Vec<Device> {
 }
 
 fn discover_stremio_service(base: &str) -> Result<Vec<Device>, String> {
-    let response = http_client(STREMIO_PROBE_TIMEOUT)?
+    let response = shared_http_client()?
         .get(format!("{base}casting"))
+        .timeout(STREMIO_PROBE_TIMEOUT)
         .send()
         .and_then(|r| r.error_for_status())
         .map_err(|_| UNAVAILABLE.to_owned())?;
@@ -228,13 +249,47 @@ fn discover_dlna() -> Result<Vec<Device>, String> {
         }
     }
 
-    let client = http_client(DESCRIPTOR_TIMEOUT)?;
+    let client = shared_http_client()?;
+    let fetched: Vec<Option<Device>> = if locations.len() <= 1 {
+        locations
+            .iter()
+            .map(|location| fetch_dlna_device(&client, location))
+            .collect()
+    } else {
+        let worker_count = locations.len().min(8);
+        let next_idx = AtomicUsize::new(0);
+        let results: Vec<std::sync::Mutex<Option<Device>>> = (0..locations.len())
+            .map(|_| std::sync::Mutex::new(None))
+            .collect();
+        thread::scope(|scope| {
+            for _ in 0..worker_count {
+                let client = &client;
+                let locations = &locations;
+                let next_idx = &next_idx;
+                let results = &results;
+                scope.spawn(move || {
+                    loop {
+                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        let Some(location) = locations.get(idx) else {
+                            break;
+                        };
+                        let device = fetch_dlna_device(client, location);
+                        if let Ok(mut slot) = results[idx].lock() {
+                            *slot = device;
+                        }
+                    }
+                });
+            }
+        });
+        results
+            .into_iter()
+            .map(|slot| slot.into_inner().ok().flatten())
+            .collect()
+    };
     let mut seen_ids = HashSet::new();
     let mut devices = Vec::new();
-    for location in &locations {
-        if let Some(device) = fetch_dlna_device(&client, location)
-            && seen_ids.insert(device.id.clone())
-        {
+    for device in fetched.into_iter().flatten() {
+        if seen_ids.insert(device.id.clone()) {
             devices.push(device);
         }
     }
@@ -245,7 +300,11 @@ fn fetch_dlna_device(client: &Client, location: &Url) -> Option<Device> {
     if !is_lan_or_loopback_location(location) {
         return None;
     }
-    let response = client.get(location.clone()).send().ok()?;
+    let response = client
+        .get(location.clone())
+        .timeout(DESCRIPTOR_TIMEOUT)
+        .send()
+        .ok()?;
     if !response.status().is_success() {
         return None;
     }
@@ -367,7 +426,7 @@ fn cast_dlna(control_url: &Url, service_type: &str, media_url: &Url) -> Result<(
     if !matches!(media_url.scheme(), "http" | "https") {
         return Err("Invalid casting URL.".into());
     }
-    let client = http_client(SOAP_TIMEOUT)?;
+    let client = shared_http_client()?;
     let set_uri_body = build_set_av_transport_uri_soap(service_type, media_url);
     post_soap(
         &client,
@@ -497,8 +556,9 @@ fn send(server: &str, device: &Device, url: &Url) -> Result<(), String> {
         time: 0,
     })
     .map_err(|_| "Cannot prepare cast.")?;
-    let response = http_client(SOAP_TIMEOUT)?
+    let response = shared_http_client()?
         .post(endpoint)
+        .timeout(SOAP_TIMEOUT)
         .header("Content-Type", "application/json")
         .body(body)
         .send()
@@ -1031,7 +1091,19 @@ fn handle_relay_connection(
     }
     if method == "GET" {
         let _ = stream.set_write_timeout(None);
-        let _ = std::io::copy(&mut upstream_resp, &mut stream);
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            match upstream_resp.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if stream.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
     }
     let _ = stream.flush();
 }

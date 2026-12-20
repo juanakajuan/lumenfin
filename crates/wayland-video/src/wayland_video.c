@@ -2,7 +2,6 @@
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
-#include <GL/gl.h>
 #include <locale.h>
 #include <math.h>
 #include <mpv/client.h>
@@ -359,6 +358,50 @@ static EGLDisplay get_wayland_egl_display(struct wl_display *dpy) {
     return eglGetDisplay((EGLNativeDisplayType)dpy);
 }
 
+static void compute_window_telemetry_locked(LumenfinWaylandPlayer *p, uint64_t now_ns) {
+    while (p->ring_len > 1u) {
+        uint64_t oldest_ns = p->ring[p->ring_head].ts_ns;
+        if (now_ns > oldest_ns && (now_ns - oldest_ns) > WINDOW_NS) {
+            p->ring_head = (p->ring_head + 1u) % TELEMETRY_RING_CAP;
+            p->ring_len -= 1u;
+        } else {
+            break;
+        }
+    }
+
+    if (p->ring_len >= 2u) {
+        TelemetrySample oldest = p->ring[p->ring_head];
+        size_t last_idx = (p->ring_head + p->ring_len - 1u) % TELEMETRY_RING_CAP;
+        uint64_t newest_ns = p->ring[last_idx].ts_ns;
+        uint64_t span_ns = newest_ns > oldest.ts_ns ? newest_ns - oldest.ts_ns : 0u;
+        if (span_ns > 0u) {
+            double seconds = (double)span_ns / 1e9;
+            p->telemetry.presented_fps = (double)(p->ring_len - 1u) / seconds;
+            p->telemetry.frame_ms_avg = 1000.0 / p->telemetry.presented_fps;
+        } else {
+            p->telemetry.presented_fps = 0.0;
+            p->telemetry.frame_ms_avg = 0.0;
+        }
+        double max_ms = 0.0;
+        for (size_t i = 1u; i < p->ring_len; i++) {
+            size_t a = (p->ring_head + i - 1u) % TELEMETRY_RING_CAP;
+            size_t b = (p->ring_head + i) % TELEMETRY_RING_CAP;
+            uint64_t diff_ns = p->ring[b].ts_ns >= p->ring[a].ts_ns
+                ? p->ring[b].ts_ns - p->ring[a].ts_ns
+                : 0u;
+            double ms = (double)diff_ns / 1e6;
+            if (ms > max_ms) max_ms = ms;
+        }
+        p->telemetry.frame_ms_max = max_ms;
+        p->telemetry.late_frames_recent = p->telemetry.late_frames_total - oldest.late_total;
+    } else {
+        p->telemetry.presented_fps = 0.0;
+        p->telemetry.frame_ms_avg = 0.0;
+        p->telemetry.frame_ms_max = 0.0;
+        p->telemetry.late_frames_recent = 0u;
+    }
+}
+
 static void record_swap_telemetry_locked(LumenfinWaylandPlayer *p, uint64_t now_ns) {
     if (p->reset_gap_requested) {
         p->ring_head = 0;
@@ -406,33 +449,6 @@ static void record_swap_telemetry_locked(LumenfinWaylandPlayer *p, uint64_t now_
         } else {
             break;
         }
-    }
-
-    if (p->ring_len >= 2u) {
-        TelemetrySample oldest = p->ring[p->ring_head];
-        uint64_t span_ns = now_ns > oldest.ts_ns ? now_ns - oldest.ts_ns : 0u;
-        if (span_ns > 0u) {
-            double seconds = (double)span_ns / 1e9;
-            p->telemetry.presented_fps = (double)(p->ring_len - 1u) / seconds;
-            p->telemetry.frame_ms_avg = 1000.0 / p->telemetry.presented_fps;
-        }
-        double max_ms = 0.0;
-        for (size_t i = 1u; i < p->ring_len; i++) {
-            size_t a = (p->ring_head + i - 1u) % TELEMETRY_RING_CAP;
-            size_t b = (p->ring_head + i) % TELEMETRY_RING_CAP;
-            uint64_t diff_ns = p->ring[b].ts_ns >= p->ring[a].ts_ns
-                ? p->ring[b].ts_ns - p->ring[a].ts_ns
-                : 0u;
-            double ms = (double)diff_ns / 1e6;
-            if (ms > max_ms) max_ms = ms;
-        }
-        p->telemetry.frame_ms_max = max_ms;
-        p->telemetry.late_frames_recent = p->telemetry.late_frames_total - oldest.late_total;
-    } else {
-        p->telemetry.presented_fps = 0.0;
-        p->telemetry.frame_ms_avg = 0.0;
-        p->telemetry.frame_ms_max = 0.0;
-        p->telemetry.late_frames_recent = 0u;
     }
 }
 
@@ -880,6 +896,8 @@ void lumenfin_wayland_player_reset_gap(LumenfinWaylandPlayer *player) {
     if (player == NULL) return;
     pthread_mutex_lock(&player->lock);
     player->reset_gap_requested = true;
+    player->ring_head = 0;
+    player->ring_len = 0;
     player->telemetry.presented_fps = 0.0;
     player->telemetry.frame_ms_avg = 0.0;
     player->telemetry.frame_ms_max = 0.0;
@@ -895,6 +913,10 @@ void lumenfin_wayland_player_telemetry(
     memset(out, 0, sizeof(*out));
     if (player == NULL) return;
     pthread_mutex_lock(&player->lock);
+    if (!player->reset_gap_requested && player->ring_len > 0u) {
+        size_t last_idx = (player->ring_head + player->ring_len - 1u) % TELEMETRY_RING_CAP;
+        compute_window_telemetry_locked(player, player->ring[last_idx].ts_ns);
+    }
     *out = player->telemetry;
     pthread_mutex_unlock(&player->lock);
 }

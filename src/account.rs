@@ -5,7 +5,7 @@ use crate::{
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{collections::HashSet, io::Read, time::Duration};
+use std::{collections::HashSet, io::Read, sync::OnceLock, time::Duration};
 use url::Url;
 
 const LINK: &str = "https://link.stremio.com/api/v2";
@@ -230,26 +230,50 @@ fn extract_api_error(val: &Value) -> Option<String> {
     sanitize_api_error(raw)
 }
 
+#[derive(Deserialize)]
+struct ApiEnvelope<T> {
+    error: Option<Value>,
+    result: Option<T>,
+}
+
+fn extract_api_error_value(err: &Value) -> Option<String> {
+    let raw = err
+        .get("message")
+        .and_then(Value::as_str)
+        .or_else(|| err.as_str())?;
+    sanitize_api_error(raw)
+}
+
 fn parse_api_response<T: DeserializeOwned>(bytes: &[u8], status_ok: bool) -> Result<T, String> {
-    let mut val: Value = serde_json::from_slice(bytes).map_err(|_| FAILURE.to_owned())?;
+    if status_ok && let Ok(envelope) = serde_json::from_slice::<ApiEnvelope<T>>(bytes) {
+        if let Some(err) = envelope.error.as_ref()
+            && let Some(message) = extract_api_error_value(err)
+        {
+            return Err(message);
+        }
+        if let Some(result) = envelope.result {
+            return Ok(result);
+        }
+        return Err(FAILURE.to_owned());
+    }
+    let val: Value = serde_json::from_slice(bytes).map_err(|_| FAILURE.to_owned())?;
     if let Some(message) = extract_api_error(&val) {
         return Err(message);
     }
-    if !status_ok {
-        return Err(FAILURE.to_owned());
-    }
-    let Some(result) = val.as_object_mut().and_then(|obj| obj.remove("result")) else {
-        return Err(FAILURE.to_owned());
-    };
-    serde_json::from_value(result).map_err(|_| FAILURE.to_owned())
+    Err(FAILURE.to_owned())
 }
 
 fn client() -> Result<Client, String> {
-    Client::builder()
-        .timeout(Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| FAILURE.into())
+    static SHARED: OnceLock<Result<Client, String>> = OnceLock::new();
+    SHARED
+        .get_or_init(|| {
+            Client::builder()
+                .timeout(Duration::from_secs(30))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|_| FAILURE.into())
+        })
+        .clone()
 }
 
 fn request<T: DeserializeOwned>(req: RequestBuilder) -> Result<T, String> {

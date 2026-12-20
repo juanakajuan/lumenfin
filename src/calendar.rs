@@ -6,7 +6,7 @@ use chrono::{Datelike, NaiveDate, TimeDelta};
 use std::{
     collections::{BTreeMap, HashSet},
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     thread,
@@ -24,22 +24,20 @@ pub struct CalendarFetchReport {
 
 #[derive(Clone)]
 pub struct CalendarEpisode {
-    pub meta: Meta,
+    pub meta: Arc<Meta>,
     pub video_id: String,
     pub season: u32,
     pub episode: u32,
     pub title: String,
     pub released: NaiveDate,
     pub watched: bool,
+    pub thumbnail: Option<String>,
 }
 
 impl CalendarEpisode {
     pub fn thumbnail(&self) -> Option<&String> {
-        self.meta
-            .videos
-            .iter()
-            .find(|v| v.id == self.video_id)
-            .and_then(|v| v.thumbnail.as_ref())
+        self.thumbnail
+            .as_ref()
             .or(self.meta.background.as_ref())
             .or(self.meta.poster.as_ref())
     }
@@ -65,10 +63,37 @@ fn watched_video_ids(history: &[Entry]) -> HashSet<(&str, &str)> {
         .collect()
 }
 
+fn cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        for (ba, bb) in a.bytes().zip(b.bytes()) {
+            let ord = ba.to_ascii_lowercase().cmp(&bb.to_ascii_lowercase());
+            if ord != std::cmp::Ordering::Equal {
+                return ord;
+            }
+        }
+        return a.len().cmp(&b.len());
+    }
+    let mut ca = a.chars().flat_map(char::to_lowercase);
+    let mut cb = b.chars().flat_map(char::to_lowercase);
+    loop {
+        match (ca.next(), cb.next()) {
+            (Some(x), Some(y)) => {
+                let ord = x.cmp(&y);
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+        }
+    }
+}
+
 fn compare_episode_asc(a: &CalendarEpisode, b: &CalendarEpisode) -> std::cmp::Ordering {
     a.released
         .cmp(&b.released)
-        .then_with(|| a.meta.name.to_lowercase().cmp(&b.meta.name.to_lowercase()))
+        .then_with(|| cmp_ignore_case(&a.meta.name, &b.meta.name))
         .then_with(|| a.season.cmp(&b.season))
         .then_with(|| a.episode.cmp(&b.episode))
         .then_with(|| a.video_id.cmp(&b.video_id))
@@ -77,7 +102,7 @@ fn compare_episode_asc(a: &CalendarEpisode, b: &CalendarEpisode) -> std::cmp::Or
 fn compare_episode_desc(a: &CalendarEpisode, b: &CalendarEpisode) -> std::cmp::Ordering {
     b.released
         .cmp(&a.released)
-        .then_with(|| a.meta.name.to_lowercase().cmp(&b.meta.name.to_lowercase()))
+        .then_with(|| cmp_ignore_case(&a.meta.name, &b.meta.name))
         .then_with(|| b.season.cmp(&a.season))
         .then_with(|| b.episode.cmp(&a.episode))
         .then_with(|| a.video_id.cmp(&b.video_id))
@@ -94,6 +119,7 @@ pub fn collect_month_episodes(
     let mut by_day: BTreeMap<u32, Vec<CalendarEpisode>> = BTreeMap::new();
 
     for meta in library {
+        let mut shared_meta: Option<Arc<Meta>> = None;
         for video in &meta.videos {
             let Some(date) = video.released.as_deref().and_then(parse_ymd) else {
                 continue;
@@ -102,14 +128,18 @@ pub fn collect_month_episodes(
                 && date.month() == month
                 && seen.insert((meta.id.as_str(), video.id.as_str()))
             {
+                let arc_meta = shared_meta
+                    .get_or_insert_with(|| Arc::new(meta.clone()))
+                    .clone();
                 by_day.entry(date.day()).or_default().push(CalendarEpisode {
-                    meta: meta.clone(),
+                    meta: arc_meta,
                     video_id: video.id.clone(),
                     season: video.season,
                     episode: video.episode,
                     title: video.title.clone(),
                     released: date,
                     watched: watched.contains(&(meta.kind.as_str(), video.id.as_str())),
+                    thumbnail: video.thumbnail.clone(),
                 });
             }
         }
@@ -142,6 +172,7 @@ pub fn collect_upcoming_and_recent(
     let mut recent = Vec::new();
 
     for meta in library {
+        let mut shared_meta: Option<Arc<Meta>> = None;
         for video in &meta.videos {
             let Some(date) = video.released.as_deref().and_then(parse_ymd) else {
                 continue;
@@ -151,14 +182,18 @@ pub fn collect_upcoming_and_recent(
             if (!in_upcoming && !in_recent) || !seen.insert((meta.id.as_str(), video.id.as_str())) {
                 continue;
             }
+            let arc_meta = shared_meta
+                .get_or_insert_with(|| Arc::new(meta.clone()))
+                .clone();
             let ep = CalendarEpisode {
-                meta: meta.clone(),
+                meta: arc_meta,
                 video_id: video.id.clone(),
                 season: video.season,
                 episode: video.episode,
                 title: video.title.clone(),
                 released: date,
                 watched: watched.contains(&(meta.kind.as_str(), video.id.as_str())),
+                thumbnail: video.thumbnail.clone(),
             };
             if in_upcoming {
                 upcoming.push(ep);

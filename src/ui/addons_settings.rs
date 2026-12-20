@@ -1048,6 +1048,8 @@ impl Session {
                 })
                 .collect()
         } else {
+            let installed_urls: std::collections::HashSet<&url::Url> =
+                self.data.addons.iter().map(|a| &a.url).collect();
             self.screen
                 .listings
                 .iter()
@@ -1057,7 +1059,7 @@ impl Session {
                     {
                         return None;
                     }
-                    let installed = self.data.addons.iter().any(|a| a.url == listing.manifest);
+                    let installed = installed_urls.contains(&listing.manifest);
                     Some(AddonCardData {
                         name: listing.name.clone(),
                         version: listing.version.clone(),
@@ -2961,7 +2963,8 @@ impl Session {
                         cx,
                         |s, _| {
                             s.data.show_player_stats = !s.data.show_player_stats;
-                            s.player_stats_open = s.data.show_player_stats;
+                            let show = s.data.show_player_stats;
+                            s.set_player_stats_open(show);
                             s.save();
                         },
                     )

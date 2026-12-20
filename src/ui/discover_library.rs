@@ -88,9 +88,8 @@ fn relative_date_label(date: NaiveDate, today: NaiveDate) -> String {
     }
 }
 
-struct LibraryItem {
+struct LibraryRow {
     orig_idx: usize,
-    meta: Meta,
     last_hist: Option<usize>,
     times_watched: u32,
     watched: bool,
@@ -127,9 +126,8 @@ impl Session {
             .cloned()
             .collect();
 
-        let active_shelf = self.screen.shelves.first().cloned();
-        let active_addon = active_shelf.as_ref().map(|s| s.addon);
-        let active_catalog = active_shelf.as_ref().map(|s| s.catalog.clone());
+        let active_addon = self.screen.shelves.first().map(|s| s.addon);
+        let active_catalog = self.screen.shelves.first().map(|s| s.catalog.clone());
         let current_genre = self.screen.genre.clone();
 
         let type_open = self.dropdown == Dropdown::DiscoverType;
@@ -319,45 +317,68 @@ impl Session {
             filter_bar = filter_bar.child(genre_dropdown);
         }
 
-        let items = active_shelf
-            .as_ref()
-            .map(|s| s.items.clone())
-            .unwrap_or_default();
-        let loading = active_shelf.as_ref().is_some_and(|s| s.loading);
-        let more = active_shelf
-            .as_ref()
+        let loading = self.screen.shelves.first().is_some_and(|s| s.loading);
+        let more = self
+            .screen
+            .shelves
+            .first()
             .is_some_and(|s| s.more && s.catalog.paginate);
-        let error = active_shelf.as_ref().and_then(|s| s.error.clone());
+        let error = self.screen.shelves.first().and_then(|s| s.error.clone());
+        let item_count = self.screen.shelves.first().map_or(0, |s| s.items.len());
         let selected_idx = self
             .screen
             .discover_selected
-            .min(items.len().saturating_sub(1));
+            .min(item_count.saturating_sub(1));
 
+        let mut missing_art = Vec::new();
+        if let Some(shelf) = self.screen.shelves.first() {
+            for meta in &shelf.items {
+                if let Some(url) = meta.poster.as_ref().or(meta.background.as_ref())
+                    && self.needs_art(url)
+                {
+                    missing_art.push(url.clone());
+                }
+            }
+        }
+        for url in missing_art {
+            self.request_art(&url);
+        }
+
+        let history_index = HistoryIndex::build(&self.data);
         let mut grid = div().w_full().flex().flex_wrap().gap(sp(16.));
-        for (idx, meta) in items.iter().enumerate() {
-            let selected = idx == selected_idx;
-            let watched = self.is_meta_watched(meta);
-            let meta_click = meta.clone();
-            let card = self.poster_card(
-                ("discover-card", idx),
-                meta.clone(),
-                CardOptions {
-                    width: 152.,
-                    selected,
-                    watched,
-                    ..Default::default()
-                },
-                cx,
-                move |s, _| {
-                    if s.screen.discover_selected == idx {
-                        s.details(meta_click.clone());
-                    } else {
-                        s.screen.discover_selected = idx;
-                    }
-                },
-                None,
-            );
-            grid = grid.child(card);
+        if let Some(shelf) = self.screen.shelves.first() {
+            for (idx, meta) in shelf.items.iter().enumerate() {
+                let selected = idx == selected_idx;
+                let watched = history_index.is_meta_watched(meta);
+                let card = self.poster_card(
+                    ("discover-card", idx),
+                    meta,
+                    CardOptions {
+                        width: 152.,
+                        selected,
+                        watched,
+                        ..Default::default()
+                    },
+                    cx,
+                    move |s, _| {
+                        if s.screen.discover_selected == idx {
+                            if let Some(m) = s
+                                .screen
+                                .shelves
+                                .first()
+                                .and_then(|sh| sh.items.get(idx))
+                                .cloned()
+                            {
+                                s.details(m);
+                            }
+                        } else {
+                            s.screen.discover_selected = idx;
+                        }
+                    },
+                    None,
+                );
+                grid = grid.child(card);
+            }
         }
 
         if loading {
@@ -378,9 +399,9 @@ impl Session {
             .flex_col()
             .gap(sp(20.));
 
-        let has_inline_error = error.is_some() && !items.is_empty();
+        let has_inline_error = error.is_some() && item_count > 0;
         if let Some(ref err) = error
-            && items.is_empty()
+            && item_count == 0
         {
             scroll_body = scroll_body.child(
                 column()
@@ -408,7 +429,7 @@ impl Session {
                         .tip("Retry loading catalog"),
                     ),
             );
-        } else if !loading && items.is_empty() {
+        } else if !loading && item_count == 0 {
             scroll_body = scroll_body.child(
                 div()
                     .py(sp(64.))
@@ -464,7 +485,7 @@ impl Session {
             }
         }
 
-        if more && !items.is_empty() && !has_inline_error {
+        if more && item_count > 0 && !has_inline_error {
             let load_more_node: AnyElement = if loading {
                 div()
                     .h(sp(40.))
@@ -511,7 +532,12 @@ impl Session {
             .child(filter_bar)
             .child(scroll_body);
 
-        let selected_meta = items.get(selected_idx).or_else(|| items.first()).cloned();
+        let selected_meta = self
+            .screen
+            .shelves
+            .first()
+            .and_then(|s| s.items.get(selected_idx).or_else(|| s.items.first()))
+            .cloned();
         let right_panel = self.render_discover_preview(selected_meta, selected_idx, cx);
 
         div().size_full().flex().child(left_col).child(right_panel)
@@ -967,15 +993,16 @@ impl Session {
             .pt(sp(8.));
 
         if continue_only {
-            let entries: Vec<_> = self
+            let entry_indices: Vec<usize> = self
                 .data
                 .history
                 .iter()
-                .filter(|e| !e.watched)
-                .cloned()
+                .enumerate()
+                .filter(|(_, e)| !e.watched)
+                .map(|(i, _)| i)
                 .collect();
 
-            if entries.is_empty() {
+            if entry_indices.is_empty() {
                 grid_scroll = grid_scroll.child(self.render_library_empty(
                     icons::PLAY,
                     "Nothing in Continue Watching",
@@ -984,18 +1011,52 @@ impl Session {
                     cx,
                 ));
             } else {
+                let mut missing_art = Vec::new();
+                for &hist_idx in &entry_indices {
+                    let entry = &self.data.history[hist_idx];
+                    let (_, _, ep_thumb) =
+                        continue_watching_episode_info(&entry.meta, &entry.video_id);
+                    let art_url = ep_thumb
+                        .or(entry.meta.background.as_ref())
+                        .or(entry.meta.poster.as_ref());
+                    if let Some(url) = art_url
+                        && self.needs_art(url)
+                    {
+                        missing_art.push(url.clone());
+                    }
+                }
+                for url in missing_art {
+                    self.request_art(&url);
+                }
+
                 let mut grid = div().w_full().flex().flex_wrap().gap(sp(14.));
-                for (idx, entry) in entries.into_iter().enumerate() {
-                    let click_meta = entry.meta.clone();
+                for (idx, hist_idx) in entry_indices.into_iter().enumerate() {
+                    let entry = &self.data.history[hist_idx];
+                    let click_kind = entry.meta.kind.clone();
+                    let click_id = entry.meta.id.clone();
                     let click_vid = entry.video_id.clone();
-                    let dismiss_vid = entry.video_id.clone();
-                    let dismiss_kind = entry.meta.kind.clone();
+                    let dismiss_vid = click_vid.clone();
+                    let dismiss_kind = click_kind.clone();
                     let card = self.continue_watching_card(
                         ("cw-card", idx),
-                        &entry,
+                        entry,
                         288.,
                         cx,
-                        move |s, _| s.details_with_episode(click_meta.clone(), click_vid.clone()),
+                        move |s, _| {
+                            if let Some(meta) = s
+                                .data
+                                .history
+                                .iter()
+                                .find(|h| {
+                                    h.meta.kind == click_kind
+                                        && h.meta.id == click_id
+                                        && h.video_id == click_vid
+                                })
+                                .map(|h| h.meta.clone())
+                            {
+                                s.details_with_episode(meta, click_vid.clone());
+                            }
+                        },
                         move |s, _| {
                             s.data.history.retain(|h| {
                                 !(h.video_id == dismiss_vid && h.meta.kind == dismiss_kind)
@@ -1012,52 +1073,35 @@ impl Session {
             let type_filter = self.screen.library_type.clone();
             let sort = self.screen.library_sort;
 
-            let mut items: Vec<LibraryItem> = self
+            let mut missing_art = Vec::new();
+            for m in &self.data.library {
+                if type_filter.as_deref().is_none_or(|wanted| m.kind == wanted)
+                    && let Some(url) = m.poster.as_ref().or(m.background.as_ref())
+                    && self.needs_art(url)
+                {
+                    missing_art.push(url.clone());
+                }
+            }
+            for url in missing_art {
+                self.request_art(&url);
+            }
+
+            let history_index = HistoryIndex::build(&self.data);
+            let mut items: Vec<LibraryRow> = self
                 .data
                 .library
                 .iter()
                 .enumerate()
                 .filter(|(_, m)| type_filter.as_deref().is_none_or(|wanted| m.kind == wanted))
                 .map(|(orig_idx, m)| {
-                    let last_hist = self
-                        .data
-                        .history
-                        .iter()
-                        .position(|h| h.meta.id == m.id && h.meta.kind == m.kind);
-                    let times_watched: u32 = self
-                        .data
-                        .history
-                        .iter()
-                        .filter(|h| h.meta.id == m.id && h.meta.kind == m.kind)
-                        .map(|h| {
-                            if h.times_watched > 0 {
-                                h.times_watched
-                            } else if h.watched {
-                                1
-                            } else {
-                                0
-                            }
-                        })
-                        .fold(0u32, u32::saturating_add);
-                    let progress = self
-                        .data
-                        .history
-                        .iter()
-                        .find(|h| {
-                            h.meta.id == m.id
-                                && h.meta.kind == m.kind
-                                && !h.watched
-                                && h.duration > 0.
-                        })
-                        .map(|h| (h.position / h.duration) as f32);
-                    let watched = progress.is_none() && self.is_meta_watched(m);
-                    LibraryItem {
+                    let agg = history_index.title_agg(&m.kind, &m.id);
+                    let watched = agg.progress.is_none() && history_index.is_meta_watched(m);
+                    LibraryRow {
                         orig_idx,
-                        meta: m.clone(),
-                        last_hist,
-                        times_watched,
+                        last_hist: agg.last_hist,
+                        times_watched: agg.times_watched,
                         watched,
-                        progress,
+                        progress: agg.progress,
                     }
                 })
                 .collect();
@@ -1073,20 +1117,16 @@ impl Session {
                     });
                 }
                 LibrarySort::Name => {
+                    let library = &self.data.library;
                     items.sort_by(|a, b| {
-                        a.meta
-                            .name
-                            .to_lowercase()
-                            .cmp(&b.meta.name.to_lowercase())
+                        cmp_ignore_case(&library[a.orig_idx].name, &library[b.orig_idx].name)
                             .then_with(|| a.orig_idx.cmp(&b.orig_idx))
                     });
                 }
                 LibrarySort::NameReverse => {
+                    let library = &self.data.library;
                     items.sort_by(|a, b| {
-                        b.meta
-                            .name
-                            .to_lowercase()
-                            .cmp(&a.meta.name.to_lowercase())
+                        cmp_ignore_case(&library[b.orig_idx].name, &library[a.orig_idx].name)
                             .then_with(|| a.orig_idx.cmp(&b.orig_idx))
                     });
                 }
@@ -1137,12 +1177,14 @@ impl Session {
             } else {
                 let mut grid = div().w_full().flex().flex_wrap().gap(sp(16.));
                 for (idx, item) in items.into_iter().enumerate() {
-                    let click_meta = item.meta.clone();
-                    let dismiss_id = item.meta.id.clone();
-                    let dismiss_kind = item.meta.kind.clone();
+                    let meta = &self.data.library[item.orig_idx];
+                    let click_id = meta.id.clone();
+                    let click_kind = meta.kind.clone();
+                    let dismiss_id = click_id.clone();
+                    let dismiss_kind = click_kind.clone();
                     let card = self.poster_card(
                         ("lib-card", idx),
-                        item.meta,
+                        meta,
                         CardOptions {
                             width: 162.,
                             progress: item.progress,
@@ -1151,7 +1193,17 @@ impl Session {
                             ..Default::default()
                         },
                         cx,
-                        move |s, _| s.details(click_meta.clone()),
+                        move |s, _| {
+                            if let Some(m) = s
+                                .data
+                                .library
+                                .iter()
+                                .find(|m| m.id == click_id && m.kind == click_kind)
+                                .cloned()
+                            {
+                                s.details(m);
+                            }
+                        },
                         Some(Box::new(move |s, _| {
                             s.data
                                 .library
@@ -1677,13 +1729,10 @@ impl Session {
                     ),
             );
         } else {
-            let selected_eps = episodes_by_day
-                .get(&selected_day)
-                .cloned()
-                .unwrap_or_default();
-
-            if !selected_eps.is_empty() {
-                for (idx, ep) in selected_eps.into_iter().enumerate() {
+            if let Some(selected_eps) = episodes_by_day.get(&selected_day)
+                && !selected_eps.is_empty()
+            {
+                for (idx, ep) in selected_eps.iter().enumerate() {
                     side_list = side_list.child(self.render_calendar_episode_card(
                         ("cal-sel-ep", idx),
                         ep,
@@ -1753,7 +1802,7 @@ impl Session {
                         .child(muted("No episodes scheduled in the next 14 days.")),
                 );
             } else {
-                for (idx, ep) in upcoming_eps.into_iter().enumerate() {
+                for (idx, ep) in upcoming_eps.iter().enumerate() {
                     side_list = side_list.child(self.render_calendar_episode_card(
                         ("cal-up-ep", idx),
                         ep,
@@ -1799,7 +1848,7 @@ impl Session {
                         .child(muted("No episodes aired in the last 14 days.")),
                 );
             } else {
-                for (idx, ep) in recent_eps.into_iter().enumerate() {
+                for (idx, ep) in recent_eps.iter().enumerate() {
                     side_list = side_list.child(self.render_calendar_episode_card(
                         ("cal-rec-ep", idx),
                         ep,
@@ -1905,7 +1954,7 @@ impl Session {
     fn render_calendar_episode_card(
         &mut self,
         id: impl Into<ElementId>,
-        ep: CalendarEpisode,
+        ep: &CalendarEpisode,
         today: NaiveDate,
         show_date: bool,
         cx: &Context<Self>,
@@ -2030,18 +2079,18 @@ impl Session {
                             .font_weight(FontWeight::BOLD)
                             .text_color(ca(FG_PRIMARY))
                             .truncate()
-                            .child(ep.meta.name),
+                            .child(ep.meta.name.clone()),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(ca(FG_SECONDARY))
                             .truncate()
-                            .child(ep.title),
+                            .child(ep.title.clone()),
                     ),
             )
             .on_click(cx.listener(move |s, _, _, cx| {
-                s.open_calendar_episode(click_meta.clone(), click_vid.clone(), click_season, cx);
+                s.open_calendar_episode((*click_meta).clone(), click_vid.clone(), click_season, cx);
             }))
             .tip(ep_tip)
     }

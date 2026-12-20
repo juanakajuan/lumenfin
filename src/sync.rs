@@ -5,7 +5,7 @@ use crate::{
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{io::Read, time::Duration};
+use std::{io::Read, sync::OnceLock, time::Duration};
 use url::Url;
 
 pub const DEFAULT_SYNC_URL: &str = "https://lumenfin-sync.juanix.workers.dev";
@@ -279,14 +279,25 @@ fn parse_json_response<T: DeserializeOwned>(bytes: &[u8], status_ok: bool) -> Re
     Err(FAILURE.to_owned())
 }
 
+fn shared_client(loopback: bool) -> Result<Client, String> {
+    static REMOTE: OnceLock<Result<Client, String>> = OnceLock::new();
+    static LOOPBACK: OnceLock<Result<Client, String>> = OnceLock::new();
+    let slot = if loopback { &LOOPBACK } else { &REMOTE };
+    slot.get_or_init(|| {
+        let mut builder = Client::builder()
+            .timeout(REQUEST_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none());
+        if loopback {
+            builder = builder.no_proxy();
+        }
+        builder.build().map_err(|_| FAILURE.to_owned())
+    })
+    .clone()
+}
+
 fn client_for(base_url: &str) -> Result<Client, String> {
-    let mut builder = Client::builder()
-        .timeout(REQUEST_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none());
-    if Url::parse(base_url).is_ok_and(|u| is_loopback_host(u.host_str())) {
-        builder = builder.no_proxy();
-    }
-    builder.build().map_err(|_| FAILURE.to_owned())
+    let loopback = Url::parse(base_url).is_ok_and(|u| is_loopback_host(u.host_str()));
+    shared_client(loopback)
 }
 
 fn send_json<T: DeserializeOwned>(req: RequestBuilder) -> Result<T, String> {

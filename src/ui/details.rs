@@ -10,7 +10,10 @@ use crate::{
 };
 use chrono::Local;
 use gpui::{prelude::*, *};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
 
 fn season_label(season: u32) -> String {
     if season == 0 {
@@ -1006,17 +1009,18 @@ impl Session {
 
             body = body.child(empty);
         } else {
-            let filtered: Vec<(usize, &Stream)> = self
+            let filtered: Vec<(usize, usize, &Stream)> = self
                 .screen
                 .sources
                 .iter()
-                .filter(|(provider, stream)| {
+                .enumerate()
+                .filter(|(_, (provider, stream))| {
                     self.screen
                         .details_addon_filter
                         .is_none_or(|wanted| *provider == wanted)
                         && (!self.screen.torbox_only || stream.is_torbox())
                 })
-                .map(|(p, s)| (*p, s))
+                .map(|(source_idx, (p, s))| (source_idx, *p, s))
                 .collect();
 
             if filtered.is_empty() {
@@ -1045,6 +1049,8 @@ impl Session {
             } else {
                 let total_filtered = filtered.len();
                 let shown = &filtered[..total_filtered.min(self.screen.limit)];
+                let shown_pairs: Vec<(usize, &Stream)> =
+                    shown.iter().map(|&(_, p, s)| (p, s)).collect();
                 let last_used_idx = self
                     .data
                     .history
@@ -1055,9 +1061,11 @@ impl Session {
                             && e.last_stream.is_some()
                     })
                     .and_then(|e| e.last_stream.as_ref())
-                    .and_then(|saved| saved.find_match_index(shown, &self.data.addons));
-                let top_direct: Option<(url::Url, String)> =
-                    filtered.iter().find(|(_, s)| !s.external).map(|(_, s)| {
+                    .and_then(|saved| saved.find_match_index(&shown_pairs, &self.data.addons));
+                let top_direct: Option<(url::Url, String)> = filtered
+                    .iter()
+                    .find(|(_, _, s)| !s.external)
+                    .map(|(_, _, s)| {
                         let label = if !s.name.trim().is_empty() {
                             s.name.clone()
                         } else if !s.label.trim().is_empty() {
@@ -1069,9 +1077,9 @@ impl Session {
                     });
 
                 let mut group_order: Vec<usize> = Vec::new();
-                for (provider, _) in shown {
-                    if !group_order.contains(provider) {
-                        group_order.push(*provider);
+                for &(_, provider, _) in shown {
+                    if !group_order.contains(&provider) {
+                        group_order.push(provider);
                     }
                 }
 
@@ -1095,10 +1103,10 @@ impl Session {
                             .child(provider_title),
                     );
 
-                    for (shown_idx, (_, stream)) in shown
+                    for (shown_idx, &(source_idx, _, stream)) in shown
                         .iter()
                         .enumerate()
-                        .filter(|(_, (p, _))| *p == provider)
+                        .filter(|(_, (_, p, _))| *p == provider)
                     {
                         let idx = row_idx;
                         row_idx += 1;
@@ -1106,7 +1114,6 @@ impl Session {
                         let is_last_used = last_used_idx == Some(shown_idx);
                         let is_torbox = stream.is_torbox();
                         let is_external = stream.external;
-                        let stream_owned = (*stream).clone();
                         let desc_lines: Vec<String> = stream
                             .description
                             .lines()
@@ -1231,11 +1238,15 @@ impl Session {
                                         )),
                                 )
                                 .on_click(cx.listener(move |s, _, _, cx| {
-                                    if stream_owned.external {
-                                        cx.open_url(stream_owned.url.as_str());
-                                    } else {
-                                        s.select_stream(provider, stream_owned.clone());
-                                        cx.notify();
+                                    if let Some((prov, stream)) =
+                                        s.screen.sources.get(source_idx).cloned()
+                                    {
+                                        if stream.external {
+                                            cx.open_url(stream.url.as_str());
+                                        } else {
+                                            s.select_stream(prov, stream);
+                                            cx.notify();
+                                        }
                                     }
                                 }))
                                 .tip(if is_external {
@@ -1766,10 +1777,11 @@ impl Session {
             let searching_all = !query.is_empty();
             let blur_unwatched = self.data.blur_unwatched;
 
-            let episodes: Vec<Video> = meta
+            let episode_indices: Vec<usize> = meta
                 .videos
                 .iter()
-                .filter(|v| {
+                .enumerate()
+                .filter(|(_, v)| {
                     if searching_all {
                         let code = format!("s{:02}e{:02}", v.season, v.episode);
                         v.title.to_lowercase().contains(&query)
@@ -1781,10 +1793,10 @@ impl Session {
                         v.season == current_season
                     }
                 })
-                .cloned()
+                .map(|(i, _)| i)
                 .collect();
 
-            if episodes.is_empty() {
+            if episode_indices.is_empty() {
                 if searching_all {
                     body = body.child(
                         div()
@@ -1817,20 +1829,23 @@ impl Session {
                     );
                 }
             } else {
-                for (idx, ep) in episodes.into_iter().enumerate() {
-                    let watched = self.is_video_watched(&meta.kind, &ep.id);
-                    let progress = self
-                        .data
-                        .history
-                        .iter()
-                        .find(|e| {
-                            e.meta.kind == meta.kind
-                                && e.video_id == ep.id
-                                && !e.watched
-                                && e.duration > 0.0
-                                && e.position > 0.0
-                        })
-                        .map(|e| (e.position / e.duration) as f32);
+                let mut ep_history: HashMap<String, (bool, Option<f32>)> = HashMap::new();
+                for e in &self.data.history {
+                    if e.meta.kind == meta.kind {
+                        let entry = ep_history
+                            .entry(e.video_id.clone())
+                            .or_insert((false, None));
+                        if e.watched {
+                            entry.0 = true;
+                        } else if entry.1.is_none() && e.duration > 0.0 && e.position > 0.0 {
+                            entry.1 = Some((e.position / e.duration) as f32);
+                        }
+                    }
+                }
+                for (idx, ep_idx) in episode_indices.into_iter().enumerate() {
+                    let ep = &meta.videos[ep_idx];
+                    let (watched, progress) =
+                        ep_history.get(&ep.id).copied().unwrap_or((false, None));
 
                     let date_str = ep
                         .released

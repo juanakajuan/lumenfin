@@ -2,11 +2,137 @@ use crate::{
     ActiveInput, Dropdown, Session,
     addon::{Meta, Video},
     profiles::ProfileAvatarColor,
-    store::Entry,
+    store::{Data, Entry},
     ui::{icons, theme::*},
 };
 use gpui::{prelude::*, *};
-use std::{rc::Rc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::Duration,
+};
+
+pub fn cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        for (ba, bb) in a.bytes().zip(b.bytes()) {
+            let ord = ba.to_ascii_lowercase().cmp(&bb.to_ascii_lowercase());
+            if ord != std::cmp::Ordering::Equal {
+                return ord;
+            }
+        }
+        return a.len().cmp(&b.len());
+    }
+    let mut ca = a.chars().flat_map(char::to_lowercase);
+    let mut cb = b.chars().flat_map(char::to_lowercase);
+    loop {
+        match (ca.next(), cb.next()) {
+            (Some(x), Some(y)) => {
+                let ord = x.cmp(&y);
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+        }
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct TitleHistoryAgg {
+    pub last_hist: Option<usize>,
+    pub times_watched: u32,
+    pub progress: Option<f32>,
+}
+
+pub struct HistoryIndex<'a> {
+    watched_videos: HashSet<(&'a str, &'a str)>,
+    in_progress_videos: HashSet<(&'a str, &'a str)>,
+    library_series: HashMap<(&'a str, &'a str), &'a Meta>,
+    title_agg: HashMap<(&'a str, &'a str), TitleHistoryAgg>,
+    today: chrono::NaiveDate,
+}
+
+impl<'a> HistoryIndex<'a> {
+    pub fn build(data: &'a Data) -> Self {
+        let mut watched_videos = HashSet::with_capacity(data.history.len());
+        let mut in_progress_videos = HashSet::new();
+        let mut title_agg: HashMap<(&'a str, &'a str), TitleHistoryAgg> = HashMap::new();
+        for (idx, h) in data.history.iter().enumerate() {
+            let vid_key = (h.meta.kind.as_str(), h.video_id.as_str());
+            if h.watched {
+                watched_videos.insert(vid_key);
+            } else if h.position > 0.0 {
+                in_progress_videos.insert(vid_key);
+            }
+            let agg = title_agg
+                .entry((h.meta.kind.as_str(), h.meta.id.as_str()))
+                .or_default();
+            if agg.last_hist.is_none() {
+                agg.last_hist = Some(idx);
+            }
+            let add_times = if h.times_watched > 0 {
+                h.times_watched
+            } else if h.watched {
+                1
+            } else {
+                0
+            };
+            agg.times_watched = agg.times_watched.saturating_add(add_times);
+            if agg.progress.is_none() && !h.watched && h.duration > 0.0 {
+                agg.progress = Some((h.position / h.duration) as f32);
+            }
+        }
+        let mut library_series = HashMap::new();
+        for m in &data.library {
+            if !m.videos.is_empty() {
+                library_series
+                    .entry((m.kind.as_str(), m.id.as_str()))
+                    .or_insert(m);
+            }
+        }
+        Self {
+            watched_videos,
+            in_progress_videos,
+            library_series,
+            title_agg,
+            today: chrono::Utc::now().date_naive(),
+        }
+    }
+
+    pub fn title_agg(&self, kind: &str, id: &str) -> TitleHistoryAgg {
+        self.title_agg.get(&(kind, id)).copied().unwrap_or_default()
+    }
+
+    pub fn is_meta_watched(&self, meta: &Meta) -> bool {
+        if !meta.videos.is_empty() {
+            if meta.videos.iter().any(|v| {
+                self.in_progress_videos
+                    .contains(&(meta.kind.as_str(), v.id.as_str()))
+            }) {
+                return false;
+            }
+            let released = released_episodes(&meta.videos, self.today);
+            return !released.is_empty()
+                && released.iter().all(|v| {
+                    self.watched_videos
+                        .contains(&(meta.kind.as_str(), v.id.as_str()))
+                });
+        }
+        if meta.kind == "series" {
+            if let Some(saved) = self
+                .library_series
+                .get(&(meta.kind.as_str(), meta.id.as_str()))
+            {
+                return self.is_meta_watched(saved);
+            }
+            return false;
+        }
+        self.watched_videos
+            .contains(&(meta.kind.as_str(), meta.video_id()))
+    }
+}
 
 const TOOLTIP_DELAY: Duration = Duration::from_millis(750);
 const TOOLTIP_ANIM_DURATION: Duration = Duration::from_millis(180);
@@ -1236,7 +1362,11 @@ fn released_episodes(videos: &[Video], today: chrono::NaiveDate) -> Vec<&Video> 
         .collect()
 }
 
-pub fn contained_logo(image: std::sync::Arc<Image>, max_width: Option<Rems>, height: Rems) -> Img {
+pub fn contained_logo(
+    image: std::sync::Arc<RenderImage>,
+    max_width: Option<Rems>,
+    height: Rems,
+) -> Img {
     let node = img(image).h(height).object_fit(ObjectFit::Contain);
     match max_width {
         Some(width) => node.max_w(width),
@@ -1245,15 +1375,21 @@ pub fn contained_logo(image: std::sync::Arc<Image>, max_width: Option<Rems>, hei
 }
 
 impl Session {
-    pub fn art_cover(&mut self, url: Option<&String>) -> Div {
+    pub fn art_cover_loaded(&self, url: Option<&String>) -> Div {
         let mut node = div().size_full().bg(c(CARD_BG)).overflow_hidden();
-        if let Some(url) = url {
-            self.request_art(url);
-            if let Some(image) = self.loaded_art(url).cloned() {
-                node = node.child(img(image).size_full().object_fit(ObjectFit::Cover));
-            }
+        if let Some(url) = url
+            && let Some(image) = self.loaded_art(url).cloned()
+        {
+            node = node.child(img(image).size_full().object_fit(ObjectFit::Cover));
         }
         node
+    }
+
+    pub fn art_cover(&mut self, url: Option<&String>) -> Div {
+        if let Some(url) = url {
+            self.request_art(url);
+        }
+        self.art_cover_loaded(url)
     }
 
     pub fn is_in_library(&self, m: &Meta) -> bool {
@@ -1453,9 +1589,9 @@ impl Session {
     }
 
     pub fn poster_card(
-        &mut self,
+        &self,
         id: impl Into<ElementId>,
-        meta: Meta,
+        meta: &Meta,
         opts: CardOptions,
         cx: &Context<Self>,
         on_click: impl Fn(&mut Session, &mut Context<Self>) + 'static,
@@ -1486,7 +1622,9 @@ impl Session {
                 ca(TRANSPARENT)
             })
             .hover(|s| s.border_color(ca(BORDER_ACTIVE)))
-            .child(crate::ui::board::art_cover_rounded(self, art_url, 12.));
+            .child(crate::ui::board::art_cover_rounded_loaded(
+                self, art_url, 12.,
+            ));
 
         if opts.show_play_overlay {
             poster = poster.child(
@@ -1607,7 +1745,7 @@ impl Session {
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ca(FG_PRIMARY))
-                        .child(meta.name),
+                        .child(meta.name.clone()),
                 )
                 .child(
                     div()
@@ -1638,7 +1776,7 @@ impl Session {
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ca(FG_PRIMARY))
-                        .child(meta.name),
+                        .child(meta.name.clone()),
                 )
         };
 
@@ -1660,7 +1798,7 @@ impl Session {
     }
 
     pub fn continue_watching_card(
-        &mut self,
+        &self,
         id: impl Into<ElementId>,
         entry: &Entry,
         width: f32,
@@ -1765,7 +1903,9 @@ impl Session {
             .border_color(ca(TRANSPARENT))
             .cursor_pointer()
             .hover(|s| s.border_color(ca(BORDER_ACTIVE)))
-            .child(crate::ui::board::art_cover_rounded(self, art_url, 12.))
+            .child(crate::ui::board::art_cover_rounded_loaded(
+                self, art_url, 12.,
+            ))
             .child(
                 div()
                     .absolute()
@@ -1850,7 +1990,7 @@ fn remaining_time_label(position: f64, duration: f64) -> Option<String> {
     }
 }
 
-fn continue_watching_episode_info<'a>(
+pub(crate) fn continue_watching_episode_info<'a>(
     meta: &'a Meta,
     video_id: &str,
 ) -> (Option<String>, Option<String>, Option<&'a String>) {

@@ -68,8 +68,15 @@ struct EngineState {
     lru: VecDeque<String>,
     handles: HashMap<String, ManagedTorrentHandle>,
     selected_files: HashMap<String, usize>,
+    resolved_files: HashMap<ResolvedFileKey, ResolvedFileInfo>,
     init_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    cached_dir_size: Option<(Instant, u64)>,
 }
+
+type ResolvedFileKey = (String, Option<usize>, Vec<String>);
+type ResolvedFileInfo = (usize, String, u64);
+
+const DIR_SIZE_CACHE_TTL: Duration = Duration::from_secs(15);
 
 impl EngineState {
     fn new(profile: TorrentProfile, cache_limit_bytes: Option<u64>) -> Self {
@@ -81,8 +88,16 @@ impl EngineState {
             lru: VecDeque::new(),
             handles: HashMap::new(),
             selected_files: HashMap::new(),
+            resolved_files: HashMap::new(),
             init_locks: HashMap::new(),
+            cached_dir_size: None,
         }
+    }
+
+    fn invalidate_hash(&mut self, hash: &str) {
+        self.selected_files.remove(hash);
+        self.resolved_files.retain(|(h, _, _), _| h != hash);
+        self.cached_dir_size = None;
     }
 
     fn touch_lru(&mut self, hash: &str) {
@@ -281,6 +296,8 @@ impl StreamingEngine {
             if let Ok(mut st) = state.lock() {
                 st.handles.clear();
                 st.selected_files.clear();
+                st.resolved_files.clear();
+                st.cached_dir_size = Some((Instant::now(), 0));
                 st.lru.clear();
                 st.active_hash = None;
                 st.active_file = None;
@@ -356,11 +373,27 @@ impl StreamingEngine {
             )
         });
 
+        let cached_bytes = self.state.lock().ok().and_then(|st| {
+            st.cached_dir_size
+                .filter(|(at, _)| at.elapsed() < DIR_SIZE_CACHE_TTL)
+                .map(|(_, bytes)| bytes)
+        });
+        let cache_bytes_used = match cached_bytes {
+            Some(bytes) => bytes,
+            None => {
+                let bytes = dir_size(&self.cache_dir);
+                if let Ok(mut st) = self.state.lock() {
+                    st.cached_dir_size = Some((Instant::now(), bytes));
+                }
+                bytes
+            }
+        };
+
         EngineStats {
             online: true,
             endpoint: self.endpoint(),
             cache_dir: self.cache_dir.display().to_string(),
-            cache_bytes_used: dir_size(&self.cache_dir),
+            cache_bytes_used,
             active_torrents,
             peers_live,
             peers_seeders,
@@ -1238,6 +1271,7 @@ async fn cleanup_dead_handle(
             .get(info_hash)
             .is_some_and(|h| Arc::ptr_eq(h, handle))
     {
+        st.invalidate_hash(info_hash);
         st.handles.remove(info_hash);
         st.selected_files.remove(info_hash);
         st.lru.retain(|h| h != info_hash);
@@ -1358,25 +1392,46 @@ async fn prepare_torrent_file(
         }
     }
 
-    let files: Vec<(usize, String, u64)> = handle
-        .with_metadata(|meta| {
-            meta.file_infos
-                .iter()
-                .enumerate()
-                .map(|(i, fi)| {
-                    (
-                        i,
-                        fi.relative_filename.to_string_lossy().into_owned(),
-                        fi.len,
-                    )
-                })
-                .collect()
-        })
-        .map_err(|e| format!("Torrent metadata unavailable: {e}"))?;
+    let cache_key = (
+        info_hash.to_owned(),
+        explicit_idx,
+        file_must_include.to_vec(),
+    );
+    let cached_file = state
+        .lock()
+        .ok()
+        .and_then(|st| st.resolved_files.get(&cache_key).cloned());
+    let (file_id, file_name, file_len) = if let Some(found) = cached_file {
+        found
+    } else {
+        let files: Vec<(usize, String, u64)> = handle
+            .with_metadata(|meta| {
+                meta.file_infos
+                    .iter()
+                    .enumerate()
+                    .map(|(i, fi)| {
+                        (
+                            i,
+                            fi.relative_filename.to_string_lossy().into_owned(),
+                            fi.len,
+                        )
+                    })
+                    .collect()
+            })
+            .map_err(|e| format!("Torrent metadata unavailable: {e}"))?;
 
-    let (file_id, file_name, file_len) =
-        select_target_file(&files, explicit_idx, file_must_include)
+        let found = select_target_file(&files, explicit_idx, file_must_include)
             .ok_or_else(|| "Torrent contains no playable files.".to_owned())?;
+        if let Ok(mut st) = state.lock()
+            && st
+                .handles
+                .get(info_hash)
+                .is_some_and(|h| Arc::ptr_eq(h, &handle))
+        {
+            st.resolved_files.insert(cache_key, found.clone());
+        }
+        found
+    };
 
     if cancel.is_cancelled_now().await {
         return Err("Client disconnected".to_owned());
@@ -1409,7 +1464,7 @@ async fn prepare_torrent_file(
         return Err("Client disconnected".to_owned());
     }
 
-    let to_pause: Vec<ManagedTorrentHandle> = {
+    let (to_pause, switched_hash): (Vec<ManagedTorrentHandle>, bool) = {
         let mut st = state
             .lock()
             .map_err(|_| "Engine lock poisoned".to_owned())?;
@@ -1424,7 +1479,10 @@ async fn prepare_torrent_file(
         st.touch_lru(info_hash);
         st.active_hash = Some(info_hash.to_owned());
         st.active_file = Some(file_name.clone());
-        if switched_hash {
+        if newly_added || switched_hash {
+            st.cached_dir_size = None;
+        }
+        let to_pause = if switched_hash {
             st.handles
                 .iter()
                 .filter(|(h, _)| h.as_str() != info_hash)
@@ -1432,13 +1490,16 @@ async fn prepare_torrent_file(
                 .collect()
         } else {
             Vec::new()
-        }
+        };
+        (to_pause, switched_hash)
     };
     for old in to_pause {
         let _ = session.pause(&old).await;
     }
 
-    enforce_cache_limit(session, state, cache_dir, Some(info_hash)).await;
+    if newly_added || switched_hash {
+        enforce_cache_limit(session, state, cache_dir, Some(info_hash)).await;
+    }
 
     Ok(PreparedTorrentFile {
         handle,
@@ -1532,7 +1593,7 @@ async fn enforce_cache_limit(
                 keep_hash.is_none_or(|k| h != k) && st.active_hash.as_deref() != Some(h.as_str())
             })?;
             let hash = st.lru.remove(pos)?;
-            st.selected_files.remove(&hash);
+            st.invalidate_hash(&hash);
             let handle = st.handles.remove(&hash)?;
             Some((hash, handle))
         });

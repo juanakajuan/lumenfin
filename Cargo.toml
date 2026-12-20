@@ -7,27 +7,52 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-gpui = "0.3"
+gpui = { version = "0.3", default-features = false, features = ["font-kit", "wayland", "x11"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
-gpui_platform={version="0.3", features=["wayland","x11"]}
-raw-window-handle = "0.6"
+gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
 wayland-video = { path = "crates/wayland-video" }
-reqwest = { version="0.12", default-features=false, features=["blocking","rustls-tls","gzip"] }
-serde = {version="1",features=["derive"]}
-serde_json="1"
-url={version="2",features=["serde"]}
-dirs="6"
-chrono = {version="0.4",features=["serde"]}
-tempfile="3"
-async-channel="2"
-num-traits="0.2"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "gzip", "query"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = { version = "2", features = ["serde"] }
+dirs = "6"
+chrono = { version = "0.4", features = ["serde"] }
+tempfile = "3"
+async-channel = "2"
+num-traits = "0.2"
 librqbit = { version = "9.1.0", default-features = false, features = ["rust-tls"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync"] }
 regex = "1"
 unicode-segmentation = "1"
 
 [profile.dev]
-debug=0
+debug = 0
+
+[profile.dev.package.image]
+opt-level = 2
+
+[profile.dev.package.zune-jpeg]
+opt-level = 2
+
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.tiny-skia]
+opt-level = 2
+
+[profile.dev.package.resvg]
+opt-level = 2
+
+[profile.dev.package.cosmic-text]
+opt-level = 2
+
+[profile.dev.package.harfrust]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+codegen-units = 1
 
 [lints.rust]
 unsafe_code = "forbid"

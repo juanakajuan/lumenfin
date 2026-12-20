@@ -507,37 +507,91 @@ impl Session {
     }
 
     pub fn render_player(&mut self, window: &mut Window, cx: &Context<Self>) -> Stateful<Div> {
-        let Some(entry) = self.playing.clone() else {
+        if self.playing.is_none() {
             if let Some(pending) = self.pending_episode.clone() {
                 return self.render_pending_episode_stage(&pending, cx);
             }
             return div().id("player-empty").size_full().bg(c(PURE_BLACK));
-        };
+        }
 
         self.update_video_surface(window, cx);
         let mouse = window.mouse_position();
         self.player_overlay
             .seed_mouse_pos((f32::from(mouse.x), f32::from(mouse.y)));
         self.arm_player_overlay_timer(cx);
+
+        let mut missing_art = Vec::new();
+        if let Some(entry) = self.playing.as_ref() {
+            if !self.native_video_ready && self.frame.is_none() {
+                if let Some(url) = entry.meta.background.as_ref()
+                    && self.needs_art(url)
+                {
+                    missing_art.push(url.clone());
+                }
+                if let Some(url) = entry.meta.logo.as_ref()
+                    && self.needs_art(url)
+                {
+                    missing_art.push(url.clone());
+                }
+            }
+            if self.player_menu == PlayerMenu::SideDrawer {
+                let current_season = entry
+                    .meta
+                    .videos
+                    .iter()
+                    .find(|v| v.id == entry.video_id)
+                    .map(|v| v.season)
+                    .unwrap_or(self.screen.season);
+                let selected_season = if entry
+                    .meta
+                    .videos
+                    .iter()
+                    .any(|v| v.season == self.screen.season)
+                {
+                    self.screen.season
+                } else {
+                    current_season
+                };
+                for v in entry
+                    .meta
+                    .videos
+                    .iter()
+                    .filter(|v| v.season == selected_season)
+                {
+                    if let Some(url) = v.thumbnail.as_ref()
+                        && self.needs_art(url)
+                    {
+                        missing_art.push(url.clone());
+                    }
+                }
+            }
+        }
+        for url in missing_art {
+            self.request_art(&url);
+        }
+
+        let Some(entry) = self.playing.as_ref() else {
+            return div().id("player-empty").size_full().bg(c(PURE_BLACK));
+        };
         let overlay_hidden = self.player_overlay.is_hidden();
         let overlay_visible = !overlay_hidden || self.player_menu != PlayerMenu::None;
 
-        let video_layer = self.render_player_video_surface(&entry, cx);
-        let top_bar = overlay_visible.then(|| self.render_player_top_bar(&entry, window, cx));
+        let video_layer = self.render_player_video_surface(entry, cx);
+        let top_bar = overlay_visible.then(|| self.render_player_top_bar(entry, window, cx));
         let debug_overlay = self
             .player_stats_open
-            .then(|| self.render_player_debug_overlay(&entry, cx));
+            .then(|| self.render_player_debug_overlay(cx));
 
         let has_videos = !entry.meta.videos.is_empty();
         let side_tab = (!overlay_hidden && has_videos && self.player_menu == PlayerMenu::None)
             .then(|| self.render_player_side_tab(cx));
         let side_drawer = (self.player_menu == PlayerMenu::SideDrawer)
-            .then(|| self.render_player_side_drawer(&entry, cx));
+            .then(|| self.render_player_side_drawer(entry, cx));
 
-        let bottom_bar = overlay_visible.then(|| self.render_player_bottom_bar(&entry, cx));
+        let bottom_bar = overlay_visible.then(|| self.render_player_bottom_bar(entry, cx));
         let popup_menu = self.render_player_popup_menu(cx);
         let next_episode_card = (self.player_menu == PlayerMenu::None)
-            .then(|| self.render_next_episode_overlay(&entry, cx))
+            .then(|| self.render_next_episode_overlay(entry, cx))
             .flatten();
 
         let toast = self
@@ -757,12 +811,12 @@ impl Session {
             .unwrap_or_else(|| meta.name.clone())
     }
 
-    fn render_player_loading_backdrop(&mut self, meta: &Meta) -> Div {
-        let backdrop = self.art_cover(meta.background.as_ref());
-        let logo_image = meta.logo.as_deref().and_then(|url| {
-            self.request_art(url);
-            self.loaded_art(url).cloned()
-        });
+    fn render_player_loading_backdrop_loaded(&self, meta: &Meta) -> Div {
+        let backdrop = self.art_cover_loaded(meta.background.as_ref());
+        let logo_image = meta
+            .logo
+            .as_deref()
+            .and_then(|url| self.loaded_art(url).cloned());
         let logo_view = if let Some(image) = logo_image {
             div()
                 .w(sp(340.))
@@ -802,6 +856,16 @@ impl Session {
                         |el, delta| el.opacity(1.0 - 0.62 * delta),
                     ),
             )
+    }
+
+    fn render_player_loading_backdrop(&mut self, meta: &Meta) -> Div {
+        if let Some(url) = meta.background.as_ref() {
+            self.request_art(url);
+        }
+        if let Some(url) = meta.logo.as_ref() {
+            self.request_art(url);
+        }
+        self.render_player_loading_backdrop_loaded(meta)
     }
 
     fn render_pending_episode_stage(
@@ -862,7 +926,7 @@ impl Session {
             .child(top_bar)
     }
 
-    fn render_player_video_surface(&mut self, entry: &Entry, cx: &Context<Self>) -> Stateful<Div> {
+    fn render_player_video_surface(&self, entry: &Entry, cx: &Context<Self>) -> Stateful<Div> {
         let content = if self.native_video_ready {
             div().size_full()
         } else if let Some(frame) = self.frame.clone() {
@@ -873,7 +937,7 @@ impl Session {
                 .justify_center()
                 .child(img(frame).size_full().object_fit(ObjectFit::Contain))
         } else {
-            self.render_player_loading_backdrop(&entry.meta)
+            self.render_player_loading_backdrop_loaded(&entry.meta)
         };
 
         div()
@@ -963,7 +1027,7 @@ impl Session {
                 .on_click(cx.listener(|s, _, _, cx| {
                     cx.stop_propagation();
                     s.wake_player_overlay();
-                    s.player_stats_open = false;
+                    s.set_player_stats_open(false);
                     cx.notify();
                 }))
                 .tip_with_shortcut("Hide Debug Telemetry", "D")
@@ -1085,7 +1149,7 @@ impl Session {
             )
     }
 
-    fn render_player_debug_overlay(&self, entry: &Entry, cx: &Context<Self>) -> Stateful<Div> {
+    fn render_player_debug_overlay(&self, cx: &Context<Self>) -> Stateful<Div> {
         let stats = &self.player_stats;
         let metrics = &self.frame_metrics;
         let state = &self.playback_state;
@@ -1145,13 +1209,6 @@ impl Session {
         };
         let ui_drops = metrics.drop_counts(stats).ui_pipe;
         let recent = metrics.recent_drops;
-        let report_text = build_debug_report(
-            entry,
-            self.playing_stream_label.as_deref(),
-            stats,
-            metrics,
-            state,
-        );
 
         div()
             .id("player-debug-overlay")
@@ -1235,7 +1292,7 @@ impl Session {
                             .child(icons::icon(icons::CLOSE, 15., cha(FG_SECONDARY)))
                             .on_click(cx.listener(|s, _, _, cx| {
                                 cx.stop_propagation();
-                                s.player_stats_open = false;
+                                s.set_player_stats_open(false);
                                 s.player_hud_hovered = false;
                                 s.wake_player_overlay();
                                 s.arm_player_overlay_timer(cx);
@@ -1421,10 +1478,19 @@ impl Session {
                     icons::COPY,
                     "Copy Debug Report",
                     cx,
-                    move |s, cx| {
+                    |s, cx| {
                         s.wake_player_overlay();
-                        cx.write_to_clipboard(ClipboardItem::new_string(report_text.clone()));
-                        s.show_toast("Debug report copied to clipboard.");
+                        if let Some(entry) = s.playing.as_ref() {
+                            let report_text = build_debug_report(
+                                entry,
+                                s.playing_stream_label.as_deref(),
+                                &s.player_stats,
+                                &s.frame_metrics,
+                                &s.playback_state,
+                            );
+                            cx.write_to_clipboard(ClipboardItem::new_string(report_text));
+                            s.show_toast("Debug report copied to clipboard.");
+                        }
                     },
                 )
                 .tip("Copy playback telemetry report to clipboard"),
@@ -1468,7 +1534,7 @@ impl Session {
             .tip_with_shortcut("Open Episode Drawer", "I")
     }
 
-    fn render_player_side_drawer(&mut self, entry: &Entry, cx: &Context<Self>) -> Stateful<Div> {
+    fn render_player_side_drawer(&self, entry: &Entry, cx: &Context<Self>) -> Stateful<Div> {
         let seasons: Vec<u32> = entry
             .meta
             .videos
@@ -1563,14 +1629,6 @@ impl Session {
             );
         }
 
-        let episodes: Vec<_> = entry
-            .meta
-            .videos
-            .iter()
-            .filter(|v| v.season == selected_season)
-            .cloned()
-            .collect();
-
         let mut ep_list = div()
             .id("drawer-episodes")
             .flex_1()
@@ -1580,11 +1638,24 @@ impl Session {
             .flex_col()
             .gap(sp(6.));
 
-        for (idx, video) in episodes.into_iter().enumerate() {
+        let watched_ids: std::collections::HashSet<&str> = self
+            .data
+            .history
+            .iter()
+            .filter(|h| h.watched)
+            .map(|h| h.video_id.as_str())
+            .collect();
+
+        for (idx, video) in entry
+            .meta
+            .videos
+            .iter()
+            .filter(|v| v.season == selected_season)
+            .enumerate()
+        {
             let is_current = video.id == entry.video_id;
-            let watched = self.is_watched(&video.id);
+            let watched = watched_ids.contains(video.id.as_str());
             let thumb = if let Some(url) = video.thumbnail.as_ref() {
-                self.request_art(url);
                 if let Some(image) = self.loaded_art(url).cloned() {
                     div().size_full().rounded(sp(8.)).overflow_hidden().child(
                         img(image)
@@ -1605,7 +1676,6 @@ impl Session {
                     .justify_center()
                     .child(icons::icon(icons::TV, 18., cha(FG_MUTED)))
             };
-            let meta_for_click = entry.meta.clone();
             let ep_id = video.id.clone();
             let ep_season = video.season;
             let ep_tip = if is_current {
@@ -1709,10 +1779,10 @@ impl Session {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(ca(FG_PRIMARY))
                                     .truncate()
-                                    .child(video.title),
+                                    .child(video.title.clone()),
                             )
-                            .when_some(video.released, |d, rel| {
-                                let short = rel.split('T').next().unwrap_or(&rel).to_owned();
+                            .when_some(video.released.as_deref(), |d, rel| {
+                                let short = rel.split('T').next().unwrap_or(rel).to_owned();
                                 d.child(muted(short))
                             }),
                     )
@@ -1720,12 +1790,10 @@ impl Session {
                         cx.stop_propagation();
                         if is_current {
                             s.player_menu = PlayerMenu::None;
-                        } else {
-                            s.switch_to_episode(
-                                Arc::new(meta_for_click.clone()),
-                                ep_id.clone(),
-                                ep_season,
-                            );
+                        } else if let Some(meta) =
+                            s.playing.as_ref().map(|e| Arc::new(e.meta.clone()))
+                        {
+                            s.switch_to_episode(meta, ep_id.clone(), ep_season);
                         }
                         cx.notify();
                     }))
@@ -2098,7 +2166,7 @@ impl Session {
                     20.,
                     self.player_stats_open,
                     cx,
-                    |s| s.player_stats_open = !s.player_stats_open,
+                    |s| s.set_player_stats_open(!s.player_stats_open),
                 )
                 .tip_with_shortcut(
                     if self.player_stats_open {

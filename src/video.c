@@ -145,6 +145,10 @@ static int resize(mpv_handle *player, Surface *surface) {
         if (map_bytes > surface->shm_file_bytes) {
             if (shm_grow(surface->shm_fd, map_bytes) != 0) return -1;
             surface->shm_file_bytes = map_bytes;
+        } else if (map_bytes < surface->shm_file_bytes / 2u) {
+            if (ftruncate(surface->shm_fd, (off_t)map_bytes) == 0) {
+                surface->shm_file_bytes = map_bytes;
+            }
         }
         void *mapped = mmap(NULL, map_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, surface->shm_fd, 0);
         if (mapped == MAP_FAILED) return -1;

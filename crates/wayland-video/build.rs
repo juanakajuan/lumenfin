@@ -2,11 +2,15 @@ use std::{env, io, path::PathBuf, process::Command};
 
 fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=src/wayland_video.c");
+    println!("cargo:rerun-if-env-changed=CC");
+    println!("cargo:rerun-if-env-changed=AR");
+    let cc = env::var_os("CC").unwrap_or_else(|| "cc".into());
+    let ar = env::var_os("AR").unwrap_or_else(|| "ar".into());
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").ok_or(io::ErrorKind::NotFound)?);
     let obj = out_dir.join("wayland_video.o");
     let lib = out_dir.join("liblumenfin_wayland_video.a");
 
-    let cc_status = Command::new("cc")
+    let cc_status = Command::new(cc)
         .args([
             "-std=c17",
             "-O3",
@@ -27,7 +31,7 @@ fn main() -> io::Result<()> {
         ));
     }
 
-    let ar_status = Command::new("ar")
+    let ar_status = Command::new(ar)
         .args(["rcs"])
         .arg(&lib)
         .arg(&obj)
@@ -43,7 +47,6 @@ fn main() -> io::Result<()> {
     println!("cargo:rustc-link-lib=wayland-egl");
     println!("cargo:rustc-link-lib=wayland-client");
     println!("cargo:rustc-link-lib=EGL");
-    println!("cargo:rustc-link-lib=GL");
     println!("cargo:rustc-link-lib=mpv");
     Ok(())
 }

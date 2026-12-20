@@ -7,7 +7,7 @@ use gpui::{prelude::*, *};
 use std::{
     collections::{HashMap, VecDeque},
     fmt,
-    sync::Arc,
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -23,7 +23,7 @@ const ASPECT_BUCKET_SCALE: f32 = 20.0;
 const MIN_TIMER_DELAY: Duration = Duration::from_millis(50);
 const MAX_ZOOM_SRC_WIDTH: u32 = 1408;
 const MAX_ZOOM_OUT_WIDTH: u32 = 1280;
-const ZOOM_FRAME_INTERVAL: Duration = Duration::from_millis(16);
+const ZOOM_FRAME_INTERVAL: Duration = Duration::from_millis(33);
 const ZOOM_SCALE_EPSILON: f32 = 0.0002;
 const ZOOM_START_SKIP_EPSILON: f32 = 0.00005;
 const ZOOM_PARALLEL_MIN_HEIGHT: u32 = 64;
@@ -949,6 +949,27 @@ fn render_zoomed_backdrop(prepared: &PreparedBackdrop, scale: f32) -> Option<Arc
     render_image_from_bgra(prepared.out_w, prepared.out_h, bytes)
 }
 
+type SpotlightMask = Arc<[(u16, u16)]>;
+type SpotlightMaskCache = Mutex<HashMap<(u32, u32), SpotlightMask>>;
+
+fn cached_spotlight_mask(out_w: u32, out_h: u32) -> SpotlightMask {
+    static MASKS: OnceLock<SpotlightMaskCache> = OnceLock::new();
+    let cache = MASKS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(mask) = guard.get(&(out_w, out_h))
+    {
+        return Arc::clone(mask);
+    }
+    let mask: Arc<[(u16, u16)]> = Arc::from(build_spotlight_mask(out_w, out_h));
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 8 {
+            guard.clear();
+        }
+        guard.insert((out_w, out_h), Arc::clone(&mask));
+    }
+    mask
+}
+
 fn prepare_backdrop_from_bgra(
     raw_bgra: &[u8],
     raw_w: u32,
@@ -988,7 +1009,7 @@ fn prepare_backdrop_from_bgra(
     };
     let out_w = src_w.min(MAX_ZOOM_OUT_WIDTH);
     let out_h = ((out_w as f32 / target_aspect).round() as u32).clamp(1, src_h.max(1));
-    let mask: Arc<[(u16, u16)]> = Arc::from(build_spotlight_mask(out_w, out_h));
+    let mask = cached_spotlight_mask(out_w, out_h);
     let src_bgra: Arc<[u8]> = Arc::from(src_bytes);
     let start_bytes = render_zoomed_backdrop_bytes(
         &src_bgra,
@@ -1022,12 +1043,7 @@ fn prepare_backdrop_from_bgra(
     }))
 }
 
-fn prepare_backdrop(
-    raw: &Image,
-    svg_renderer: SvgRenderer,
-    aspect_bucket: u32,
-) -> Option<Arc<PreparedBackdrop>> {
-    let decoded = raw.to_image_data(svg_renderer).ok()?;
+fn prepare_backdrop(decoded: &RenderImage, aspect_bucket: u32) -> Option<Arc<PreparedBackdrop>> {
     let size = decoded.size(0);
     let raw_w = u32::try_from(size.width.0).ok()?;
     let raw_h = u32::try_from(size.height.0).ok()?;
@@ -1055,7 +1071,8 @@ impl Session {
     }
 
     fn spotlight_can_run(&self) -> bool {
-        self.screen.page == Page::Board
+        self.window_visibility == crate::WindowVisibility::Visible
+            && self.screen.page == Page::Board
             && self.data.show_spotlight
             && self.playing.is_none()
             && self.modal == Modal::None
@@ -1292,7 +1309,7 @@ impl Session {
         &mut self,
         url: &str,
         aspect_bucket: u32,
-        cx: &Context<Self>,
+        _cx: &Context<Self>,
     ) -> Option<Arc<PreparedBackdrop>> {
         self.request_art(url);
         let key = (url.to_owned(), aspect_bucket);
@@ -1308,10 +1325,9 @@ impl Session {
                 .backdrops
                 .insert(key.clone(), BackdropEntry::Pending);
             self.spotlight.backdrop_order.push_back(key);
-            let svg_renderer = cx.svg_renderer();
             let url_owned = url.to_owned();
             self.task(move || {
-                let result = prepare_backdrop(&raw, svg_renderer, aspect_bucket);
+                let result = prepare_backdrop(&raw, aspect_bucket);
                 Message::SpotlightBackdrop(url_owned, aspect_bucket, result)
             });
         }
@@ -1654,7 +1670,7 @@ impl Session {
                             .bg(ca(FG_PRIMARY))
                             .with_animation(
                                 ("spotlight-progress", anim_key),
-                                Animation::new(anim_duration),
+                                Animation::new(anim_duration).with_steps(44),
                                 move |bar, delta| {
                                     let fill = (anim_initial + (1.0 - anim_initial) * delta)
                                         .clamp(0.0, 1.0);

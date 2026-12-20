@@ -164,7 +164,7 @@ pub enum SyncOp {
 
 pub enum ArtEntry {
     Pending,
-    Loaded(Arc<Image>),
+    Loaded(Arc<RenderImage>),
     Failed(Instant),
 }
 
@@ -807,7 +807,7 @@ pub enum Message {
     Subs(u64, Result<Vec<Subtitle>, String>),
     Playback(u64, player::Event),
     DiscordStatus(discord::Status),
-    Art(String, Option<Arc<Image>>),
+    Art(String, Option<Arc<RenderImage>>),
     SpotlightBackdrop(String, u32, Option<Arc<ui::spotlight::PreparedBackdrop>>),
     SaveError(String),
 }
@@ -992,7 +992,11 @@ pub struct Session {
     applied_window_bg: WindowBackgroundAppearance,
 }
 
-fn fetch_art(client: &reqwest::blocking::Client, src: &str) -> Option<Arc<Image>> {
+fn fetch_art(
+    client: &reqwest::blocking::Client,
+    svg_renderer: &SvgRenderer,
+    src: &str,
+) -> Option<Arc<RenderImage>> {
     let response = client.get(src).send().ok()?.error_for_status().ok()?;
     let mut bytes = vec![];
     response.take(8_000_001).read_to_end(&mut bytes).ok()?;
@@ -1005,30 +1009,40 @@ fn fetch_art(client: &reqwest::blocking::Client, src: &str) -> Option<Arc<Image>
         [82, 73, 70, 70, ..] if bytes.get(8..12) == Some(b"WEBP") => ImageFormat::Webp,
         _ => return None,
     };
-    Some(Arc::new(Image::from_bytes(format, bytes)))
+    Image::from_bytes(format, bytes)
+        .to_image_data(svg_renderer.clone())
+        .ok()
 }
 
 impl Session {
     fn new(
         platform: Rc<dyn Platform>,
         dev_launch: bool,
+        loaded_data: Result<Data, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let (tx, rx) = async_channel::unbounded();
         let (art_tx, requests) = async_channel::bounded::<String>(256);
+        let shared_art_client: Arc<std::sync::OnceLock<Option<reqwest::blocking::Client>>> =
+            Arc::new(std::sync::OnceLock::new());
+        let art_svg_renderer = cx.svg_renderer();
         for _ in 0..8 {
             let requests = requests.clone();
             let sender = tx.clone();
+            let shared_client = Arc::clone(&shared_art_client);
+            let svg_renderer = art_svg_renderer.clone();
             thread::spawn(move || {
-                let Ok(client) = reqwest::blocking::Client::builder()
-                    .timeout(Duration::from_secs(14))
-                    .build()
-                else {
-                    return;
-                };
                 while let Ok(url) = requests.recv_blocking() {
-                    let image = fetch_art(&client, &url);
+                    let Some(client) = shared_client.get_or_init(|| {
+                        reqwest::blocking::Client::builder()
+                            .timeout(Duration::from_secs(14))
+                            .build()
+                            .ok()
+                    }) else {
+                        break;
+                    };
+                    let image = fetch_art(client, &svg_renderer, &url);
                     if sender.send_blocking(Message::Art(url, image)).is_err() {
                         break;
                     }
@@ -1036,15 +1050,33 @@ impl Session {
             });
         }
         cx.spawn(async move |this, cx| {
-            while let Ok(msg) = rx.recv().await {
+            while let Ok(first_msg) = rx.recv().await {
                 if this
                     .update(cx, |s, cx| {
                         let vol_gen_before = s.volume_save_gen;
                         let toast_seq_before = s.toast_seq;
                         let playing_before = s.playing.is_some();
                         let native_ready_before = s.native_video_ready;
-                        let msg_kind = classify_message_for_notify(&msg);
-                        s.receive(msg);
+                        let mut should_notify = false;
+                        let mut process = |s: &mut Self, msg: Message| {
+                            let msg_kind = classify_message_for_notify(&msg);
+                            s.receive(msg);
+                            if s.should_notify_after_receive(
+                                msg_kind,
+                                toast_seq_before,
+                                playing_before,
+                                native_ready_before,
+                            ) {
+                                should_notify = true;
+                            }
+                        };
+                        process(s, first_msg);
+                        for _ in 0..63 {
+                            match rx.try_recv() {
+                                Ok(next_msg) => process(s, next_msg),
+                                Err(_) => break,
+                            }
+                        }
                         if s.volume_save_dirty
                             && (vol_gen_before != s.volume_save_gen
                                 || s.volume_save_timer.is_none())
@@ -1055,12 +1087,7 @@ impl Session {
                             s.clear_frame();
                         }
                         s.flush_stale_frames(cx);
-                        if s.should_notify_after_receive(
-                            msg_kind,
-                            toast_seq_before,
-                            playing_before,
-                            native_ready_before,
-                        ) {
+                        if should_notify {
                             cx.notify();
                         }
                     })
@@ -1073,7 +1100,7 @@ impl Session {
         .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let (mut data, status, read_only) = match Data::load() {
+        let (mut data, status, read_only) = match loaded_data {
             Ok(data) => (data, String::new(), false),
             Err(e) => (Data::default(), e, true),
         };
@@ -1308,8 +1335,9 @@ impl Session {
             }
         })
         .detach();
-        cx.observe_window_visibility(window, |s, visibility, _, _| {
+        cx.observe_window_visibility(window, |s, visibility, _, cx| {
             s.window_visibility = visibility;
+            s.sync_spotlight_autoplay(cx);
             if should_pause_for_window_visibility(
                 visibility,
                 &s.data,
@@ -1318,6 +1346,7 @@ impl Session {
             ) {
                 s.send_control(player::Control::SetPause(true));
             }
+            cx.notify();
         })
         .detach();
         cx.observe_window_activation(window, |s, window, cx| {
@@ -1434,6 +1463,9 @@ impl Session {
     }
 
     pub fn sync_discord_presence(&self) {
+        if !self.data.discord_rich_presence {
+            return;
+        }
         let snapshot = discord::PresenceSnapshot::from_session(
             self.playing.as_ref(),
             self.playback_state.paused,
@@ -2442,10 +2474,18 @@ impl Session {
         }
     }
 
-    pub fn loaded_art(&self, url: &str) -> Option<&Arc<Image>> {
+    pub fn loaded_art(&self, url: &str) -> Option<&Arc<RenderImage>> {
         match self.art.get(url) {
             Some(ArtEntry::Loaded(img)) => Some(img),
             _ => None,
+        }
+    }
+
+    pub fn needs_art(&self, url: &str) -> bool {
+        match self.art.get(url) {
+            Some(ArtEntry::Loaded(_) | ArtEntry::Pending) => false,
+            Some(ArtEntry::Failed(at)) => at.elapsed() >= ART_RETRY_COOLDOWN,
+            None => true,
         }
     }
 
@@ -2454,7 +2494,9 @@ impl Session {
             let Some(oldest) = self.art_order.pop_front() else {
                 break;
             };
-            self.art.remove(&oldest);
+            if let Some(ArtEntry::Loaded(old)) = self.art.remove(&oldest) {
+                self.stale_frames.push(old);
+            }
         }
     }
 
@@ -3056,12 +3098,14 @@ impl Session {
     }
 
     pub fn save(&mut self) {
-        if self.read_only {
-            self.status = "Could not load your profile. Changes are temporary.".into()
-        } else {
-            self.profile_saver.enqueue(self.data.clone());
-            if let Err(e) = self.profile_saver.flush() {
-                self.status = e
+        self.save_async();
+    }
+
+    pub fn set_player_stats_open(&mut self, open: bool) {
+        if self.player_stats_open != open {
+            self.player_stats_open = open;
+            if self.playing.is_some() {
+                self.send_control(player::Control::SetStatsTelemetry(open));
             }
         }
     }
@@ -3763,7 +3807,9 @@ impl Session {
                     self.evict_art_if_needed();
                     self.art_order.push_back(url.clone());
                 }
-                self.art.insert(url, entry);
+                if let Some(ArtEntry::Loaded(old)) = self.art.insert(url, entry) {
+                    self.stale_frames.push(old);
+                }
             }
             Message::SpotlightBackdrop(url, aspect_bucket, backdrop) => {
                 self.receive_spotlight_backdrop(url, aspect_bucket, backdrop);
@@ -3810,11 +3856,7 @@ impl Session {
                             .map_or(self.screen.season, |v| v.season);
                         let mut library_changed = false;
                         for saved in &mut self.data.library {
-                            if saved.id == m.id
-                                && saved.kind == m.kind
-                                && serde_json::to_string(saved).ok()
-                                    != serde_json::to_string(&m).ok()
-                            {
+                            if saved.id == m.id && saved.kind == m.kind && *saved != m {
                                 *saved = m.clone();
                                 library_changed = true;
                             }
@@ -4362,6 +4404,9 @@ impl Session {
         self.toast_timer = None;
         let (control, rx) = std::sync::mpsc::channel();
         self.controls = Some(control);
+        if self.player_stats_open {
+            self.send_control(player::Control::SetStatsTelemetry(true));
+        }
         let frame_sink = (!self.data.external_player).then(|| {
             let (sink, frames) = async_channel::bounded(1);
             self.video_rx = Some(frames);
@@ -4756,65 +4801,73 @@ fn main() {
     let dev_launch = std::env::var_os("CARGO_MANIFEST_DIR").as_deref()
         == Some(std::ffi::OsStr::new(env!("CARGO_MANIFEST_DIR")));
     if !dev_launch {
-        install_desktop_integration();
+        thread::spawn(install_desktop_integration);
     }
     let platform = gpui_platform::current_platform(false);
-    gpui::Application::with_platform(platform.clone()).run(move |cx| {
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit()
-            }
-        })
-        .detach();
-        let initial_window = Data::load()
-            .map(|d| d.window.sanitized())
-            .unwrap_or_default();
-        let rect = Bounds::centered(
-            None,
-            size(px(initial_window.width), px(initial_window.height)),
-            cx,
-        );
-        let window_bounds = if initial_window.maximized {
-            WindowBounds::Maximized(rect)
-        } else {
-            WindowBounds::Windowed(rect)
-        };
-        let window_platform = platform.clone();
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(window_bounds),
-                app_id: Some(APP_ID.into()),
-                icon: load_window_icon(),
-                window_background: WindowBackgroundAppearance::Blurred,
-                inactive_frame_interval: None,
-                low_power_frame_interval: None,
-                thermal_frame_interval: None,
-                ..Default::default()
-            },
-            move |w, cx| {
-                w.set_window_title(if dev_launch {
-                    "Lumenfin (Dev)"
-                } else {
-                    "Lumenfin"
-                });
-                let entity = cx.new(|cx| Session::new(window_platform.clone(), dev_launch, w, cx));
-                let close_entity = entity.downgrade();
-                w.on_window_should_close(cx, move |w, cx| {
-                    let _ = close_entity.update(cx, |s, _| {
-                        s.shutdown_player();
-                        s.shutdown_discord();
-                        s.flush_window_state(w);
-                        s.shutdown_engine();
-                        let _ = s.profile_saver.flush();
+    gpui::Application::with_platform(platform.clone())
+        .with_assets(ui::icons::IconAssets)
+        .run(move |cx| {
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit()
+                }
+            })
+            .detach();
+            let loaded_data = Data::load();
+            let initial_window = loaded_data
+                .as_ref()
+                .map(|d| d.window.sanitized())
+                .unwrap_or_default();
+            let rect = Bounds::centered(
+                None,
+                size(px(initial_window.width), px(initial_window.height)),
+                cx,
+            );
+            let window_bounds = if initial_window.maximized {
+                WindowBounds::Maximized(rect)
+            } else {
+                WindowBounds::Windowed(rect)
+            };
+            let window_platform = platform.clone();
+            let mut loaded_data = Some(loaded_data);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(window_bounds),
+                    app_id: Some(APP_ID.into()),
+                    icon: load_window_icon(),
+                    window_background: WindowBackgroundAppearance::Blurred,
+                    inactive_frame_interval: None,
+                    low_power_frame_interval: None,
+                    thermal_frame_interval: None,
+                    ..Default::default()
+                },
+                move |w, cx| {
+                    w.set_window_title(if dev_launch {
+                        "Lumenfin (Dev)"
+                    } else {
+                        "Lumenfin"
                     });
-                    true
-                });
-                entity
-            },
-        )
-        .detach_and_log_err(cx);
-        cx.activate(true);
-    });
+                    let data_result = loaded_data.take().unwrap_or_else(Data::load);
+                    let entity = cx.new(|cx| {
+                        Session::new(window_platform.clone(), dev_launch, data_result, w, cx)
+                    });
+                    let close_entity = entity.downgrade();
+                    w.on_window_should_close(cx, move |w, cx| {
+                        let _ = close_entity.update(cx, |s, _| {
+                            s.shutdown_player();
+                            s.shutdown_discord();
+                            s.flush_window_state(w);
+                            s.shutdown_engine();
+                            let _ = s.profile_saver.flush();
+                        });
+                        true
+                    });
+                    entity
+                },
+            )
+            .detach_and_log_err(cx);
+            cx.activate(true);
+        });
 }
 
 #[cfg(test)]

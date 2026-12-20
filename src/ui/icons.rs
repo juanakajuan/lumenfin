@@ -1,10 +1,115 @@
 use crate::ui::theme::sp;
-use gpui::{Hsla, Styled, Svg, svg};
+use gpui::{AssetSource, Hsla, Result, SharedString, Styled, Svg, svg};
+use std::borrow::Cow;
+
+pub struct IconAssets;
+
+const ICON_ENTRIES: [(&str, &[u8]); 45] = [
+    ("icons/brand.svg", BRAND),
+    ("icons/home.svg", HOME),
+    ("icons/home_outline.svg", HOME_OUTLINE),
+    ("icons/discover.svg", DISCOVER),
+    ("icons/discover_outline.svg", DISCOVER_OUTLINE),
+    ("icons/library.svg", LIBRARY),
+    ("icons/library_outline.svg", LIBRARY_OUTLINE),
+    ("icons/calendar.svg", CALENDAR),
+    ("icons/calendar_outline.svg", CALENDAR_OUTLINE),
+    ("icons/addons.svg", ADDONS),
+    ("icons/addons_outline.svg", ADDONS_OUTLINE),
+    ("icons/settings.svg", SETTINGS),
+    ("icons/settings_outline.svg", SETTINGS_OUTLINE),
+    ("icons/search.svg", SEARCH),
+    ("icons/close.svg", CLOSE),
+    ("icons/chevron_back.svg", CHEVRON_BACK),
+    ("icons/chevron_forward.svg", CHEVRON_FORWARD),
+    ("icons/caret_down.svg", CARET_DOWN),
+    ("icons/play.svg", PLAY),
+    ("icons/pause.svg", PAUSE),
+    ("icons/next.svg", NEXT),
+    ("icons/volume_high.svg", VOLUME_HIGH),
+    ("icons/volume_mute.svg", VOLUME_MUTE),
+    ("icons/maximize.svg", MAXIMIZE),
+    ("icons/minimize.svg", MINIMIZE),
+    ("icons/subtitles.svg", SUBTITLES),
+    ("icons/audio_tracks.svg", AUDIO_TRACKS),
+    ("icons/speed.svg", SPEED),
+    ("icons/cast.svg", CAST),
+    ("icons/network_stats.svg", NETWORK_STATS),
+    ("icons/pip.svg", PIP),
+    ("icons/more_horizontal.svg", MORE_HORIZONTAL),
+    ("icons/trailer.svg", TRAILER),
+    ("icons/eye.svg", EYE),
+    ("icons/thumbs_up.svg", THUMBS_UP),
+    ("icons/heart.svg", HEART),
+    ("icons/share.svg", SHARE),
+    ("icons/download.svg", DOWNLOAD),
+    ("icons/add.svg", ADD),
+    ("icons/check.svg", CHECK),
+    ("icons/link.svg", LINK),
+    ("icons/external_link.svg", EXTERNAL_LINK),
+    ("icons/keyboard.svg", KEYBOARD),
+    ("icons/help.svg", HELP),
+    ("icons/person.svg", PERSON),
+];
+
+const EXTRA_ICON_ENTRIES: [(&str, &[u8]); 6] = [
+    ("icons/grid.svg", GRID),
+    ("icons/lock.svg", LOCK),
+    ("icons/refresh.svg", REFRESH),
+    ("icons/tv.svg", TV),
+    ("icons/warning.svg", WARNING),
+    ("icons/server.svg", SERVER),
+];
+
+const COPY_ICON_ENTRY: (&str, &[u8]) = ("icons/copy.svg", COPY);
+
+fn lookup_icon_path(data: &'static [u8]) -> Option<&'static str> {
+    let ptr = data.as_ptr();
+    for (path, bytes) in ICON_ENTRIES {
+        if bytes.as_ptr() == ptr {
+            return Some(path);
+        }
+    }
+    for (path, bytes) in EXTRA_ICON_ENTRIES {
+        if bytes.as_ptr() == ptr {
+            return Some(path);
+        }
+    }
+    if COPY_ICON_ENTRY.1.as_ptr() == ptr {
+        return Some(COPY_ICON_ENTRY.0);
+    }
+    None
+}
+
+impl AssetSource for IconAssets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        for (entry_path, bytes) in ICON_ENTRIES {
+            if entry_path == path {
+                return Ok(Some(Cow::Borrowed(bytes)));
+            }
+        }
+        for (entry_path, bytes) in EXTRA_ICON_ENTRIES {
+            if entry_path == path {
+                return Ok(Some(Cow::Borrowed(bytes)));
+            }
+        }
+        if COPY_ICON_ENTRY.0 == path {
+            return Ok(Some(Cow::Borrowed(COPY_ICON_ENTRY.1)));
+        }
+        Ok(None)
+    }
+
+    fn list(&self, _path: &str) -> Result<Vec<SharedString>> {
+        Ok(vec![])
+    }
+}
 
 pub fn icon(data: &'static [u8], size_px: f32, color: impl Into<Hsla>) -> Svg {
-    svg()
-        .data(data)
-        .size(sp(size_px))
+    let base = match lookup_icon_path(data) {
+        Some(path) => svg().path(SharedString::new_static(path)),
+        None => svg().data(data),
+    };
+    base.size(sp(size_px))
         .text_color(color.into())
         .flex_shrink_0()
 }

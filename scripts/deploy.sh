@@ -145,7 +145,7 @@ deploy_linux() {
         exit 1
     fi
 
-    CARGO_TARGET_DIR=target scripts/package.sh
+    scripts/package.sh --no-archive
 
     local package=dist/Lumenfin
     local bin_dir="$HOME/.local/bin"

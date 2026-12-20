@@ -19,7 +19,8 @@ const MAX_DISCORD_TEXT_CHARS: usize = 128;
 const IPC_IO_TIMEOUT: Duration = Duration::from_secs(2);
 const SHUTDOWN_IO_TIMEOUT: Duration = Duration::from_millis(500);
 const RECONNECT_INTERVAL: Duration = Duration::from_secs(5);
-const CONNECTED_POLL_INTERVAL: Duration = Duration::from_millis(500);
+const MAX_RECONNECT_INTERVAL: Duration = Duration::from_secs(30);
+const CONNECTED_POLL_INTERVAL: Duration = Duration::from_millis(1500);
 const MAX_CONTROL_FRAMES_PER_WAIT: usize = 8;
 const MIN_PUBLISH_GAP: Duration = Duration::from_secs(1);
 const PLAYING_START_DRIFT_SECS: i64 = 3;
@@ -533,6 +534,13 @@ fn socket_candidates(env_socket: Option<&str>, base_dirs: &[PathBuf]) -> Vec<Pat
 
 pub fn discover_socket_paths() -> Vec<PathBuf> {
     let env_socket = std::env::var(ENV_IPC_SOCKET).ok();
+    if env_socket
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+    {
+        return socket_candidates(env_socket.as_deref(), &[]);
+    }
     let mut dirs = Vec::new();
     for key in ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"] {
         if let Some(val) = std::env::var_os(key)
@@ -542,7 +550,17 @@ pub fn discover_socket_paths() -> Vec<PathBuf> {
         }
     }
     dirs.push(PathBuf::from("/tmp"));
-    socket_candidates(env_socket.as_deref(), &dirs)
+    let mut dir_exists: std::collections::HashMap<PathBuf, bool> = std::collections::HashMap::new();
+    socket_candidates(None, &dirs)
+        .into_iter()
+        .filter(|path| {
+            path.parent().is_some_and(|parent| {
+                *dir_exists
+                    .entry(parent.to_path_buf())
+                    .or_insert_with(|| parent.is_dir())
+            })
+        })
+        .collect()
 }
 
 fn is_invalid_client_id_payload(value: &Value) -> bool {
@@ -865,6 +883,7 @@ struct WorkerState {
     published: Option<(PublishedPresence, Instant)>,
     status: Status,
     next_retry_at: Option<Instant>,
+    retry_failures: u32,
     nonce_counter: u64,
 }
 
@@ -898,7 +917,21 @@ impl WorkerState {
             && matches!(self.status, Status::WaitingForDiscord | Status::Error(_))
     }
 
+    fn current_retry_delay(&self) -> Duration {
+        let max_interval = self.retry_interval.max(MAX_RECONNECT_INTERVAL);
+        let mult = match self.retry_failures {
+            0 | 1 => 1u32,
+            2 => 3u32,
+            _ => 6u32,
+        };
+        if self.retry_interval < Duration::from_secs(1) {
+            return self.retry_interval;
+        }
+        self.retry_interval.saturating_mul(mult).min(max_interval)
+    }
+
     fn handle_configure(&mut self, enabled: bool, source: ClientIdSource) {
+        self.retry_failures = 0;
         if !enabled {
             self.enabled = false;
             self.client_id = None;
@@ -950,6 +983,9 @@ impl WorkerState {
         } else if self.can_retry_connect()
             && (started_watching || self.next_retry_at.is_none_or(|t| Instant::now() >= t))
         {
+            if started_watching {
+                self.retry_failures = 0;
+            }
             self.try_connect_and_sync(false);
         }
     }
@@ -964,25 +1000,29 @@ impl WorkerState {
                 self.connection = Some(conn);
                 self.published = None;
                 self.next_retry_at = None;
+                self.retry_failures = 0;
                 self.emit_status(Status::Connected, force_notify);
                 self.sync_snapshot();
             }
             Err(ConnectError::NotRunning) => {
                 self.connection = None;
                 self.published = None;
-                self.next_retry_at = Some(Instant::now() + self.retry_interval);
+                self.retry_failures = self.retry_failures.saturating_add(1);
+                self.next_retry_at = Some(Instant::now() + self.current_retry_delay());
                 self.emit_status(Status::WaitingForDiscord, force_notify);
             }
             Err(ConnectError::InvalidClientId) => {
                 self.connection = None;
                 self.published = None;
                 self.next_retry_at = None;
+                self.retry_failures = 0;
                 self.emit_status(Status::InvalidClientId, force_notify);
             }
             Err(ConnectError::Protocol(msg)) => {
                 self.connection = None;
                 self.published = None;
-                self.next_retry_at = Some(Instant::now() + self.retry_interval);
+                self.retry_failures = self.retry_failures.saturating_add(1);
+                self.next_retry_at = Some(Instant::now() + self.current_retry_delay());
                 self.emit_status(Status::Error(msg), force_notify);
             }
         }
@@ -1163,6 +1203,7 @@ impl DiscordPresence {
             published: None,
             status: Status::Disabled,
             next_retry_at: None,
+            retry_failures: 0,
             nonce_counter: 0,
         };
         let worker = thread::Builder::new()

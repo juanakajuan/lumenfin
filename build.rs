@@ -2,20 +2,24 @@ use std::{env, path::PathBuf, process::Command};
 
 fn main() -> std::io::Result<()> {
     println!("cargo:rerun-if-changed=src/video.c");
+    println!("cargo:rerun-if-env-changed=CC");
+    let cc = env::var_os("CC").unwrap_or_else(|| "cc".into());
     let out = PathBuf::from(env::var_os("OUT_DIR").ok_or(std::io::ErrorKind::NotFound)?)
         .join("lumenfin-video");
-    let status = Command::new("cc")
-        .args([
-            "-std=c17",
-            "-O3",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-Wconversion",
-            "src/video.c",
-            "-lmpv",
-            "-o",
-        ])
+    let mut cmd = Command::new(cc);
+    cmd.args([
+        "-std=c17",
+        "-O3",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wconversion",
+    ]);
+    if env::var("PROFILE").as_deref() == Ok("release") {
+        cmd.arg("-s");
+    }
+    let status = cmd
+        .args(["src/video.c", "-lmpv", "-o"])
         .arg(&out)
         .status()?;
     if !status.success() {

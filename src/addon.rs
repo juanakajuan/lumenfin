@@ -37,7 +37,7 @@ pub struct Catalog {
     pub required: Vec<String>,
     pub paginate: bool,
 }
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Meta {
     pub id: String,
     pub kind: String,
@@ -67,7 +67,7 @@ pub struct Meta {
     pub awards: Option<String>,
     pub trailer: Option<Url>,
 }
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Video {
     pub id: String,
     pub title: String,
@@ -531,11 +531,25 @@ fn torrent(v: &Value) -> Option<Url> {
     }
     Some(url)
 }
+fn contains_ascii_ignore_case(haystack: &str, needle: &[u8]) -> bool {
+    let bytes = haystack.as_bytes();
+    if needle.is_empty() {
+        return true;
+    }
+    if bytes.len() < needle.len() {
+        return false;
+    }
+    bytes.windows(needle.len()).any(|w| {
+        w.iter()
+            .zip(needle)
+            .all(|(a, b)| a.to_ascii_lowercase() == *b)
+    })
+}
+
 impl Stream {
     pub fn is_torbox(&self) -> bool {
-        let label = self.label.to_lowercase();
-        label.contains("torbox")
-            || label.contains("tor box")
+        contains_ascii_ignore_case(&self.label, b"torbox")
+            || contains_ascii_ignore_case(&self.label, b"tor box")
             || self
                 .url
                 .host_str()

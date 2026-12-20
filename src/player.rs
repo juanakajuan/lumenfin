@@ -5,11 +5,15 @@ use crate::{
         custom_mpv_config_path, sanitize_volume,
     },
 };
+use serde::Deserialize;
 use serde_json::json;
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, AtomicU64, Ordering},
-    mpsc::Receiver,
+use std::{
+    borrow::Cow,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::Receiver,
+    },
 };
 
 const SPEED_MIN: f64 = 0.25;
@@ -103,6 +107,7 @@ pub enum Control {
     SetSubAssOverride(bool),
     SetAudioLeveler(AudioLeveler),
     SetAudioChannels(AudioChannels),
+    SetStatsTelemetry(bool),
     Stop,
 }
 impl Control {
@@ -204,6 +209,7 @@ impl Control {
             Self::SetAudioChannels(channels) => {
                 json!(["set_property", "audio-channels", channels.mpv_value()])
             }
+            Self::SetStatsTelemetry(_) => json!(["noop"]),
             Self::Stop => json!(["stop"]),
         }
     }
@@ -293,7 +299,7 @@ impl PipeCounters {
 use std::{
     ffi::OsString,
     fs::File,
-    io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     os::{
         fd::OwnedFd,
         unix::{
@@ -396,9 +402,18 @@ fn read_frame_timed(output: &mut impl Read) -> io::Result<(image::RgbaImage, u64
     if !valid_dimensions(width, height) {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    let frame_bytes = u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|px| px.checked_mul(4))
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let len = usize::try_from(frame_bytes).map_err(|_| io::ErrorKind::InvalidData)?;
     let started = Instant::now();
-    let mut frame = image::RgbaImage::new(width, height);
-    output.read_exact(frame.as_mut())?;
+    let mut pixels = Vec::with_capacity(len);
+    if output.take(frame_bytes).read_to_end(&mut pixels)? != len {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    let frame =
+        image::RgbaImage::from_raw(width, height, pixels).ok_or(io::ErrorKind::InvalidData)?;
     let copy_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
     Ok((frame, copy_us))
 }
@@ -473,20 +488,44 @@ fn read_lf3_frame(
         }
     }
     let expected = shm_done_stamp(desc.seq);
-    if read_u64_at(shm, desc.offset)? != expected {
-        return Ok(None);
+    match read_u64_at(shm, desc.offset) {
+        Ok(stamp) if stamp == expected => {}
+        Ok(_) => return Ok(None),
+        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
+            *cached_shm_len = shm.metadata()?.len();
+            return Ok(None);
+        }
+        Err(err) => return Err(err),
     }
     let len = usize::try_from(frame_bytes).map_err(|_| io::ErrorKind::InvalidData)?;
     let mut pixels = Vec::with_capacity(len);
     let mut reader = shm;
     reader.seek(SeekFrom::Start(pixel_offset))?;
     if reader.take(frame_bytes).read_to_end(&mut pixels)? != len {
+        *cached_shm_len = shm.metadata()?.len();
+        if end_offset > *cached_shm_len {
+            return Ok(None);
+        }
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
     let frame = image::RgbaImage::from_raw(desc.width, desc.height, pixels)
         .ok_or(io::ErrorKind::InvalidData)?;
-    let post_after = read_u64_at(shm, trailer_offset)?;
-    let pre_after = read_u64_at(shm, desc.offset)?;
+    let post_after = match read_u64_at(shm, trailer_offset) {
+        Ok(v) => v,
+        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
+            *cached_shm_len = shm.metadata()?.len();
+            return Ok(None);
+        }
+        Err(err) => return Err(err),
+    };
+    let pre_after = match read_u64_at(shm, desc.offset) {
+        Ok(v) => v,
+        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
+            *cached_shm_len = shm.metadata()?.len();
+            return Ok(None);
+        }
+        Err(err) => return Err(err),
+    };
     if post_after != expected || pre_after != expected {
         return Ok(None);
     }
@@ -885,6 +924,19 @@ fn plan_external_subtitles(
     planned
 }
 
+fn subtitle_http_client() -> Option<reqwest::blocking::Client> {
+    static CLIENT: OnceLock<Option<reqwest::blocking::Client>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(15))
+                .connect_timeout(Duration::from_secs(10))
+                .build()
+                .ok()
+        })
+        .clone()
+}
+
 fn spawn_headerless_subtitle_loader(
     mut planned: Vec<(url::Url, &'static str, String)>,
     ipc_writer: Arc<Mutex<UnixStream>>,
@@ -902,11 +954,7 @@ fn spawn_headerless_subtitle_loader(
     );
     let worker_dir = Arc::clone(&temp_dir);
     std::thread::spawn(move || {
-        let Ok(client) = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(15))
-            .connect_timeout(Duration::from_secs(10))
-            .build()
-        else {
+        let Some(client) = subtitle_http_client() else {
             return;
         };
         for (idx, (url, mode, lang)) in planned.into_iter().enumerate() {
@@ -954,8 +1002,16 @@ fn spawn_headerless_subtitle_loader(
     Some(temp_dir)
 }
 
+const STATS_TELEMETRY_PROPS: [(u64, &str); 5] = [
+    (13, "estimated-vf-fps"),
+    (19, "avsync"),
+    (20, "demuxer-cache-duration"),
+    (21, "video-bitrate"),
+    (22, "audio-bitrate"),
+];
+
 fn write_command(
-    ipc: &mut UnixStream,
+    ipc: &mut impl Write,
     command: serde_json::Value,
     request_id: Option<u64>,
 ) -> io::Result<()> {
@@ -965,13 +1021,121 @@ fn write_command(
     }
 }
 
+fn send_stats_telemetry(ipc: &Mutex<UnixStream>, enabled: bool) -> io::Result<()> {
+    let mut guard = ipc.lock().unwrap_or_else(|e| e.into_inner());
+    let mut writer = BufWriter::new(&mut *guard);
+    for (id, prop) in STATS_TELEMETRY_PROPS {
+        let cmd = if enabled {
+            json!(["observe_property", id, prop])
+        } else {
+            json!(["unobserve_property", id])
+        };
+        write_command(&mut writer, cmd, None)?;
+    }
+    writer.flush()
+}
+
+#[derive(Deserialize)]
+struct IpcTrack<'a> {
+    id: Option<i64>,
+    #[serde(rename = "type", borrow)]
+    kind: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    title: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    lang: Option<Cow<'a, str>>,
+    selected: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum IpcData<'a> {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    #[serde(borrow)]
+    Str(Cow<'a, str>),
+    #[serde(borrow)]
+    Tracks(Vec<IpcTrack<'a>>),
+    Other(serde::de::IgnoredAny),
+}
+
+impl<'a> IpcData<'a> {
+    fn as_f64(&self) -> Option<f64> {
+        match *self {
+            Self::Float(v) => Some(v),
+            Self::Int(v) => Some(v as f64),
+            _ => None,
+        }
+    }
+
+    fn as_u64(&self) -> Option<u64> {
+        match *self {
+            Self::Int(v) => u64::try_from(v).ok(),
+            _ => None,
+        }
+    }
+
+    fn as_bool(&self) -> Option<bool> {
+        match *self {
+            Self::Bool(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Str(s) => Some(s.as_ref()),
+            _ => None,
+        }
+    }
+
+    fn into_tracks(self) -> Option<Vec<Track>> {
+        match self {
+            Self::Tracks(list) => Some(
+                list.into_iter()
+                    .filter_map(|t| {
+                        let kind = t.kind?;
+                        if kind != "audio" && kind != "sub" {
+                            return None;
+                        }
+                        Some(Track {
+                            id: t.id?,
+                            kind: kind.into_owned(),
+                            title: t.title.map(Cow::into_owned).unwrap_or_default(),
+                            lang: t.lang.map(Cow::into_owned).unwrap_or_default(),
+                            selected: t.selected.unwrap_or(false),
+                        })
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct IpcMessage<'a> {
+    request_id: Option<u64>,
+    #[serde(borrow)]
+    error: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    event: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    name: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    reason: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    data: Option<IpcData<'a>>,
+}
+
 fn send(
     ipc: &Mutex<UnixStream>,
     command: serde_json::Value,
     request_id: Option<u64>,
 ) -> io::Result<()> {
     let mut guard = ipc.lock().unwrap_or_else(|e| e.into_inner());
-    write_command(&mut guard, command, request_id)
+    write_command(&mut *guard, command, request_id)
 }
 
 fn shutdown_child(
@@ -1035,48 +1199,51 @@ fn session(
         counters,
         native_handle,
     } = runtime;
+    if !headers.is_empty() && !stream.subtitles.is_empty() {
+        let _ = subtitle_http_client();
+    }
     let mut next_request_id = 1u64;
-    let mut send_startup = |command: serde_json::Value| -> io::Result<()> {
-        let id = next_request_id;
-        next_request_id += 1;
-        send(&ipc_writer, command, Some(id))
-    };
-    if !headers.is_empty() {
-        send_startup(json!(["set_property", "http-header-fields", &headers]))?;
+    {
+        let mut guard = ipc_writer.lock().unwrap_or_else(|e| e.into_inner());
+        let mut writer = BufWriter::new(&mut *guard);
+        let mut send_startup = |command: serde_json::Value| -> io::Result<()> {
+            let id = next_request_id;
+            next_request_id += 1;
+            write_command(&mut writer, command, Some(id))
+        };
+        if !headers.is_empty() {
+            send_startup(json!(["set_property", "http-header-fields", &headers]))?;
+        }
+        if start.is_finite() && start > 0.0 {
+            send_startup(json!(["set_property", "start", start.to_string()]))?;
+        }
+        for cmd in config.startup_commands() {
+            send_startup(cmd)?;
+        }
+        for (id, prop) in [
+            (1, "duration"),
+            (2, "time-pos"),
+            (3, "pause"),
+            (4, "volume"),
+            (5, "mute"),
+            (6, "speed"),
+            (7, "sub-delay"),
+            (8, "sub-scale"),
+            (9, "track-list"),
+            (10, "dwidth"),
+            (11, "dheight"),
+            (12, "container-fps"),
+            (14, "video-codec"),
+            (15, "hwdec-current"),
+            (16, "video-params/pixelformat"),
+            (17, "frame-drop-count"),
+            (18, "decoder-frame-drop-count"),
+        ] {
+            send_startup(json!(["observe_property", id, prop]))?;
+        }
+        send_startup(json!(["loadfile", stream.url.as_str()]))?;
+        writer.flush()?;
     }
-    if start.is_finite() && start > 0.0 {
-        send_startup(json!(["set_property", "start", start.to_string()]))?;
-    }
-    for cmd in config.startup_commands() {
-        send_startup(cmd)?;
-    }
-    for (id, prop) in [
-        (1, "duration"),
-        (2, "time-pos"),
-        (3, "pause"),
-        (4, "volume"),
-        (5, "mute"),
-        (6, "speed"),
-        (7, "sub-delay"),
-        (8, "sub-scale"),
-        (9, "track-list"),
-        (10, "dwidth"),
-        (11, "dheight"),
-        (12, "container-fps"),
-        (13, "estimated-vf-fps"),
-        (14, "video-codec"),
-        (15, "hwdec-current"),
-        (16, "video-params/pixelformat"),
-        (17, "frame-drop-count"),
-        (18, "decoder-frame-drop-count"),
-        (19, "avsync"),
-        (20, "demuxer-cache-duration"),
-        (21, "video-bitrate"),
-        (22, "audio-bitrate"),
-    ] {
-        send_startup(json!(["observe_property", id, prop]))?;
-    }
-    send_startup(json!(["loadfile", stream.url.as_str()]))?;
     let startup_max_request_id = next_request_id - 1;
 
     let prefs = config.prefs.sanitized();
@@ -1102,6 +1269,12 @@ fn session(
             if control_done.load(Ordering::Acquire) {
                 break;
             }
+            if let Control::SetStatsTelemetry(enabled) = command {
+                if send_stats_telemetry(&control_ipc, enabled).is_err() {
+                    break;
+                }
+                continue;
+            }
             let payload = command.into_command(&control_sub_scale);
             if send(&control_ipc, payload, None).is_err() {
                 break;
@@ -1109,11 +1282,12 @@ fn session(
         }
     });
 
+    let mut last_shm = counters.shm.load(Ordering::Relaxed);
     let mut stats = PlayerStats {
         render_mode: if native_handle.is_some() {
             native_render_mode("")
         } else if embedded {
-            embedded_render_mode(counters.shm.load(Ordering::Relaxed), "")
+            embedded_render_mode(last_shm, "")
         } else {
             "External mpv".into()
         },
@@ -1121,15 +1295,21 @@ fn session(
     };
     let mut loaded = false;
     let mut playing = false;
-    for line in BufReader::new(ipc_reader).lines() {
-        let msg: serde_json::Value = serde_json::from_str(&line?)?;
-        let is_startup_reply = msg["request_id"]
-            .as_u64()
+    let mut reader = BufReader::new(ipc_reader);
+    let mut line = String::with_capacity(512);
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            break;
+        }
+        let msg: IpcMessage<'_> = serde_json::from_str(&line)?;
+        let is_startup_reply = msg
+            .request_id
             .is_some_and(|id| (1..=startup_max_request_id).contains(&id));
-        if !loaded && is_startup_reply && msg["error"].as_str().is_some_and(|e| e != "success") {
+        if !loaded && is_startup_reply && msg.error.as_deref().is_some_and(|e| e != "success") {
             return Ok(Event::Error("mpv rejected the stream settings.".into()));
         }
-        match msg["event"].as_str() {
+        match msg.event.as_deref() {
             Some("file-loaded") => {
                 if !loaded {
                     loaded = true;
@@ -1141,13 +1321,15 @@ fn session(
                     if !planned.is_empty() {
                         if headers.is_empty() {
                             let mut guard = ipc_writer.lock().unwrap_or_else(|e| e.into_inner());
+                            let mut writer = BufWriter::new(&mut *guard);
                             for (url, mode, lang) in planned {
                                 write_command(
-                                    &mut guard,
+                                    &mut writer,
                                     json!(["sub-add", url.as_str(), mode, lang, lang]),
                                     None,
                                 )?;
                             }
+                            writer.flush()?;
                         } else {
                             *sub_temp_dir = spawn_headerless_subtitle_loader(
                                 planned,
@@ -1161,16 +1343,24 @@ fn session(
             }
             Some("playback-restart") => playing = true,
             Some("property-change") => {
-                let data = &msg["data"];
                 let mut state_changed = false;
-                match msg["name"].as_str() {
+                match msg.name.as_deref() {
                     Some("duration") => {
-                        if let Some(value) = data.as_f64().filter(|n| *n >= 0.) {
+                        if let Some(value) = msg
+                            .data
+                            .as_ref()
+                            .and_then(IpcData::as_f64)
+                            .filter(|n| *n >= 0.)
+                        {
                             duration = value;
                         }
                     }
                     Some("time-pos") => {
-                        if let Some(value) = data.as_f64().filter(|n| *n >= 0.)
+                        if let Some(value) = msg
+                            .data
+                            .as_ref()
+                            .and_then(IpcData::as_f64)
+                            .filter(|n| *n >= 0.)
                             && playing
                             && last.is_none_or(|prev: f64| (value - prev).abs() >= 0.5)
                         {
@@ -1179,19 +1369,18 @@ fn session(
                             stats.pipe_received = counters.received.load(Ordering::Relaxed);
                             stats.pipe_drops = counters.drops.load(Ordering::Relaxed);
                             stats.pipe_copy_us = counters.copy_us.load(Ordering::Relaxed);
-                            if native_handle.is_some() {
-                                stats.render_mode = native_render_mode(&stats.hwdec);
-                            } else if embedded {
-                                stats.render_mode = embedded_render_mode(
-                                    counters.shm.load(Ordering::Relaxed),
-                                    &stats.hwdec,
-                                );
+                            if embedded && native_handle.is_none() {
+                                let shm_now = counters.shm.load(Ordering::Relaxed);
+                                if shm_now != last_shm {
+                                    last_shm = shm_now;
+                                    stats.render_mode = embedded_render_mode(shm_now, &stats.hwdec);
+                                }
                             }
                             emit(Event::Stats(stats.clone()));
                         }
                     }
                     Some("pause") => {
-                        if let Some(v) = data.as_bool() {
+                        if let Some(v) = msg.data.as_ref().and_then(IpcData::as_bool) {
                             state.paused = v;
                             state_changed = true;
                             if let Some(handle) = &native_handle {
@@ -1200,19 +1389,19 @@ fn session(
                         }
                     }
                     Some("volume") => {
-                        if let Some(v) = data.as_f64() {
+                        if let Some(v) = msg.data.as_ref().and_then(IpcData::as_f64) {
                             state.volume = v;
                             state_changed = true;
                         }
                     }
                     Some("mute") => {
-                        if let Some(v) = data.as_bool() {
+                        if let Some(v) = msg.data.as_ref().and_then(IpcData::as_bool) {
                             state.muted = v;
                             state_changed = true;
                         }
                     }
                     Some("speed") => {
-                        if let Some(v) = data.as_f64() {
+                        if let Some(v) = msg.data.as_ref().and_then(IpcData::as_f64) {
                             state.speed = v;
                             state_changed = true;
                             if let Some(handle) = &native_handle {
@@ -1221,13 +1410,13 @@ fn session(
                         }
                     }
                     Some("sub-delay") => {
-                        if let Some(v) = data.as_f64() {
+                        if let Some(v) = msg.data.as_ref().and_then(IpcData::as_f64) {
                             state.sub_delay = v;
                             state_changed = true;
                         }
                     }
                     Some("sub-scale") => {
-                        if let Some(v) = data.as_f64() {
+                        if let Some(v) = msg.data.as_ref().and_then(IpcData::as_f64) {
                             state.sub_scale = v;
                             if v.is_finite() {
                                 shared_sub_scale.store(
@@ -1239,38 +1428,23 @@ fn session(
                         }
                     }
                     Some("track-list") => {
-                        if let Some(list) = data.as_array() {
-                            state.tracks = list
-                                .iter()
-                                .filter_map(|t| {
-                                    let kind = t["type"].as_str()?.to_owned();
-                                    if kind != "audio" && kind != "sub" {
-                                        return None;
-                                    }
-                                    Some(Track {
-                                        id: t["id"].as_i64()?,
-                                        kind,
-                                        title: t["title"].as_str().unwrap_or_default().to_owned(),
-                                        lang: t["lang"].as_str().unwrap_or_default().to_owned(),
-                                        selected: t["selected"].as_bool().unwrap_or(false),
-                                    })
-                                })
-                                .collect();
+                        if let Some(tracks) = msg.data.and_then(IpcData::into_tracks) {
+                            state.tracks = tracks;
                             state_changed = true;
                         }
                     }
                     Some("dwidth") => {
-                        if let Some(v) = data.as_u64() {
+                        if let Some(v) = msg.data.as_ref().and_then(IpcData::as_u64) {
                             stats.width = u32::try_from(v).unwrap_or(0);
                         }
                     }
                     Some("dheight") => {
-                        if let Some(v) = data.as_u64() {
+                        if let Some(v) = msg.data.as_ref().and_then(IpcData::as_u64) {
                             stats.height = u32::try_from(v).unwrap_or(0);
                         }
                     }
                     Some("container-fps") => {
-                        if let Some(v) = data.as_f64() {
+                        if let Some(v) = msg.data.as_ref().and_then(IpcData::as_f64) {
                             stats.container_fps = v;
                             if let Some(handle) = &native_handle {
                                 handle.set_target_fps(stats.container_fps * state.speed);
@@ -1278,62 +1452,64 @@ fn session(
                         }
                     }
                     Some("estimated-vf-fps") => {
-                        if let Some(v) = data.as_f64() {
+                        if let Some(v) = msg.data.as_ref().and_then(IpcData::as_f64) {
                             stats.vf_fps = v;
                         }
                     }
                     Some("video-codec") => {
-                        if let Some(v) = data.as_str() {
+                        if let Some(v) = msg.data.as_ref().and_then(IpcData::as_str) {
                             stats.codec = v.to_owned();
                         }
                     }
                     Some("hwdec-current") => {
-                        stats.hwdec = data
-                            .as_str()
+                        let next_hwdec = msg
+                            .data
+                            .as_ref()
+                            .and_then(IpcData::as_str)
                             .filter(|s| !s.is_empty() && *s != "no")
-                            .unwrap_or("software")
-                            .to_owned();
-                        if native_handle.is_some() {
-                            stats.render_mode = native_render_mode(&stats.hwdec);
-                        } else if embedded {
-                            stats.render_mode = embedded_render_mode(
-                                counters.shm.load(Ordering::Relaxed),
-                                &stats.hwdec,
-                            );
+                            .unwrap_or("software");
+                        if stats.hwdec != next_hwdec {
+                            stats.hwdec = next_hwdec.to_owned();
+                            if native_handle.is_some() {
+                                stats.render_mode = native_render_mode(&stats.hwdec);
+                            } else if embedded {
+                                last_shm = counters.shm.load(Ordering::Relaxed);
+                                stats.render_mode = embedded_render_mode(last_shm, &stats.hwdec);
+                            }
                         }
                     }
                     Some("video-params/pixelformat") => {
-                        if let Some(v) = data.as_str() {
+                        if let Some(v) = msg.data.as_ref().and_then(IpcData::as_str) {
                             stats.pixel_format = v.to_owned();
                         }
                     }
                     Some("frame-drop-count") => {
-                        if let Some(v) = data.as_u64() {
+                        if let Some(v) = msg.data.as_ref().and_then(IpcData::as_u64) {
                             stats.mpv_vo_drops = v;
                         }
                     }
                     Some("decoder-frame-drop-count") => {
-                        if let Some(v) = data.as_u64() {
+                        if let Some(v) = msg.data.as_ref().and_then(IpcData::as_u64) {
                             stats.mpv_decoder_drops = v;
                         }
                     }
                     Some("avsync") => {
-                        if let Some(v) = data.as_f64() {
+                        if let Some(v) = msg.data.as_ref().and_then(IpcData::as_f64) {
                             stats.avsync_ms = v * 1000.0;
                         }
                     }
                     Some("demuxer-cache-duration") => {
-                        if let Some(v) = data.as_f64() {
+                        if let Some(v) = msg.data.as_ref().and_then(IpcData::as_f64) {
                             stats.cache_secs = v;
                         }
                     }
                     Some("video-bitrate") => {
-                        if let Some(v) = data.as_f64() {
+                        if let Some(v) = msg.data.as_ref().and_then(IpcData::as_f64) {
                             stats.video_bitrate_kbps = v / 1000.0;
                         }
                     }
                     Some("audio-bitrate") => {
-                        if let Some(v) = data.as_f64() {
+                        if let Some(v) = msg.data.as_ref().and_then(IpcData::as_f64) {
                             stats.audio_bitrate_kbps = v / 1000.0;
                         }
                     }
@@ -1343,7 +1519,7 @@ fn session(
                     emit(Event::State(state.clone()));
                 }
             }
-            Some("end-file") => match msg["reason"].as_str() {
+            Some("end-file") => match msg.reason.as_deref() {
                 Some("eof") if loaded => return Ok(Event::Ended),
                 Some("redirect") => continue,
                 Some("stop" | "quit") => return Ok(Event::Stopped),

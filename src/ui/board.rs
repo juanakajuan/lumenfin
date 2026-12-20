@@ -1,7 +1,6 @@
 use crate::{
-    CINEMA, Page, Session, SettingsSection, Shelf,
+    CINEMA, Page, Session, SettingsSection,
     addon::Meta,
-    store::Entry,
     ui::{components::*, icons, spotlight::SPOTLIGHT_MAX_ITEMS, theme::*},
 };
 use gpui::{prelude::*, *};
@@ -46,24 +45,34 @@ pub(crate) fn episode_code(meta: &Meta, video_id: &str) -> Option<String> {
     None
 }
 
-pub(crate) fn art_cover_rounded(session: &mut Session, url: Option<&String>, radius: f32) -> Div {
+pub(crate) fn art_cover_rounded_loaded(
+    session: &Session,
+    url: Option<&String>,
+    radius: f32,
+) -> Div {
     let mut node = div()
         .size_full()
         .rounded(sp(radius))
         .bg(c(CARD_BG))
         .overflow_hidden();
-    if let Some(url) = url {
-        session.request_art(url);
-        if let Some(image) = session.loaded_art(url).cloned() {
-            node = node.child(
-                img(image)
-                    .size_full()
-                    .rounded(sp(radius))
-                    .object_fit(ObjectFit::Cover),
-            );
-        }
+    if let Some(url) = url
+        && let Some(image) = session.loaded_art(url).cloned()
+    {
+        node = node.child(
+            img(image)
+                .size_full()
+                .rounded(sp(radius))
+                .object_fit(ObjectFit::Cover),
+        );
     }
     node
+}
+
+pub(crate) fn art_cover_rounded(session: &mut Session, url: Option<&String>, radius: f32) -> Div {
+    if let Some(url) = url {
+        session.request_art(url);
+    }
+    art_cover_rounded_loaded(session, url, radius)
 }
 
 pub(crate) fn open_genre_in_discover(s: &mut Session, kind: &str, genre: String) {
@@ -209,8 +218,22 @@ impl Session {
             rows_body = rows_body.child(self.render_continue_watching_row(cw_cols, cw_width, cx));
         }
 
-        let shelves = self.screen.shelves.clone();
-        if shelves.is_empty() && !self.installing {
+        let mut missing_art = Vec::new();
+        for shelf in &self.screen.shelves {
+            for item in shelf.items.iter().take(cols) {
+                if let Some(url) = item.poster.as_ref().or(item.background.as_ref())
+                    && self.needs_art(url)
+                {
+                    missing_art.push(url.clone());
+                }
+            }
+        }
+        for url in missing_art {
+            self.request_art(&url);
+        }
+
+        let shelf_count = self.screen.shelves.len();
+        if shelf_count == 0 && !self.installing {
             rows_body = rows_body.child(
                 div()
                     .w_full()
@@ -253,7 +276,7 @@ impl Session {
                             ),
                     ),
             );
-        } else if shelves.is_empty() && self.installing {
+        } else if shelf_count == 0 && self.installing {
             let skel_count = cols.max(2);
             for row_idx in 0..2usize {
                 let mut strip = div()
@@ -276,11 +299,12 @@ impl Session {
             }
         } else {
             let skel_count = cols.max(2);
-            for (i, shelf) in shelves.into_iter().enumerate() {
+            let history_index = HistoryIndex::build(&self.data);
+            for i in 0..shelf_count {
                 rows_body = rows_body.child(self.render_catalog_row(
                     "board",
                     i,
-                    shelf,
+                    &history_index,
                     CatalogRowLayout {
                         skel_count,
                         item_cap: Some(cols),
@@ -363,15 +387,33 @@ impl Session {
         cw_width: f32,
         cx: &Context<Self>,
     ) -> Div {
-        let mut seen = HashSet::new();
-        let entries: Vec<Entry> = self
+        let mut seen: HashSet<(&str, &str)> = HashSet::new();
+        let entry_indices: Vec<usize> = self
             .data
             .history
             .iter()
-            .filter(|e| !e.watched && seen.insert((e.meta.kind.clone(), e.meta.id.clone())))
+            .enumerate()
+            .filter(|(_, e)| !e.watched && seen.insert((e.meta.kind.as_str(), e.meta.id.as_str())))
+            .map(|(idx, _)| idx)
             .take(cw_cols)
-            .cloned()
             .collect();
+
+        let mut missing_art = Vec::new();
+        for &hist_idx in &entry_indices {
+            let entry = &self.data.history[hist_idx];
+            let (_, _, ep_thumb) = continue_watching_episode_info(&entry.meta, &entry.video_id);
+            let art_url = ep_thumb
+                .or(entry.meta.background.as_ref())
+                .or(entry.meta.poster.as_ref());
+            if let Some(url) = art_url
+                && self.needs_art(url)
+            {
+                missing_art.push(url.clone());
+            }
+        }
+        for url in missing_art {
+            self.request_art(&url);
+        }
 
         let header = row()
             .w_full()
@@ -395,17 +437,33 @@ impl Session {
             .gap(sp(14.))
             .pb(sp(6.));
 
-        for (idx, entry) in entries.into_iter().enumerate() {
-            let click_meta = entry.meta.clone();
+        for (idx, hist_idx) in entry_indices.into_iter().enumerate() {
+            let entry = &self.data.history[hist_idx];
+            let click_kind = entry.meta.kind.clone();
+            let click_id = entry.meta.id.clone();
             let click_video = entry.video_id.clone();
-            let dismiss_kind = entry.meta.kind.clone();
-            let dismiss_id = entry.meta.id.clone();
+            let dismiss_kind = click_kind.clone();
+            let dismiss_id = click_id.clone();
             strip = strip.child(self.continue_watching_card(
                 ("board-cw-card", idx),
-                &entry,
+                entry,
                 cw_width,
                 cx,
-                move |s, _| s.details_with_episode(click_meta.clone(), click_video.clone()),
+                move |s, _| {
+                    if let Some(meta) = s
+                        .data
+                        .history
+                        .iter()
+                        .find(|h| {
+                            h.meta.kind == click_kind
+                                && h.meta.id == click_id
+                                && h.video_id == click_video
+                        })
+                        .map(|h| h.meta.clone())
+                    {
+                        s.details_with_episode(meta, click_video.clone());
+                    }
+                },
                 move |s, _| {
                     s.data.history.retain(|h| {
                         h.watched || h.meta.kind != dismiss_kind || h.meta.id != dismiss_id
@@ -420,13 +478,14 @@ impl Session {
     }
 
     fn render_catalog_row(
-        &mut self,
+        &self,
         prefix: &'static str,
         shelf_idx: usize,
-        shelf: Shelf,
+        history_index: &HistoryIndex<'_>,
         layout: CatalogRowLayout,
         cx: &Context<Self>,
     ) -> Div {
+        let shelf = &self.screen.shelves[shelf_idx];
         let CatalogRowLayout {
             skel_count,
             item_cap,
@@ -558,9 +617,8 @@ impl Session {
                 .gap(sp(16.))
                 .pb(sp(8.));
             let limit = item_cap.unwrap_or(shelf.items.len());
-            for (j, item) in shelf.items.into_iter().take(limit).enumerate() {
-                let watched = self.is_meta_watched(&item);
-                let click_item = item.clone();
+            for (j, item) in shelf.items.iter().take(limit).enumerate() {
+                let watched = history_index.is_meta_watched(item);
                 strip = strip.child(self.poster_card(
                     SharedString::from(format!("{prefix}-card-{shelf_idx}-{j}")),
                     item,
@@ -570,7 +628,17 @@ impl Session {
                         ..Default::default()
                     },
                     cx,
-                    move |s, _| s.details(click_item.clone()),
+                    move |s, _| {
+                        if let Some(meta) = s
+                            .screen
+                            .shelves
+                            .get(shelf_idx)
+                            .and_then(|sh| sh.items.get(j))
+                            .cloned()
+                        {
+                            s.details(meta);
+                        }
+                    },
                     None,
                 ));
             }
@@ -579,7 +647,7 @@ impl Session {
                     strip = strip.child(skeleton_card(card_width));
                 }
             }
-            if let Some(err) = shelf.error {
+            if let Some(ref err) = shelf.error {
                 column()
                     .w_full()
                     .gap(sp(10.))
@@ -600,7 +668,7 @@ impl Session {
                                     .min_w_0()
                                     .gap(sp(10.))
                                     .child(icons::icon(icons::WARNING, 16., ch(WARNING)))
-                                    .child(caption(err).flex_1().min_w_0().truncate()),
+                                    .child(caption(err.clone()).flex_1().min_w_0().truncate()),
                             )
                             .child(
                                 surface_pill_btn(
@@ -744,8 +812,22 @@ impl Session {
                     ),
             );
 
-        let shelves = self.screen.shelves.clone();
-        if shelves.is_empty() {
+        let mut missing_art = Vec::new();
+        for shelf in &self.screen.shelves {
+            for item in &shelf.items {
+                if let Some(url) = item.poster.as_ref().or(item.background.as_ref())
+                    && self.needs_art(url)
+                {
+                    missing_art.push(url.clone());
+                }
+            }
+        }
+        for url in missing_art {
+            self.request_art(&url);
+        }
+
+        let shelf_count = self.screen.shelves.len();
+        if shelf_count == 0 {
             results = results.child(
                 div()
                     .w_full()
@@ -772,11 +854,12 @@ impl Session {
             );
         } else {
             let skel_count = cols.max(6);
-            for (i, shelf) in shelves.into_iter().enumerate() {
+            let history_index = HistoryIndex::build(&self.data);
+            for i in 0..shelf_count {
                 results = results.child(self.render_catalog_row(
                     "search",
                     i,
-                    shelf,
+                    &history_index,
                     CatalogRowLayout {
                         skel_count,
                         item_cap: None,
