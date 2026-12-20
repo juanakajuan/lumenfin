@@ -165,4 +165,138 @@ final class PlayerTests: XCTestCase {
         let portraitFrame = app.windows.firstMatch.frame
         XCTAssertGreaterThan(portraitFrame.height, portraitFrame.width, "Detail view should return to portrait orientation")
     }
+
+    @MainActor
+    private func saveDebugScreenshot(_ name: String) {
+        let shot = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        if let dir = ProcessInfo.processInfo.environment["LUMENFIN_PIP_SCREENSHOT_DIR"], !dir.isEmpty {
+            let url = URL(fileURLWithPath: dir).appendingPathComponent("\(name).png")
+            try? shot.pngRepresentation.write(to: url)
+        }
+    }
+
+    @MainActor
+    private func requirePictureInPictureSimulatorSupport() throws {
+        #if targetEnvironment(simulator)
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            throw XCTSkip("iPhone Simulator reports AVPictureInPictureController.isPictureInPictureSupported() == false; run on iPad Simulator or physical iPhone.")
+        }
+        #endif
+    }
+
+    @MainActor
+    func testPictureInPictureAutoEnterAndAutoReturnRepeatedly() throws {
+        try requirePictureInPictureSimulatorSupport()
+        let url = try fixtureURL()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--verify-play-url", url, "--verify-play-title", "PiP Verification"]
+        app.launch()
+
+        let pipButton = app.buttons["Picture in Picture"].firstMatch
+        XCTAssertTrue(pipButton.waitForExistence(timeout: 12), "PiP button should become available once playback starts")
+        let pauseButton = app.buttons["Pause"].firstMatch
+        XCTAssertTrue(pauseButton.waitForExistence(timeout: 6), "Playback should be actively playing")
+        saveDebugScreenshot("01-fullscreen-playing")
+
+        // Cycle 1: Switch to another app -> automatic PiP starts over that app.
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        settings.activate()
+        XCTAssertTrue(settings.wait(for: .runningForeground, timeout: 5))
+        Thread.sleep(forTimeInterval: 1.5)
+        saveDebugScreenshot("02-pip-auto-1")
+        Thread.sleep(forTimeInterval: 2.0)
+        saveDebugScreenshot("03-pip-auto-1-later")
+
+        // Return to Lumenfin via app activation (without tapping PiP restore button).
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
+
+        let returnButton = app.buttons["Return to Full Screen"].firstMatch
+        XCTAssertTrue(
+            returnButton.waitForNonExistence(timeout: 5),
+            "Returning to app must automatically exit PiP back to full screen"
+        )
+        Thread.sleep(forTimeInterval: 1.0)
+        saveDebugScreenshot("04-returned-to-app-1")
+
+        // Reveal HUD and confirm playback is still running and PiP can be entered again.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(pauseButton.waitForExistence(timeout: 5), "Playback should still be playing after returning from PiP")
+        XCTAssertTrue(pipButton.waitForExistence(timeout: 5), "PiP button should remain available after returning")
+
+        // Cycle 2: Switch away a second time -> automatic PiP starts again -> return to app.
+        settings.activate()
+        XCTAssertTrue(settings.wait(for: .runningForeground, timeout: 5))
+        Thread.sleep(forTimeInterval: 1.5)
+        saveDebugScreenshot("05-pip-auto-2")
+
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
+        XCTAssertTrue(
+            returnButton.waitForNonExistence(timeout: 5),
+            "Second return to app must also automatically exit PiP back to full screen"
+        )
+        Thread.sleep(forTimeInterval: 1.0)
+        saveDebugScreenshot("06-returned-to-app-2")
+
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(pauseButton.waitForExistence(timeout: 5), "Playback should still be playing after second PiP return")
+        app.buttons["Close Player"].firstMatch.tap()
+    }
+
+    @MainActor
+    func testPictureInPictureManualToggleAndBackgroundReturn() throws {
+        try requirePictureInPictureSimulatorSupport()
+        let url = try fixtureURL()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--verify-play-url", url, "--verify-play-title", "PiP Manual Test"]
+        app.launch()
+
+        let pipButton = app.buttons["Picture in Picture"].firstMatch
+        XCTAssertTrue(pipButton.waitForExistence(timeout: 12), "PiP button should appear when playback starts")
+
+        // Manual enter PiP in-app.
+        pipButton.tap()
+        let returnButton = app.buttons["Return to Full Screen"].firstMatch
+        XCTAssertTrue(returnButton.waitForExistence(timeout: 5), "Return to Full Screen button should appear in PiP")
+        Thread.sleep(forTimeInterval: 1.0)
+        saveDebugScreenshot("07-pip-manual-in-app")
+
+        // Manual return to full screen.
+        returnButton.tap()
+        XCTAssertTrue(returnButton.waitForNonExistence(timeout: 5), "Tapping Return to Full Screen should exit PiP")
+        Thread.sleep(forTimeInterval: 0.8)
+
+        // Manual enter PiP again, switch to another app, then return to Lumenfin -> must auto-exit PiP.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(pipButton.waitForExistence(timeout: 5))
+        pipButton.tap()
+        XCTAssertTrue(returnButton.waitForExistence(timeout: 5))
+
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        settings.activate()
+        XCTAssertTrue(settings.wait(for: .runningForeground, timeout: 5))
+        Thread.sleep(forTimeInterval: 1.5)
+        saveDebugScreenshot("08-pip-manual-then-bg")
+
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
+        XCTAssertTrue(
+            returnButton.waitForNonExistence(timeout: 5),
+            "Returning from background after manual PiP must automatically exit PiP"
+        )
+        Thread.sleep(forTimeInterval: 1.0)
+        saveDebugScreenshot("09-pip-manual-returned-normal")
+
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let closePlayer = app.buttons["Close Player"].firstMatch
+        XCTAssertTrue(closePlayer.waitForExistence(timeout: 5))
+        closePlayer.tap()
+    }
 }

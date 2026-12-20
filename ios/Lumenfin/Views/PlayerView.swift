@@ -54,20 +54,20 @@ public struct PlayerView: View {
     }
 
     private var isBufferingIndicatorVisible: Bool {
-        (controller.isBuffering || controller.isPausedForCache) && !controller.hasError
+        (controller.isBuffering || controller.isPausedForCache) && !controller.hasError && !controller.isPipActive
     }
 
     private var isTelemetryVisible: Bool {
-        (showTelemetry || store.verifyShowTelemetry) && !controller.hasError
+        (showTelemetry || store.verifyShowTelemetry) && !controller.hasError && !controller.isPipActive
     }
 
     private var isHUDVisible: Bool {
-        !controller.hasError && !isLocked && showControls && activeSheet == nil
+        !controller.hasError && !controller.isPipActive && !isLocked && showControls && activeSheet == nil
     }
 
     private var canAutoHide: Bool {
-        showControls && controller.isPlaying && !controller.didEndPlayback && !controller.hasError
-            && !isScrubbing && !isChoosingSpeed && activeSheet == nil
+        showControls && controller.isPlaying && !controller.isPipActive && !controller.didEndPlayback
+            && !controller.hasError && !isScrubbing && !isChoosingSpeed && activeSheet == nil
     }
 
     private var upNextWindowSeconds: Double {
@@ -85,6 +85,7 @@ public struct PlayerView: View {
         guard nextEpisode != nil,
               !dismissedNextEpisodePopup,
               !controller.hasError,
+              !controller.isPipActive,
               activeSheet == nil,
               !isLocked else {
             return false
@@ -206,46 +207,56 @@ public struct PlayerView: View {
                 .allowsHitTesting(false)
 
             // Layer 1.5: Native styled subtitle overlay
-            PlayerSubtitleOverlay(
-                lines: controller.activeSubtitleLines,
-                attributedLines: controller.activeSubtitleAttributedLines,
-                image: controller.activeSubtitleImage,
-                appearance: store.subtitleAppearance,
-                backgroundColor: store.subtitleBackgroundColor,
-                outlineColor: store.subtitleOutlineColor,
-                assStyling: store.assStyling,
-                subtitleScale: 1.0,
-                subtitleOffset: 95,
-                isHUDVisible: isHUDVisible
-            )
-            .allowsHitTesting(false)
+            if !controller.isPipActive {
+                PlayerSubtitleOverlay(
+                    lines: controller.activeSubtitleLines,
+                    attributedLines: controller.activeSubtitleAttributedLines,
+                    image: controller.activeSubtitleImage,
+                    appearance: store.subtitleAppearance,
+                    backgroundColor: store.subtitleBackgroundColor,
+                    outlineColor: store.subtitleOutlineColor,
+                    assStyling: store.assStyling,
+                    subtitleScale: 1.0,
+                    subtitleOffset: 95,
+                    isHUDVisible: isHUDVisible
+                )
+                .allowsHitTesting(false)
+            }
 
             // Layer 2: Full-screen landscape gesture layer
-            PlayerGestureOverlay(
-                isLocked: isLocked,
-                seekInterval: store.seekIntervalSeconds,
-                onSingleTap: {
-                    toggleControls()
-                },
-                onDoubleTapSeek: { delta in
-                    controller.seek(by: delta)
-                    if showControls {
-                        scheduleControlsHide()
+            if !controller.isPipActive {
+                PlayerGestureOverlay(
+                    isLocked: isLocked,
+                    seekInterval: store.seekIntervalSeconds,
+                    onSingleTap: {
+                        toggleControls()
+                    },
+                    onDoubleTapSeek: { delta in
+                        controller.seek(by: delta)
+                        if showControls {
+                            scheduleControlsHide()
+                        }
+                    },
+                    onDoubleTapCenter: {
+                        togglePlayPauseAndPersist()
+                    },
+                    onPinchFillMode: { shouldFill in
+                        let mode: VideoFillMode = shouldFill ? .fill : .fit
+                        store.videoFillMode = mode
+                        controller.setFillMode(mode)
+                    },
+                    onLongPressBoost: { active in
+                        controller.setTemporaryBoostRate(active)
                     }
-                },
-                onDoubleTapCenter: {
-                    togglePlayPauseAndPersist()
-                },
-                onPinchFillMode: { shouldFill in
-                    let mode: VideoFillMode = shouldFill ? .fill : .fit
-                    store.videoFillMode = mode
-                    controller.setFillMode(mode)
-                },
-                onLongPressBoost: { active in
-                    controller.setTemporaryBoostRate(active)
-                }
-            )
-            .ignoresSafeArea()
+                )
+                .ignoresSafeArea()
+            }
+
+            // Layer 2.5: Clean Picture in Picture active controls (AVKit renders the centered PiP indicator natively)
+            if controller.isPipActive && !controller.isPipStopping && !controller.hasError {
+                pipActiveOverlay
+                    .transition(.opacity)
+            }
 
             // Layer 3: Quality telemetry inspector card (interactive copy button when HUD visible)
             if isTelemetryVisible {
@@ -266,8 +277,8 @@ public struct PlayerView: View {
                     .transition(.opacity)
             }
 
-            // Layer 5: Lock indicator OR full landscape frosted-glass HUD (hidden while drawer is open)
-            if !controller.hasError && activeSheet == nil {
+            // Layer 5: Lock indicator OR full landscape frosted-glass HUD (hidden while drawer is open or in PiP)
+            if !controller.hasError && !controller.isPipActive && activeSheet == nil {
                 if isLocked {
                     if showControls {
                         lockedUnlockOverlay
@@ -315,6 +326,23 @@ public struct PlayerView: View {
         }
         .onChange(of: canAutoHide) { _, _ in
             scheduleControlsHide()
+        }
+        .onChange(of: controller.isPipActive) { _, isPipActive in
+            if isPipActive {
+                hideControlsTask?.cancel()
+                activeSheet = nil
+                isChoosingSpeed = false
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showControls = false
+                }
+            } else {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showControls = !controller.isPlaying
+                }
+                if !controller.isPlaying {
+                    hideControlsTask?.cancel()
+                }
+            }
         }
         .onChange(of: controller.didEndPlayback) { _, didEnd in
             if didEnd {
@@ -418,6 +446,39 @@ public struct PlayerView: View {
                     switchToStream(chosenStream)
                 }
             )
+        }
+    }
+
+    // MARK: - Picture in Picture Overlay
+
+    private var pipActiveOverlay: some View {
+        GeometryReader { proxy in
+            let hInset = max(proxy.safeAreaInsets.leading, proxy.safeAreaInsets.trailing, 24)
+            let bottomInset = max(proxy.safeAreaInsets.bottom, 14)
+            let leadingPad = max(0, hInset - proxy.safeAreaInsets.leading)
+            let bottomPad = max(0, bottomInset - proxy.safeAreaInsets.bottom)
+
+            ZStack {
+                VStack {
+                    HStack {
+                        Button("Close Player", systemImage: "chevron.left", action: closePlayer)
+                            .lumenfinIconButton(size: .large)
+                            .padding(.leading, leadingPad)
+                            .padding(.top, 16)
+                        Spacer()
+                    }
+                    Spacer()
+                    Button {
+                        controller.stopPictureInPicture()
+                    } label: {
+                        Label("Return to Full Screen", systemImage: "pip.exit")
+                    }
+                    .lumenfinButton(.secondary, size: .large)
+                    .padding(.bottom, bottomPad + 16)
+                    .accessibilityLabel("Return to Full Screen")
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -1168,6 +1229,9 @@ public struct PlayerView: View {
 
     private func closePlayer() {
         hideControlsTask?.cancel()
+        if controller.isPipActive {
+            controller.stopPictureInPicture()
+        }
         if let onClose {
             // Pause on the current frame while the transition curtain fades to black;
             // onDisappear stops and tears down KSPlayer once fully covered.
