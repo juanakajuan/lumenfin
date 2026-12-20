@@ -808,6 +808,7 @@ pub struct ExportProfileSummary {
     pub blur_unwatched: bool,
     pub show_player_clock: bool,
     pub show_player_stats: bool,
+    pub skip_segments_enabled: bool,
     pub seek_seconds: i64,
     pub player_prefs: PlayerPrefs,
 }
@@ -841,6 +842,7 @@ fn export_active_profile(meta: &ProfileMeta, data: &Data) -> ExportProfileSummar
         blur_unwatched: data.blur_unwatched,
         show_player_clock: data.show_player_clock,
         show_player_stats: data.show_player_stats,
+        skip_segments_enabled: data.skip_segments_enabled,
         seek_seconds: data.seek_seconds,
         player_prefs: data.player_prefs.clone(),
     }
@@ -877,6 +879,7 @@ fn export_inactive_profile(
         blur_unwatched: payload.blur_unwatched,
         show_player_clock: payload.show_player_clock,
         show_player_stats: payload.show_player_stats,
+        skip_segments_enabled: payload.skip_segments_enabled,
         seek_seconds: payload.seek_seconds,
         player_prefs: payload.player_prefs.clone(),
     }

@@ -580,6 +580,8 @@ pub struct ProfilePayload {
     pub show_player_clock: bool,
     #[serde(default)]
     pub show_player_stats: bool,
+    #[serde(default = "default_true")]
+    pub skip_segments_enabled: bool,
     #[serde(default = "default_seek")]
     pub seek_seconds: i64,
     #[serde(default)]
@@ -604,6 +606,7 @@ impl Default for ProfilePayload {
             blur_unwatched: false,
             show_player_clock: false,
             show_player_stats: false,
+            skip_segments_enabled: true,
             seek_seconds: default_seek(),
             search_history: vec![],
             player_prefs: PlayerPrefs::default(),
@@ -652,6 +655,8 @@ pub struct Data {
     pub show_player_clock: bool,
     #[serde(default)]
     pub show_player_stats: bool,
+    #[serde(default = "default_true")]
+    pub skip_segments_enabled: bool,
     #[serde(default = "default_seek")]
     pub seek_seconds: i64,
     #[serde(default)]
@@ -697,6 +702,7 @@ impl Default for Data {
             blur_unwatched: false,
             show_player_clock: false,
             show_player_stats: false,
+            skip_segments_enabled: true,
             seek_seconds: 10,
             search_history: vec![],
             dismissed_server_warning: false,
@@ -1046,6 +1052,7 @@ impl Data {
         self.blur_unwatched = payload.blur_unwatched;
         self.show_player_clock = payload.show_player_clock;
         self.show_player_stats = payload.show_player_stats;
+        self.skip_segments_enabled = payload.skip_segments_enabled;
         self.seek_seconds = if payload.seek_seconds > 0 {
             payload.seek_seconds
         } else {
@@ -1329,6 +1336,7 @@ impl Data {
             blur_unwatched: std::mem::take(&mut self.blur_unwatched),
             show_player_clock: std::mem::take(&mut self.show_player_clock),
             show_player_stats: std::mem::take(&mut self.show_player_stats),
+            skip_segments_enabled: std::mem::replace(&mut self.skip_segments_enabled, true),
             seek_seconds: std::mem::replace(&mut self.seek_seconds, default_seek()),
             search_history: std::mem::take(&mut self.search_history),
             player_prefs: std::mem::take(&mut self.player_prefs),
@@ -2750,5 +2758,34 @@ mod tests {
         failing.enqueue(Data::default());
         assert_eq!(failing.flush().unwrap_err(), "disk full");
         assert_eq!(err_rx.recv().unwrap(), "disk full");
+    }
+
+    #[test]
+    fn skip_segments_enabled_defaults_true_and_round_trips() {
+        let legacy_json = r#"{
+            "addons": [],
+            "library": [],
+            "history": [],
+            "language": "",
+            "autoplay": false
+        }"#;
+        let legacy: Data = serde_json::from_str(legacy_json).unwrap();
+        assert!(legacy.skip_segments_enabled);
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut data = Data::default();
+        assert!(data.skip_segments_enabled);
+        data.skip_segments_enabled = false;
+        let guest = data
+            .create_profile("Guest", ProfileAvatarColor::Ocean, false)
+            .unwrap();
+        data.switch_profile(&guest.id).unwrap();
+        assert!(data.skip_segments_enabled);
+        data.switch_profile(&ProfileId::main()).unwrap();
+        assert!(!data.skip_segments_enabled);
+
+        data.write(dir.path()).unwrap();
+        let reloaded = Data::read(dir.path()).unwrap();
+        assert!(!reloaded.skip_segments_enabled);
     }
 }
