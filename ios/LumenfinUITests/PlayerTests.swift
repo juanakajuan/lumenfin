@@ -94,6 +94,76 @@ final class PlayerTests: XCTestCase {
     }
 
     @MainActor
+    private func waitQuickly(timeout: TimeInterval = 1.5, condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        return condition()
+    }
+
+    @MainActor
+    func testDoubleTapSeekAndNoVerticalMeters() throws {
+        let url = try fixtureURL()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--verify-play-url", url, "--verify-play-title", "Gesture Test"]
+        app.launch()
+
+        let pause = app.buttons["Pause"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 10))
+        pause.tap()
+        let play = app.buttons["Play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 3))
+
+        let window = app.windows.firstMatch
+        let windowFrame = window.frame
+        XCTAssertGreaterThan(windowFrame.width, windowFrame.height)
+
+        // Single tap open area to hide HUD controls
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
+        XCTAssertTrue(play.waitForNonExistence(timeout: 3))
+
+        // Vertical drags on left (former brightness) and right (former volume) edges should not show any meter
+        let percentPredicate = NSPredicate(format: "label MATCHES '^[0-9]{1,3}%$'")
+        let leftStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.72))
+        let leftEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.28))
+        leftStart.press(forDuration: 0.05, thenDragTo: leftEnd)
+        XCTAssertFalse(app.staticTexts.matching(percentPredicate).firstMatch.waitForExistence(timeout: 0.6))
+
+        let rightStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.72))
+        let rightEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.28))
+        rightStart.press(forDuration: 0.05, thenDragTo: rightEnd)
+        XCTAssertFalse(app.staticTexts.matching(percentPredicate).firstMatch.waitForExistence(timeout: 0.6))
+
+        // Double tap right side to seek forward and verify compact feedback pill
+        let seekFeedback = app.descendants(matching: .any)["player-seek-feedback"].firstMatch
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).doubleTap()
+        XCTAssertTrue(waitQuickly { seekFeedback.exists && seekFeedback.label == "+10s" })
+        let forwardFrame = seekFeedback.frame
+        XCTAssertLessThan(forwardFrame.width, windowFrame.width * 0.25)
+        XCTAssertLessThan(forwardFrame.height, windowFrame.height * 0.25)
+
+        let forwardShot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        forwardShot.name = "seek-forward"
+        forwardShot.lifetime = .keepAlways
+        add(forwardShot)
+
+        // Double tap left side to seek backward and verify compact feedback pill
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5)).doubleTap()
+        XCTAssertTrue(waitQuickly { seekFeedback.exists && seekFeedback.label == "-10s" })
+        let backwardFrame = seekFeedback.frame
+        XCTAssertLessThan(backwardFrame.width, windowFrame.width * 0.25)
+        XCTAssertLessThan(backwardFrame.height, windowFrame.height * 0.25)
+
+        let backwardShot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        backwardShot.name = "seek-backward"
+        backwardShot.lifetime = .keepAlways
+        add(backwardShot)
+    }
+
+    @MainActor
     func testNativeTabs() {
         continueAfterFailure = false
         let app = XCUIApplication()

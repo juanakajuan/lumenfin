@@ -1,5 +1,3 @@
-import AVFoundation
-import MediaPlayer
 import Observation
 import SwiftUI
 import UIKit
@@ -50,14 +48,14 @@ public struct PlayerGestureOverlay: View {
             .ignoresSafeArea()
 
             if let seekFeedback = feedback.seekFeedback {
-                SeekRippleOverlay(
+                SeekFeedbackOverlay(
                     feedback: seekFeedback,
                     safeAreaInsets: feedback.safeAreaInsets
                 )
                 .id(seekFeedback.side)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
-                .transition(.opacity)
+                .transition(.opacity.combined(with: .scale(scale: 0.90)))
             }
 
             if let centerPulse = feedback.centerPulse {
@@ -79,22 +77,6 @@ public struct PlayerGestureOverlay: View {
                     .allowsHitTesting(false)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
-
-            if let meter = feedback.verticalMeter {
-                let edgeInset = meter.kind == .brightness
-                    ? feedback.safeAreaInsets.leading
-                    : feedback.safeAreaInsets.trailing
-                VerticalMeterPill(meter: meter)
-                    .id(meter.kind)
-                    .frame(
-                        maxWidth: .infinity,
-                        maxHeight: .infinity,
-                        alignment: meter.kind == .brightness ? .leading : .trailing
-                    )
-                    .padding(meter.kind == .brightness ? .leading : .trailing, max(edgeInset + 14, 28))
-                    .allowsHitTesting(false)
-                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
-            }
         }
         .environment(\.layoutDirection, .leftToRight)
         .onDisappear {
@@ -107,10 +89,6 @@ public struct PlayerGestureOverlay: View {
 
 private enum GestureLayout {
     static let doubleTapSideZoneFraction: CGFloat = 0.32
-    static let verticalSwipeEdgeFraction: CGFloat = 0.22
-    static let verticalDragHeightRatio: Double = 0.55
-    static let minVerticalDragSpan: Double = 140.0
-    static let maxVerticalDragSpan: Double = 280.0
 }
 
 // MARK: - Feedback State
@@ -141,33 +119,6 @@ private struct CenterToastState: Equatable {
     let pulseID: Int
 }
 
-private enum VerticalMeterKind: Equatable {
-    case brightness
-    case volume
-}
-
-private struct VerticalMeterState: Equatable {
-    let kind: VerticalMeterKind
-    let value: Double
-
-    var clampedValue: Double {
-        min(max(value, 0.0), 1.0)
-    }
-
-    var percentageText: String {
-        "\(Int((clampedValue * 100.0).rounded()))%"
-    }
-
-    var iconName: String {
-        switch kind {
-        case .brightness:
-            return "sun.max.fill"
-        case .volume:
-            return clampedValue <= 0.005 ? "speaker.slash.fill" : "speaker.wave.2.fill"
-        }
-    }
-}
-
 @MainActor
 @Observable
 private final class OverlayFeedbackState {
@@ -175,7 +126,6 @@ private final class OverlayFeedbackState {
     var centerPulse: CenterPulseState?
     var centerToast: CenterToastState?
     var isSpeedBoostActive = false
-    var verticalMeter: VerticalMeterState?
     var safeAreaInsets = EdgeInsets()
 
     private var seekPulseCounter = 0
@@ -185,7 +135,6 @@ private final class OverlayFeedbackState {
     private var seekHideTask: Task<Void, Never>?
     private var centerPulseHideTask: Task<Void, Never>?
     private var toastHideTask: Task<Void, Never>?
-    private var meterHideTask: Task<Void, Never>?
 
     func recordSeek(side: SeekSide, stepSeconds: Int) {
         seekHideTask?.cancel()
@@ -200,7 +149,7 @@ private final class OverlayFeedbackState {
             nextAccumulated = signedStep
         }
 
-        withAnimation(.easeOut(duration: 0.14)) {
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
             seekFeedback = SeekFeedback(
                 side: side,
                 accumulatedSeconds: nextAccumulated,
@@ -211,7 +160,7 @@ private final class OverlayFeedbackState {
         seekHideTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(850))
             guard !Task.isCancelled, let self else { return }
-            withAnimation(.easeOut(duration: 0.24)) {
+            withAnimation(.easeOut(duration: 0.22)) {
                 self.seekFeedback = nil
             }
         }
@@ -262,29 +211,6 @@ private final class OverlayFeedbackState {
         }
     }
 
-    func updateMeter(kind: VerticalMeterKind, value: Double) {
-        meterHideTask?.cancel()
-        let next = VerticalMeterState(kind: kind, value: min(max(value, 0.0), 1.0))
-        if verticalMeter == nil {
-            withAnimation(.easeOut(duration: 0.16)) {
-                verticalMeter = next
-            }
-        } else {
-            verticalMeter = next
-        }
-    }
-
-    func scheduleMeterHide() {
-        meterHideTask?.cancel()
-        meterHideTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(900))
-            guard !Task.isCancelled, let self else { return }
-            withAnimation(.easeOut(duration: 0.24)) {
-                self.verticalMeter = nil
-            }
-        }
-    }
-
     func updateSafeAreaInsets(_ insets: EdgeInsets) {
         guard insets != safeAreaInsets else { return }
         safeAreaInsets = insets
@@ -297,12 +223,9 @@ private final class OverlayFeedbackState {
         centerPulseHideTask = nil
         toastHideTask?.cancel()
         toastHideTask = nil
-        meterHideTask?.cancel()
-        meterHideTask = nil
         seekFeedback = nil
         centerPulse = nil
         centerToast = nil
-        verticalMeter = nil
         isSpeedBoostActive = false
     }
 }
@@ -310,18 +233,10 @@ private final class OverlayFeedbackState {
 // MARK: - UIKit Gesture Capture Surface
 
 private final class GestureCaptureView: UIView {
-    let volumeView: MPVolumeView
     var onSafeAreaInsetsChange: (@MainActor (EdgeInsets) -> Void)?
     private var lastReportedSafeInsets: EdgeInsets?
 
     override init(frame: CGRect) {
-        let hiddenVolume = MPVolumeView(frame: CGRect(x: -2000, y: -2000, width: 120, height: 32))
-        hiddenVolume.alpha = 0.01
-        hiddenVolume.isUserInteractionEnabled = false
-        hiddenVolume.isAccessibilityElement = false
-        hiddenVolume.accessibilityElementsHidden = true
-        self.volumeView = hiddenVolume
-
         super.init(frame: frame)
 
         backgroundColor = .clear
@@ -329,7 +244,6 @@ private final class GestureCaptureView: UIView {
         clipsToBounds = true
         isUserInteractionEnabled = true
         isMultipleTouchEnabled = true
-        addSubview(hiddenVolume)
     }
 
     @available(*, unavailable)
@@ -340,7 +254,6 @@ private final class GestureCaptureView: UIView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil {
-            volumeView.layoutIfNeeded()
             reportSafeAreaInsets()
         }
     }
@@ -368,22 +281,6 @@ private final class GestureCaptureView: UIView {
         Task { @MainActor [weak self] in
             self?.onSafeAreaInsetsChange?(mapped)
         }
-    }
-
-    func findVolumeSlider() -> UISlider? {
-        Self.searchVolumeSlider(in: volumeView)
-    }
-
-    private static func searchVolumeSlider(in root: UIView) -> UISlider? {
-        for subview in root.subviews {
-            if let slider = subview as? UISlider {
-                return slider
-            }
-            if let nested = searchVolumeSlider(in: subview) {
-                return nested
-            }
-        }
-        return nil
     }
 }
 
@@ -429,20 +326,12 @@ private struct GestureCaptureRepresentable: UIViewRepresentable {
         private weak var doubleTapRecognizer: UITapGestureRecognizer?
         private weak var pinchRecognizer: UIPinchGestureRecognizer?
         private weak var longPressRecognizer: UILongPressGestureRecognizer?
-        private weak var verticalPanRecognizer: UIPanGestureRecognizer?
 
         private let lightImpact = UIImpactFeedbackGenerator(style: .light)
         private let mediumImpact = UIImpactFeedbackGenerator(style: .medium)
-        private let softImpact = UIImpactFeedbackGenerator(style: .soft)
 
         private var pinchTriggeredThisGesture = false
         private var isBoostActive = false
-
-        private var activePanKind: VerticalMeterKind?
-        private var panStartValue: Double = 0.5
-        private var hitPanBoundary = false
-        private var fallbackBrightness: Double = 0.5
-        private var fallbackVolume: Double?
 
         init(config: GestureConfig) {
             self.config = config
@@ -480,23 +369,15 @@ private struct GestureCaptureRepresentable: UIViewRepresentable {
             longPress.cancelsTouchesInView = false
             longPress.delegate = self
 
-            let verticalPan = UIPanGestureRecognizer(target: self, action: #selector(handleVerticalPan(_:)))
-            verticalPan.minimumNumberOfTouches = 1
-            verticalPan.maximumNumberOfTouches = 1
-            verticalPan.cancelsTouchesInView = false
-            verticalPan.delegate = self
-
             view.addGestureRecognizer(doubleTap)
             view.addGestureRecognizer(singleTap)
             view.addGestureRecognizer(pinch)
             view.addGestureRecognizer(longPress)
-            view.addGestureRecognizer(verticalPan)
 
             singleTapRecognizer = singleTap
             doubleTapRecognizer = doubleTap
             pinchRecognizer = pinch
             longPressRecognizer = longPress
-            verticalPanRecognizer = verticalPan
 
             syncRecognizerEnabledState()
         }
@@ -509,7 +390,6 @@ private struct GestureCaptureRepresentable: UIViewRepresentable {
                 syncRecognizerEnabledState()
                 if config.isLocked {
                     endBoostIfActive()
-                    endPanIfActive()
                     pinchTriggeredThisGesture = false
                 }
             }
@@ -518,7 +398,6 @@ private struct GestureCaptureRepresentable: UIViewRepresentable {
         func cleanup() {
             captureView?.onSafeAreaInsetsChange = nil
             endBoostIfActive()
-            activePanKind = nil
             pinchTriggeredThisGesture = false
             config.feedback.reset()
         }
@@ -528,7 +407,6 @@ private struct GestureCaptureRepresentable: UIViewRepresentable {
             doubleTapRecognizer?.isEnabled = unlocked
             pinchRecognizer?.isEnabled = unlocked
             longPressRecognizer?.isEnabled = unlocked
-            verticalPanRecognizer?.isEnabled = unlocked
         }
 
         private func endBoostIfActive() {
@@ -538,40 +416,13 @@ private struct GestureCaptureRepresentable: UIViewRepresentable {
             config.onLongPressBoost(false)
         }
 
-        private func endPanIfActive() {
-            guard activePanKind != nil else { return }
-            activePanKind = nil
-            hitPanBoundary = false
-            config.feedback.scheduleMeterHide()
-        }
-
         // MARK: - UIGestureRecognizerDelegate
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             if gestureRecognizer === singleTapRecognizer {
                 return true
             }
-
-            guard !config.isLocked else { return false }
-
-            if gestureRecognizer === verticalPanRecognizer,
-               let pan = gestureRecognizer as? UIPanGestureRecognizer,
-               let view = pan.view,
-               view.bounds.width > 0
-            {
-                let velocity = pan.velocity(in: view)
-                guard abs(velocity.y) > abs(velocity.x) * 1.4 else {
-                    return false
-                }
-                let currentLocation = pan.location(in: view)
-                let translation = pan.translation(in: view)
-                let startX = currentLocation.x - translation.x
-                let fraction = startX / view.bounds.width
-                return fraction <= GestureLayout.verticalSwipeEdgeFraction
-                    || fraction >= (1.0 - GestureLayout.verticalSwipeEdgeFraction)
-            }
-
-            return true
+            return !config.isLocked
         }
 
         func gestureRecognizer(
@@ -684,253 +535,123 @@ private struct GestureCaptureRepresentable: UIViewRepresentable {
                 break
             }
         }
-
-        @objc
-        private func handleVerticalPan(_ recognizer: UIPanGestureRecognizer) {
-            guard let view = captureView, view.bounds.width > 0 else {
-                endPanIfActive()
-                return
-            }
-
-            if config.isLocked {
-                endPanIfActive()
-                return
-            }
-
-            switch recognizer.state {
-            case .began:
-                let location = recognizer.location(in: view)
-                let translation = recognizer.translation(in: view)
-                let startX = location.x - translation.x
-                let fraction = startX / view.bounds.width
-
-                let kind: VerticalMeterKind
-                if fraction <= GestureLayout.verticalSwipeEdgeFraction {
-                    kind = .brightness
-                    panStartValue = currentBrightness(in: view)
-                } else if fraction >= (1.0 - GestureLayout.verticalSwipeEdgeFraction) {
-                    kind = .volume
-                    panStartValue = currentVolume(in: view)
-                } else {
-                    return
-                }
-
-                activePanKind = kind
-                hitPanBoundary = false
-                softImpact.prepare()
-                recognizer.setTranslation(.zero, in: view)
-                config.feedback.updateMeter(kind: kind, value: panStartValue)
-
-            case .changed:
-                guard let kind = activePanKind else { return }
-                let translationY = Double(recognizer.translation(in: view).y)
-                let dragSpan = max(
-                    GestureLayout.minVerticalDragSpan,
-                    min(
-                        Double(view.bounds.height) * GestureLayout.verticalDragHeightRatio,
-                        GestureLayout.maxVerticalDragSpan
-                    )
-                )
-                let rawValue = panStartValue - (translationY / dragSpan)
-                let clamped = min(max(rawValue, 0.0), 1.0)
-
-                if clamped <= 0.0 || clamped >= 1.0 {
-                    if !hitPanBoundary {
-                        hitPanBoundary = true
-                        softImpact.impactOccurred(intensity: 0.7)
-                    }
-                } else {
-                    hitPanBoundary = false
-                }
-
-                switch kind {
-                case .brightness:
-                    applyBrightness(clamped, in: view)
-                case .volume:
-                    applyVolume(clamped, in: view)
-                }
-
-                config.feedback.updateMeter(kind: kind, value: clamped)
-
-            case .ended, .cancelled, .failed:
-                endPanIfActive()
-
-            default:
-                break
-            }
-        }
-
-        // MARK: - Brightness & Volume Helpers
-
-        private func currentBrightness(in view: GestureCaptureView) -> Double {
-            if let screen = view.window?.windowScene?.screen {
-                let brightness = min(max(Double(screen.brightness), 0.0), 1.0)
-                fallbackBrightness = brightness
-                return brightness
-            }
-            return fallbackBrightness
-        }
-
-        private func applyBrightness(_ value: Double, in view: GestureCaptureView) {
-            let clamped = min(max(value, 0.0), 1.0)
-            fallbackBrightness = clamped
-            if let screen = view.window?.windowScene?.screen {
-                screen.brightness = CGFloat(clamped)
-            }
-        }
-
-        private func currentVolume(in view: GestureCaptureView) -> Double {
-            let systemVolume = min(max(Double(AVAudioSession.sharedInstance().outputVolume), 0.0), 1.0)
-            if view.findVolumeSlider() != nil {
-                fallbackVolume = systemVolume
-                return systemVolume
-            }
-            if let fallbackVolume {
-                return fallbackVolume
-            }
-            fallbackVolume = systemVolume
-            return systemVolume
-        }
-
-        private func applyVolume(_ value: Double, in view: GestureCaptureView) {
-            let clamped = min(max(value, 0.0), 1.0)
-            fallbackVolume = clamped
-            if let slider = view.findVolumeSlider() {
-                slider.setValue(Float(clamped), animated: false)
-                slider.sendActions(for: .touchUpInside)
-            }
-        }
     }
 }
 
 // MARK: - Visual Feedback Overlays
 
-private struct SeekRippleArcShape: Shape {
-    let side: SeekSide
-
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        let curveDepth = min(rect.width * 0.26, 68)
-
-        switch side {
-        case .left:
-            path.move(to: CGPoint(x: rect.minX, y: rect.minY))
-            path.addLine(to: CGPoint(x: rect.maxX - curveDepth, y: rect.minY))
-            path.addQuadCurve(
-                to: CGPoint(x: rect.maxX - curveDepth, y: rect.maxY),
-                control: CGPoint(x: rect.maxX + curveDepth * 0.5, y: rect.midY)
-            )
-            path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-            path.closeSubpath()
-
-        case .right:
-            path.move(to: CGPoint(x: rect.maxX, y: rect.minY))
-            path.addLine(to: CGPoint(x: rect.minX + curveDepth, y: rect.minY))
-            path.addQuadCurve(
-                to: CGPoint(x: rect.minX + curveDepth, y: rect.maxY),
-                control: CGPoint(x: rect.minX - curveDepth * 0.5, y: rect.midY)
-            )
-            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-            path.closeSubpath()
-        }
-
-        return path
-    }
-}
-
-private struct SeekRippleOverlay: View {
+private struct SeekFeedbackOverlay: View {
     let feedback: SeekFeedback
     let safeAreaInsets: EdgeInsets
 
     @State private var activeWaveStep = 0
+    @State private var kickOffset: CGFloat = 0
+    @State private var pulseScale: CGFloat = 1.0
+    @State private var echoScale: CGFloat = 1.0
+    @State private var echoOpacity: Double = 0.0
 
     var body: some View {
         GeometryReader { proxy in
-            let overlayWidth = min(max(160, proxy.size.width * 0.34), 320)
             let isLeft = feedback.side == .left
             let edgeSafeInset = isLeft ? safeAreaInsets.leading : safeAreaInsets.trailing
+            let targetInset = min(
+                max(edgeSafeInset + 76, proxy.size.width * 0.21),
+                proxy.size.width * 0.27
+            )
+            let centerX = isLeft ? targetInset : (proxy.size.width - targetInset)
 
-            HStack(spacing: 0) {
-                if !isLeft {
-                    Spacer(minLength: 0)
-                }
-
-                ZStack {
-                    SeekRippleArcShape(side: feedback.side)
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color.black.opacity(0.62),
-                                    Color(hex: 0x181526, alpha: 0.44)
-                                ],
-                                startPoint: isLeft ? .leading : .trailing,
-                                endPoint: isLeft ? .trailing : .leading
-                            )
-                        )
-                        .overlay(
-                            SeekRippleArcShape(side: feedback.side)
-                                .stroke(LumenfinTheme.borderSubtle, lineWidth: 1)
-                        )
-
-                    VStack(spacing: 10) {
-                        HStack(spacing: 6) {
-                            if isLeft {
-                                chevronCluster(isLeft: true)
-                                Image(systemName: "gobackward")
-                                    .font(.system(size: 20, weight: .bold))
-                                    .foregroundStyle(LumenfinTheme.fgPrimary)
-                                    .symbolEffect(.bounce, value: feedback.pulseID)
-                            } else {
-                                Image(systemName: "goforward")
-                                    .font(.system(size: 20, weight: .bold))
-                                    .foregroundStyle(LumenfinTheme.fgPrimary)
-                                    .symbolEffect(.bounce, value: feedback.pulseID)
-                                chevronCluster(isLeft: false)
-                            }
-                        }
-
-                        Text(feedback.formattedDelta)
-                            .font(.system(size: 19, weight: .bold, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(.white)
-                            .contentTransition(.numericText())
-                    }
-                    .padding(isLeft ? .leading : .trailing, max(edgeSafeInset, 12))
-                    .padding(isLeft ? .trailing : .leading, 22)
-                }
-                .frame(width: overlayWidth, height: proxy.size.height)
-
-                if isLeft {
-                    Spacer(minLength: 0)
-                }
-            }
+            pillBody(isLeft: isLeft)
+                .position(x: centerX, y: proxy.size.height * 0.5)
         }
         .task(id: feedback.pulseID) {
+            let direction: CGFloat = feedback.side == .left ? -1 : 1
+
+            echoScale = 1.0
+            echoOpacity = 0.55
+            withAnimation(.easeOut(duration: 0.36)) {
+                echoScale = 1.26
+                echoOpacity = 0.0
+            }
+
+            withAnimation(.spring(response: 0.16, dampingFraction: 0.72)) {
+                kickOffset = direction * 10
+                pulseScale = 1.06
+            }
+
             activeWaveStep = 0
             for step in 1...3 {
-                withAnimation(.easeOut(duration: 0.11)) {
+                withAnimation(.easeOut(duration: 0.09)) {
                     activeWaveStep = step
                 }
-                try? await Task.sleep(for: .milliseconds(90))
+                if step == 2 {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.68)) {
+                        kickOffset = 0
+                        pulseScale = 1.0
+                    }
+                }
+                try? await Task.sleep(for: .milliseconds(75))
                 if Task.isCancelled { return }
             }
-            withAnimation(.easeOut(duration: 0.18)) {
+
+            withAnimation(.easeOut(duration: 0.16)) {
                 activeWaveStep = 0
             }
         }
     }
 
     @ViewBuilder
-    private func chevronCluster(isLeft: Bool) -> some View {
+    private func pillBody(isLeft: Bool) -> some View {
+        HStack(spacing: 10) {
+            if isLeft {
+                chevronWave(isLeft: true)
+                deltaLabel
+            } else {
+                deltaLabel
+                chevronWave(isLeft: false)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .nativeGlassSurface(in: Capsule())
+        .background {
+            Capsule(style: .continuous)
+                .strokeBorder(LumenfinTheme.accent.opacity(0.75), lineWidth: 1.5)
+                .scaleEffect(echoScale)
+                .opacity(echoOpacity)
+        }
+        .shadow(color: Color.black.opacity(0.32), radius: 14, y: 4)
+        .fixedSize()
+        .scaleEffect(pulseScale)
+        .offset(x: kickOffset)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("player-seek-feedback")
+        .accessibilityLabel(feedback.formattedDelta)
+    }
+
+    private var deltaLabel: some View {
+        Text(feedback.formattedDelta)
+            .font(.system(size: 16, weight: .bold, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(.white)
+            .contentTransition(.numericText())
+            .animation(.snappy(duration: 0.2), value: feedback.accumulatedSeconds)
+    }
+
+    @ViewBuilder
+    private func chevronWave(isLeft: Bool) -> some View {
         HStack(spacing: -2) {
             ForEach(0..<3, id: \.self) { index in
                 let waveIndex = isLeft ? (3 - index) : (index + 1)
-                let isLit = activeWaveStep == waveIndex
+                let isLeading = activeWaveStep == waveIndex
+                let isTrail = activeWaveStep > 0 && activeWaveStep - 1 == waveIndex
+                let nudge: CGFloat = isLeading ? (isLeft ? -2.5 : 2.5) : 0
+
                 Image(systemName: isLeft ? "chevron.left" : "chevron.right")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(isLit ? LumenfinTheme.accent : LumenfinTheme.fgPrimary)
-                    .opacity(isLit ? 1.0 : 0.42)
-                    .scaleEffect(isLit ? 1.15 : 0.96)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(isLeading ? LumenfinTheme.accent : LumenfinTheme.fgPrimary)
+                    .opacity(isLeading ? 1.0 : (isTrail ? 0.78 : 0.45))
+                    .scaleEffect(isLeading ? 1.2 : 0.96)
+                    .offset(x: nudge)
             }
         }
     }
@@ -964,36 +685,6 @@ private struct SpeedBoostPill: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
-        .nativeGlassSurface(in: Capsule())
-    }
-}
-
-private struct VerticalMeterPill: View {
-    let meter: VerticalMeterState
-
-    private let trackHeight: CGFloat = 116
-
-    var body: some View {
-        VStack(spacing: 10) {
-            Image(systemName: meter.iconName)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(height: 18)
-
-            ProgressView(value: meter.clampedValue)
-                .progressViewStyle(.linear)
-                .frame(width: trackHeight)
-                .rotationEffect(.degrees(-90))
-                .frame(width: 8, height: trackHeight)
-
-            Text(meter.percentageText)
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-                .frame(minWidth: 32)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 14)
         .nativeGlassSurface(in: Capsule())
     }
 }
