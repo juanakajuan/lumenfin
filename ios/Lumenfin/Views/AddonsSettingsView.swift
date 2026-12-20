@@ -167,7 +167,8 @@ public struct AddonsSettingsView: View {
             "audio", "playback", "player", "engine", "ksplayer", "preferred",
             "infuse", "vlc", "seek", "interval", "hdr", "aspect", "fill",
             "channels", "stereo", "surround", "5.1", "7.1", "speed", "clock", "debug",
-            "stats", "telemetry", "next episode", "countdown", "language"
+            "stats", "telemetry", "next episode", "countdown", "language",
+            "skip", "intro", "recap", "segments"
         )
     }
 
@@ -708,6 +709,23 @@ public struct AddonsSettingsView: View {
                 Text("Show Debug Overlay by Default")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(LumenfinTheme.fgPrimary)
+            }
+            .tint(LumenfinTheme.accent)
+
+            Toggle(
+                isOn: Binding(
+                    get: { store.skipSegmentsEnabled },
+                    set: { store.skipSegmentsEnabled = $0 }
+                )
+            ) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Skip Intro & Recap")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(LumenfinTheme.fgPrimary)
+                    Text("Highlight intros and recaps on the timeline and show a skip button.")
+                        .font(.caption)
+                        .foregroundStyle(LumenfinTheme.fgTertiary)
+                }
             }
             .tint(LumenfinTheme.accent)
 

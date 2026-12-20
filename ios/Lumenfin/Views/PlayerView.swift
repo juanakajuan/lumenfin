@@ -39,6 +39,10 @@ public struct PlayerView: View {
     @State private var showTotalDuration = false
     @State private var copiedURL = false
     @State private var didStopController = false
+    @State private var remoteSkipSegments: [SkipSegment] = []
+    @State private var skipLookupTask: Task<Void, Never>?
+    @State private var recentlySkippedSegmentId: String?
+    @State private var recentlySkippedAt: Date = .distantPast
 
     private let quickSpeedPresets: [Float] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
 
@@ -101,6 +105,42 @@ public struct PlayerView: View {
 
     private var displayedTime: Double {
         isScrubbing ? scrubTime : controller.currentTime
+    }
+
+    private var effectiveSkipSegments: [SkipSegment] {
+        guard store.skipSegmentsEnabled else { return [] }
+        let chapterSegments = SkipSegmentResolver.segments(
+            from: controller.chapters,
+            duration: controller.duration
+        )
+        return SkipSegmentResolver.merge(
+            chapterSegments: chapterSegments,
+            remoteSegments: remoteSkipSegments,
+            duration: controller.duration
+        )
+    }
+
+    private var activeSkipSegment: SkipSegment? {
+        guard store.skipSegmentsEnabled,
+              !controller.hasError,
+              !isLocked,
+              activeSheet == nil,
+              !isScrubbing,
+              !controller.didEndPlayback,
+              !isNextEpisodePopupVisible else {
+            return nil
+        }
+        guard let segment = SkipSegmentResolver.activeSegment(
+            in: effectiveSkipSegments,
+            at: controller.currentTime
+        ) else {
+            return nil
+        }
+        if segment.id == recentlySkippedSegmentId,
+           Date().timeIntervalSince(recentlySkippedAt) < 1.2 {
+            return nil
+        }
+        return segment
     }
 
     private var selectedAudioPillTitle: String {
@@ -279,6 +319,15 @@ public struct PlayerView: View {
                 }
             }
 
+            // Layer 5.25: Floating "Skip Intro" / "Skip Recap" glass pill
+            ZStack {
+                if let segment = activeSkipSegment {
+                    skipSegmentOverlay(for: segment)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+            }
+            .animation(.spring(response: 0.28, dampingFraction: 0.86), value: activeSkipSegment?.id)
+
             // Layer 5.5: Stremio "Up Next" floating glass popup card
             ZStack {
                 if isNextEpisodePopupVisible, let next = nextEpisode {
@@ -339,6 +388,7 @@ public struct PlayerView: View {
         }
         .onDisappear {
             hideControlsTask?.cancel()
+            skipLookupTask?.cancel()
             if !didStopController {
                 if !controller.didEndPlayback {
                     persistProgress()
@@ -699,6 +749,7 @@ public struct PlayerView: View {
                     duration: controller.duration,
                     bufferedTime: controller.bufferedTime,
                     seekInterval: store.seekIntervalSeconds,
+                    skipSegments: effectiveSkipSegments,
                     onScrubStart: {
                         isScrubbing = true
                         scrubTime = controller.currentTime
@@ -837,6 +888,93 @@ public struct PlayerView: View {
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .onDisappear { isChoosingSpeed = false }
+    }
+
+    // MARK: - Skip Intro / Skip Recap Floating Pill
+
+    private func skipSegmentOverlay(for segment: SkipSegment) -> some View {
+        GeometryReader { proxy in
+            let hInset = max(proxy.safeAreaInsets.leading, proxy.safeAreaInsets.trailing, 24)
+            let bottomInset = max(proxy.safeAreaInsets.bottom, 14)
+            let trailingPad = max(0, hInset - proxy.safeAreaInsets.trailing)
+            let bottomPad = max(0, bottomInset - proxy.safeAreaInsets.bottom)
+            let bottomOffset = isHUDVisible ? (bottomPad + 114) : (bottomPad + 22)
+
+            VStack {
+                Spacer(minLength: 0)
+                HStack {
+                    Spacer(minLength: 0)
+                    Button {
+                        skipSegment(segment)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text(segment.kind.buttonTitle)
+                                .font(.system(size: 14.5, weight: .bold))
+                                .foregroundStyle(LumenfinTheme.fgPrimary)
+
+                            Image(systemName: "forward.end.fill")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(LumenfinTheme.fgPrimary)
+                        }
+                        .padding(.horizontal, 18)
+                        .frame(minHeight: 44)
+                        .nativeGlassSurface(in: Capsule())
+                        .shadow(color: Color.black.opacity(0.35), radius: 10, y: 4)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("skip-segment-button")
+                    .accessibilityLabel(segment.kind.buttonTitle)
+                    .padding(.trailing, trailingPad)
+                    .padding(.bottom, bottomOffset)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(.easeInOut(duration: 0.22), value: isHUDVisible)
+        }
+    }
+
+    private func skipSegment(_ segment: SkipSegment) {
+        let target: Double
+        if controller.duration.isFinite && controller.duration > 1 {
+            target = min(segment.endTime, max(0, controller.duration - 0.5))
+        } else {
+            target = segment.endTime
+        }
+        recentlySkippedSegmentId = segment.id
+        recentlySkippedAt = Date()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        controller.seek(to: target)
+        if showControls {
+            scheduleControlsHide()
+        }
+    }
+
+    private func loadSkipSegments(for session: PlaybackSession) {
+        skipLookupTask?.cancel()
+        remoteSkipSegments = []
+        recentlySkippedSegmentId = nil
+        recentlySkippedAt = .distantPast
+
+        guard store.skipSegmentsEnabled else { return }
+
+        let query = SkipLookupQuery.parse(
+            metaId: session.meta.id,
+            metaKind: session.meta.kind,
+            videoId: session.videoId,
+            season: session.episode?.season,
+            episode: session.episode?.episode
+        )
+        guard query.hasRemoteLookupKey else { return }
+
+        let sessionId = session.id
+        skipLookupTask = Task {
+            let fetched = await SkipSegmentService.shared.fetchSegments(for: query)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard self.session.id == sessionId else { return }
+                self.remoteSkipSegments = fetched
+            }
+        }
     }
 
     // MARK: - Next Episode Floating Glass Popup
@@ -1088,6 +1226,7 @@ public struct PlayerView: View {
         isScrubbing = false
         scrubTime = session.resumeSeconds
         showControls = true
+        loadSkipSegments(for: session)
 
         let appStore = store
         showTelemetry = appStore.showPlayerStats
