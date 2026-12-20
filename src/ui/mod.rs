@@ -317,6 +317,16 @@ impl Session {
             let seek_secs = self.data.seek_seconds as f64;
             let mut stopping = false;
             match k.key.as_str() {
+                "enter" => {
+                    if !self.skip_active_segment() {
+                        return;
+                    }
+                    if !self.player_overlay.is_hidden() {
+                        self.arm_player_overlay_timer(cx);
+                    }
+                    cx.notify();
+                    return;
+                }
                 "space" => self.send_control(Control::Pause),
                 "left" => {
                     self.frame_metrics.clear_gap();

@@ -86,6 +86,7 @@ pub enum Control {
     SetPause(bool),
     Seek(f32),
     SeekRelative(f64),
+    SeekAbsolute(f64),
     Audio,
     Subtitle,
     Quieter,
@@ -130,6 +131,10 @@ impl Control {
             Self::SeekRelative(secs) => {
                 let secs = if secs.is_finite() { secs } else { 0. };
                 json!(["seek", secs, "relative+exact"])
+            }
+            Self::SeekAbsolute(secs) => {
+                let secs = if secs.is_finite() { secs.max(0.0) } else { 0.0 };
+                json!(["seek", secs, "absolute+exact"])
             }
             Self::Pause => json!(["cycle", "pause"]),
             Self::SetPause(paused) => json!(["set_property", "pause", paused]),
@@ -239,6 +244,7 @@ pub struct PlaybackState {
     pub sub_delay: f64,
     pub sub_scale: f64,
     pub tracks: Vec<Track>,
+    pub chapters: Vec<crate::skip_segments::MediaChapter>,
 }
 
 impl Default for PlaybackState {
@@ -251,6 +257,7 @@ impl Default for PlaybackState {
             sub_delay: 0.0,
             sub_scale: 1.0,
             tracks: vec![],
+            chapters: vec![],
         }
     }
 }
@@ -1036,18 +1043,6 @@ fn send_stats_telemetry(ipc: &Mutex<UnixStream>, enabled: bool) -> io::Result<()
 }
 
 #[derive(Deserialize)]
-struct IpcTrack<'a> {
-    id: Option<i64>,
-    #[serde(rename = "type", borrow)]
-    kind: Option<Cow<'a, str>>,
-    #[serde(borrow)]
-    title: Option<Cow<'a, str>>,
-    #[serde(borrow)]
-    lang: Option<Cow<'a, str>>,
-    selected: Option<bool>,
-}
-
-#[derive(Deserialize)]
 #[serde(untagged)]
 enum IpcData<'a> {
     Bool(bool),
@@ -1055,8 +1050,7 @@ enum IpcData<'a> {
     Float(f64),
     #[serde(borrow)]
     Str(Cow<'a, str>),
-    #[serde(borrow)]
-    Tracks(Vec<IpcTrack<'a>>),
+    List(Vec<serde_json::Value>),
     Other(serde::de::IgnoredAny),
 }
 
@@ -1092,19 +1086,62 @@ impl<'a> IpcData<'a> {
 
     fn into_tracks(self) -> Option<Vec<Track>> {
         match self {
-            Self::Tracks(list) => Some(
+            Self::List(list) => Some(
                 list.into_iter()
-                    .filter_map(|t| {
-                        let kind = t.kind?;
+                    .filter_map(|v| {
+                        let obj = v.as_object()?;
+                        let kind = obj.get("type")?.as_str()?;
                         if kind != "audio" && kind != "sub" {
                             return None;
                         }
+                        let id = obj.get("id")?.as_i64()?;
+                        let title = obj
+                            .get("title")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        let lang = obj
+                            .get("lang")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        let selected = obj
+                            .get("selected")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
                         Some(Track {
-                            id: t.id?,
-                            kind: kind.into_owned(),
-                            title: t.title.map(Cow::into_owned).unwrap_or_default(),
-                            lang: t.lang.map(Cow::into_owned).unwrap_or_default(),
-                            selected: t.selected.unwrap_or(false),
+                            id,
+                            kind: kind.to_owned(),
+                            title,
+                            lang,
+                            selected,
+                        })
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+
+    fn into_chapters(self) -> Option<Vec<crate::skip_segments::MediaChapter>> {
+        match self {
+            Self::List(list) => Some(
+                list.into_iter()
+                    .filter_map(|v| {
+                        let obj = v.as_object()?;
+                        let start = obj.get("time")?.as_f64()?;
+                        if !start.is_finite() || start < 0.0 {
+                            return None;
+                        }
+                        let title = obj
+                            .get("title")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        Some(crate::skip_segments::MediaChapter {
+                            start,
+                            end: 0.0,
+                            title,
                         })
                     })
                     .collect(),
@@ -1238,6 +1275,7 @@ fn session(
             (16, "video-params/pixelformat"),
             (17, "frame-drop-count"),
             (18, "decoder-frame-drop-count"),
+            (23, "chapter-list"),
         ] {
             send_startup(json!(["observe_property", id, prop]))?;
         }
@@ -1430,6 +1468,12 @@ fn session(
                     Some("track-list") => {
                         if let Some(tracks) = msg.data.and_then(IpcData::into_tracks) {
                             state.tracks = tracks;
+                            state_changed = true;
+                        }
+                    }
+                    Some("chapter-list") => {
+                        if let Some(chapters) = msg.data.and_then(IpcData::into_chapters) {
+                            state.chapters = chapters;
                             state_changed = true;
                         }
                     }
@@ -3612,6 +3656,162 @@ mod tests {
             !saw_disabled_sub_delay,
             "custom mpv.conf should not load when custom_mpv_config is false"
         );
+    }
+
+    #[test]
+    fn seek_absolute_command_sanitizes_values() {
+        assert_eq!(
+            Control::SeekAbsolute(135.5).command(),
+            json!(["seek", 135.5, "absolute+exact"])
+        );
+        assert_eq!(
+            Control::SeekAbsolute(-12.0).command(),
+            json!(["seek", 0.0, "absolute+exact"])
+        );
+        assert_eq!(
+            Control::SeekAbsolute(f64::NAN).command(),
+            json!(["seek", 0.0, "absolute+exact"])
+        );
+        assert_eq!(
+            Control::SeekAbsolute(f64::INFINITY).command(),
+            json!(["seek", 0.0, "absolute+exact"])
+        );
+    }
+
+    #[test]
+    fn ipc_data_parses_tracks_and_chapters_including_empty_lists() {
+        let track_msg: IpcMessage<'_> = serde_json::from_str(
+            r#"{"event":"property-change","name":"track-list","data":[{"id":1,"type":"audio","title":"English","lang":"eng","selected":true},{"id":2,"type":"video"}]}"#,
+        )
+        .unwrap();
+        let tracks = track_msg.data.and_then(IpcData::into_tracks).unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, 1);
+        assert_eq!(tracks[0].kind, "audio");
+        assert_eq!(tracks[0].title, "English");
+        assert!(tracks[0].selected);
+
+        let empty_tracks: IpcMessage<'_> =
+            serde_json::from_str(r#"{"event":"property-change","name":"track-list","data":[]}"#)
+                .unwrap();
+        assert_eq!(
+            empty_tracks.data.and_then(IpcData::into_tracks),
+            Some(vec![])
+        );
+
+        let chapter_msg: IpcMessage<'_> = serde_json::from_str(
+            r#"{"event":"property-change","name":"chapter-list","data":[{"title":"Intro","time":12.5},{"time":95.0},{"title":"Bad","time":-1.0}]}"#,
+        )
+        .unwrap();
+        let chapters = chapter_msg.data.and_then(IpcData::into_chapters).unwrap();
+        assert_eq!(
+            chapters,
+            vec![
+                crate::skip_segments::MediaChapter {
+                    start: 12.5,
+                    end: 0.0,
+                    title: "Intro".into(),
+                },
+                crate::skip_segments::MediaChapter {
+                    start: 95.0,
+                    end: 0.0,
+                    title: String::new(),
+                },
+            ]
+        );
+
+        let empty_chapters: IpcMessage<'_> =
+            serde_json::from_str(r#"{"event":"property-change","name":"chapter-list","data":[]}"#)
+                .unwrap();
+        assert_eq!(
+            empty_chapters.data.and_then(IpcData::into_chapters),
+            Some(vec![])
+        );
+    }
+
+    #[test]
+    fn mpv_observes_embedded_mkv_chapters() {
+        let dir = tempfile::tempdir().unwrap();
+        let meta_path = dir.path().join("chapters.ffmeta");
+        std::fs::write(
+            &meta_path,
+            ";FFMETADATA1\n\
+             [CHAPTER]\n\
+             TIMEBASE=1/1000\n\
+             START=0\n\
+             END=3000\n\
+             title=Opening Credits\n\
+             [CHAPTER]\n\
+             TIMEBASE=1/1000\n\
+             START=3000\n\
+             END=6000\n\
+             title=Episode\n",
+        )
+        .unwrap();
+        let mkv_path = dir.path().join("chapters.mkv");
+        assert!(
+            Command::new("ffmpeg")
+                .args([
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=black:s=64x64:d=6:r=5",
+                    "-i",
+                ])
+                .arg(&meta_path)
+                .args([
+                    "-map_metadata",
+                    "1",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                ])
+                .arg(&mkv_path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let stream = Stream {
+            binge_group: None,
+            name: "chapters".into(),
+            description: String::new(),
+            label: "chapters".into(),
+            url: Url::from_file_path(mkv_path).unwrap(),
+            external: false,
+            headers: Default::default(),
+            subtitles: vec![],
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut observed_chapters = vec![];
+        let mut outcome = None;
+        play(stream, 0.0, PlaybackConfig::default(), None, rx, |e| {
+            if let Event::State(state) = &e
+                && !state.chapters.is_empty()
+                && observed_chapters.is_empty()
+            {
+                observed_chapters = state.chapters.clone();
+                let _ = tx.send(Control::Stop);
+            }
+            outcome = Some(e);
+        });
+        assert!(matches!(outcome, Some(Event::Stopped | Event::Ended)));
+        assert_eq!(observed_chapters.len(), 2);
+        assert_eq!(observed_chapters[0].title, "Opening Credits");
+        assert!((observed_chapters[0].start - 0.0).abs() < 0.05);
+        assert_eq!(observed_chapters[1].title, "Episode");
+        assert!((observed_chapters[1].start - 3.0).abs() < 0.05);
+
+        let segments = crate::skip_segments::segments_from_chapters(&observed_chapters, 6.0);
+        assert_eq!(segments.len(), 1);
+        assert_eq!(
+            segments[0].kind,
+            crate::skip_segments::SkipSegmentKind::Intro
+        );
+        assert!((segments[0].start_time - 0.0).abs() < 0.05);
+        assert!((segments[0].end_time - 3.0).abs() < 0.05);
     }
 }
 

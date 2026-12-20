@@ -6,6 +6,7 @@ mod engine;
 mod player;
 mod profiles;
 mod server;
+mod skip_segments;
 mod store;
 mod sync;
 mod ui;
@@ -806,6 +807,7 @@ pub enum Message {
     Sources(u64, usize, Result<Vec<Stream>, String>),
     Subs(u64, Result<Vec<Subtitle>, String>),
     Playback(u64, player::Event),
+    SkipSegments(u64, Vec<skip_segments::SkipSegment>),
     DiscordStatus(discord::Status),
     Art(String, Option<Arc<RenderImage>>),
     SpotlightBackdrop(String, u32, Option<Arc<ui::spotlight::PreparedBackdrop>>),
@@ -831,6 +833,7 @@ fn classify_message_for_notify(msg: &Message) -> PlaybackMsgNotifyKind {
             | player::Event::Stopped
             | player::Event::Error(_),
         )
+        | Message::SkipSegments(..)
         | Message::SaveError(_) => PlaybackMsgNotifyKind::AlwaysNotify,
         Message::SyncProgressPushed(..) | Message::DiscordStatus(_) | Message::Art(..) => {
             PlaybackMsgNotifyKind::BackgroundQuiet
@@ -959,6 +962,7 @@ pub struct Session {
     pub player_stats_open: bool,
     pub player_time_remaining: bool,
     pub next_episode_dismissed_for: Option<String>,
+    pub skip_segments: skip_segments::SkipSessionState,
     pub platform: Rc<dyn Platform>,
     dev_launch: bool,
     pub input: String,
@@ -1057,6 +1061,7 @@ impl Session {
                         let toast_seq_before = s.toast_seq;
                         let playing_before = s.playing.is_some();
                         let native_ready_before = s.native_video_ready;
+                        let active_skip_before = s.active_skip_segment_id();
                         let mut should_notify = false;
                         let mut process = |s: &mut Self, msg: Message| {
                             let msg_kind = classify_message_for_notify(&msg);
@@ -1066,6 +1071,7 @@ impl Session {
                                 toast_seq_before,
                                 playing_before,
                                 native_ready_before,
+                                active_skip_before.as_deref(),
                             ) {
                                 should_notify = true;
                             }
@@ -1203,6 +1209,7 @@ impl Session {
             player_stats_open: show_stats_default,
             player_time_remaining: false,
             next_episode_dismissed_for: None,
+            skip_segments: skip_segments::SkipSessionState::default(),
             platform,
             dev_launch,
             input: String::new(),
@@ -2762,6 +2769,7 @@ impl Session {
         self.player_overlay.reset();
         self.player_overlay_timer = None;
         self.next_episode_dismissed_for = None;
+        self.skip_segments.reset();
         self.toast_seq = self.toast_seq.wrapping_add(1);
         self.toast = None;
         self.toast_timer = None;
@@ -3110,6 +3118,90 @@ impl Session {
         }
     }
 
+    pub fn request_skip_segments_for_entry(&self, entry: &Entry, playback_gen: u64) {
+        if !self.data.skip_segments_enabled {
+            return;
+        }
+        let episode_meta = entry.meta.videos.iter().find(|v| v.id == entry.video_id);
+        let query = skip_segments::SkipLookupQuery::parse(
+            &entry.meta.id,
+            &entry.meta.kind,
+            Some(entry.video_id.as_str()),
+            episode_meta.map(|v| v.season),
+            episode_meta.map(|v| v.episode),
+        );
+        if !query.has_remote_lookup_key() {
+            return;
+        }
+        self.task(move || {
+            let segments = skip_segments::fetch_segments(&query, 0.0);
+            Message::SkipSegments(playback_gen, segments)
+        });
+    }
+
+    pub fn set_skip_segments_enabled(&mut self, enabled: bool) {
+        if self.data.skip_segments_enabled == enabled {
+            return;
+        }
+        self.data.skip_segments_enabled = enabled;
+        if !enabled {
+            self.skip_segments.reset();
+        } else if let Some(entry) = self.playing.as_ref() {
+            self.request_skip_segments_for_entry(entry, self.playback_generation);
+        }
+        self.save();
+    }
+
+    pub fn effective_skip_segments(&self, entry: &Entry) -> Vec<skip_segments::SkipSegment> {
+        self.skip_segments.effective_segments(
+            self.data.skip_segments_enabled,
+            &self.playback_state.chapters,
+            entry.duration,
+        )
+    }
+
+    pub fn active_skip_segment(&self, entry: &Entry) -> Option<skip_segments::SkipSegment> {
+        if !self.data.skip_segments_enabled
+            || self.player_menu != PlayerMenu::None
+            || self.next_episode_countdown(entry).is_some()
+        {
+            return None;
+        }
+        self.skip_segments.active_segment(
+            self.data.skip_segments_enabled,
+            &self.playback_state.chapters,
+            entry.duration,
+            entry.position,
+            Instant::now(),
+        )
+    }
+
+    pub fn active_skip_segment_id(&self) -> Option<String> {
+        self.playing
+            .as_ref()
+            .and_then(|entry| self.active_skip_segment(entry))
+            .map(|segment| segment.id())
+    }
+
+    pub fn skip_active_segment(&mut self) -> bool {
+        let Some((segment, duration)) = self.playing.as_ref().and_then(|entry| {
+            self.active_skip_segment(entry)
+                .map(|segment| (segment, entry.duration))
+        }) else {
+            return false;
+        };
+        let target = if duration.is_finite() && duration > 1.0 {
+            segment.end_time.min((duration - 0.5).max(0.0))
+        } else {
+            segment.end_time
+        };
+        self.skip_segments
+            .mark_skipped(segment.id(), Instant::now());
+        self.frame_metrics.clear_gap();
+        self.send_control(player::Control::SeekAbsolute(target));
+        true
+    }
+
     fn has_visible_next_episode_card(&self) -> bool {
         self.player_menu == PlayerMenu::None
             && self
@@ -3125,31 +3217,25 @@ impl Session {
         toast_seq_before: u64,
         playing_before: bool,
         native_ready_before: bool,
+        active_skip_before: Option<&str>,
     ) -> bool {
-        if playing_before != self.playing.is_some()
-            || native_ready_before != self.native_video_ready
-            || toast_seq_before != self.toast_seq
-        {
-            return true;
-        }
-        if self.playing.is_none()
-            || self.data.external_player
-            || self.playback_state.paused
-            || (!self.native_video_ready && self.frame.is_none())
-        {
-            return true;
-        }
-        match kind {
-            PlaybackMsgNotifyKind::AlwaysNotify => true,
-            PlaybackMsgNotifyKind::BackgroundQuiet => false,
-            PlaybackMsgNotifyKind::TelemetryOrHud => {
-                self.native_video_ready
-                    && (!self.player_overlay.is_hidden()
-                        || self.player_menu != PlayerMenu::None
-                        || self.player_stats_open
-                        || self.has_visible_next_episode_card())
-            }
-        }
+        let active_skip_after = self.active_skip_segment_id();
+        should_notify_for_receive(ReceiveNotifyCheck {
+            kind,
+            toast_changed: toast_seq_before != self.toast_seq,
+            playing_changed: playing_before != self.playing.is_some(),
+            native_ready_changed: native_ready_before != self.native_video_ready,
+            active_skip_changed: active_skip_before != active_skip_after.as_deref(),
+            playing: self.playing.is_some(),
+            external_player: self.data.external_player,
+            paused: self.playback_state.paused,
+            native_video_ready: self.native_video_ready,
+            has_frame: self.frame.is_some(),
+            hud_needs_telemetry: !self.player_overlay.is_hidden()
+                || self.player_menu != PlayerMenu::None
+                || self.player_stats_open
+                || self.has_visible_next_episode_card(),
+        })
     }
 
     pub fn task(&self, f: impl FnOnce() -> Message + Send + 'static) {
@@ -3927,6 +4013,9 @@ impl Session {
                 self.start_selected();
             }
             Message::Playback(g, event) if g == self.playback_generation => self.playback(event),
+            Message::SkipSegments(g, segments) if g == self.playback_generation => {
+                self.skip_segments.set_remote_segments(segments);
+            }
             Message::DiscordStatus(status) => self.discord_status = status,
             Message::SaveError(err) => self.status = err,
             _ => {}
@@ -4369,6 +4458,10 @@ impl Session {
         self.playing_stream_url = Some(stream.url.to_string());
         self.playing_stream_label = Some(stream.label.clone());
         self.next_episode_dismissed_for = None;
+        self.skip_segments.reset();
+        if let Some(active_entry) = self.playing.as_ref() {
+            self.request_skip_segments_for_entry(active_entry, playback_gen);
+        }
         self.playback_state = player::PlaybackState {
             volume: prefs.volume,
             speed: prefs.playback_speed,
@@ -4554,6 +4647,7 @@ impl Session {
             self.native_video_ready = false;
             self.shutdown_native_video();
             self.flush_volume_save();
+            self.skip_segments.reset();
             self.next_episode_dismissed_for.take()
         } else {
             None
@@ -4629,6 +4723,44 @@ impl Session {
             if should_push {
                 self.push_entry_to_sync(&saved_entry);
             }
+        }
+    }
+}
+
+struct ReceiveNotifyCheck {
+    kind: PlaybackMsgNotifyKind,
+    toast_changed: bool,
+    playing_changed: bool,
+    native_ready_changed: bool,
+    active_skip_changed: bool,
+    playing: bool,
+    external_player: bool,
+    paused: bool,
+    native_video_ready: bool,
+    has_frame: bool,
+    hud_needs_telemetry: bool,
+}
+
+fn should_notify_for_receive(check: ReceiveNotifyCheck) -> bool {
+    if check.playing_changed
+        || check.native_ready_changed
+        || check.toast_changed
+        || check.active_skip_changed
+    {
+        return true;
+    }
+    if !check.playing
+        || check.external_player
+        || check.paused
+        || (!check.native_video_ready && !check.has_frame)
+    {
+        return true;
+    }
+    match check.kind {
+        PlaybackMsgNotifyKind::AlwaysNotify => true,
+        PlaybackMsgNotifyKind::BackgroundQuiet => false,
+        PlaybackMsgNotifyKind::TelemetryOrHud => {
+            check.native_video_ready && check.hud_needs_telemetry
         }
     }
 }
@@ -5448,9 +5580,50 @@ mod tests {
             PlaybackMsgNotifyKind::BackgroundQuiet
         );
         assert_eq!(
+            classify_message_for_notify(&Message::SkipSegments(1, vec![])),
+            PlaybackMsgNotifyKind::AlwaysNotify
+        );
+        assert_eq!(
             classify_message_for_notify(&Message::SaveError("err".into())),
             PlaybackMsgNotifyKind::AlwaysNotify
         );
+    }
+
+    #[test]
+    fn should_notify_for_receive_notifies_when_active_skip_changes_with_hidden_hud() {
+        use super::{PlaybackMsgNotifyKind, ReceiveNotifyCheck, should_notify_for_receive};
+
+        for (native_video_ready, has_frame) in [(true, false), (false, true)] {
+            let quiet = ReceiveNotifyCheck {
+                kind: PlaybackMsgNotifyKind::TelemetryOrHud,
+                toast_changed: false,
+                playing_changed: false,
+                native_ready_changed: false,
+                active_skip_changed: false,
+                playing: true,
+                external_player: false,
+                paused: false,
+                native_video_ready,
+                has_frame,
+                hud_needs_telemetry: false,
+            };
+            assert!(!should_notify_for_receive(quiet));
+
+            let skip_toggled = ReceiveNotifyCheck {
+                kind: PlaybackMsgNotifyKind::TelemetryOrHud,
+                toast_changed: false,
+                playing_changed: false,
+                native_ready_changed: false,
+                active_skip_changed: true,
+                playing: true,
+                external_player: false,
+                paused: false,
+                native_video_ready,
+                has_frame,
+                hud_needs_telemetry: false,
+            };
+            assert!(should_notify_for_receive(skip_toggled));
+        }
     }
 
     #[test]

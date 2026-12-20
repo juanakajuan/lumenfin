@@ -593,6 +593,10 @@ impl Session {
         let next_episode_card = (self.player_menu == PlayerMenu::None)
             .then(|| self.render_next_episode_overlay(entry, cx))
             .flatten();
+        let skip_segment_pill = (self.player_menu == PlayerMenu::None
+            && next_episode_card.is_none())
+        .then(|| self.render_skip_segment_overlay(entry, overlay_visible, cx))
+        .flatten();
 
         let toast = self
             .toast
@@ -644,6 +648,7 @@ impl Session {
             .children(bottom_bar)
             .children(debug_overlay)
             .children(side_drawer)
+            .children(skip_segment_pill)
             .children(next_episode_card)
             .children(popup_menu)
             .children(toast);
@@ -652,6 +657,69 @@ impl Session {
         } else {
             stage.bg(c(PURE_BLACK))
         }
+    }
+
+    fn render_skip_segment_overlay(
+        &self,
+        entry: &Entry,
+        overlay_visible: bool,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let segment = self.active_skip_segment(entry)?;
+        let title = segment.kind.button_title();
+        let bottom_offset = if overlay_visible { sp(112.) } else { sp(24.) };
+
+        Some(
+            div()
+                .id("player-skip-segment-btn")
+                .absolute()
+                .right(sp(24.))
+                .bottom(bottom_offset)
+                .h(sp(44.))
+                .px(sp(18.))
+                .rounded_full()
+                .bg(glass_panel_bg())
+                .border_1()
+                .border_color(ca(BORDER_GLASS))
+                .shadow(glass_shadow())
+                .flex()
+                .items_center()
+                .gap(sp(8.))
+                .cursor_pointer()
+                .hover(|s| s.border_color(ca(BORDER_ACTIVE)))
+                .on_hover(cx.listener(|s, hovered, _, cx| {
+                    if !s.player_overlay.is_hidden() {
+                        s.player_hud_hovered = *hovered;
+                        if *hovered {
+                            s.wake_player_overlay();
+                        } else {
+                            s.arm_player_overlay_timer(cx);
+                        }
+                    } else if !*hovered && s.player_hud_hovered {
+                        s.player_hud_hovered = false;
+                        s.arm_player_overlay_timer(cx);
+                    }
+                }))
+                .on_click(cx.listener(|s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.player_hud_hovered = false;
+                    s.skip_active_segment();
+                    if !s.player_overlay.is_hidden() {
+                        s.arm_player_overlay_timer(cx);
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(ca(FG_PRIMARY))
+                        .whitespace_nowrap()
+                        .child(title),
+                )
+                .child(icons::icon(icons::NEXT, 15., cha(FG_PRIMARY)))
+                .tip_with_shortcut(title, "Enter"),
+        )
     }
 
     fn render_next_episode_overlay(
@@ -1878,6 +1946,59 @@ impl Session {
             clock(entry.duration)
         };
 
+        let skip_segments = self.effective_skip_segments(entry);
+        let active_segment_at_playhead = skip_segments
+            .iter()
+            .find(|seg| seg.contains(entry.position, 0.0));
+        let seek_tip: SharedString = match active_segment_at_playhead {
+            Some(seg) => format!("Click to seek · {}", seg.kind.short_label()).into(),
+            None => "Click to seek".into(),
+        };
+
+        let mut track_clip = div()
+            .relative()
+            .size_full()
+            .rounded_full()
+            .overflow_hidden()
+            .child(
+                div()
+                    .h_full()
+                    .w(relative(played))
+                    .rounded_full()
+                    .bg(c(ACCENT)),
+            );
+
+        if entry.duration.is_finite() && entry.duration > 0.0 {
+            for segment in &skip_segments {
+                let start_frac = (segment.start_time / entry.duration).clamp(0.0, 1.0) as f32;
+                let end_frac =
+                    (segment.end_time / entry.duration).clamp(f64::from(start_frac), 1.0) as f32;
+                let width_frac = (end_frac - start_frac).max(0.0);
+                let is_active = segment.contains(entry.position, 0.0);
+                let mut seg_bar = div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(relative(start_frac))
+                    .w(relative(width_frac))
+                    .min_w(sp(4.))
+                    .rounded_full()
+                    .bg(c(NOTICE))
+                    .border_1()
+                    .border_color(ca(0x00000047));
+                if is_active {
+                    seg_bar = seg_bar.shadow(vec![BoxShadow {
+                        color: cha(0xf6c700a6),
+                        offset: point(px(0.), px(0.)),
+                        blur_radius: px(6.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    }]);
+                }
+                track_clip = track_clip.child(seg_bar);
+            }
+        }
+
         let seek_row = div()
             .h(sp(32.))
             .flex()
@@ -1906,13 +2027,7 @@ impl Session {
                             .h(sp(6.))
                             .rounded_full()
                             .bg(ca(ACCENT_SOFT))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(played))
-                                    .rounded_full()
-                                    .bg(c(ACCENT)),
-                            )
+                            .child(track_clip)
                             .child(
                                 div()
                                     .absolute()
@@ -1944,7 +2059,7 @@ impl Session {
                         }
                         cx.notify();
                     }))
-                    .tip("Click to seek"),
+                    .tip(seek_tip),
             )
             .child(
                 div()

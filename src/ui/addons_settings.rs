@@ -164,6 +164,12 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
         section: SettingsSection::Player,
     },
     SettingsSearchItem {
+        title: "Skip Intro & Recap",
+        subtitle: "Highlight intros and recaps on the timeline and show a skip button",
+        keywords: "skip intro recap segments opening timeline highlight",
+        section: SettingsSection::Player,
+    },
+    SettingsSearchItem {
         title: "Auto-Play Next Episode",
         subtitle: "Automatically advance to the next episode",
         keywords: "autoplay auto play next episode binge",
@@ -2975,6 +2981,25 @@ impl Session {
                     }),
                 )
                 .into_any_element(),
+                settings_row(
+                    "Skip Intro & Recap",
+                    Some("Highlight intros and recaps on the timeline and show a skip button"),
+                    toggle_switch(
+                        "set-skip-segments",
+                        self.data.skip_segments_enabled,
+                        cx,
+                        |s, _| {
+                            let next = !s.data.skip_segments_enabled;
+                            s.set_skip_segments_enabled(next);
+                        },
+                    )
+                    .tip(if self.data.skip_segments_enabled {
+                        "Disable Skip Intro & Recap highlights and button"
+                    } else {
+                        "Enable Skip Intro & Recap highlights and button"
+                    }),
+                )
+                .into_any_element(),
             ],
         );
 
@@ -4616,6 +4641,17 @@ mod tests {
         assert!(!settings_search_matches("external mpv").is_empty());
         assert!(!settings_search_matches("playback speed").is_empty());
         assert!(!settings_search_matches("up next").is_empty());
+        assert!(
+            settings_search_matches("skip intro")
+                .iter()
+                .any(|item| item.title == "Skip Intro & Recap"
+                    && item.section == crate::SettingsSection::Player)
+        );
+        assert!(
+            settings_search_matches("recap timeline")
+                .iter()
+                .any(|item| item.title == "Skip Intro & Recap")
+        );
         assert!(!settings_search_matches("subtitle offset").is_empty());
         assert!(!settings_search_matches("background color").is_empty());
         assert!(!settings_search_matches("outline color").is_empty());

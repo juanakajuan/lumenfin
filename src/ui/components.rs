@@ -258,6 +258,7 @@ pub const SHORTCUTS_PLAYER: &[(&str, &[&str])] = &[
     ("Play / Pause", &["Space"]),
     ("Seek Backward / Forward", &["←", "→"]),
     ("Fine Seek (Half Step)", &["Shift", "← / →"]),
+    ("Skip Intro / Recap", &["Enter"]),
     ("Volume Up / Down", &["↑", "↓"]),
     ("Mute / Unmute", &["M"]),
     ("Toggle Fullscreen", &["F"]),
