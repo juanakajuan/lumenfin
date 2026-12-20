@@ -44,6 +44,30 @@ public enum PlayerEpisodesTab: String, CaseIterable, Identifiable, Hashable, Sen
     }
 }
 
+private enum SubtitlePanelSection: String, CaseIterable, Identifiable {
+    case tracks
+    case style
+    case sync
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .tracks: return "Tracks"
+        case .style: return "Style"
+        case .sync: return "Sync"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .tracks: return "captions.bubble"
+        case .style: return "textformat.size"
+        case .sync: return "clock.arrow.2.circlepath"
+        }
+    }
+}
+
 // MARK: - Tracks Sheet (Audio & Subtitles)
 
 public struct PlayerTracksSheet: View {
@@ -56,6 +80,8 @@ public struct PlayerTracksSheet: View {
     private let onClose: (@MainActor () -> Void)?
 
     @State private var selectedTab: PlayerTracksTab
+    @State private var subtitleSection: SubtitlePanelSection = .tracks
+    @State private var selectedOnlineLanguage: String = "All"
     @State private var onlineSubtitles: [SubtitleTrack] = []
     @State private var isLoadingOnlineSubtitles = false
     @State private var hasLoadedOnlineSubtitles = false
@@ -82,27 +108,63 @@ public struct PlayerTracksSheet: View {
         }
     }
 
+    private var onlineLanguages: [String] {
+        var langs: [String] = []
+        var seen = Set<String>()
+        for sub in onlineSubtitles {
+            let formatted = PlayerTrack.formatLanguage(sub.lang)
+            let label = formatted.isEmpty ? "Other" : formatted
+            if seen.insert(label).inserted {
+                langs.append(label)
+            }
+        }
+        return langs.count > 1 ? ["All"] + langs : []
+    }
+
+    private var filteredOnlineSubtitles: [SubtitleTrack] {
+        guard selectedOnlineLanguage != "All" else { return onlineSubtitles }
+        return onlineSubtitles.filter { sub in
+            let formatted = PlayerTrack.formatLanguage(sub.lang)
+            let label = formatted.isEmpty ? "Other" : formatted
+            return label == selectedOnlineLanguage
+        }
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
-            segmentedTabBar
-                .padding(.horizontal, 16)
-                .padding(.bottom, 10)
+            VStack(spacing: 7) {
+                segmentedTabBar
+
+                if selectedTab == .subtitles {
+                    subtitleSubTabBar
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 0)
+            .padding(.bottom, 8)
 
             Divider()
                 .overlay(LumenfinTheme.borderSubtle)
 
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 14) {
                     switch selectedTab {
                     case .audio:
                         audioTabContent
                     case .subtitles:
-                        subtitlesTabContent
+                        switch subtitleSection {
+                        case .tracks:
+                            subtitleTracksContent
+                        case .style:
+                            subtitleStyleContent
+                        case .sync:
+                            subtitleSyncContent
+                        }
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 14)
                 .padding(.top, 12)
-                .padding(.bottom, 16)
+                .padding(.bottom, 18)
             }
         }
         .modifier(PlayerSheetNavigation(title: "Audio & Subtitles", subtitle: session.displayTitle, onClose: closeSheet))
@@ -124,19 +186,59 @@ public struct PlayerTracksSheet: View {
         .pickerStyle(.segmented)
     }
 
+    private var subtitleSubTabBar: some View {
+        HStack(spacing: 6) {
+            ForEach(SubtitlePanelSection.allCases) { section in
+                let isSelected = subtitleSection == section
+                Button {
+                    withAnimation(.snappy(duration: 0.18)) {
+                        subtitleSection = section
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: section.systemImage)
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(section.title)
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(isSelected ? Color.white : LumenfinTheme.fgSecondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(isSelected ? LumenfinTheme.accent : Color.white.opacity(0.06))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .strokeBorder(
+                                        isSelected ? LumenfinTheme.accentHover : LumenfinTheme.borderSubtle,
+                                        lineWidth: 1
+                                    )
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+    }
+
     // MARK: Audio Tab
 
     @ViewBuilder
     private var audioTabContent: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 7) {
             sectionTitle("AUDIO TRACKS")
 
             if controller.audioTracks.isEmpty {
                 emptySectionCard("No audio tracks detected for this stream yet.")
             } else {
-                VStack(spacing: 6) {
-                    ForEach(controller.audioTracks) { track in
-                        trackRow(
+                drawerGroupedCard {
+                    ForEach(Array(controller.audioTracks.enumerated()), id: \.element.id) { index, track in
+                        if index > 0 {
+                            drawerRowDivider
+                        }
+                        drawerTrackRow(
                             title: track.displayName,
                             subtitle: secondarySubtitle(for: track),
                             badge: track.codec.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
@@ -150,10 +252,10 @@ public struct PlayerTracksSheet: View {
             }
         }
 
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 7) {
             sectionTitle("AUDIO CHANNELS")
 
-            VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 8) {
                 Picker("Audio Channels", selection: Binding(
                     get: { store.audioChannels },
                     set: {
@@ -168,23 +270,23 @@ public struct PlayerTracksSheet: View {
                 .pickerStyle(.segmented)
 
                 Text(store.audioChannels.summary)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(LumenfinTheme.fgSecondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(LumenfinTheme.fgTertiary)
             }
             .padding(11)
-            .groupedCard(cornerRadius: 12)
+            .drawerCardSurface()
         }
     }
 
-    // MARK: Subtitles Tab
+    // MARK: Subtitles -> Tracks
 
     @ViewBuilder
-    private var subtitlesTabContent: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private var subtitleTracksContent: some View {
+        VStack(alignment: .leading, spacing: 7) {
             sectionTitle("EMBEDDED & LOADED")
 
-            VStack(spacing: 6) {
-                trackRow(
+            drawerGroupedCard {
+                drawerTrackRow(
                     title: "Off",
                     subtitle: "Disable subtitles",
                     badge: "",
@@ -195,7 +297,8 @@ public struct PlayerTracksSheet: View {
                 }
 
                 ForEach(controller.subtitleTracks) { track in
-                    trackRow(
+                    drawerRowDivider
+                    drawerTrackRow(
                         title: track.displayName,
                         subtitle: secondarySubtitle(for: track),
                         badge: track.codec.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
@@ -208,9 +311,9 @@ public struct PlayerTracksSheet: View {
             }
         }
 
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 7) {
             HStack {
-                sectionTitle("ONLINE ADD-ON SUBTITLES")
+                sectionTitle("ONLINE SUBTITLES")
                 Spacer()
                 if isLoadingOnlineSubtitles {
                     ProgressView()
@@ -219,21 +322,55 @@ public struct PlayerTracksSheet: View {
                 }
             }
 
+            if !onlineLanguages.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(onlineLanguages, id: \.self) { lang in
+                            let selected = selectedOnlineLanguage == lang
+                            Button {
+                                selectedOnlineLanguage = lang
+                            } label: {
+                                Text(lang)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(selected ? Color.white : LumenfinTheme.fgSecondary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(selected ? LumenfinTheme.accent : Color.white.opacity(0.06))
+                                            .overlay(
+                                                Capsule(style: .continuous)
+                                                    .strokeBorder(
+                                                        selected ? LumenfinTheme.accentHover : LumenfinTheme.borderSubtle,
+                                                        lineWidth: 1
+                                                    )
+                                            )
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+
             if isLoadingOnlineSubtitles && onlineSubtitles.isEmpty {
                 emptySectionCard("Searching installed subtitle add-ons...")
-            } else if onlineSubtitles.isEmpty {
+            } else if filteredOnlineSubtitles.isEmpty {
                 emptySectionCard(
                     hasLoadedOnlineSubtitles
                         ? "No online subtitles returned by installed add-ons."
                         : "Add-on subtitles will appear here."
                 )
             } else {
-                LazyVStack(spacing: 6) {
-                    ForEach(onlineSubtitles) { sub in
+                drawerGroupedCard {
+                    ForEach(Array(filteredOnlineSubtitles.enumerated()), id: \.element.id) { index, sub in
+                        if index > 0 {
+                            drawerRowDivider
+                        }
                         let formattedLang = PlayerTrack.formatLanguage(sub.lang)
                         let displayTitle = formattedLang.isEmpty ? "Subtitle" : formattedLang
                         let isLoaded = loadedExternalURLs.contains(sub.url)
-                        trackRow(
+                        drawerTrackRow(
                             title: displayTitle,
                             subtitle: sub.url.host ?? sub.url.lastPathComponent,
                             badge: subtitleFormatExtension(sub.url),
@@ -251,306 +388,133 @@ public struct PlayerTracksSheet: View {
                 }
             }
         }
-
-        subtitleStylingSection
     }
 
-    private var subtitleStylingSection: some View {
-        let appearance = store.subtitleAppearance
-        return VStack(alignment: .leading, spacing: 8) {
-            sectionTitle("SUBTITLE STYLING & SYNC")
+    // MARK: Subtitles -> Style
 
-            VStack(spacing: 12) {
-                subtitlePreviewBanner(appearance)
+    @ViewBuilder
+    private var subtitleStyleContent: some View {
+        SubtitlePreviewStage(
+            appearance: store.subtitleAppearance,
+            backgroundColor: store.subtitleBackgroundColor,
+            outlineColor: store.subtitleOutlineColor,
+            assStyling: store.assStyling,
+            compact: true
+        )
 
-                Divider().overlay(LumenfinTheme.borderSubtle)
+        SubtitleStyleEditor(compact: true) { newValue in
+            controller.setAssStyling(newValue)
+        }
+    }
 
-                // Font Size (14pt - 44pt)
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Text("Font Size")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(LumenfinTheme.fgPrimary)
-                        Spacer()
-                        Text("\(Int(appearance.fontSize.rounded()))pt")
-                            .font(.system(size: 12, weight: .bold).monospacedDigit())
-                            .foregroundStyle(LumenfinTheme.accent)
+    // MARK: Subtitles -> Sync
 
-                        if abs(appearance.fontSize - 24.0) > 0.5 {
-                            Button("Reset") {
-                                updateSubtitleAppearance { $0.fontSize = 24.0 }
-                            }
-                            .lumenfinButton(.secondary, size: .small)
-                        }
-                    }
+    @ViewBuilder
+    private var subtitleSyncContent: some View {
+        let delay = controller.subtitleDelay
+        let isOffset = abs(delay) > 0.005
 
-                    Stepper("Font Size", value: Binding(
-                        get: { store.subtitleAppearance.fontSize },
-                        set: { size in updateSubtitleAppearance { $0.fontSize = size } }
-                    ), in: SubtitleAppearance.fontSizeRange, step: 2)
-                    .labelsHidden()
+        VStack(spacing: 10) {
+            VStack(spacing: 3) {
+                Text(formatDelay(delay))
+                    .font(.system(size: 26, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(isOffset ? LumenfinTheme.accent : LumenfinTheme.fgPrimary)
 
-                    Slider(
-                        value: Binding(
-                            get: { store.subtitleAppearance.fontSize },
-                            set: { newValue in
-                                updateSubtitleAppearance { $0.fontSize = newValue.rounded() }
-                            }
-                        ),
-                        in: SubtitleAppearance.fontSizeRange,
-                        step: 1.0
-                    )
-                    .tint(LumenfinTheme.accent)
+                Text(syncStatusDescription(for: delay))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(LumenfinTheme.fgSecondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 2)
+
+            HStack(spacing: 6) {
+                syncNudgeButton("-1.0s") {
+                    controller.setSubtitleDelay(clampDelay(delay - 1.0))
                 }
-
-                Divider().overlay(LumenfinTheme.borderSubtle)
-
-                // Bold Toggle & Text Color Presets
-                VStack(alignment: .leading, spacing: 8) {
-                    Toggle("Bold", isOn: Binding(
-                        get: { store.subtitleAppearance.isBold },
-                        set: { bold in updateSubtitleAppearance { $0.isBold = bold } }
-                    ))
-                    .tint(LumenfinTheme.accent)
-
-                    HStack {
-                        Text("Text Color")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(LumenfinTheme.fgPrimary)
-                        Spacer()
-                        Picker("Text Color", selection: Binding(
-                            get: { store.subtitleAppearance.color },
-                            set: { value in updateSubtitleAppearance { $0.color = value } }
-                        )) {
-                            ForEach(SubtitleColorPreset.allCases) { preset in
-                                Label {
-                                    Text(preset.title)
-                                } icon: {
-                                    LumenfinColorSwatch.circleImage(hex: preset.hexRGB)
-                                }
-                                .tag(preset)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        .labelsHidden()
-                        .tint(LumenfinTheme.accent)
-                    }
+                syncNudgeButton("-0.25s") {
+                    controller.setSubtitleDelay(clampDelay(delay - 0.25))
                 }
-
-                Divider().overlay(LumenfinTheme.borderSubtle)
-
-                // Outline Color
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Outline Color")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-
-                    Picker("Outline Color", selection: Binding(get: { store.subtitleOutlineColor }, set: { store.subtitleOutlineColor = $0 })) {
-                        ForEach(SubtitleOutlineColor.allCases) { outline in
-                            Text(outline.label).tag(outline)
-                        }
-                    }
-                    .pickerStyle(.segmented)
+                syncNudgeButton("Reset", highlighted: isOffset) {
+                    controller.setSubtitleDelay(0)
                 }
-
-                Divider().overlay(LumenfinTheme.borderSubtle)
-
-                // Background Color & Opacity (0% - 85%)
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Background Color")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(LumenfinTheme.fgPrimary)
-                        Spacer()
-                        Picker("Background Color", selection: Binding(get: { store.subtitleBackgroundColor }, set: { store.subtitleBackgroundColor = $0 })) {
-                            ForEach(SubtitleBackgroundColor.allCases) { bg in
-                                Text(bg.label).tag(bg)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        .labelsHidden()
-                        .tint(LumenfinTheme.accent)
-                    }
-
-                    HStack(spacing: 6) {
-                        Text("Background Opacity")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(LumenfinTheme.fgPrimary)
-                        Spacer()
-                        Text("\(Int((appearance.backgroundOpacity * 100).rounded()))%")
-                            .font(.system(size: 12, weight: .bold).monospacedDigit())
-                            .foregroundStyle(LumenfinTheme.accent)
-                    }
-
-                    Slider(
-                        value: Binding(
-                            get: { store.subtitleAppearance.backgroundOpacity },
-                            set: { newValue in
-                                let snapped = (newValue * 20).rounded() / 20
-                                updateSubtitleAppearance { $0.backgroundOpacity = snapped }
-                            }
-                        ),
-                        in: SubtitleAppearance.backgroundOpacityRange,
-                        step: 0.05
-                    )
-                    .tint(LumenfinTheme.accent)
+                .disabled(!isOffset)
+                syncNudgeButton("+0.25s") {
+                    controller.setSubtitleDelay(clampDelay(delay + 0.25))
                 }
-
-                Divider().overlay(LumenfinTheme.borderSubtle)
-
-                // Vertical Position (8 - 120)
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Text("Vertical Position")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(LumenfinTheme.fgPrimary)
-                        Spacer()
-                        Text("\(Int(appearance.verticalMargin.rounded()))pt")
-                            .font(.system(size: 12, weight: .bold).monospacedDigit())
-                            .foregroundStyle(LumenfinTheme.accent)
-
-                        if abs(appearance.verticalMargin - 28.0) > 1.0 {
-                            Button("Reset") {
-                                updateSubtitleAppearance { $0.verticalMargin = 28.0 }
-                            }
-                            .lumenfinButton(.secondary, size: .small)
-                        }
-                    }
-
-                    Slider(
-                        value: Binding(
-                            get: { store.subtitleAppearance.verticalMargin },
-                            set: { newValue in
-                                updateSubtitleAppearance { $0.verticalMargin = newValue.rounded() }
-                            }
-                        ),
-                        in: SubtitleAppearance.verticalMarginRange,
-                        step: 2.0
-                    )
-                    .tint(LumenfinTheme.accent)
-                }
-
-                Divider().overlay(LumenfinTheme.borderSubtle)
-
-                // ASS/SSA Styling Toggle
-                Toggle(
-                    isOn: Binding(
-                        get: { store.assStyling },
-                        set: { newValue in
-                            store.assStyling = newValue
-                            controller.setAssStyling(newValue)
-                        }
-                    )
-                ) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("ASS / Styled Subtitles")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(LumenfinTheme.fgPrimary)
-                        Text("Keep embedded formatting, or strip to plain text")
-                            .font(.system(size: 11))
-                            .foregroundStyle(LumenfinTheme.fgTertiary)
-                            .lineLimit(2)
-                    }
-                }
-                .tint(LumenfinTheme.accent)
-
-                Divider().overlay(LumenfinTheme.borderSubtle)
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("Sync Delay")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(LumenfinTheme.fgPrimary)
-                        Spacer()
-                        Text(formatDelay(controller.subtitleDelay))
-                            .font(.system(size: 12, weight: .bold).monospacedDigit())
-                            .foregroundStyle(
-                                abs(controller.subtitleDelay) > 0.01
-                                    ? LumenfinTheme.accent
-                                    : LumenfinTheme.fgSecondary
-                            )
-                    }
-
-                    HStack {
-                        Button("Reset") { controller.setSubtitleDelay(0) }
-                            .lumenfinButton(.secondary, size: .small)
-                        Spacer()
-                        Stepper("Sync Delay", value: Binding(
-                            get: { clampDelay(controller.subtitleDelay) },
-                            set: { controller.setSubtitleDelay($0) }
-                        ), in: -60.0...60.0, step: 0.25)
-                        .labelsHidden()
-                    }
-
-                    Slider(
-                        value: Binding(
-                            get: { clampDelay(controller.subtitleDelay) },
-                            set: { newValue in
-                                let snapped = (newValue * 4).rounded() / 4
-                                controller.setSubtitleDelay(clampDelay(snapped))
-                            }
-                        ),
-                        in: -60.0...60.0,
-                        step: 0.25
-                    )
-                    .tint(LumenfinTheme.accent)
+                syncNudgeButton("+1.0s") {
+                    controller.setSubtitleDelay(clampDelay(delay + 1.0))
                 }
             }
-            .padding(11)
-            .groupedCard(cornerRadius: 12)
-        }
-    }
 
-    private func subtitlePreviewBanner(_ appearance: SubtitleAppearance) -> some View {
-        let previewSize = CGFloat(min(max(appearance.fontSize * 0.72, 12.0), 24.0))
-        let bgColor = store.subtitleBackgroundColor
-        let presetAlpha = Double(bgColor.hexRGBA & 0xFF) / 255.0
-        let hasBackdrop = bgColor != .none && appearance.backgroundOpacity > 0.01 && presetAlpha > 0.01
-        let bgFill = Color(
-            hex: bgColor.hexRGBA >> 8,
-            alpha: min(max(presetAlpha * (appearance.backgroundOpacity / 0.70), 0.0), 0.96)
-        )
-        let outline = store.subtitleOutlineColor
-        let outlineShadowColor: Color = outline == .none
-            ? .clear
-            : Color(hex: outline.hexRGBA >> 8, alpha: Double(outline.hexRGBA & 0xFF) / 255.0)
+            Divider()
+                .overlay(LumenfinTheme.borderSubtle)
 
-        return ZStack {
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(Color.black.opacity(0.62))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                )
-
-            Text("Subtitle Preview")
-                .font(.system(size: previewSize, weight: appearance.isBold ? .bold : .medium))
-                .foregroundStyle(Color(hex: appearance.color.hexRGB))
-                .lineLimit(1)
-                .shadow(color: outlineShadowColor.opacity(0.95), radius: 1.2, x: 0, y: 1)
-                .shadow(color: outlineShadowColor.opacity(0.8), radius: 2, x: 0, y: 0)
-                .padding(.horizontal, hasBackdrop ? 10 : 4)
-                .padding(.vertical, hasBackdrop ? 4 : 2)
-                .background {
-                    if hasBackdrop {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(bgFill)
-                    }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Fine Adjust")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LumenfinTheme.fgSecondary)
+                    Spacer()
+                    Text("-60s to +60s")
+                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(LumenfinTheme.fgTertiary)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
+
+                Slider(
+                    value: Binding(
+                        get: { clampDelay(controller.subtitleDelay) },
+                        set: { newValue in
+                            let snapped = (newValue * 4).rounded() / 4
+                            controller.setSubtitleDelay(clampDelay(snapped))
+                        }
+                    ),
+                    in: -60.0...60.0,
+                    step: 0.25
+                )
+                .tint(LumenfinTheme.accent)
+            }
         }
-        .frame(maxWidth: .infinity)
-        .frame(minHeight: 44)
+        .padding(13)
+        .drawerCardSurface()
     }
 
-    private func updateSubtitleAppearance(_ mutate: (inout SubtitleAppearance) -> Void) {
-        var updated = store.subtitleAppearance
-        mutate(&updated)
-        store.subtitleAppearance = updated
+    private func syncNudgeButton(
+        _ title: String,
+        highlighted: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(highlighted ? Color.white : LumenfinTheme.fgPrimary)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(highlighted ? LumenfinTheme.accent : LumenfinTheme.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(
+                                    highlighted ? LumenfinTheme.accentHover : LumenfinTheme.borderSubtle,
+                                    lineWidth: 1
+                                )
+                        )
+                )
+        }
+        .buttonStyle(.plain)
     }
 
-    private func trackRow(
+    private func syncStatusDescription(for seconds: Double) -> String {
+        if abs(seconds) < 0.005 {
+            return "Subtitles are in sync"
+        }
+        return seconds > 0
+            ? "Subtitles appear later than audio"
+            : "Subtitles appear earlier than audio"
+    }
+
+    private func drawerTrackRow(
         title: String,
         subtitle: String?,
         badge: String,
@@ -563,17 +527,17 @@ public struct PlayerTracksSheet: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
                         Text(title)
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(LumenfinTheme.fgPrimary)
+                            .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? Color.white : LumenfinTheme.fgPrimary)
                             .lineLimit(1)
 
                         if !badge.isEmpty && !title.localizedCaseInsensitiveContains(badge) {
                             Text(badge)
-                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                .font(.system(size: 9, weight: .bold, design: .monospaced))
                                 .foregroundStyle(isSelected ? LumenfinTheme.accent : LumenfinTheme.fgSecondary)
                                 .fixedSize()
                                 .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
+                                .padding(.vertical, 1.5)
                                 .background(
                                     Capsule(style: .continuous)
                                         .fill(isSelected ? LumenfinTheme.accentSoft : LumenfinTheme.surfaceStrong)
@@ -586,7 +550,7 @@ public struct PlayerTracksSheet: View {
                                 .foregroundStyle(LumenfinTheme.action)
                                 .fixedSize()
                                 .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
+                                .padding(.vertical, 1.5)
                                 .background(
                                     Capsule(style: .continuous)
                                         .fill(LumenfinTheme.actionSoft)
@@ -607,10 +571,13 @@ public struct PlayerTracksSheet: View {
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(isSelected ? LumenfinTheme.accent : LumenfinTheme.fgMuted)
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(isSelected ? LumenfinTheme.accentSoft.opacity(0.65) : Color.clear)
+            .contentShape(Rectangle())
         }
-        .nativeGlassButton()
+        .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .buttonBorderShape(.roundedRectangle(radius: 12))
     }
 
     private func secondarySubtitle(for track: PlayerTrack) -> String? {
@@ -670,7 +637,7 @@ public struct PlayerSettingsSheet: View {
     private let onClose: (@MainActor () -> Void)?
 
     private let seekSteps: [Int] = [5, 10, 15, 30]
-    private let speedPresets: [Float] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
+    private let speedPresets: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
 
     public init(
         controller: KSPlayerController,
@@ -699,24 +666,68 @@ public struct PlayerSettingsSheet: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 16) {
-                    seekStepSection
-                    playbackSpeedSection
-                    videoAndColorSection
-                    externalPlayersSection
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 16)
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 14) {
+                playbackSpeedSection
+                seekStepSection
+                videoAndColorSection
+                externalPlayersSection
             }
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+            .padding(.bottom, 18)
         }
         .modifier(PlayerSheetNavigation(title: "Playback Settings", subtitle: session.displayTitle, onClose: closeSheet))
     }
 
+    private var playbackSpeedSection: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                sectionTitle("PLAYBACK SPEED")
+                Spacer()
+                Text(formatRate(controller.playbackRate))
+                    .font(.system(size: 11.5, weight: .bold).monospacedDigit())
+                    .foregroundStyle(LumenfinTheme.accent)
+            }
+
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4),
+                spacing: 6
+            ) {
+                ForEach(speedPresets, id: \.self) { rate in
+                    let selected = abs(controller.playbackRate - rate) < 0.01
+                    Button {
+                        store.defaultPlaybackSpeed = Double(rate)
+                        controller.setRate(rate)
+                    } label: {
+                        Text(formatRate(rate))
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(selected ? Color.white : LumenfinTheme.fgPrimary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(selected ? LumenfinTheme.accent : LumenfinTheme.surface)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .strokeBorder(
+                                                selected ? LumenfinTheme.accentHover : LumenfinTheme.borderSubtle,
+                                                lineWidth: 1
+                                            )
+                                    )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .padding(10)
+            .drawerCardSurface()
+        }
+    }
+
     private var seekStepSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 7) {
             sectionTitle("SEEK STEP")
 
             Picker("Seek Step", selection: Binding(get: { store.seekIntervalSeconds }, set: { store.seekIntervalSeconds = $0 })) {
@@ -728,40 +739,9 @@ public struct PlayerSettingsSheet: View {
         }
     }
 
-    private var playbackSpeedSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            sectionTitle("PLAYBACK SPEED")
-
-            HStack {
-                Text("Speed")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-
-                Spacer()
-
-                Picker("Playback Speed", selection: Binding(
-                    get: { controller.playbackRate },
-                    set: {
-                        store.defaultPlaybackSpeed = Double($0)
-                        controller.setRate($0)
-                    }
-                )) {
-                    ForEach(speedPresets, id: \.self) { rate in
-                        Text(formatRate(rate)).tag(rate)
-                    }
-                }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                .tint(LumenfinTheme.accent)
-            }
-            .padding(11)
-            .groupedCard(cornerRadius: 12)
-        }
-    }
-
     private var videoAndColorSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            sectionTitle("VIDEO & COLOR")
+        VStack(alignment: .leading, spacing: 7) {
+            sectionTitle("VIDEO & DISPLAY")
 
             VStack(alignment: .leading, spacing: 11) {
                 HStack(spacing: 10) {
@@ -775,7 +755,7 @@ public struct PlayerSettingsSheet: View {
                             .lineLimit(1)
                     }
 
-                    Spacer(minLength: 6)
+                    Spacer(minLength: 8)
 
                     Picker("Aspect Ratio", selection: Binding(
                         get: { controller.fillMode },
@@ -789,11 +769,12 @@ public struct PlayerSettingsSheet: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                    .frame(width: 136)
                 }
 
                 Divider().overlay(LumenfinTheme.borderSubtle)
 
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 5) {
                     HStack {
                         Text("HDR & Tone-Mapping")
                             .font(.system(size: 13, weight: .semibold))
@@ -818,7 +799,7 @@ public struct PlayerSettingsSheet: View {
                     }
 
                     Text(controller.hdrMode.summary)
-                        .font(.caption)
+                        .font(.system(size: 11))
                         .foregroundStyle(LumenfinTheme.fgTertiary)
                 }
 
@@ -840,7 +821,7 @@ public struct PlayerSettingsSheet: View {
                 streamInfoSummaryRow
             }
             .padding(11)
-            .groupedCard(cornerRadius: 12)
+            .drawerCardSurface()
         }
     }
 
@@ -849,6 +830,10 @@ public struct PlayerSettingsSheet: View {
         let addon = session.stream.addonName.trimmingCharacters(in: .whitespacesAndNewlines)
 
         return HStack(spacing: 8) {
+            Image(systemName: "film")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(LumenfinTheme.fgTertiary)
+
             Text(resolution == "—" ? (addon.isEmpty ? "Live Stream" : addon) : "\(resolution) · \(addon.isEmpty ? "Stream" : addon)")
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .foregroundStyle(LumenfinTheme.fgSecondary)
@@ -861,15 +846,15 @@ public struct PlayerSettingsSheet: View {
         .padding(.vertical, 6)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(LumenfinTheme.surface)
+                .fill(Color.white.opacity(0.05))
         )
     }
 
     private var externalPlayersSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            sectionTitle("EXTERNAL PLAYERS")
+        VStack(alignment: .leading, spacing: 7) {
+            sectionTitle("OPEN IN EXTERNAL PLAYER")
 
-            VStack(spacing: 6) {
+            VStack(spacing: 8) {
                 LazyVGrid(
                     columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 2),
                     spacing: 6
@@ -892,14 +877,33 @@ public struct PlayerSettingsSheet: View {
                     }
                 }
 
-                externalPlayerRow(
-                    title: copiedURL ? "Stream URL Copied" : "Copy Stream URL",
-                    icon: copiedURL ? "checkmark.circle.fill" : "doc.on.doc",
-                    accentColor: copiedURL ? LumenfinTheme.action : LumenfinTheme.fgPrimary
-                ) {
-                    onCopyStreamURL()
+                Divider().overlay(LumenfinTheme.borderSubtle)
+
+                Button(action: onCopyStreamURL) {
+                    HStack(spacing: 8) {
+                        Image(systemName: copiedURL ? "checkmark.circle.fill" : "doc.on.doc")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(copiedURL ? LumenfinTheme.action : LumenfinTheme.fgSecondary)
+                            .frame(width: 18)
+
+                        Text(copiedURL ? "Stream URL Copied" : "Copy Stream URL")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(copiedURL ? LumenfinTheme.action : LumenfinTheme.fgPrimary)
+
+                        Spacer()
+
+                        Image(systemName: "doc.on.clipboard")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(LumenfinTheme.fgTertiary)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
             }
+            .padding(10)
+            .drawerCardSurface()
         }
     }
 
@@ -911,48 +915,35 @@ public struct PlayerSettingsSheet: View {
         Button(action: action) {
             HStack(spacing: 7) {
                 Image(systemName: icon)
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(LumenfinTheme.fgSecondary)
                     .frame(width: 18)
 
                 Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(LumenfinTheme.fgPrimary)
                     .lineLimit(1)
 
                 Spacer(minLength: 2)
 
                 Image(systemName: "arrow.up.right")
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(LumenfinTheme.fgTertiary)
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
             .frame(maxWidth: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(LumenfinTheme.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
+                    )
+            )
+            .contentShape(Rectangle())
         }
-        .lumenfinButton(.secondary, size: .small)
-    }
-
-    private func externalPlayerRow(
-        title: String,
-        icon: String,
-        accentColor: Color = LumenfinTheme.fgPrimary,
-        action: @escaping @MainActor () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: icon)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(accentColor)
-                    .frame(width: 20)
-
-                Text(title)
-                    .foregroundStyle(accentColor)
-
-                Spacer()
-
-                Image(systemName: "doc.on.clipboard")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.fgTertiary)
-            }
-            .frame(maxWidth: .infinity)
-        }
-        .lumenfinButton(.secondary)
+        .buttonStyle(.plain)
     }
 
     private func formatRate(_ rate: Float) -> String {
@@ -1067,15 +1058,18 @@ public struct PlayerEpisodesSheet: View {
         VStack(spacing: 0) {
             if isSeries {
                 browsePicker
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 10)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 8)
             }
 
             if effectiveTab == .episodes {
                 if !fullMeta.seasons.isEmpty {
-                    seasonPicker
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 10)
+                    HStack {
+                        seasonPicker
+                        Spacer()
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 8)
                 }
 
                 if let errorMessage {
@@ -1089,14 +1083,14 @@ public struct PlayerEpisodesSheet: View {
                             .lineLimit(2)
                         Spacer()
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .background(LumenfinTheme.dangerSoft)
                 }
             } else if !torBoxStreams.isEmpty {
                 streamFilterBar
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 10)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 8)
             }
 
             Divider()
@@ -1145,13 +1139,13 @@ public struct PlayerEpisodesSheet: View {
         if let season = activeSeason {
             let episodes = fullMeta.episodes(in: season)
             ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(spacing: 8) {
+                LazyVStack(spacing: 7) {
                     ForEach(episodes) { episode in
                         episodeRow(episode)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
+                .padding(.horizontal, 14)
+                .padding(.top, 10)
                 .padding(.bottom, 16)
             }
         } else {
@@ -1164,7 +1158,7 @@ public struct PlayerEpisodesSheet: View {
                     .foregroundStyle(LumenfinTheme.fgSecondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 14)
         }
     }
 
@@ -1191,7 +1185,7 @@ public struct PlayerEpisodesSheet: View {
                     .foregroundStyle(LumenfinTheme.fgSecondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 14)
 
         case .failed(let message):
             VStack(spacing: 10) {
@@ -1209,7 +1203,7 @@ public struct PlayerEpisodesSheet: View {
                 retryStreamsButton
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 14)
 
         case .loaded:
             if filteredStreams.isEmpty {
@@ -1227,16 +1221,16 @@ public struct PlayerEpisodesSheet: View {
                     retryStreamsButton
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 14)
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
-                    LazyVStack(spacing: 8) {
+                    LazyVStack(spacing: 7) {
                         ForEach(filteredStreams) { stream in
                             streamRow(stream)
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 12)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 10)
                     .padding(.bottom, 16)
                 }
             }
@@ -1249,8 +1243,20 @@ public struct PlayerEpisodesSheet: View {
             streamReloadToken = UUID()
         } label: {
             Label("Retry", systemImage: "arrow.clockwise")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(LumenfinTheme.fgPrimary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(LumenfinTheme.surface)
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
+                        )
+                )
         }
-        .lumenfinButton(.secondary, size: .small)
+        .buttonStyle(.plain)
     }
 
     private func streamRow(_ stream: StreamSource) -> some View {
@@ -1272,7 +1278,7 @@ public struct PlayerEpisodesSheet: View {
 
                     if !trimmedName.isEmpty {
                         Text(trimmedName)
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 12.5, weight: .bold))
                             .foregroundStyle(LumenfinTheme.fgPrimary)
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
@@ -1289,13 +1295,13 @@ public struct PlayerEpisodesSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 Image(systemName: isCurrent ? "waveform" : (stream.external ? "arrow.up.right" : "play.fill"))
-                    .font(.system(size: isCurrent ? 12 : 12.5, weight: .bold))
+                    .font(.system(size: isCurrent ? 11.5 : 12, weight: .bold))
                     .foregroundStyle(
                         isCurrent
                             ? LumenfinTheme.accent
                             : (stream.external ? LumenfinTheme.fgPrimary : LumenfinTheme.action)
                     )
-                    .frame(width: 30, height: 30)
+                    .frame(width: 28, height: 28)
                     .background(
                         Circle()
                             .fill(
@@ -1314,10 +1320,19 @@ public struct PlayerEpisodesSheet: View {
                             )
                     )
             }
+            .padding(10)
+            .background(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(isCurrent ? LumenfinTheme.accentSoft.opacity(0.45) : Color.white.opacity(0.055))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(isCurrent ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle, lineWidth: 1)
+                    )
+            )
+            .contentShape(Rectangle())
         }
-        .nativeGlassButton()
+        .buttonStyle(.plain)
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
-        .buttonBorderShape(.roundedRectangle(radius: 12))
     }
 
     private func streamBadgeRow(for stream: StreamSource, isCurrent: Bool) -> some View {
@@ -1413,7 +1428,17 @@ public struct PlayerEpisodesSheet: View {
             }
         }
         .pickerStyle(.menu)
-        .lumenfinButton(.secondary, size: .small)
+        .tint(LumenfinTheme.accent)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(LumenfinTheme.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
+                )
+        )
     }
 
     private func episodeRow(_ episode: VideoEpisode) -> some View {
@@ -1471,7 +1496,7 @@ public struct PlayerEpisodesSheet: View {
                     }
 
                     Text(episode.title.isEmpty ? "Episode \(episode.episode)" : episode.title)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(LumenfinTheme.fgPrimary)
                         .lineLimit(1)
 
@@ -1486,17 +1511,26 @@ public struct PlayerEpisodesSheet: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .padding(9)
+            .background(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(isCurrent ? LumenfinTheme.accentSoft.opacity(0.45) : Color.white.opacity(0.055))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(isCurrent ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle, lineWidth: 1)
+                    )
+            )
+            .contentShape(Rectangle())
         }
-        .nativeGlassButton()
+        .buttonStyle(.plain)
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
-        .buttonBorderShape(.roundedRectangle(radius: 12))
         .disabled(loadingEpisodeId != nil && !isLoading)
     }
 
     private func episodeThumbnail(_ episode: VideoEpisode, isCurrent: Bool, isLoading: Bool) -> some View {
         let thumbURL = episode.thumbnail ?? fullMeta.background ?? fullMeta.poster
         return Color.clear
-            .frame(width: 88, height: 50)
+            .frame(width: 84, height: 48)
             .overlay {
                 CachedAsyncImage(url: thumbURL, maxPixelSize: 264) { image in
                     image
@@ -1531,6 +1565,8 @@ public struct PlayerEpisodesSheet: View {
     }
 }
 
+// MARK: - Landscape Side Drawer Chrome
+
 private struct PlayerSheetNavigation: ViewModifier {
     let title: String
     let subtitle: String
@@ -1538,27 +1574,49 @@ private struct PlayerSheetNavigation: ViewModifier {
 
     func body(content: Content) -> some View {
         NavigationStack {
-            Group {
-                if #available(iOS 26, *) {
-                    content.navigationSubtitle(subtitle)
-                } else {
-                    VStack {
-                        Text(subtitle).font(.caption).lineLimit(1)
-                        content
+            content
+                .containerBackground(.clear, for: .navigation)
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(.hidden, for: .navigationBar)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close", systemImage: "xmark", action: onClose)
+                            .tint(LumenfinTheme.fgPrimary)
                     }
                 }
-            }
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close", systemImage: "xmark", action: onClose)
-                        .tint(LumenfinTheme.fgPrimary)
-                }
-            }
         }
         .tint(LumenfinTheme.accent)
         .preferredColorScheme(.dark)
+    }
+}
+
+@MainActor
+private func drawerGroupedCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    VStack(spacing: 0) {
+        content()
+    }
+    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    .drawerCardSurface()
+}
+
+@MainActor
+private var drawerRowDivider: some View {
+    Divider()
+        .overlay(LumenfinTheme.borderSubtle)
+        .padding(.leading, 12)
+}
+
+private extension View {
+    func drawerCardSurface() -> some View {
+        background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.white.opacity(0.055))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
+                )
+        )
     }
 }
 
@@ -1576,6 +1634,6 @@ private func emptySectionCard(_ message: String) -> some View {
         .font(.system(size: 12.5))
         .foregroundStyle(LumenfinTheme.fgSecondary)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(11)
-        .groupedCard(cornerRadius: 11)
+        .padding(12)
+        .drawerCardSurface()
 }

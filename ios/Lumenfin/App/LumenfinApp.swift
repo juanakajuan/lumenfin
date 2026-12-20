@@ -118,12 +118,16 @@ public struct RootTabView: View {
                     kind: "movie",
                     name: title
                 )
+                let verifySubs: [SubtitleTrack] = verifyOptions.subtitleURL.map {
+                    [SubtitleTrack(lang: "eng", url: $0)]
+                } ?? []
                 let stream = StreamSource(
                     addonName: "Verify Fixture",
                     name: title,
                     description: "MKV Verification Stream",
                     label: title,
-                    url: playURL
+                    url: playURL,
+                    subtitles: verifySubs
                 )
                 store.startPlayback(meta: meta, episode: nil, stream: stream)
                 Task {
@@ -482,6 +486,7 @@ private struct VerifyLaunchOptions: Sendable {
     let tab: AppTab?
     let playURL: URL?
     let playTitle: String?
+    let subtitleURL: URL?
     let showStats: Bool
 
     static func parse(arguments: [String]) -> VerifyLaunchOptions {
@@ -489,6 +494,7 @@ private struct VerifyLaunchOptions: Sendable {
         var tab: AppTab?
         var playURL: URL?
         var playTitle: String?
+        var subtitleURL: URL?
         var showStats = false
 
         var index = 1
@@ -544,6 +550,10 @@ private struct VerifyLaunchOptions: Sendable {
                 }
             case "--verify-play-title":
                 playTitle = consumeValue()
+            case "--verify-sub-url":
+                if let rawURL = consumeValue(), let parsed = URL(string: rawURL), parsed.scheme != nil {
+                    subtitleURL = parsed
+                }
             case "--verify-show-stats":
                 if let inlineValue {
                     let normalized = inlineValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -563,6 +573,7 @@ private struct VerifyLaunchOptions: Sendable {
             tab: tab,
             playURL: playURL,
             playTitle: playTitle,
+            subtitleURL: subtitleURL,
             showStats: showStats
         )
     }

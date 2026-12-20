@@ -1,12 +1,12 @@
 import AVFoundation
 import AVKit
-import Combine
 import CoreMedia
 import CoreVideo
 import Foundation
 @preconcurrency import KSPlayer
 import MediaPlayer
 import Observation
+import os
 import SwiftUI
 import UIKit
 
@@ -26,6 +26,7 @@ public final class KSPlayerController {
     public private(set) var isBoostedSpeed: Bool = false
     public private(set) var audioTracks: [PlayerTrack] = []
     public private(set) var subtitleTracks: [PlayerTrack] = []
+    public private(set) var chapters: [MediaChapter] = []
     public private(set) var selectedAudioTrackId: Int? = nil
     public private(set) var selectedSubtitleTrackId: Int? = nil
     public private(set) var subtitleDelay: Double = 0
@@ -39,15 +40,28 @@ public final class KSPlayerController {
     public private(set) var telemetrySnapshot: PlayerTelemetrySnapshot = PlayerTelemetrySnapshot()
     public private(set) var isPipSupported: Bool = false
     public private(set) var isPipActive: Bool = false
+    public private(set) var isPipStopping: Bool = false
     public private(set) var activeSubtitleLines: [String] = []
-    public private(set) var activeSubtitleAttributedLines: [AttributedString] = []
+    public private(set) var activeSubtitleCues: [SubtitleCueLine] = []
     public private(set) var activeSubtitleImage: UIImage? = nil
 
     @ObservationIgnored private weak var hostView: UIView?
     @ObservationIgnored private var playerLayer: KSPlayerLayer?
     @ObservationIgnored private var currentOptions: KSOptions?
     @ObservationIgnored private var delegateProxy: KSPlayerDelegateProxy?
-    @ObservationIgnored private var pipCancellable: AnyCancellable?
+    @ObservationIgnored private var pipController: AVPictureInPictureController?
+    @ObservationIgnored private var pipDelegateProxy: KSPictureInPictureDelegateProxy?
+    @ObservationIgnored private var pipPossibleObservation: NSKeyValueObservation?
+    @ObservationIgnored private var pipActiveObservation: NSKeyValueObservation?
+    @ObservationIgnored private weak var pipDisplayLayer: AVSampleBufferDisplayLayer?
+    @ObservationIgnored private var isPipStarting: Bool = false
+    @ObservationIgnored private var didStartPipManually: Bool = false
+    @ObservationIgnored private var didRequestPipRestoreUI: Bool = false
+    @ObservationIgnored private var didTriggerPipStopFromApp: Bool = false
+    @ObservationIgnored private var shouldStopPipWhenStarted: Bool = false
+    @ObservationIgnored private var appDidEnterBackground: Bool = false
+    @ObservationIgnored private var didActivateAudioSession: Bool = false
+    @ObservationIgnored private var backgroundPauseTask: Task<Void, Never>?
     @ObservationIgnored private var subtitleModel: SubtitleModel = SubtitleModel()
 
     @ObservationIgnored private var activeSession: PlaybackSession?
@@ -90,6 +104,7 @@ public final class KSPlayerController {
 
     @ObservationIgnored private static var didConfigureGlobalDefaults: Bool = false
     private static let audioSessionQueue = DispatchQueue(label: "com.juanix.lumenfin.audio-session", qos: .userInitiated)
+    @ObservationIgnored private static let pipLogger = Logger(subsystem: "com.juanix.lumenfin", category: "PictureInPicture")
 
     private static let progressReportIntervalSeconds: TimeInterval = 8.0
     private static let telemetrySyncIntervalSeconds: TimeInterval = 0.5
@@ -195,6 +210,7 @@ public final class KSPlayerController {
         isPausedForCache = layer.state == .buffering && isReadyToPlay
         telemetrySnapshot.isPaused = false
         UIApplication.shared.isIdleTimerDisabled = true
+        syncPictureInPictureState(forceTimebase: true)
     }
 
     public func pause() {
@@ -206,6 +222,7 @@ public final class KSPlayerController {
         isPausedForCache = false
         telemetrySnapshot.isPaused = true
         UIApplication.shared.isIdleTimerDisabled = false
+        syncPictureInPictureState(forceTimebase: true)
 
         if !didEndPlayback {
             reportProgressNow(completed: false)
@@ -220,24 +237,33 @@ public final class KSPlayerController {
         sessionGeneration &+= 1
         cancelSubtitleTasks()
         teardownActiveLayer(clearHostSubviews: true)
-        teardownRouteObserver()
+        teardownSystemObservers()
 
         activeSession = nil
         onProgressCallback = nil
         resetSessionState(keepBuffering: false)
 
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        didActivateAudioSession = false
         deactivateAudioSessionAsync()
         UIApplication.shared.isIdleTimerDisabled = false
     }
 
     public func seek(to seconds: Double) {
-        guard seconds.isFinite, let layer = playerLayer, activeSession != nil else { return }
+        seek(to: seconds, completion: nil)
+    }
+
+    private func seek(to seconds: Double, completion: (@MainActor () -> Void)?) {
+        guard seconds.isFinite, let layer = playerLayer, activeSession != nil else {
+            completion?()
+            return
+        }
         let clamped = duration > 0 ? min(max(seconds, 0), duration) : max(seconds, 0)
         currentTime = clamped
         didEndPlayback = false
         didReportCompletion = false
         evaluateSubtitles(at: clamped, forceRefresh: true)
+        syncPictureInPictureState(forceTimebase: true)
 
         let shouldAutoPlay = !userPaused
         let generation = sessionGeneration
@@ -247,12 +273,21 @@ public final class KSPlayerController {
 
         layer.seek(time: clamped, autoPlay: shouldAutoPlay) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.sessionGeneration == generation else { return }
+                guard let self else {
+                    completion?()
+                    return
+                }
+                guard self.sessionGeneration == generation else {
+                    completion?()
+                    return
+                }
                 if let activeLayer = self.playerLayer {
                     self.isBuffering = activeLayer.state == .buffering || activeLayer.state == .preparing
                     self.isPausedForCache = activeLayer.state == .buffering && self.isReadyToPlay
                 }
                 self.evaluateSubtitles(at: self.currentTime, forceRefresh: true)
+                self.syncPictureInPictureState(forceTimebase: true)
+                completion?()
             }
         }
 
@@ -273,6 +308,7 @@ public final class KSPlayerController {
         isBoostedSpeed = false
         playbackRate = clamped
         playerLayer?.player.playbackRate = clamped
+        syncPictureInPictureState(forceTimebase: true)
         updateNowPlayingMetadata()
     }
 
@@ -292,6 +328,7 @@ public final class KSPlayerController {
             playbackRate = baseRate
         }
         playerLayer?.player.playbackRate = playbackRate
+        syncPictureInPictureState(forceTimebase: true)
         updateNowPlayingMetadata()
     }
 
@@ -316,7 +353,7 @@ public final class KSPlayerController {
             selectedSubtitleTrackId = nil
             subtitleTracks = Self.markSelected(subtitleTracks, id: nil)
             activeSubtitleLines = []
-            activeSubtitleAttributedLines = []
+            activeSubtitleCues = []
             activeSubtitleImage = nil
             return
         }
@@ -429,11 +466,47 @@ public final class KSPlayerController {
         }
     }
 
+    public func startPictureInPicture() {
+        guard AVPictureInPictureController.isPictureInPictureSupported(),
+              let pip = pipController,
+              pip.isPictureInPicturePossible,
+              !pip.isPictureInPictureActive,
+              !isPipStarting else {
+            return
+        }
+        configureAudioSession()
+        syncPictureInPictureState(forceTimebase: true)
+        didStartPipManually = true
+        didRequestPipRestoreUI = false
+        didTriggerPipStopFromApp = false
+        shouldStopPipWhenStarted = false
+        isPipStarting = true
+        isPipStopping = false
+        Self.pipLogger.info("Starting Picture in Picture manually")
+        pip.startPictureInPicture()
+    }
+
+    public func stopPictureInPicture() {
+        guard let pip = pipController else { return }
+        if isPipStarting && !pip.isPictureInPictureActive {
+            shouldStopPipWhenStarted = true
+            didTriggerPipStopFromApp = true
+            Self.pipLogger.info("Deferring PiP stop until PiP finishes starting")
+            return
+        }
+        guard (pip.isPictureInPictureActive || isPipActive), !isPipStopping else { return }
+        didTriggerPipStopFromApp = true
+        isPipStopping = true
+        Self.pipLogger.info("Stopping Picture in Picture from app")
+        pip.stopPictureInPicture()
+    }
+
     public func togglePictureInPicture() {
-        guard let layer = playerLayer, isPipSupported else { return }
-        let nextActive = !layer.isPipActive
-        layer.isPipActive = nextActive
-        isPipActive = nextActive
+        if isPipActive || isPipStarting || pipController?.isPictureInPictureActive == true {
+            stopPictureInPicture()
+        } else {
+            startPictureInPicture()
+        }
     }
 
     // MARK: - Playback Setup & Lifecycle
@@ -454,17 +527,19 @@ public final class KSPlayerController {
         KSOptions.hardwareDecode = true
         KSOptions.isAutoPlay = true
         KSOptions.isAccurateSeek = true
+        KSOptions.canBackgroundPlay = true
         KSOptions.isPipPopViewController = false
-        KSOptions.canStartPictureInPictureAutomaticallyFromInline = true
+        KSOptions.canStartPictureInPictureAutomaticallyFromInline = false
     }
 
     private func configureAudioSession() {
         guard !isAudioSessionActive else { return }
         isAudioSessionActive = true
+        didActivateAudioSession = true
         Self.audioSessionQueue.async {
             let audioSession = AVAudioSession.sharedInstance()
             do {
-                try audioSession.setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay])
+                try audioSession.setCategory(.playback, mode: .moviePlayback, policy: .longFormVideo)
             } catch {
                 try? audioSession.setCategory(.playback, mode: .moviePlayback, options: [])
             }
@@ -485,7 +560,7 @@ public final class KSPlayerController {
         options.startPlayTime = startPlayTime > 1 ? startPlayTime : 0
         options.hardwareDecode = true
         options.registerRemoteControll = true
-        options.canStartPictureInPictureAutomaticallyFromInline = true
+        options.canStartPictureInPictureAutomaticallyFromInline = false
         options.isAccurateSeek = true
         options.isSecondOpen = true
         options.preferredForwardBufferDuration = 1.5
@@ -519,7 +594,7 @@ public final class KSPlayerController {
     ) {
         Self.configureGlobalDefaultsIfNeeded()
         configureAudioSession()
-        installRouteObserver()
+        installSystemObservers()
 
         sessionGeneration &+= 1
         let generation = sessionGeneration
@@ -552,12 +627,13 @@ public final class KSPlayerController {
         hasError = false
         errorMessage = nil
 
+        detachInternalKSPlayerPiP(from: layer)
         applyContentMode(on: layer)
-        observePictureInPicture(on: layer, generation: generation)
 
         if let host = hostView {
             mountPlayerView(from: layer, into: host)
         }
+        setupPictureInPicture(for: layer, generation: generation)
         if !autoPlay {
             layer.prepareToPlay()
         }
@@ -606,14 +682,13 @@ public final class KSPlayerController {
     }
 
     private func teardownActiveLayer(clearHostSubviews: Bool) {
-        pipCancellable?.cancel()
-        pipCancellable = nil
+        teardownPictureInPicture()
 
         subtitleModel.selectedSubtitleInfo = nil
         if let layer = playerLayer {
             layer.delegate = nil
-            if layer.isPipActive {
-                layer.isPipActive = false
+            if let videoOutput = layer.player.view as? PacedVideoOutput {
+                videoOutput.onDisplayLayerChanged = nil
             }
             if let pacedView = layer.player.view as? PacedVideoOutput {
                 pacedView.pause()
@@ -664,16 +739,359 @@ public final class KSPlayerController {
         layer.player.contentMode = (fillMode == .fill) ? .scaleAspectFill : .scaleAspectFit
     }
 
-    private func observePictureInPicture(on layer: KSPlayerLayer, generation: UInt64) {
-        pipCancellable?.cancel()
-        pipCancellable = layer.$isPipActive
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] active in
-                Task { @MainActor [weak self] in
-                    guard let self, self.sessionGeneration == generation else { return }
-                    self.isPipActive = active
+    private func detachInternalKSPlayerPiP(from layer: KSPlayerLayer) {
+        if let ksPip = layer.player.pipController {
+            ksPip.delegate = nil
+            ksPip.canStartPictureInPictureAutomaticallyFromInline = false
+            ksPip.contentSource = nil
+        }
+    }
+
+    private func setupPictureInPicture(for layer: KSPlayerLayer, generation: UInt64) {
+        guard AVPictureInPictureController.isPictureInPictureSupported(),
+              let videoOutput = layer.player.view as? PacedVideoOutput else {
+            teardownPictureInPicture()
+            return
+        }
+
+        videoOutput.onDisplayLayerChanged = { [weak self] newDisplayLayer in
+            guard let self, self.sessionGeneration == generation else { return }
+            self.bindPictureInPicture(to: newDisplayLayer, generation: generation)
+        }
+
+        bindPictureInPicture(to: videoOutput.displayLayer, generation: generation)
+    }
+
+    private func bindPictureInPicture(to displayLayer: AVSampleBufferDisplayLayer, generation: UInt64) {
+        guard AVPictureInPictureController.isPictureInPictureSupported() else {
+            teardownPictureInPicture()
+            return
+        }
+        if pipDisplayLayer === displayLayer, pipController != nil {
+            syncPictureInPictureState(forceTimebase: true)
+            return
+        }
+
+        teardownPictureInPicture()
+
+        let proxy = KSPictureInPictureDelegateProxy(owner: self, generation: generation)
+        let contentSource = AVPictureInPictureController.ContentSource(
+            sampleBufferDisplayLayer: displayLayer,
+            playbackDelegate: proxy
+        )
+        let controller = AVPictureInPictureController(contentSource: contentSource)
+        controller.delegate = proxy
+        controller.canStartPictureInPictureAutomaticallyFromInline = shouldAutoStartPictureInPicture()
+
+        pipDisplayLayer = displayLayer
+        pipDelegateProxy = proxy
+        pipController = controller
+
+        pipPossibleObservation = controller.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] pip, _ in
+            let possible = pip.isPictureInPicturePossible
+            let pipID = ObjectIdentifier(pip)
+            Task { @MainActor [weak self] in
+                guard let self,
+                      self.sessionGeneration == generation,
+                      self.pipController.map(ObjectIdentifier.init) == pipID else { return }
+                self.isPipSupported = possible || self.isPipActive
+            }
+        }
+
+        pipActiveObservation = controller.observe(\.isPictureInPictureActive, options: [.initial, .new]) { [weak self] pip, _ in
+            let active = pip.isPictureInPictureActive
+            let possible = pip.isPictureInPicturePossible
+            let pipID = ObjectIdentifier(pip)
+            Task { @MainActor [weak self] in
+                guard let self,
+                      self.sessionGeneration == generation,
+                      self.pipController.map(ObjectIdentifier.init) == pipID else { return }
+                if active {
+                    self.isPipActive = true
+                    self.isPipSupported = true
+                } else if !self.isPipStarting {
+                    self.isPipActive = false
+                    self.isPipSupported = possible
                 }
             }
+        }
+
+        isPipSupported = controller.isPictureInPicturePossible
+        isPipActive = controller.isPictureInPictureActive
+        syncPictureInPictureState(forceTimebase: true)
+    }
+
+    private func teardownPictureInPicture() {
+        backgroundPauseTask?.cancel()
+        backgroundPauseTask = nil
+
+        pipPossibleObservation?.invalidate()
+        pipPossibleObservation = nil
+        pipActiveObservation?.invalidate()
+        pipActiveObservation = nil
+
+        if let pip = pipController {
+            if pip.isPictureInPictureActive {
+                didTriggerPipStopFromApp = true
+                pip.stopPictureInPicture()
+            }
+            pip.canStartPictureInPictureAutomaticallyFromInline = false
+            pip.delegate = nil
+            pip.contentSource = nil
+        }
+
+        pipController = nil
+        pipDelegateProxy = nil
+        pipDisplayLayer = nil
+        resetPipTransitionFlags()
+        isPipSupported = false
+        isPipActive = false
+    }
+
+    private func resetPipTransitionFlags() {
+        isPipStarting = false
+        isPipStopping = false
+        didStartPipManually = false
+        didRequestPipRestoreUI = false
+        didTriggerPipStopFromApp = false
+        shouldStopPipWhenStarted = false
+    }
+
+    private func shouldAutoStartPictureInPicture() -> Bool {
+        activeSession != nil && isReadyToPlay && !userPaused && !didEndPlayback && !hasError
+    }
+
+    private func syncPictureInPictureState(forceTimebase: Bool) {
+        let playingForPip = isReadyToPlay && !userPaused && !didEndPlayback && !hasError && (isPlaying || isBuffering)
+        pipDelegateProxy?.updateSnapshot(isPlaying: playingForPip, duration: duration)
+
+        let autoStart = shouldAutoStartPictureInPicture()
+        if let pip = pipController {
+            if pip.canStartPictureInPictureAutomaticallyFromInline != autoStart {
+                pip.canStartPictureInPictureAutomaticallyFromInline = autoStart
+            }
+        }
+
+        syncDisplayLayerTimebase(force: forceTimebase)
+
+        if forceTimebase {
+            pipController?.invalidatePlaybackState()
+        }
+    }
+
+    private func syncDisplayLayerTimebase(force: Bool) {
+        guard let timebase = pipDisplayLayer?.controlTimebase else { return }
+        let safeCurrent = currentTime.isFinite ? max(currentTime, 0) : 0
+        let activelyAdvancing = isPlaying && !isBuffering && !userPaused && !didEndPlayback && !hasError
+        let effectiveRate: Float64 = activelyAdvancing ? Float64(isBoostedSpeed ? Self.boostRate : playbackRate) : 0.0
+
+        let existingSeconds = CMTimebaseGetTime(timebase).seconds
+        let needsTimeSync = force || !existingSeconds.isFinite || abs(existingSeconds - safeCurrent) > 0.5
+        if needsTimeSync {
+            CMTimebaseSetTime(timebase, time: CMTime(seconds: safeCurrent, preferredTimescale: 600))
+        }
+        if abs(CMTimebaseGetRate(timebase) - effectiveRate) > 0.001 {
+            CMTimebaseSetRate(timebase, rate: effectiveRate)
+        }
+    }
+
+    // MARK: - PiP Delegate Callbacks
+
+    fileprivate func handlePipWillStart(generation: UInt64) {
+        guard generation == sessionGeneration else { return }
+        Self.pipLogger.info("PiP will start (manual=\(self.didStartPipManually))")
+        backgroundPauseTask?.cancel()
+        backgroundPauseTask = nil
+        isPipStarting = true
+        isPipStopping = false
+        isPipActive = true
+        isPipSupported = true
+        didRequestPipRestoreUI = false
+        didTriggerPipStopFromApp = false
+        syncPictureInPictureState(forceTimebase: true)
+    }
+
+    fileprivate func handlePipDidStart(generation: UInt64) {
+        guard generation == sessionGeneration else { return }
+        Self.pipLogger.info("PiP did start (shouldStopWhenStarted=\(self.shouldStopPipWhenStarted), mainSceneActive=\(self.isMainApplicationSceneForegroundActive))")
+        isPipStarting = false
+        isPipActive = true
+        isPipSupported = true
+
+        if shouldStopPipWhenStarted || (isMainApplicationSceneForegroundActive && !didStartPipManually && !isPipStopping) {
+            shouldStopPipWhenStarted = false
+            didTriggerPipStopFromApp = true
+            isPipStopping = true
+            pipController?.stopPictureInPicture()
+        }
+    }
+
+    fileprivate func handlePipFailedToStart(error: Error, generation: UInt64) {
+        guard generation == sessionGeneration else { return }
+        Self.pipLogger.error("PiP failed to start: \(error.localizedDescription)")
+        resetPipTransitionFlags()
+        isPipActive = false
+        isPipSupported = pipController?.isPictureInPicturePossible ?? false
+        if isMainApplicationSceneInBackground && isPlaying {
+            pause()
+        }
+    }
+
+    fileprivate func handlePipWillStop(generation: UInt64) {
+        guard generation == sessionGeneration else { return }
+        Self.pipLogger.info("PiP will stop (restoreUI=\(self.didRequestPipRestoreUI), fromApp=\(self.didTriggerPipStopFromApp))")
+        isPipStopping = true
+    }
+
+    fileprivate func handlePipDidStop(generation: UInt64) {
+        guard generation == sessionGeneration else { return }
+        let wasRestoring = didRequestPipRestoreUI || didTriggerPipStopFromApp
+        Self.pipLogger.info("PiP did stop (wasRestoring=\(wasRestoring), mainSceneActive=\(self.isMainApplicationSceneForegroundActive))")
+
+        resetPipTransitionFlags()
+        isPipActive = false
+        isPipSupported = pipController?.isPictureInPicturePossible ?? false
+
+        if !wasRestoring {
+            if isPlaying {
+                pause()
+            } else if !didEndPlayback, duration > 1, currentTime > 0 {
+                reportProgressNow(completed: false)
+            }
+        } else {
+            syncPictureInPictureState(forceTimebase: true)
+            updateNowPlayingMetadata()
+        }
+    }
+
+    fileprivate func handlePipRestoreUserInterface(
+        generation: UInt64,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        guard generation == sessionGeneration else {
+            completionHandler(false)
+            return
+        }
+        Self.pipLogger.info("PiP restoring user interface")
+        didRequestPipRestoreUI = true
+        isPipStopping = true
+        OrientationManager.shared.lock(.landscape)
+        completionHandler(true)
+    }
+
+    fileprivate func handlePipSetPlaying(_ playing: Bool, generation: UInt64) {
+        guard generation == sessionGeneration else { return }
+        Self.pipLogger.info("PiP setPlaying=\(playing)")
+        if playing {
+            play()
+        } else {
+            pause()
+        }
+    }
+
+    fileprivate func handlePipSkip(
+        by deltaSeconds: Double,
+        generation: UInt64,
+        completion: @escaping @MainActor () -> Void
+    ) {
+        guard generation == sessionGeneration, deltaSeconds.isFinite else {
+            completion()
+            return
+        }
+        Self.pipLogger.info("PiP skipByInterval=\(deltaSeconds)")
+        seek(to: currentTime + deltaSeconds, completion: completion)
+    }
+
+    // MARK: - App & Scene Background / Foreground Lifecycle
+
+    private var mainApplicationScene: UIWindowScene? {
+        if let hostScene = hostView?.window?.windowScene,
+           hostScene.session.role == .windowApplication {
+            return hostScene
+        }
+        return UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.session.role == .windowApplication }
+    }
+
+    private var isMainApplicationSceneForegroundActive: Bool {
+        if let scene = mainApplicationScene {
+            return scene.activationState == .foregroundActive
+        }
+        return UIApplication.shared.applicationState == .active
+    }
+
+    private var isMainApplicationSceneInBackground: Bool {
+        if let scene = mainApplicationScene {
+            return scene.activationState == .background
+        }
+        return UIApplication.shared.applicationState == .background
+    }
+
+    private func isTargetApplicationScene(sceneID: ObjectIdentifier?) -> Bool {
+        guard let sceneID else { return false }
+        if let hostScene = hostView?.window?.windowScene,
+           hostScene.session.role == .windowApplication {
+            return ObjectIdentifier(hostScene) == sceneID
+        }
+        return UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .contains { $0.session.role == .windowApplication && ObjectIdentifier($0) == sceneID }
+    }
+
+    private func handleAppDidEnterBackground() {
+        appDidEnterBackground = true
+        shouldStopPipWhenStarted = false
+        Self.pipLogger.info("Scene/App didEnterBackground (isPipActive=\(self.isPipActive), isPipStarting=\(self.isPipStarting), controllerActive=\(self.pipController?.isPictureInPictureActive ?? false))")
+
+        backgroundPauseTask?.cancel()
+        backgroundPauseTask = nil
+
+        guard activeSession != nil, isPlaying else { return }
+        if isPipActive || isPipStarting || pipController?.isPictureInPictureActive == true {
+            return
+        }
+
+        let generation = sessionGeneration
+        backgroundPauseTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(550))
+            guard !Task.isCancelled, let self, self.sessionGeneration == generation else { return }
+            guard self.isMainApplicationSceneInBackground else { return }
+            let pipRunning = self.isPipActive || self.isPipStarting || (self.pipController?.isPictureInPictureActive ?? false)
+            if !pipRunning && self.isPlaying {
+                Self.pipLogger.info("Pausing playback in background because PiP did not activate")
+                self.pause()
+            }
+        }
+    }
+
+    private func handleAppWillEnterForeground() {
+        backgroundPauseTask?.cancel()
+        backgroundPauseTask = nil
+        Self.pipLogger.info("Scene/App willEnterForeground (isPipActive=\(self.isPipActive), isPipStarting=\(self.isPipStarting), manual=\(self.didStartPipManually))")
+    }
+
+    private func handleAppDidBecomeActive() {
+        backgroundPauseTask?.cancel()
+        backgroundPauseTask = nil
+
+        let shouldAutoExit = appDidEnterBackground || !didStartPipManually
+        appDidEnterBackground = false
+
+        let controllerActive = pipController?.isPictureInPictureActive ?? false
+        Self.pipLogger.info("Scene/App didBecomeActive (shouldAutoExit=\(shouldAutoExit), isPipActive=\(self.isPipActive), isPipStarting=\(self.isPipStarting), isPipStopping=\(self.isPipStopping), controllerActive=\(controllerActive))")
+
+        guard shouldAutoExit else { return }
+
+        if isPipStarting && !controllerActive {
+            shouldStopPipWhenStarted = true
+            didTriggerPipStopFromApp = true
+            return
+        }
+
+        if (controllerActive || isPipActive) && !isPipStopping {
+            stopPictureInPicture()
+        }
     }
 
     private func resetSessionState(keepBuffering: Bool) {
@@ -692,6 +1110,7 @@ public final class KSPlayerController {
         isBoostedSpeed = false
         audioTracks = []
         subtitleTracks = []
+        chapters = []
         selectedAudioTrackId = nil
         selectedSubtitleTrackId = nil
         subtitleDelay = 0
@@ -700,7 +1119,7 @@ public final class KSPlayerController {
         isPipSupported = false
         isPipActive = false
         activeSubtitleLines = []
-        activeSubtitleAttributedLines = []
+        activeSubtitleCues = []
         activeSubtitleImage = nil
 
         isReadyToPlay = false
@@ -725,7 +1144,7 @@ public final class KSPlayerController {
         subtitleMetadataById.removeAll()
         nextSubtitleTrackId = 1
         activeSubtitleLines = []
-        activeSubtitleAttributedLines = []
+        activeSubtitleCues = []
         activeSubtitleImage = nil
     }
 
@@ -770,12 +1189,14 @@ public final class KSPlayerController {
                 duration = reportedDuration
             }
 
-            isPipSupported = AVPictureInPictureController.isPictureInPictureSupported()
-                && layer.player.pipController != nil
-            isPipActive = layer.isPipActive || (layer.player.pipController?.isPictureInPictureActive ?? false)
+            if pipController == nil {
+                setupPictureInPicture(for: layer, generation: generation)
+            }
+            syncPictureInPictureState(forceTimebase: true)
 
             refreshAudioTracks(from: layer)
             refreshSubtitleTracks(from: layer, allowAutoSelect: true)
+            refreshChapters(from: layer)
             scheduleDelayedEmbeddedSubtitleRefresh(generation: generation)
             refreshTelemetry(from: layer)
             updateNowPlayingMetadata()
@@ -785,6 +1206,7 @@ public final class KSPlayerController {
             isBuffering = true
             isPausedForCache = isReadyToPlay
             UIApplication.shared.isIdleTimerDisabled = isPlaying
+            syncPictureInPictureState(forceTimebase: true)
 
         case .bufferFinished:
             isPlaying = !userPaused
@@ -796,9 +1218,13 @@ public final class KSPlayerController {
             }
             telemetrySnapshot.isPaused = !isPlaying
             UIApplication.shared.isIdleTimerDisabled = isPlaying
+            syncPictureInPictureState(forceTimebase: true)
 
             if audioTracks.isEmpty {
                 refreshAudioTracks(from: layer)
+            }
+            if chapters.isEmpty {
+                refreshChapters(from: layer)
             }
             refreshTelemetry(from: layer)
 
@@ -808,6 +1234,7 @@ public final class KSPlayerController {
             isPausedForCache = false
             telemetrySnapshot.isPaused = true
             UIApplication.shared.isIdleTimerDisabled = false
+            syncPictureInPictureState(forceTimebase: true)
 
             if !didEndPlayback, duration > 1, currentTime > 0 {
                 reportProgressNow(completed: false)
@@ -823,6 +1250,7 @@ public final class KSPlayerController {
             if duration > 0 {
                 currentTime = duration
             }
+            syncPictureInPictureState(forceTimebase: true)
             reportCompletionOnce()
 
         case .error:
@@ -831,6 +1259,7 @@ public final class KSPlayerController {
             isBuffering = false
             isPausedForCache = false
             UIApplication.shared.isIdleTimerDisabled = false
+            syncPictureInPictureState(forceTimebase: true)
             if errorMessage == nil {
                 errorMessage = "Playback failed."
             }
@@ -845,7 +1274,11 @@ public final class KSPlayerController {
     ) {
         guard generation == sessionGeneration else { return }
 
+        var durationChanged = false
         if reportedTotal.isFinite && reportedTotal > 0 {
+            if abs(duration - reportedTotal) > 0.25 {
+                durationChanged = true
+            }
             duration = reportedTotal
         }
         if reportedCurrent.isFinite && reportedCurrent >= 0 {
@@ -860,6 +1293,7 @@ public final class KSPlayerController {
             }
         }
 
+        syncPictureInPictureState(forceTimebase: durationChanged)
         evaluateSubtitles(at: currentTime, forceRefresh: false)
         if isLiveTelemetryEnabled {
             maybeRefreshLiveTelemetry(from: layer)
@@ -878,11 +1312,13 @@ public final class KSPlayerController {
         if let error {
             hasError = true
             errorMessage = error.localizedDescription
+            syncPictureInPictureState(forceTimebase: true)
         } else {
             didEndPlayback = true
             if duration > 0 {
                 currentTime = duration
             }
+            syncPictureInPictureState(forceTimebase: true)
             reportCompletionOnce()
         }
     }
@@ -901,7 +1337,20 @@ public final class KSPlayerController {
         }
     }
 
-    // MARK: - Tracks & Subtitles
+    // MARK: - Tracks, Chapters & Subtitles
+
+    private func refreshChapters(from layer: KSPlayerLayer) {
+        let mapped = layer.player.chapters.map { chapter in
+            MediaChapter(
+                start: chapter.start,
+                end: chapter.end,
+                title: chapter.title
+            )
+        }
+        if mapped != chapters {
+            chapters = mapped
+        }
+    }
 
     private func refreshAudioTracks(from layer: KSPlayerLayer) {
         let rawTracks = layer.player.tracks(mediaType: .audio)
@@ -1107,8 +1556,8 @@ public final class KSPlayerController {
             if !activeSubtitleLines.isEmpty {
                 activeSubtitleLines = []
             }
-            if !activeSubtitleAttributedLines.isEmpty {
-                activeSubtitleAttributedLines = []
+            if !activeSubtitleCues.isEmpty {
+                activeSubtitleCues = []
             }
             if activeSubtitleImage != nil {
                 activeSubtitleImage = nil
@@ -1119,32 +1568,38 @@ public final class KSPlayerController {
         let changed = subtitleModel.subtitle(currentTime: time)
         guard changed || forceRefresh else { return }
 
+        let adjustedTime = time - selected.delay - subtitleDelay
         let parts: [SubtitlePart]
         if forceRefresh {
-            let adjustedTime = time - selected.delay - subtitleDelay
-            parts = selected.search(for: adjustedTime)
+            let searched = selected.search(for: adjustedTime)
+            if !searched.isEmpty {
+                parts = searched
+            } else {
+                parts = subtitleModel.parts.filter { $0 == adjustedTime }
+            }
         } else {
             parts = subtitleModel.parts
         }
 
+        let selectedMeta = selectedSubtitleTrackId.flatMap { subtitleMetadataById[$0] }
+        let isASSTrack = SubtitleCueParser.isNativeASSTrack(
+            codec: selectedMeta?.codec ?? "",
+            isExternal: selectedMeta?.isExternal ?? false
+        )
+
+        var parsedCues: [SubtitleCueLine] = []
         var plainLines: [String] = []
-        var styledLines: [AttributedString] = []
 
         for part in parts {
             guard let attrText = part.text else { continue }
-            let rawString = attrText.string
-            let cleanedPlain = assStyling
-                ? rawString.trimmingCharacters(in: .whitespacesAndNewlines)
-                : Self.stripASSTags(from: rawString).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !cleanedPlain.isEmpty else { continue }
-            plainLines.append(cleanedPlain)
-
-            if assStyling {
-                if let converted = try? AttributedString(attrText, including: \.uiKit) {
-                    styledLines.append(converted)
-                } else {
-                    styledLines.append(AttributedString(cleanedPlain))
-                }
+            let lines = SubtitleCueParser.parse(
+                attributedText: attrText,
+                isASSTrack: isASSTrack,
+                preserveASSStyling: assStyling
+            )
+            for line in lines {
+                parsedCues.append(line)
+                plainLines.append(line.plainText)
             }
         }
 
@@ -1153,8 +1608,8 @@ public final class KSPlayerController {
         if activeSubtitleLines != plainLines {
             activeSubtitleLines = plainLines
         }
-        if activeSubtitleAttributedLines != styledLines {
-            activeSubtitleAttributedLines = styledLines
+        if activeSubtitleCues != parsedCues {
+            activeSubtitleCues = parsedCues
         }
         if activeSubtitleImage !== image {
             activeSubtitleImage = image
@@ -1350,31 +1805,108 @@ public final class KSPlayerController {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
-    // MARK: - Audio Route Observer
+    // MARK: - System Observers (Audio Route & App Lifecycle)
 
-    private func installRouteObserver() {
-        guard routeObserverToken.routeObserver == nil else { return }
-        routeObserverToken.routeObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.routeChangeNotification,
-            object: AVAudioSession.sharedInstance(),
-            queue: .main
-        ) { [weak self] notification in
-            let reasonRaw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
-            MainActor.assumeIsolated {
-                if let reasonRaw,
-                   AVAudioSession.RouteChangeReason(rawValue: reasonRaw) == .oldDeviceUnavailable,
-                   self?.isPlaying == true {
-                    self?.pause()
+    private func installSystemObservers() {
+        let center = NotificationCenter.default
+        if routeObserverToken.routeObserver == nil {
+            routeObserverToken.routeObserver = center.addObserver(
+                forName: AVAudioSession.routeChangeNotification,
+                object: AVAudioSession.sharedInstance(),
+                queue: .main
+            ) { [weak self] notification in
+                let reasonRaw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+                MainActor.assumeIsolated {
+                    if let reasonRaw,
+                       AVAudioSession.RouteChangeReason(rawValue: reasonRaw) == .oldDeviceUnavailable,
+                       self?.isPlaying == true {
+                        self?.pause()
+                    }
+                }
+            }
+        }
+
+        if routeObserverToken.didEnterBackgroundObserver == nil {
+            routeObserverToken.didEnterBackgroundObserver = center.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.handleAppDidEnterBackground()
+                }
+            }
+        }
+
+        if routeObserverToken.willEnterForegroundObserver == nil {
+            routeObserverToken.willEnterForegroundObserver = center.addObserver(
+                forName: UIApplication.willEnterForegroundNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.handleAppWillEnterForeground()
+                }
+            }
+        }
+
+        if routeObserverToken.didBecomeActiveObserver == nil {
+            routeObserverToken.didBecomeActiveObserver = center.addObserver(
+                forName: UIApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.handleAppDidBecomeActive()
+                }
+            }
+        }
+
+        if routeObserverToken.sceneDidEnterBackgroundObserver == nil {
+            routeObserverToken.sceneDidEnterBackgroundObserver = center.addObserver(
+                forName: UIScene.didEnterBackgroundNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                let sceneID = (notification.object as AnyObject?).map(ObjectIdentifier.init)
+                MainActor.assumeIsolated {
+                    guard let self, self.isTargetApplicationScene(sceneID: sceneID) else { return }
+                    self.handleAppDidEnterBackground()
+                }
+            }
+        }
+
+        if routeObserverToken.sceneWillEnterForegroundObserver == nil {
+            routeObserverToken.sceneWillEnterForegroundObserver = center.addObserver(
+                forName: UIScene.willEnterForegroundNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                let sceneID = (notification.object as AnyObject?).map(ObjectIdentifier.init)
+                MainActor.assumeIsolated {
+                    guard let self, self.isTargetApplicationScene(sceneID: sceneID) else { return }
+                    self.handleAppWillEnterForeground()
+                }
+            }
+        }
+
+        if routeObserverToken.sceneDidActivateObserver == nil {
+            routeObserverToken.sceneDidActivateObserver = center.addObserver(
+                forName: UIScene.didActivateNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                let sceneID = (notification.object as AnyObject?).map(ObjectIdentifier.init)
+                MainActor.assumeIsolated {
+                    guard let self, self.isTargetApplicationScene(sceneID: sceneID) else { return }
+                    self.handleAppDidBecomeActive()
                 }
             }
         }
     }
 
-    private func teardownRouteObserver() {
-        if let observer = routeObserverToken.routeObserver {
-            NotificationCenter.default.removeObserver(observer)
-            routeObserverToken.routeObserver = nil
-        }
+    private func teardownSystemObservers() {
+        routeObserverToken.removeAll()
     }
 
     // MARK: - Pure Helpers
@@ -1484,22 +2016,6 @@ public final class KSPlayerController {
             }
         }
         return nil
-    }
-
-    private static func stripASSTags(from text: String) -> String {
-        var result = ""
-        var inTag = false
-        for char in text {
-            if char == "{" {
-                inTag = true
-            } else if char == "}" {
-                inTag = false
-            } else if !inTag {
-                result.append(char)
-            }
-        }
-        return result.replacingOccurrences(of: "\\N", with: "\n")
-            .replacingOccurrences(of: "\\n", with: "\n")
     }
 
     private static func ffmpegChannelFilter(for channels: AudioChannels) -> String? {
@@ -1729,6 +2245,172 @@ private final class KSPlayerDelegateProxy: NSObject, KSPlayerLayerDelegate {
     }
 }
 
+private struct PipPlaybackSnapshot: Sendable {
+    var isPlaying: Bool = false
+    var duration: Double = 0
+}
+
+private final class KSPictureInPictureDelegateProxy: NSObject,
+    AVPictureInPictureControllerDelegate,
+    AVPictureInPictureSampleBufferPlaybackDelegate,
+    @unchecked Sendable
+{
+    private weak var owner: KSPlayerController?
+    private let generation: UInt64
+    private let snapshotLock = OSAllocatedUnfairLock(initialState: PipPlaybackSnapshot())
+
+    init(owner: KSPlayerController, generation: UInt64) {
+        self.owner = owner
+        self.generation = generation
+        super.init()
+    }
+
+    func updateSnapshot(isPlaying: Bool, duration: Double) {
+        snapshotLock.withLock { state in
+            state.isPlaying = isPlaying
+            state.duration = duration.isFinite && duration > 0 ? duration : 0
+        }
+    }
+
+    private func runOnMainActor(_ work: @escaping @MainActor (KSPlayerController, UInt64) -> Void) {
+        let generation = self.generation
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                guard let owner else { return }
+                work(owner, generation)
+            }
+        } else {
+            DispatchQueue.main.async { [weak owner] in
+                MainActor.assumeIsolated {
+                    guard let owner else { return }
+                    work(owner, generation)
+                }
+            }
+        }
+    }
+
+    // MARK: AVPictureInPictureControllerDelegate
+
+    func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        runOnMainActor { owner, generation in
+            owner.handlePipWillStart(generation: generation)
+        }
+    }
+
+    func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        runOnMainActor { owner, generation in
+            owner.handlePipDidStart(generation: generation)
+        }
+    }
+
+    func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        failedToStartPictureInPictureWithError error: Error
+    ) {
+        runOnMainActor { owner, generation in
+            owner.handlePipFailedToStart(error: error, generation: generation)
+        }
+    }
+
+    func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        runOnMainActor { owner, generation in
+            owner.handlePipWillStop(generation: generation)
+        }
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        runOnMainActor { owner, generation in
+            owner.handlePipDidStop(generation: generation)
+        }
+    }
+
+    func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
+    ) {
+        let generation = self.generation
+        nonisolated(unsafe) let handler = completionHandler
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                guard let owner else {
+                    handler(false)
+                    return
+                }
+                owner.handlePipRestoreUserInterface(generation: generation, completionHandler: handler)
+            }
+        } else {
+            DispatchQueue.main.async { [weak owner] in
+                MainActor.assumeIsolated {
+                    guard let owner else {
+                        handler(false)
+                        return
+                    }
+                    owner.handlePipRestoreUserInterface(generation: generation, completionHandler: handler)
+                }
+            }
+        }
+    }
+
+    // MARK: AVPictureInPictureSampleBufferPlaybackDelegate
+
+    func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        setPlaying playing: Bool
+    ) {
+        let generation = self.generation
+        Task { @MainActor [weak owner] in
+            owner?.handlePipSetPlaying(playing, generation: generation)
+        }
+    }
+
+    func pictureInPictureControllerTimeRangeForPlayback(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) -> CMTimeRange {
+        let duration = snapshotLock.withLock { $0.duration }
+        guard duration > 0 else {
+            return CMTimeRange(start: .negativeInfinity, duration: .positiveInfinity)
+        }
+        return CMTimeRange(start: .zero, duration: CMTime(seconds: duration, preferredTimescale: 600))
+    }
+
+    func pictureInPictureControllerIsPlaybackPaused(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) -> Bool {
+        let isPlaying = snapshotLock.withLock { $0.isPlaying }
+        return !isPlaying
+    }
+
+    func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        didTransitionToRenderSize newRenderSize: CMVideoDimensions
+    ) {}
+
+    func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        skipByInterval skipInterval: CMTime,
+        completion completionHandler: @escaping () -> Void
+    ) {
+        let generation = self.generation
+        let delta = skipInterval.seconds
+        nonisolated(unsafe) let handler = completionHandler
+        Task { @MainActor [weak owner] in
+            guard let owner else {
+                handler()
+                return
+            }
+            owner.handlePipSkip(by: delta, generation: generation) {
+                handler()
+            }
+        }
+    }
+
+    func pictureInPictureControllerShouldProhibitBackgroundAudioPlayback(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) -> Bool {
+        false
+    }
+}
+
 private struct SubtitleTrackMetadata {
     let title: String
     let language: String
@@ -1738,12 +2420,51 @@ private struct SubtitleTrackMetadata {
 
 private final class KSSystemHooksToken: @unchecked Sendable {
     var routeObserver: NSObjectProtocol?
+    var didEnterBackgroundObserver: NSObjectProtocol?
+    var willEnterForegroundObserver: NSObjectProtocol?
+    var didBecomeActiveObserver: NSObjectProtocol?
+    var sceneDidEnterBackgroundObserver: NSObjectProtocol?
+    var sceneWillEnterForegroundObserver: NSObjectProtocol?
+    var sceneDidActivateObserver: NSObjectProtocol?
+
+    func removeAll() {
+        let observers = [
+            routeObserver,
+            didEnterBackgroundObserver,
+            willEnterForegroundObserver,
+            didBecomeActiveObserver,
+            sceneDidEnterBackgroundObserver,
+            sceneWillEnterForegroundObserver,
+            sceneDidActivateObserver
+        ]
+        routeObserver = nil
+        didEnterBackgroundObserver = nil
+        willEnterForegroundObserver = nil
+        didBecomeActiveObserver = nil
+        sceneDidEnterBackgroundObserver = nil
+        sceneWillEnterForegroundObserver = nil
+        sceneDidActivateObserver = nil
+        for observer in observers.compactMap({ $0 }) {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
 
     deinit {
-        guard let observer = routeObserver else { return }
-        nonisolated(unsafe) let token = observer
+        let observers = [
+            routeObserver,
+            didEnterBackgroundObserver,
+            willEnterForegroundObserver,
+            didBecomeActiveObserver,
+            sceneDidEnterBackgroundObserver,
+            sceneWillEnterForegroundObserver,
+            sceneDidActivateObserver
+        ].compactMap { $0 }
+        guard !observers.isEmpty else { return }
+        nonisolated(unsafe) let tokens = observers
         DispatchQueue.main.async {
-            NotificationCenter.default.removeObserver(token)
+            for token in tokens {
+                NotificationCenter.default.removeObserver(token)
+            }
         }
     }
 }

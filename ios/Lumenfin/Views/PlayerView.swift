@@ -38,6 +38,10 @@ public struct PlayerView: View {
     @State private var copiedURL = false
     @State private var didStopController = false
     @State private var didPersistOnClose = false
+    @State private var remoteSkipSegments: [SkipSegment] = []
+    @State private var skipLookupTask: Task<Void, Never>?
+    @State private var recentlySkippedSegmentId: String?
+    @State private var recentlySkippedAt: Date = .distantPast
 
     private let quickSpeedPresets: [Float] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
 
@@ -53,24 +57,37 @@ public struct PlayerView: View {
     }
 
     private var isBufferingIndicatorVisible: Bool {
-        (controller.isBuffering || controller.isPausedForCache) && !controller.hasError
+        (controller.isBuffering || controller.isPausedForCache) && !controller.hasError && !controller.isPipActive
     }
 
     private var isTelemetryVisible: Bool {
-        (showTelemetry || store.verifyShowTelemetry) && !controller.hasError
+        (showTelemetry || store.verifyShowTelemetry) && !controller.hasError && !controller.isPipActive
     }
 
     private var isHUDVisible: Bool {
-        !controller.hasError && !isLocked && showControls && activeSheet == nil
+        !controller.hasError && !controller.isPipActive && !isLocked && showControls && activeSheet == nil
     }
 
     private var canAutoHide: Bool {
-        showControls && controller.isPlaying && !controller.didEndPlayback && !controller.hasError
-            && !isScrubbing && !isChoosingSpeed && activeSheet == nil
+        showControls && controller.isPlaying && !controller.isPipActive && !controller.didEndPlayback
+            && !controller.hasError && !isScrubbing && !isChoosingSpeed && activeSheet == nil
     }
 
     private var upNextWindowSeconds: Double {
         Double(max(0, store.nextVideoCountdownSecs))
+    }
+
+    private var effectiveSkipSegments: [SkipSegment] {
+        guard store.skipSegmentsEnabled else { return [] }
+        let chapterSegments = SkipSegmentResolver.segments(
+            from: controller.chapters,
+            duration: controller.duration
+        )
+        return SkipSegmentResolver.merge(
+            chapterSegments: chapterSegments,
+            remoteSegments: remoteSkipSegments,
+            duration: controller.duration
+        )
     }
 
     private var selectedAudioPillTitle: String {
@@ -165,134 +182,181 @@ public struct PlayerView: View {
     }
 
     public var body: some View {
-        ZStack {
-            // Layer 0: True OLED black backdrop
-            LumenfinTheme.pureBlack
-                .ignoresSafeArea()
+        GeometryReader { viewport in
+            let drawerWidth = sideDrawerWidth(for: viewport.size)
+            let drawerTrailingMargin = max(viewport.safeAreaInsets.trailing, 10)
+            let subtitleTrailingObstruction: CGFloat = activeSheet != nil
+                ? (drawerWidth + drawerTrailingMargin)
+                : 0
 
-            // Layer 1: Video surface
-            KSPlayerSurfaceView(controller: controller)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
+            ZStack {
+                // Layer 0: True OLED black backdrop
+                LumenfinTheme.pureBlack
+                    .ignoresSafeArea()
 
-            // Layer 1.5: Native styled subtitle overlay
-            PlayerSubtitleOverlay(
-                lines: controller.activeSubtitleLines,
-                attributedLines: controller.activeSubtitleAttributedLines,
-                image: controller.activeSubtitleImage,
-                appearance: store.subtitleAppearance,
-                backgroundColor: store.subtitleBackgroundColor,
-                outlineColor: store.subtitleOutlineColor,
-                assStyling: store.assStyling,
-                subtitleScale: 1.0,
-                subtitleOffset: 95,
-                isHUDVisible: isHUDVisible
-            )
-            .allowsHitTesting(false)
-
-            // Layer 2: Full-screen landscape gesture layer
-            PlayerGestureOverlay(
-                isLocked: isLocked,
-                seekInterval: store.seekIntervalSeconds,
-                onSingleTap: {
-                    toggleControls()
-                },
-                onDoubleTapSeek: { delta in
-                    controller.seek(by: delta)
-                    if showControls {
-                        scheduleControlsHide()
-                    }
-                },
-                onDoubleTapCenter: {
-                    togglePlayPauseAndPersist()
-                },
-                onPinchFillMode: { shouldFill in
-                    let mode: VideoFillMode = shouldFill ? .fill : .fit
-                    store.videoFillMode = mode
-                    controller.setFillMode(mode)
-                },
-                onLongPressBoost: { active in
-                    controller.setTemporaryBoostRate(active)
-                }
-            )
-            .ignoresSafeArea()
-
-            // Layer 3: Quality telemetry inspector card (interactive copy button when HUD visible)
-            if isTelemetryVisible {
-                telemetryOverlay
-                    .allowsHitTesting(isHUDVisible)
-                    .transition(.opacity)
-            }
-
-            // Layer 4: Buffering / caching spinner when HUD center button is not shown
-            if isBufferingIndicatorVisible && (!isHUDVisible) {
-                ProgressView()
-                    .progressViewStyle(.circular)
-                    .tint(.white)
-                    .scaleEffect(1.3)
-                    .padding(20)
-                    .nativeGlassSurface(in: Circle())
+                // Layer 1: Video surface
+                KSPlayerSurfaceView(controller: controller)
+                    .ignoresSafeArea()
                     .allowsHitTesting(false)
-                    .transition(.opacity)
-            }
 
-            // Layer 5: Lock indicator OR full landscape frosted-glass HUD (hidden while drawer is open)
-            if !controller.hasError && activeSheet == nil {
-                if isLocked {
-                    if showControls {
-                        lockedUnlockOverlay
-                            .transition(.opacity.combined(with: .scale(scale: 0.94)))
-                    }
-                } else if showControls {
-                    hudOverlay
+                // Layer 1.5: Native styled subtitle overlay
+                if !controller.isPipActive {
+                    PlayerSubtitleOverlay(
+                        cueLines: controller.activeSubtitleCues,
+                        image: controller.activeSubtitleImage,
+                        appearance: store.subtitleAppearance,
+                        backgroundColor: store.subtitleBackgroundColor,
+                        outlineColor: store.subtitleOutlineColor,
+                        assStyling: store.assStyling,
+                        isHUDVisible: isHUDVisible,
+                        trailingObstruction: subtitleTrailingObstruction
+                    )
+                    .allowsHitTesting(false)
+                }
+
+                // Layer 2: Full-screen landscape gesture layer
+                if !controller.isPipActive {
+                    PlayerGestureOverlay(
+                        isLocked: isLocked,
+                        seekInterval: store.seekIntervalSeconds,
+                        onSingleTap: {
+                            toggleControls()
+                        },
+                        onDoubleTapSeek: { delta in
+                            controller.seek(by: delta)
+                            if showControls {
+                                scheduleControlsHide()
+                            }
+                        },
+                        onDoubleTapCenter: {
+                            togglePlayPauseAndPersist()
+                        },
+                        onPinchFillMode: { shouldFill in
+                            let mode: VideoFillMode = shouldFill ? .fill : .fit
+                            store.videoFillMode = mode
+                            controller.setFillMode(mode)
+                        },
+                        onLongPressBoost: { active in
+                            controller.setTemporaryBoostRate(active)
+                        }
+                    )
+                    .ignoresSafeArea()
+                    .allowsHitTesting(activeSheet == nil)
+                }
+
+                // Layer 2.5: Clean Picture in Picture active controls (AVKit renders the centered PiP indicator natively)
+                if controller.isPipActive && !controller.isPipStopping && !controller.hasError {
+                    pipActiveOverlay
                         .transition(.opacity)
                 }
-            }
 
-            // Layer 5.5: Stremio "Up Next" floating glass popup card (isolated leaf observer so PlayerView never re-evaluates at 10 Hz)
-            if let next = nextEpisode,
-               !dismissedNextEpisodePopup,
-               !controller.hasError,
-               activeSheet == nil,
-               !isLocked
-            {
-                PlayerUpNextOverlay(
-                    controller: controller,
-                    episode: next,
-                    upNextWindowSeconds: upNextWindowSeconds,
-                    autoplayNextEpisode: store.autoplayNextEpisode,
-                    isHUDVisible: isHUDVisible,
-                    isLoadingNextEpisode: isLoadingNextEpisode,
-                    onDismiss: {
-                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
-                            dismissedNextEpisodePopup = true
+                // Layer 3: Quality telemetry inspector card (interactive copy button when HUD visible)
+                if isTelemetryVisible {
+                    telemetryOverlay
+                        .allowsHitTesting(isHUDVisible)
+                        .transition(.opacity)
+                }
+
+                // Layer 4: Buffering / caching spinner when HUD center button is not shown
+                if isBufferingIndicatorVisible && (!isHUDVisible) && activeSheet == nil {
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .tint(.white)
+                        .scaleEffect(1.3)
+                        .padding(20)
+                        .nativeGlassSurface(in: Circle())
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
+
+                // Layer 5: Lock indicator OR full landscape frosted-glass HUD (hidden while drawer is open or in PiP)
+                if !controller.hasError && !controller.isPipActive && activeSheet == nil {
+                    if isLocked {
+                        if showControls {
+                            lockedUnlockOverlay
+                                .transition(.opacity.combined(with: .scale(scale: 0.94)))
                         }
-                    },
-                    onPlayNext: {
-                        Task {
-                            let error = await switchToEpisode(next)
-                            if let error {
-                                nextEpisodeError = error
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    showControls = true
+                    } else if showControls {
+                        hudOverlay
+                            .transition(.opacity)
+                    }
+                }
+
+                // Layer 5.25: Floating "Skip Intro" / "Skip Recap" glass pill (isolated 10 Hz leaf observer)
+                if store.skipSegmentsEnabled,
+                   !controller.hasError,
+                   !controller.isPipActive,
+                   !isLocked,
+                   activeSheet == nil,
+                   !isScrubbing,
+                   !controller.didEndPlayback
+                {
+                    PlayerSkipSegmentOverlay(
+                        controller: controller,
+                        segments: effectiveSkipSegments,
+                        hasNextEpisode: nextEpisode != nil && !dismissedNextEpisodePopup,
+                        upNextWindowSeconds: upNextWindowSeconds,
+                        recentlySkippedSegmentId: recentlySkippedSegmentId,
+                        recentlySkippedAt: recentlySkippedAt,
+                        isHUDVisible: isHUDVisible,
+                        onSkip: { segment in
+                            skipSegment(segment)
+                        }
+                    )
+                }
+
+                // Layer 5.5: Stremio "Up Next" floating glass popup card (isolated 10 Hz leaf observer)
+                if let next = nextEpisode,
+                   !dismissedNextEpisodePopup,
+                   !controller.hasError,
+                   !controller.isPipActive,
+                   activeSheet == nil,
+                   !isLocked
+                {
+                    PlayerUpNextOverlay(
+                        controller: controller,
+                        episode: next,
+                        upNextWindowSeconds: upNextWindowSeconds,
+                        autoplayNextEpisode: store.autoplayNextEpisode,
+                        isHUDVisible: isHUDVisible,
+                        isLoadingNextEpisode: isLoadingNextEpisode,
+                        onDismiss: {
+                            withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                                dismissedNextEpisodePopup = true
+                            }
+                        },
+                        onPlayNext: {
+                            Task {
+                                let error = await switchToEpisode(next)
+                                if let error {
+                                    nextEpisodeError = error
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        showControls = true
+                                    }
                                 }
                             }
                         }
-                    }
-                )
-            }
+                    )
+                }
 
-            // Layer 6: Playback error recovery card
-            if controller.hasError {
-                errorOverlayCard
-                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
-            }
+                // Layer 6: Playback error recovery card
+                if controller.hasError {
+                    errorOverlayCard
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                }
 
-        }
-        .sheet(item: $activeSheet) { sheet in
-            playerSheet(for: sheet)
-                .tint(LumenfinTheme.accent)
-                .presentationSizing(.form)
+                // Layer 7: Landscape trailing side drawer (Tracks / Subtitles / Settings / Episodes)
+                if let sheet = activeSheet {
+                    sideDrawerOverlay(
+                        for: sheet,
+                        drawerWidth: drawerWidth,
+                        safeAreaInsets: viewport.safeAreaInsets
+                    )
+                    .transition(.opacity)
+                    .zIndex(50)
+                }
+            }
+            .animation(.spring(response: 0.28, dampingFraction: 0.88), value: activeSheet)
         }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
@@ -308,6 +372,23 @@ public struct PlayerView: View {
         }
         .onChange(of: canAutoHide) { _, _ in
             scheduleControlsHide()
+        }
+        .onChange(of: controller.isPipActive) { _, isPipActive in
+            if isPipActive {
+                hideControlsTask?.cancel()
+                activeSheet = nil
+                isChoosingSpeed = false
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showControls = false
+                }
+            } else {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showControls = !controller.isPlaying
+                }
+                if !controller.isPlaying {
+                    hideControlsTask?.cancel()
+                }
+            }
         }
         .onChange(of: controller.didEndPlayback) { _, didEnd in
             if didEnd {
@@ -332,6 +413,7 @@ public struct PlayerView: View {
         }
         .onDisappear {
             hideControlsTask?.cancel()
+            skipLookupTask?.cancel()
             if !didStopController {
                 if !controller.didEndPlayback && !didPersistOnClose {
                     didPersistOnClose = true
@@ -368,7 +450,62 @@ public struct PlayerView: View {
         }
     }
 
-    // MARK: - Playback sheets
+    // MARK: - Playback Side Drawer
+
+    private func sideDrawerWidth(for viewportSize: CGSize) -> CGFloat {
+        let totalWidth = viewportSize.width
+        let preferred = totalWidth * 0.47
+        return min(max(preferred, 336), 400)
+    }
+
+    private func sideDrawerOverlay(
+        for sheet: ActiveSheet,
+        drawerWidth: CGFloat,
+        safeAreaInsets: EdgeInsets
+    ) -> some View {
+        let trailingPad = max(12 - safeAreaInsets.trailing, 4)
+
+        return ZStack(alignment: .trailing) {
+            Color.black.opacity(0.28)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    dismissSideDrawer()
+                }
+                .accessibilityHidden(true)
+
+            playerSheet(for: sheet)
+                .tint(LumenfinTheme.accent)
+                .frame(width: drawerWidth)
+                .frame(maxHeight: .infinity)
+                .background {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                .fill(Color(hex: 0x0C0C11, alpha: 0.84))
+                        )
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .strokeBorder(LumenfinTheme.borderGlass, lineWidth: 1)
+                )
+                .shadow(color: Color.black.opacity(0.55), radius: 24, x: -6, y: 0)
+                .padding(.top, 10)
+                .padding(.bottom, 10)
+                .padding(.trailing, trailingPad)
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+        }
+    }
+
+    private func dismissSideDrawer() {
+        withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
+            activeSheet = nil
+        }
+        if showControls {
+            scheduleControlsHide()
+        }
+    }
 
     @ViewBuilder
     private func playerSheet(for sheet: ActiveSheet) -> some View {
@@ -379,7 +516,7 @@ public struct PlayerView: View {
                 session: session,
                 initialTab: initialTab,
                 onClose: {
-                    activeSheet = nil
+                    dismissSideDrawer()
                 }
             )
         case .settings:
@@ -395,7 +532,7 @@ public struct PlayerView: View {
                     copyStreamURL()
                 },
                 onClose: {
-                    activeSheet = nil
+                    dismissSideDrawer()
                 }
             )
         case .episodes(let initialTab):
@@ -403,7 +540,7 @@ public struct PlayerView: View {
                 session: session,
                 initialTab: initialTab,
                 onClose: {
-                    activeSheet = nil
+                    dismissSideDrawer()
                 },
                 onSelectEpisode: { episode in
                     await switchToEpisode(episode)
@@ -412,6 +549,39 @@ public struct PlayerView: View {
                     switchToStream(chosenStream)
                 }
             )
+        }
+    }
+
+    // MARK: - Picture in Picture Overlay
+
+    private var pipActiveOverlay: some View {
+        GeometryReader { proxy in
+            let hInset = max(proxy.safeAreaInsets.leading, proxy.safeAreaInsets.trailing, 24)
+            let bottomInset = max(proxy.safeAreaInsets.bottom, 14)
+            let leadingPad = max(0, hInset - proxy.safeAreaInsets.leading)
+            let bottomPad = max(0, bottomInset - proxy.safeAreaInsets.bottom)
+
+            ZStack {
+                VStack {
+                    HStack {
+                        Button("Close Player", systemImage: "chevron.left", action: closePlayer)
+                            .lumenfinIconButton(size: .large)
+                            .padding(.leading, leadingPad)
+                            .padding(.top, 16)
+                        Spacer()
+                    }
+                    Spacer()
+                    Button {
+                        controller.stopPictureInPicture()
+                    } label: {
+                        Label("Return to Full Screen", systemImage: "pip.exit")
+                    }
+                    .lumenfinButton(.secondary, size: .large)
+                    .padding(.bottom, bottomPad + 16)
+                    .accessibilityLabel("Return to Full Screen")
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -685,6 +855,7 @@ public struct PlayerView: View {
             PlayerTimelineRow(
                 controller: controller,
                 seekInterval: store.seekIntervalSeconds,
+                skipSegments: effectiveSkipSegments,
                 isScrubbing: $isScrubbing,
                 onCancelAutoHide: { hideControlsTask?.cancel() },
                 onScheduleAutoHide: { scheduleControlsHide() }
@@ -788,6 +959,52 @@ public struct PlayerView: View {
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .onDisappear { isChoosingSpeed = false }
+    }
+
+    // MARK: - Skip Intro / Skip Recap Helpers
+
+    private func skipSegment(_ segment: SkipSegment) {
+        let target: Double
+        if controller.duration.isFinite && controller.duration > 1 {
+            target = min(segment.endTime, max(0, controller.duration - 0.5))
+        } else {
+            target = segment.endTime
+        }
+        recentlySkippedSegmentId = segment.id
+        recentlySkippedAt = Date()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        controller.seek(to: target)
+        if showControls {
+            scheduleControlsHide()
+        }
+    }
+
+    private func loadSkipSegments(for session: PlaybackSession) {
+        skipLookupTask?.cancel()
+        remoteSkipSegments = []
+        recentlySkippedSegmentId = nil
+        recentlySkippedAt = .distantPast
+
+        guard store.skipSegmentsEnabled else { return }
+
+        let query = SkipLookupQuery.parse(
+            metaId: session.meta.id,
+            metaKind: session.meta.kind,
+            videoId: session.videoId,
+            season: session.episode?.season,
+            episode: session.episode?.episode
+        )
+        guard query.hasRemoteLookupKey else { return }
+
+        let sessionId = session.id
+        skipLookupTask = Task {
+            let fetched = await SkipSegmentService.shared.fetchSegments(for: query)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard self.session.id == sessionId else { return }
+                self.remoteSkipSegments = fetched
+            }
+        }
     }
 
     private func hudIconButton(
@@ -917,6 +1134,7 @@ public struct PlayerView: View {
         didTriggerAutoplayNext = false
         isScrubbing = false
         showControls = true
+        loadSkipSegments(for: session)
 
         let appStore = store
         showTelemetry = appStore.showPlayerStats
@@ -997,6 +1215,9 @@ public struct PlayerView: View {
 
     private func closePlayer() {
         hideControlsTask?.cancel()
+        if controller.isPipActive {
+            controller.stopPictureInPicture()
+        }
         if let onClose {
             // Pause on the current frame while the transition curtain fades to black;
             // onDisappear stops and tears down KSPlayer once fully covered.
@@ -1164,6 +1385,7 @@ public struct PlayerView: View {
 private struct PlayerTimelineRow: View {
     let controller: KSPlayerController
     let seekInterval: Int
+    let skipSegments: [SkipSegment]
     @Binding var isScrubbing: Bool
     let onCancelAutoHide: () -> Void
     let onScheduleAutoHide: () -> Void
@@ -1190,6 +1412,7 @@ private struct PlayerTimelineRow: View {
                 duration: duration,
                 bufferedTime: controller.bufferedTime,
                 seekInterval: seekInterval,
+                skipSegments: skipSegments,
                 onScrubStart: {
                     isScrubbing = true
                     scrubTime = controller.currentTime
@@ -1228,6 +1451,90 @@ private struct PlayerTimelineRow: View {
         }
         .font(.system(size: 13, weight: .medium).monospacedDigit())
         .lineLimit(1)
+    }
+}
+
+/// Isolates Skip Intro / Skip Recap 10 Hz time checks from `PlayerView.body`.
+private struct PlayerSkipSegmentOverlay: View {
+    let controller: KSPlayerController
+    let segments: [SkipSegment]
+    let hasNextEpisode: Bool
+    let upNextWindowSeconds: Double
+    let recentlySkippedSegmentId: String?
+    let recentlySkippedAt: Date
+    let isHUDVisible: Bool
+    let onSkip: (SkipSegment) -> Void
+
+    private var isUpNextActive: Bool {
+        guard hasNextEpisode else { return false }
+        if controller.didEndPlayback { return true }
+        guard upNextWindowSeconds > 0 else { return false }
+        return controller.duration > max(upNextWindowSeconds, 20)
+            && controller.currentTime > 0
+            && (controller.duration - controller.currentTime) <= upNextWindowSeconds
+    }
+
+    private var activeSegment: SkipSegment? {
+        guard !isUpNextActive, !segments.isEmpty else { return nil }
+        guard let segment = SkipSegmentResolver.activeSegment(
+            in: segments,
+            at: controller.currentTime
+        ) else {
+            return nil
+        }
+        if segment.id == recentlySkippedSegmentId,
+           Date().timeIntervalSince(recentlySkippedAt) < 1.2 {
+            return nil
+        }
+        return segment
+    }
+
+    var body: some View {
+        let segment = activeSegment
+        ZStack {
+            if let segment {
+                GeometryReader { proxy in
+                    let hInset = max(proxy.safeAreaInsets.leading, proxy.safeAreaInsets.trailing, 24)
+                    let bottomInset = max(proxy.safeAreaInsets.bottom, 14)
+                    let trailingPad = max(0, hInset - proxy.safeAreaInsets.trailing)
+                    let bottomPad = max(0, bottomInset - proxy.safeAreaInsets.bottom)
+                    let bottomOffset = isHUDVisible ? (bottomPad + 114) : (bottomPad + 22)
+
+                    VStack {
+                        Spacer(minLength: 0)
+                        HStack {
+                            Spacer(minLength: 0)
+                            Button {
+                                onSkip(segment)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Text(segment.kind.buttonTitle)
+                                        .font(.system(size: 14.5, weight: .bold))
+                                        .foregroundStyle(LumenfinTheme.fgPrimary)
+
+                                    Image(systemName: "forward.end.fill")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundStyle(LumenfinTheme.fgPrimary)
+                                }
+                                .padding(.horizontal, 18)
+                                .frame(minHeight: 44)
+                                .nativeGlassSurface(in: Capsule())
+                                .shadow(color: Color.black.opacity(0.35), radius: 10, y: 4)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("skip-segment-button")
+                            .accessibilityLabel(segment.kind.buttonTitle)
+                            .padding(.trailing, trailingPad)
+                            .padding(.bottom, bottomOffset)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .animation(.easeInOut(duration: 0.22), value: isHUDVisible)
+                }
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: segment?.id)
     }
 }
 

@@ -167,14 +167,16 @@ public struct AddonsSettingsView: View {
             "audio", "playback", "player", "engine", "ksplayer", "preferred",
             "infuse", "vlc", "seek", "interval", "hdr", "aspect", "fill",
             "channels", "stereo", "surround", "5.1", "7.1", "speed", "clock", "debug",
-            "stats", "telemetry", "next episode", "countdown", "language"
+            "stats", "telemetry", "next episode", "countdown", "language",
+            "skip", "intro", "recap", "segments"
         )
     }
 
     private var showSubtitlesCard: Bool {
         matchesSearch(
             "subtitles", "captions", "language", "font", "size", "bold", "color", "silver",
-            "background", "opacity", "outline", "vertical", "position", "ass", "styling"
+            "background", "opacity", "outline", "shadow", "vertical", "position", "offset",
+            "ass", "styling", "preset", "stremio", "cinema", "rounded", "serif", "mono"
         )
     }
 
@@ -713,6 +715,23 @@ public struct AddonsSettingsView: View {
 
             Toggle(
                 isOn: Binding(
+                    get: { store.skipSegmentsEnabled },
+                    set: { store.skipSegmentsEnabled = $0 }
+                )
+            ) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Skip Intro & Recap")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(LumenfinTheme.fgPrimary)
+                    Text("Highlight intros and recaps on the timeline and show a skip button.")
+                        .font(.caption)
+                        .foregroundStyle(LumenfinTheme.fgTertiary)
+                }
+            }
+            .tint(LumenfinTheme.accent)
+
+            Toggle(
+                isOn: Binding(
                     get: { store.autoplayNextEpisode },
                     set: { store.autoplayNextEpisode = $0 }
                 )
@@ -750,9 +769,9 @@ public struct AddonsSettingsView: View {
 
     private var subtitlesCard: some View {
         let appearance = store.subtitleAppearance
-        let fontSizePoints = Int(appearance.fontSize.rounded())
-        let opacityPercent = Int((appearance.backgroundOpacity * 100).rounded())
-        let verticalPos = Int(appearance.verticalMargin.rounded())
+        let isCustomized = appearance != SubtitleAppearance()
+            || store.subtitleBackgroundColor != .none
+            || store.subtitleOutlineColor != .black
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -762,250 +781,70 @@ public struct AddonsSettingsView: View {
 
                 Spacer()
 
-                if appearance != SubtitleAppearance()
-                    || store.subtitleBackgroundColor != .translucentBlack
-                    || store.subtitleOutlineColor != .black
-                {
+                if isCustomized {
                     Button("Reset") {
                         withAnimation(.snappy(duration: 0.18)) {
                             store.subtitleAppearance = SubtitleAppearance()
-                            store.subtitleBackgroundColor = .translucentBlack
+                            store.subtitleBackgroundColor = .none
                             store.subtitleOutlineColor = .black
                         }
                     }
-                    .lumenfinButton(.secondary, size: .small)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(LumenfinTheme.fgPrimary)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(LumenfinTheme.surface)
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
+                            )
+                    )
+                    .buttonStyle(.plain)
                 }
             }
 
-            languagePickerRow(
-                title: "Primary Subtitle Language",
-                selection: Binding(
-                    get: { store.primarySubLanguage },
-                    set: { store.primarySubLanguage = $0 }
-                )
+            SubtitlePreviewStage(
+                appearance: appearance,
+                backgroundColor: store.subtitleBackgroundColor,
+                outlineColor: store.subtitleOutlineColor,
+                assStyling: store.assStyling,
+                compact: false
             )
 
-            languagePickerRow(
-                title: "Secondary Subtitle Language",
-                selection: Binding(
-                    get: { store.secondarySubLanguage },
-                    set: { store.secondarySubLanguage = $0 }
+            VStack(alignment: .leading, spacing: 10) {
+                languagePickerRow(
+                    title: "Primary Language",
+                    selection: Binding(
+                        get: { store.primarySubLanguage },
+                        set: { store.primarySubLanguage = $0 }
+                    )
                 )
+
+                Divider().overlay(LumenfinTheme.borderSubtle)
+
+                languagePickerRow(
+                    title: "Secondary Language",
+                    selection: Binding(
+                        get: { store.secondarySubLanguage },
+                        set: { store.secondarySubLanguage = $0 }
+                    )
+                )
+            }
+            .padding(13)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.white.opacity(0.055))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
+                    )
             )
 
-            Divider().overlay(LumenfinTheme.borderSubtle)
-
-            subtitlePreviewStrip(appearance: appearance)
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Text("Font Size")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-
-                    Spacer()
-
-                    Stepper("\(fontSizePoints) pt", value: Binding(
-                        get: { store.subtitleAppearance.fontSize },
-                        set: { size in updateSubtitleAppearance { $0.fontSize = size } }
-                    ), in: SubtitleAppearance.fontSizeRange, step: 2)
-                }
-
-                Slider(
-                    value: Binding(
-                        get: { store.subtitleAppearance.fontSize },
-                        set: { newValue in updateSubtitleAppearance { $0.fontSize = newValue } }
-                    ),
-                    in: SubtitleAppearance.fontSizeRange,
-                    step: 1
-                )
-                .tint(LumenfinTheme.accent)
-            }
-
-            Toggle(
-                isOn: Binding(
-                    get: { store.subtitleAppearance.isBold },
-                    set: { newValue in updateSubtitleAppearance { $0.isBold = newValue } }
-                )
-            ) {
-                Text("Bold Subtitles")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-            }
-            .tint(LumenfinTheme.accent)
-
-            Picker("Text Color", selection: Binding(
-                get: { store.subtitleAppearance.color },
-                set: { value in updateSubtitleAppearance { $0.color = value } }
-            )) {
-                ForEach(SubtitleColorPreset.allCases) { preset in
-                    Label {
-                        Text(preset.title)
-                    } icon: {
-                        LumenfinColorSwatch.circleImage(hex: preset.hexRGB)
-                    }
-                    .tag(preset)
-                }
-            }
-            .pickerStyle(.menu)
-
-            Picker("Background Color", selection: Binding(get: { store.subtitleBackgroundColor }, set: { store.subtitleBackgroundColor = $0 })) {
-                ForEach(SubtitleBackgroundColor.allCases) { bg in
-                    Text(bg.label).tag(bg)
-                }
-            }
-            .pickerStyle(.menu)
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Outline Color")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-
-                Picker("Outline Color", selection: Binding(get: { store.subtitleOutlineColor }, set: { store.subtitleOutlineColor = $0 })) {
-                    ForEach(SubtitleOutlineColor.allCases) { outline in
-                        Text(outline.label).tag(outline)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Background Opacity")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-                    Spacer()
-                    Text("\(opacityPercent)%")
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(LumenfinTheme.fgSecondary)
-                }
-
-                Slider(
-                    value: Binding(
-                        get: { store.subtitleAppearance.backgroundOpacity },
-                        set: { newValue in updateSubtitleAppearance { $0.backgroundOpacity = newValue } }
-                    ),
-                    in: SubtitleAppearance.backgroundOpacityRange,
-                    step: 0.05
-                )
-                .tint(LumenfinTheme.accent)
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Vertical Position")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-                    Spacer()
-                    Text("\(verticalPos) pt")
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(LumenfinTheme.fgSecondary)
-                }
-
-                Slider(
-                    value: Binding(
-                        get: { store.subtitleAppearance.verticalMargin },
-                        set: { newValue in updateSubtitleAppearance { $0.verticalMargin = newValue } }
-                    ),
-                    in: SubtitleAppearance.verticalMarginRange,
-                    step: 2
-                )
-                .tint(LumenfinTheme.accent)
-            }
-
-            Toggle(
-                isOn: Binding(
-                    get: { store.assStyling },
-                    set: { store.assStyling = $0 }
-                )
-            ) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("ASS Subtitles Styling")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-                    Text("Preserve embedded ASS/SSA fonts, colors, and positioning.")
-                        .font(.caption)
-                        .foregroundStyle(LumenfinTheme.fgTertiary)
-                }
-            }
-            .tint(LumenfinTheme.accent)
+            SubtitleStyleEditor(compact: false)
         }
         .padding(.vertical, 6)
-    }
-
-    private func subtitlePreviewStrip(appearance: SubtitleAppearance) -> some View {
-        let clampedOpacity = min(max(appearance.backgroundOpacity, 0.0), 0.85)
-        let hasBackdrop = store.subtitleBackgroundColor != .none && clampedOpacity > 0.01
-
-        return ZStack(alignment: .bottom) {
-            LinearGradient(
-                colors: [
-                    Color(hex: 0x1A1B24),
-                    Color(hex: 0x0F1016),
-                    Color(hex: 0x08080B)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .overlay(alignment: .topLeading) {
-                Text("PREVIEW")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .tracking(0.8)
-                    .foregroundStyle(LumenfinTheme.fgMuted)
-                    .padding(.horizontal, 10)
-                    .padding(.top, 8)
-            }
-
-            Text("The spice must flow.")
-                .font(.system(size: CGFloat(appearance.fontSize), weight: appearance.isBold ? .bold : .medium))
-                .foregroundStyle(Color(hex: appearance.color.hexRGB))
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-                .minimumScaleFactor(0.65)
-                .shadow(
-                    color: store.subtitleOutlineColor == .none ? .clear : Color.black.opacity(0.92),
-                    radius: 2,
-                    x: 0,
-                    y: 1.5
-                )
-                .padding(.horizontal, hasBackdrop ? 12 : 4)
-                .padding(.vertical, hasBackdrop ? 5 : 2)
-                .background {
-                    if hasBackdrop {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(subtitlePreviewBackgroundColor(opacity: clampedOpacity))
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.top, 22)
-                .padding(.bottom, 12)
-        }
-        .frame(maxWidth: .infinity, minHeight: 88)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-        )
-    }
-
-    private func subtitlePreviewBackgroundColor(opacity: Double) -> Color {
-        switch store.subtitleBackgroundColor {
-        case .none:
-            return .clear
-        case .charcoal:
-            return Color(hex: 0x151515, alpha: opacity)
-        case .solidBlack:
-            return Color.black
-        case .translucentBlack:
-            return Color.black.opacity(opacity)
-        }
-    }
-
-    private func updateSubtitleAppearance(_ mutate: (inout SubtitleAppearance) -> Void) {
-        var updated = store.subtitleAppearance
-        mutate(&updated)
-        store.subtitleAppearance = updated
     }
 
     // MARK: - Add-ons Management

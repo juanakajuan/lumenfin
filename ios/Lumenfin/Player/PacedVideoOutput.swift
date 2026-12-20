@@ -2,17 +2,15 @@ import AVFoundation
 @preconcurrency import KSPlayer
 import UIKit
 
-final class PacedVideoOutput: UIView, @preconcurrency VideoOutput, @preconcurrency OutputRenderSourceDelegate {
+final class PacedVideoOutput: UIView, @preconcurrency VideoOutput, @preconcurrency OutputRenderSourceDelegate, @preconcurrency DisplayLayerDelegate {
     private let renderer: MetalPlayView
     private var displayLink: CADisplayLink?
     private var sourceFPS: Float = 0
     private var readingPreview = false
 
     weak var renderSource: OutputRenderSourceDelegate?
-    var displayLayerDelegate: DisplayLayerDelegate? {
-        get { renderer.displayLayerDelegate }
-        set { renderer.displayLayerDelegate = newValue }
-    }
+    weak var displayLayerDelegate: DisplayLayerDelegate?
+    var onDisplayLayerChanged: (@MainActor (AVSampleBufferDisplayLayer) -> Void)?
     var options: KSOptions {
         get { renderer.options }
         set { renderer.options = newValue }
@@ -29,7 +27,12 @@ final class PacedVideoOutput: UIView, @preconcurrency VideoOutput, @preconcurren
         renderer.frame = bounds
         renderer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         renderer.renderSource = self
+        renderer.displayLayerDelegate = self
         addSubview(renderer)
+    }
+
+    func change(displayLayer: AVSampleBufferDisplayLayer) {
+        onDisplayLayerChanged?(displayLayer)
     }
 
     @available(*, unavailable)

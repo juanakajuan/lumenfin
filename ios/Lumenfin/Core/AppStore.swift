@@ -175,6 +175,14 @@ public final class AppStore {
         }
     }
 
+    public var skipSegmentsEnabled: Bool = true {
+        didSet {
+            if hasLoadedProfile, skipSegmentsEnabled != oldValue {
+                scheduleSave()
+            }
+        }
+    }
+
     public var autoplayNextEpisode: Bool = true {
         didSet {
             if hasLoadedProfile, autoplayNextEpisode != oldValue {
@@ -247,7 +255,7 @@ public final class AppStore {
         }
     }
 
-    public var subtitleBackgroundColor: SubtitleBackgroundColor = .translucentBlack {
+    public var subtitleBackgroundColor: SubtitleBackgroundColor = .none {
         didSet {
             if hasLoadedProfile, subtitleBackgroundColor != oldValue {
                 scheduleSave()
@@ -2926,6 +2934,7 @@ public final class AppStore {
             blurUnwatched: blurUnwatched,
             showPlayerClock: showPlayerClock,
             showPlayerStats: showPlayerStats,
+            skipSegmentsEnabled: skipSegmentsEnabled,
             autoplayNextEpisode: autoplayNextEpisode,
             nextVideoCountdownSecs: nextVideoCountdownSecs,
             defaultPlaybackSpeed: defaultPlaybackSpeed,
@@ -2996,6 +3005,7 @@ public final class AppStore {
         blurUnwatched = profile.blurUnwatched
         showPlayerClock = profile.showPlayerClock
         showPlayerStats = profile.showPlayerStats
+        skipSegmentsEnabled = profile.skipSegmentsEnabled
         autoplayNextEpisode = profile.autoplayNextEpisode
         nextVideoCountdownSecs = profile.nextVideoCountdownSecs
         defaultPlaybackSpeed = profile.defaultPlaybackSpeed.isFinite && profile.defaultPlaybackSpeed > 0
