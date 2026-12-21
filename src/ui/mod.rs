@@ -108,6 +108,32 @@ fn printable_from_keystroke(k: &Keystroke) -> Option<&str> {
     None
 }
 
+fn nav_direction_from_keystroke(
+    k: &Keystroke,
+    allow_alt_arrows: bool,
+) -> Option<NavigationDirection> {
+    if !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform && !k.modifiers.shift {
+        match k.key.as_str() {
+            "back" => return Some(NavigationDirection::Back),
+            "forward" => return Some(NavigationDirection::Forward),
+            _ => {}
+        }
+    }
+    if allow_alt_arrows
+        && k.modifiers.alt
+        && !k.modifiers.control
+        && !k.modifiers.platform
+        && !k.modifiers.shift
+    {
+        match k.key.as_str() {
+            "left" => return Some(NavigationDirection::Back),
+            "right" => return Some(NavigationDirection::Forward),
+            _ => {}
+        }
+    }
+    None
+}
+
 impl Session {
     fn active_input_mut(&mut self) -> Option<(&mut String, InputKind)> {
         match self.active_input {
@@ -295,6 +321,13 @@ impl Session {
             return;
         }
 
+        if let Some(direction) = nav_direction_from_keystroke(k, false) {
+            if self.handle_nav_direction(direction) {
+                cx.notify();
+            }
+            return;
+        }
+
         if self.pending_episode.is_some() && !self.data.external_player {
             if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
                 return;
@@ -452,6 +485,15 @@ impl Session {
             return;
         }
 
+        if (self.active_input == ActiveInput::None || self.active_input == ActiveInput::Search)
+            && let Some(direction) = nav_direction_from_keystroke(k, true)
+        {
+            if self.handle_nav_direction(direction) {
+                cx.notify();
+            }
+            return;
+        }
+
         if k.key.as_str() == "escape" {
             if self.cw_context_menu.is_some() {
                 self.cw_context_menu = None;
@@ -583,7 +625,9 @@ impl Session {
                 "6" => self.navigate(Page::Settings),
                 "0" => self.open_search(),
                 "f" => window.toggle_fullscreen(),
-                "backspace" => self.previous(),
+                "backspace" => {
+                    self.previous();
+                }
                 _ => return,
             }
             cx.notify();
@@ -779,7 +823,23 @@ impl Render for Session {
                 .size_full()
                 .text_color(ca(FG_PRIMARY))
                 .track_focus(&self.focus)
-                .on_key_down(cx.listener(Self::key));
+                .on_key_down(cx.listener(Self::key))
+                .on_mouse_down(
+                    MouseButton::Navigate(NavigationDirection::Back),
+                    cx.listener(|s, _, _, cx| {
+                        if s.handle_nav_direction(NavigationDirection::Back) {
+                            cx.notify();
+                        }
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Navigate(NavigationDirection::Forward),
+                    cx.listener(|s, _, _, cx| {
+                        if s.handle_nav_direction(NavigationDirection::Forward) {
+                            cx.notify();
+                        }
+                    }),
+                );
             let root = if self.native_video_ready {
                 root
             } else {
@@ -920,7 +980,89 @@ impl Render for Session {
             None
         };
 
-        let toast_bottom = if ext_bar.is_some() { 92. } else { 22. };
+        let update_bottom = if ext_bar.is_some() { 92. } else { 22. };
+        let update_banner = self.update_watch.banner_visible().then(|| {
+            div()
+                .id("update-banner-wrap")
+                .absolute()
+                .bottom(sp(update_bottom))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id("update-banner")
+                        .max_w(sp(560.))
+                        .pl(sp(16.))
+                        .pr(sp(10.))
+                        .py(sp(9.))
+                        .rounded_full()
+                        .bg(glass_modal_bg())
+                        .border_1()
+                        .border_color(c(ACCENT))
+                        .shadow(glass_shadow_lg())
+                        .flex()
+                        .items_center()
+                        .gap(sp(12.))
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(icons::icon(icons::REFRESH, 16., ch(ACCENT)))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ca(FG_PRIMARY))
+                                .child("New changes installed · Restart to apply"),
+                        )
+                        .child(
+                            div()
+                                .id("update-restart-btn")
+                                .h(sp(32.))
+                                .px(sp(14.))
+                                .rounded_full()
+                                .bg(c(ACCENT))
+                                .hover(|s| s.bg(c(ACCENT_HOVER)))
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(cha(FG_PRIMARY))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(sp(6.))
+                                .cursor_pointer()
+                                .child(icons::icon(icons::REFRESH, 13., cha(FG_PRIMARY)))
+                                .child("Restart")
+                                .on_click(cx.listener(|s, _, window, cx| {
+                                    cx.stop_propagation();
+                                    s.restart_for_update(window, cx);
+                                }))
+                                .tip("Restart Lumenfin to apply the installed update"),
+                        )
+                        .child(
+                            div()
+                                .id("update-dismiss-btn")
+                                .size(sp(28.))
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                                .child(icons::icon(icons::CLOSE, 14., cha(FG_SECONDARY)))
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if s.dismiss_update_banner() {
+                                        cx.notify();
+                                    }
+                                }))
+                                .tip("Dismiss until the next update"),
+                        ),
+                )
+        });
+
+        let toast_bottom = 22.
+            + if ext_bar.is_some() { 70. } else { 0. }
+            + if update_banner.is_some() { 64. } else { 0. };
         let toast_text = self
             .toast
             .as_ref()
@@ -959,6 +1101,22 @@ impl Render for Session {
                 cx.listener(|s, _, _, cx| {
                     if s.cw_context_menu.is_some() {
                         s.cw_context_menu = None;
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|s, _, _, cx| {
+                    if s.handle_nav_direction(NavigationDirection::Back) {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|s, _, _, cx| {
+                    if s.handle_nav_direction(NavigationDirection::Forward) {
                         cx.notify();
                     }
                 }),
@@ -1012,6 +1170,7 @@ impl Render for Session {
                         .child("DEV"),
                 )
             })
+            .children(update_banner)
             .children(toast)
             .children(self.render_cw_context_menu(window, cx))
             .children(modal)
@@ -1020,7 +1179,8 @@ impl Render for Session {
 
 #[cfg(test)]
 mod tests {
-    use super::{InputKind, apply_input_chars};
+    use super::{InputKind, apply_input_chars, nav_direction_from_keystroke};
+    use gpui::{Keystroke, Modifiers, NavigationDirection};
 
     #[test]
     fn apply_input_chars_filters_digits_and_caps_pin_length() {
@@ -1063,5 +1223,42 @@ mod tests {
         ));
         assert_eq!(name, "Café Room");
         assert_eq!(name.chars().count(), 9);
+    }
+
+    #[test]
+    fn nav_direction_from_keystroke_matches_browser_keys_and_alt_arrows() {
+        let key = |name: &str, modifiers: Modifiers| Keystroke {
+            modifiers,
+            key: name.to_owned(),
+            key_char: None,
+        };
+        assert_eq!(
+            nav_direction_from_keystroke(&key("back", Modifiers::none()), false),
+            Some(NavigationDirection::Back)
+        );
+        assert_eq!(
+            nav_direction_from_keystroke(&key("forward", Modifiers::none()), false),
+            Some(NavigationDirection::Forward)
+        );
+        assert_eq!(
+            nav_direction_from_keystroke(&key("left", Modifiers::alt()), false),
+            None
+        );
+        assert_eq!(
+            nav_direction_from_keystroke(&key("left", Modifiers::alt()), true),
+            Some(NavigationDirection::Back)
+        );
+        assert_eq!(
+            nav_direction_from_keystroke(&key("right", Modifiers::alt()), true),
+            Some(NavigationDirection::Forward)
+        );
+        assert_eq!(
+            nav_direction_from_keystroke(&key("left", Modifiers::control()), true),
+            None
+        );
+        assert_eq!(
+            nav_direction_from_keystroke(&key("left", Modifiers::alt() | Modifiers::shift()), true),
+            None
+        );
     }
 }
