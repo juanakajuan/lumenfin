@@ -2768,6 +2768,8 @@ impl Session {
         let Some(account) = self.data.sync_account.clone() else {
             return;
         };
+        self.sync_generation = self.sync_generation.wrapping_add(1);
+        self.sync_busy = true;
         self.account_security_form.busy = true;
         self.account_security_form.error = None;
         let g = self.sync_generation;
@@ -4241,12 +4243,12 @@ impl Session {
                 }
             }
             Message::SyncHistoryCleared(g, result) if g == self.sync_generation => {
+                self.sync_busy = false;
                 self.account_security_form.busy = false;
                 match result {
                     Ok(resp) => {
                         self.data.history.clear();
                         if let Some(acc) = &mut self.data.sync_account {
-                            acc.cursor = resp.cursor.max(acc.cursor);
                             acc.last_synced_at_ms = chrono::Utc::now().timestamp_millis();
                         }
                         self.save();
@@ -5393,7 +5395,7 @@ fn should_notify_for_receive(check: ReceiveNotifyCheck) -> bool {
 fn apply_sync_pull(data: &mut Data, pulled: sync::SyncPullResponse) -> sync::MergeSummary {
     let summary = sync::merge_remote(data, pulled.progress, pulled.library);
     if let Some(account) = &mut data.sync_account {
-        account.cursor = pulled.cursor;
+        account.cursor = account.cursor.max(pulled.cursor);
         account.last_synced_at_ms = chrono::Utc::now().timestamp_millis();
     }
     summary
@@ -5700,6 +5702,32 @@ mod tests {
             assert_eq!(since, 11);
             assert_eq!(data.sync_account.as_ref().unwrap().cursor, 13);
         }
+    }
+
+    #[test]
+    fn apply_sync_pull_never_regresses_cursor() {
+        use super::{apply_sync_pull, sync};
+
+        let mut data = Data {
+            sync_account: Some(sync::SyncAccount {
+                server_url: "https://sync.example".into(),
+                account_id: "test".into(),
+                email: "test@example.org".into(),
+                token: "test".into(),
+                cursor: 5,
+                last_synced_at_ms: 0,
+            }),
+            ..Data::default()
+        };
+
+        apply_sync_pull(
+            &mut data,
+            sync::SyncPullResponse {
+                cursor: 2,
+                ..Default::default()
+            },
+        );
+        assert_eq!(data.sync_account.as_ref().unwrap().cursor, 5);
     }
 
     #[test]

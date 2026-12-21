@@ -1484,3 +1484,108 @@ test("live HTTP smoke test for account settings and DELETE endpoints against dev
   });
   assert.equal(afterDelete.status, 401);
 });
+
+test("atomic batch transactions prevent cursor-ahead-of-write and LWW overwrite races", async (t) => {
+  const { d1, close } = createSqliteD1(":memory:");
+  t.after(() => close());
+
+  let batchCalls = 0;
+  const wrappedD1 = {
+    prepare(query) {
+      return d1.prepare(query);
+    },
+    async batch(statements) {
+      batchCalls += 1;
+      return d1.batch(statements);
+    },
+  };
+  const db = new D1SyncDatabase(wrappedD1);
+  await db.createAccount({
+    id: "acc_atomic",
+    email: "atomic@example.com",
+    passwordHash: "hash",
+    createdAtMs: 1_000,
+  });
+
+  const recordOlder = {
+    kind: "movie",
+    meta_id: "tt100",
+    video_id: "tt100",
+    title: "Atomic Movie",
+    poster: null,
+    position_ms: 100_000,
+    duration_ms: 1_800_000,
+    watched: false,
+    times_watched: 0,
+    updated_at_ms: 1_000,
+    removed: false,
+  };
+  const recordNewer = {
+    ...recordOlder,
+    position_ms: 900_000,
+    updated_at_ms: 2_000,
+  };
+
+  const [newerRes, olderRes, concurrentPull] = await Promise.all([
+    db.upsertProgress("acc_atomic", recordNewer),
+    db.upsertProgress("acc_atomic", recordOlder),
+    db.pullSince("acc_atomic", 0),
+  ]);
+
+  assert.ok(batchCalls >= 3);
+  assert.equal(newerRes.applied, true);
+  assert.equal(newerRes.cursor, 1);
+  assert.equal(olderRes.applied, false);
+  assert.equal(olderRes.cursor, 1);
+  assert.equal(olderRes.record.position_ms, 900_000);
+  assert.equal(olderRes.record.updated_at_ms, 2_000);
+
+  if (concurrentPull.cursor >= 1) {
+    assert.equal(concurrentPull.progress.length, 1);
+    assert.equal(concurrentPull.progress[0].position_ms, 900_000);
+  } else {
+    const followUp = await db.pullSince("acc_atomic", concurrentPull.cursor);
+    assert.equal(followUp.cursor, 1);
+    assert.equal(followUp.progress.length, 1);
+    assert.equal(followUp.progress[0].position_ms, 900_000);
+  }
+
+  const [libNewer, libOlder] = await Promise.all([
+    db.pushBatch(
+      "acc_atomic",
+      [],
+      [
+        {
+          kind: "series",
+          meta_id: "tt200",
+          title: "Newer Library Title",
+          poster: null,
+          removed: false,
+          updated_at_ms: 3_000,
+        },
+      ],
+    ),
+    db.pushBatch(
+      "acc_atomic",
+      [],
+      [
+        {
+          kind: "series",
+          meta_id: "tt200",
+          title: "Stale Library Title",
+          poster: null,
+          removed: true,
+          updated_at_ms: 1_500,
+        },
+      ],
+    ),
+  ]);
+  assert.equal(libNewer.applied_library, 1);
+  assert.equal(libOlder.applied_library, 0);
+
+  const finalPull = await db.pullSince("acc_atomic", 0);
+  assert.equal(finalPull.cursor, 2);
+  assert.equal(finalPull.library.length, 1);
+  assert.equal(finalPull.library[0].title, "Newer Library Title");
+  assert.equal(finalPull.library[0].removed, false);
+});

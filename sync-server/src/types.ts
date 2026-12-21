@@ -149,6 +149,9 @@ export interface D1PreparedStatementLike {
 
 export interface D1DatabaseLike {
   prepare(query: string): D1PreparedStatementLike;
+  batch<T = Record<string, unknown>>(
+    statements: readonly D1PreparedStatementLike[],
+  ): Promise<readonly D1ResultLike<T>[]>;
 }
 
 const MIN_PASSWORD_LENGTH = 8;

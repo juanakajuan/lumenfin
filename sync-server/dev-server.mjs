@@ -17,6 +17,11 @@ export function createSqliteD1(dbPath = ":memory:") {
   const d1 = {
     prepare(query) {
       let boundValues = [];
+      const execAllSync = () => {
+        const prepared = sqlite.prepare(query);
+        const rows = prepared.all(...boundValues).map((row) => ({ ...row }));
+        return { results: rows, success: true };
+      };
       const stmt = {
         bind(...values) {
           boundValues = values;
@@ -28,17 +33,32 @@ export function createSqliteD1(dbPath = ":memory:") {
           return row === undefined ? null : { ...row };
         },
         async all() {
-          const prepared = sqlite.prepare(query);
-          const rows = prepared.all(...boundValues).map((row) => ({ ...row }));
-          return { results: rows, success: true };
+          return execAllSync();
         },
         async run() {
           const prepared = sqlite.prepare(query);
           prepared.run(...boundValues);
           return { results: [], success: true };
         },
+        _execInTransaction: execAllSync,
       };
       return stmt;
+    },
+    async batch(statements) {
+      sqlite.exec("BEGIN IMMEDIATE");
+      try {
+        const results = [];
+        for (const stmt of statements) {
+          results.push(stmt._execInTransaction());
+        }
+        sqlite.exec("COMMIT");
+        return results;
+      } catch (error) {
+        try {
+          sqlite.exec("ROLLBACK");
+        } catch {}
+        throw error;
+      }
     },
   };
 

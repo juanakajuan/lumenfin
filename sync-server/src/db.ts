@@ -375,90 +375,106 @@ export class D1SyncDatabase implements SyncDatabase {
     return readNumber(row, "sync_cursor");
   }
 
-  async #nextCursor(accountId: string): Promise<number> {
-    const row = await this.#db
-      .prepare(
-        `UPDATE accounts
-         SET sync_cursor = sync_cursor + 1
-         WHERE id = ?
-         RETURNING sync_cursor`,
-      )
-      .bind(accountId)
-      .first();
-    if (row === null || !isRecord(row)) {
-      throw new Error("Account not found");
-    }
-    return readNumber(row, "sync_cursor");
-  }
-
   async upsertProgress(
     accountId: string,
     record: ProgressRecord,
   ): Promise<ProgressUpsertResponse> {
-    const existingRow = await this.#db
-      .prepare(
-        `SELECT kind, meta_id, video_id, title, poster, position_ms, duration_ms,
-                watched, times_watched, updated_at_ms, removed
-         FROM progress
-         WHERE account_id = ? AND kind = ? AND video_id = ?`,
-      )
-      .bind(accountId, record.kind, record.video_id)
-      .first();
+    const [cursorBump, , cursorResult, rowResult] = await this.#db.batch([
+      this.#db
+        .prepare(
+          `UPDATE accounts
+           SET sync_cursor = sync_cursor + 1
+           WHERE id = ?
+             AND NOT EXISTS (
+               SELECT 1
+               FROM progress
+               WHERE account_id = ? AND kind = ? AND video_id = ?
+                 AND updated_at_ms > ?
+             )
+           RETURNING sync_cursor`,
+        )
+        .bind(
+          accountId,
+          accountId,
+          record.kind,
+          record.video_id,
+          record.updated_at_ms,
+        ),
+      this.#db
+        .prepare(
+          `INSERT INTO progress (
+             account_id, kind, meta_id, video_id, title, poster,
+             position_ms, duration_ms, watched, times_watched,
+             updated_at_ms, removed, server_seq
+           )
+           SELECT
+             a.id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, a.sync_cursor
+           FROM accounts a
+           WHERE a.id = ?
+             AND NOT EXISTS (
+               SELECT 1
+               FROM progress p
+               WHERE p.account_id = a.id AND p.kind = ? AND p.video_id = ?
+                 AND p.updated_at_ms > ?
+             )
+           ON CONFLICT (account_id, kind, video_id) DO UPDATE SET
+             meta_id = excluded.meta_id,
+             title = excluded.title,
+             poster = excluded.poster,
+             position_ms = excluded.position_ms,
+             duration_ms = excluded.duration_ms,
+             watched = excluded.watched,
+             times_watched = excluded.times_watched,
+             updated_at_ms = excluded.updated_at_ms,
+             removed = excluded.removed,
+             server_seq = excluded.server_seq
+           WHERE excluded.updated_at_ms >= progress.updated_at_ms`,
+        )
+        .bind(
+          record.kind,
+          record.meta_id,
+          record.video_id,
+          record.title,
+          record.poster,
+          record.position_ms,
+          record.duration_ms,
+          record.watched ? 1 : 0,
+          record.times_watched,
+          record.updated_at_ms,
+          record.removed ? 1 : 0,
+          accountId,
+          record.kind,
+          record.video_id,
+          record.updated_at_ms,
+        ),
+      this.#db
+        .prepare(`SELECT sync_cursor FROM accounts WHERE id = ?`)
+        .bind(accountId),
+      this.#db
+        .prepare(
+          `SELECT kind, meta_id, video_id, title, poster, position_ms, duration_ms,
+                  watched, times_watched, updated_at_ms, removed
+           FROM progress
+           WHERE account_id = ? AND kind = ? AND video_id = ?`,
+        )
+        .bind(accountId, record.kind, record.video_id),
+    ]);
 
-    if (existingRow !== null) {
-      const existing = decodeProgressRow(existingRow);
-      if (record.updated_at_ms < existing.updated_at_ms) {
-        const cursor = await this.#currentCursor(accountId);
-        return {
-          cursor,
-          applied: false,
-          record: existing,
-        };
-      }
+    const cursorRow = cursorResult?.results[0];
+    if (cursorRow === undefined || !isRecord(cursorRow)) {
+      throw new Error("Account not found");
     }
-
-    const cursor = await this.#nextCursor(accountId);
-    await this.#db
-      .prepare(
-        `INSERT INTO progress (
-           account_id, kind, meta_id, video_id, title, poster,
-           position_ms, duration_ms, watched, times_watched,
-           updated_at_ms, removed, server_seq
-         )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (account_id, kind, video_id) DO UPDATE SET
-           meta_id = excluded.meta_id,
-           title = excluded.title,
-           poster = excluded.poster,
-           position_ms = excluded.position_ms,
-           duration_ms = excluded.duration_ms,
-           watched = excluded.watched,
-           times_watched = excluded.times_watched,
-           updated_at_ms = excluded.updated_at_ms,
-           removed = excluded.removed,
-           server_seq = excluded.server_seq`,
-      )
-      .bind(
-        accountId,
-        record.kind,
-        record.meta_id,
-        record.video_id,
-        record.title,
-        record.poster,
-        record.position_ms,
-        record.duration_ms,
-        record.watched ? 1 : 0,
-        record.times_watched,
-        record.updated_at_ms,
-        record.removed ? 1 : 0,
-        cursor,
-      )
-      .run();
+    const storedRow = rowResult?.results[0];
+    if (storedRow === undefined) {
+      throw new Error("Progress record missing after upsert");
+    }
+    const cursor = readNumber(cursorRow, "sync_cursor");
+    const applied = (cursorBump?.results.length ?? 0) > 0;
 
     return {
       cursor,
-      applied: true,
-      record,
+      applied,
+      record: decodeProgressRow(storedRow),
     };
   }
 
@@ -466,51 +482,76 @@ export class D1SyncDatabase implements SyncDatabase {
     accountId: string,
     record: LibraryRecord,
   ): Promise<{ readonly cursor: number; readonly applied: boolean }> {
-    const existingRow = await this.#db
-      .prepare(
-        `SELECT updated_at_ms
-         FROM library
-         WHERE account_id = ? AND kind = ? AND meta_id = ?`,
-      )
-      .bind(accountId, record.kind, record.meta_id)
-      .first();
+    const [cursorBump, , cursorResult] = await this.#db.batch([
+      this.#db
+        .prepare(
+          `UPDATE accounts
+           SET sync_cursor = sync_cursor + 1
+           WHERE id = ?
+             AND NOT EXISTS (
+               SELECT 1
+               FROM library
+               WHERE account_id = ? AND kind = ? AND meta_id = ?
+                 AND updated_at_ms > ?
+             )
+           RETURNING sync_cursor`,
+        )
+        .bind(
+          accountId,
+          accountId,
+          record.kind,
+          record.meta_id,
+          record.updated_at_ms,
+        ),
+      this.#db
+        .prepare(
+          `INSERT INTO library (
+             account_id, kind, meta_id, title, poster,
+             removed, updated_at_ms, server_seq
+           )
+           SELECT
+             a.id, ?, ?, ?, ?, ?, ?, a.sync_cursor
+           FROM accounts a
+           WHERE a.id = ?
+             AND NOT EXISTS (
+               SELECT 1
+               FROM library l
+               WHERE l.account_id = a.id AND l.kind = ? AND l.meta_id = ?
+                 AND l.updated_at_ms > ?
+             )
+           ON CONFLICT (account_id, kind, meta_id) DO UPDATE SET
+             title = excluded.title,
+             poster = excluded.poster,
+             removed = excluded.removed,
+             updated_at_ms = excluded.updated_at_ms,
+             server_seq = excluded.server_seq
+           WHERE excluded.updated_at_ms >= library.updated_at_ms`,
+        )
+        .bind(
+          record.kind,
+          record.meta_id,
+          record.title,
+          record.poster,
+          record.removed ? 1 : 0,
+          record.updated_at_ms,
+          accountId,
+          record.kind,
+          record.meta_id,
+          record.updated_at_ms,
+        ),
+      this.#db
+        .prepare(`SELECT sync_cursor FROM accounts WHERE id = ?`)
+        .bind(accountId),
+    ]);
 
-    if (existingRow !== null && isRecord(existingRow)) {
-      const existingUpdatedAtMs = readNumber(existingRow, "updated_at_ms");
-      if (record.updated_at_ms < existingUpdatedAtMs) {
-        const cursor = await this.#currentCursor(accountId);
-        return { cursor, applied: false };
-      }
+    const cursorRow = cursorResult?.results[0];
+    if (cursorRow === undefined || !isRecord(cursorRow)) {
+      throw new Error("Account not found");
     }
-
-    const cursor = await this.#nextCursor(accountId);
-    await this.#db
-      .prepare(
-        `INSERT INTO library (
-           account_id, kind, meta_id, title, poster,
-           removed, updated_at_ms, server_seq
-         )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (account_id, kind, meta_id) DO UPDATE SET
-           title = excluded.title,
-           poster = excluded.poster,
-           removed = excluded.removed,
-           updated_at_ms = excluded.updated_at_ms,
-           server_seq = excluded.server_seq`,
-      )
-      .bind(
-        accountId,
-        record.kind,
-        record.meta_id,
-        record.title,
-        record.poster,
-        record.removed ? 1 : 0,
-        record.updated_at_ms,
-        cursor,
-      )
-      .run();
-
-    return { cursor, applied: true };
+    return {
+      cursor: readNumber(cursorRow, "sync_cursor"),
+      applied: (cursorBump?.results.length ?? 0) > 0,
+    };
   }
 
   async pushBatch(
@@ -524,7 +565,10 @@ export class D1SyncDatabase implements SyncDatabase {
 
     for (const item of progress) {
       const result = await this.upsertProgress(accountId, item);
-      latestCursor = result.cursor;
+      latestCursor =
+        latestCursor === null
+          ? result.cursor
+          : Math.max(latestCursor, result.cursor);
       if (result.applied) {
         appliedProgress += 1;
       }
@@ -532,7 +576,10 @@ export class D1SyncDatabase implements SyncDatabase {
 
     for (const item of library) {
       const result = await this.#upsertLibrary(accountId, item);
-      latestCursor = result.cursor;
+      latestCursor =
+        latestCursor === null
+          ? result.cursor
+          : Math.max(latestCursor, result.cursor);
       if (result.applied) {
         appliedLibrary += 1;
       }
@@ -547,33 +594,38 @@ export class D1SyncDatabase implements SyncDatabase {
   }
 
   async pullSince(accountId: string, since: number): Promise<PullResponse> {
-    const cursor = await this.#currentCursor(accountId);
+    const [cursorResult, progressResult, libraryResult] = await this.#db.batch([
+      this.#db
+        .prepare(`SELECT sync_cursor FROM accounts WHERE id = ?`)
+        .bind(accountId),
+      this.#db
+        .prepare(
+          `SELECT kind, meta_id, video_id, title, poster, position_ms, duration_ms,
+                  watched, times_watched, updated_at_ms, removed
+           FROM progress
+           WHERE account_id = ? AND server_seq > ?
+           ORDER BY server_seq ASC`,
+        )
+        .bind(accountId, since),
+      this.#db
+        .prepare(
+          `SELECT kind, meta_id, title, poster, removed, updated_at_ms
+           FROM library
+           WHERE account_id = ? AND server_seq > ?
+           ORDER BY server_seq ASC`,
+        )
+        .bind(accountId, since),
+    ]);
 
-    const progressResult = await this.#db
-      .prepare(
-        `SELECT kind, meta_id, video_id, title, poster, position_ms, duration_ms,
-                watched, times_watched, updated_at_ms, removed
-         FROM progress
-         WHERE account_id = ? AND server_seq > ?
-         ORDER BY server_seq ASC`,
-      )
-      .bind(accountId, since)
-      .all();
-
-    const libraryResult = await this.#db
-      .prepare(
-        `SELECT kind, meta_id, title, poster, removed, updated_at_ms
-         FROM library
-         WHERE account_id = ? AND server_seq > ?
-         ORDER BY server_seq ASC`,
-      )
-      .bind(accountId, since)
-      .all();
+    const cursorRow = cursorResult?.results[0];
+    if (cursorRow === undefined || !isRecord(cursorRow)) {
+      throw new Error("Account not found");
+    }
 
     return {
-      cursor,
-      progress: progressResult.results.map(decodeProgressRow),
-      library: libraryResult.results.map(decodeLibraryRow),
+      cursor: readNumber(cursorRow, "sync_cursor"),
+      progress: (progressResult?.results ?? []).map(decodeProgressRow),
+      library: (libraryResult?.results ?? []).map(decodeLibraryRow),
     };
   }
 
@@ -581,54 +633,62 @@ export class D1SyncDatabase implements SyncDatabase {
     accountId: string,
     nowMs: number,
   ): Promise<ClearHistoryResponse> {
-    const activeRows = await this.#db
-      .prepare(
-        `SELECT kind, video_id, updated_at_ms
-         FROM progress
-         WHERE account_id = ? AND removed = 0
-         ORDER BY server_seq ASC`,
-      )
-      .bind(accountId)
-      .all();
-
-    if (activeRows.results.length === 0) {
-      const cursor = await this.#currentCursor(accountId);
-      return { ok: true, cleared: 0, cursor };
-    }
-
-    let latestCursor = 0;
-    for (const rawRow of activeRows.results) {
-      if (!isRecord(rawRow)) {
-        throw new Error("Expected progress row object");
-      }
-      const kind = readString(rawRow, "kind");
-      const videoId = readString(rawRow, "video_id");
-      const prevUpdatedAtMs = readNumber(rawRow, "updated_at_ms");
-      const nextUpdatedAtMs = Math.max(prevUpdatedAtMs + 1, nowMs);
-      const cursor = await this.#nextCursor(accountId);
-
-      await this.#db
+    const [clearedResult, cursorResult] = await this.#db.batch([
+      this.#db
         .prepare(
-          `UPDATE progress
+          `WITH targets AS MATERIALIZED (
+             SELECT
+               p.kind,
+               p.video_id,
+               (SELECT sync_cursor FROM accounts WHERE id = ?) +
+                 ROW_NUMBER() OVER (ORDER BY p.server_seq ASC, p.kind ASC, p.video_id ASC) AS next_seq
+             FROM progress p
+             WHERE p.account_id = ? AND p.removed = 0
+           )
+           UPDATE progress
            SET removed = 1,
                position_ms = 0,
                duration_ms = 0,
                watched = 0,
                times_watched = 0,
-               updated_at_ms = ?,
-               server_seq = ?
-           WHERE account_id = ? AND kind = ? AND video_id = ?`,
+               updated_at_ms = MAX(updated_at_ms + 1, ?),
+               server_seq = (
+                 SELECT t.next_seq
+                 FROM targets t
+                 WHERE t.kind = progress.kind AND t.video_id = progress.video_id
+               )
+           WHERE account_id = ?
+             AND removed = 0
+             AND EXISTS (
+               SELECT 1
+               FROM targets t
+               WHERE t.kind = progress.kind AND t.video_id = progress.video_id
+             )
+           RETURNING server_seq`,
         )
-        .bind(nextUpdatedAtMs, cursor, accountId, kind, videoId)
-        .run();
+        .bind(accountId, accountId, nowMs, accountId),
+      this.#db
+        .prepare(
+          `UPDATE accounts
+           SET sync_cursor = MAX(
+             sync_cursor,
+             COALESCE((SELECT MAX(server_seq) FROM progress WHERE account_id = ?), sync_cursor)
+           )
+           WHERE id = ?
+           RETURNING sync_cursor`,
+        )
+        .bind(accountId, accountId),
+    ]);
 
-      latestCursor = cursor;
+    const cursorRow = cursorResult?.results[0];
+    if (cursorRow === undefined || !isRecord(cursorRow)) {
+      throw new Error("Account not found");
     }
 
     return {
       ok: true,
-      cleared: activeRows.results.length,
-      cursor: latestCursor,
+      cleared: clearedResult?.results.length ?? 0,
+      cursor: readNumber(cursorRow, "sync_cursor"),
     };
   }
 

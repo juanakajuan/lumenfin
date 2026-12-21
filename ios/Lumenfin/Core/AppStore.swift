@@ -2441,13 +2441,21 @@ public final class AppStore {
         guard isSyncSignedIn, let token = syncToken else {
             throw SyncError.missingAuthToken
         }
+        syncGeneration &+= 1
+        let generation = syncGeneration
+        isSyncing = true
+        defer {
+            if syncGeneration == generation {
+                isSyncing = false
+            }
+        }
         let client = try resolvedSyncClient(for: syncServerURL)
         await client.setAuthToken(token)
         let response = try await client.clearCloudHistory()
+        guard syncGeneration == generation else { return response }
         history = []
         pendingRemovedProgress = [:]
         lastProgressPushTimes = [:]
-        syncCursor = max(syncCursor, response.cursor)
         let now = Date()
         lastSyncDate = now
         lastSyncedAtMs = Self.epochMilliseconds(now)
@@ -2921,9 +2929,6 @@ public final class AppStore {
                 if !response.applied, let remoteRecord = response.record {
                     self.applyRemoteProgress([remoteRecord])
                 }
-                if self.syncCursor > 0 && response.cursor == self.syncCursor + 1 {
-                    self.syncCursor = response.cursor
-                }
                 let now = Date()
                 self.lastSyncDate = now
                 self.lastSyncedAtMs = Self.epochMilliseconds(now)
@@ -2948,11 +2953,8 @@ public final class AppStore {
             do {
                 let client = try self.resolvedSyncClient(for: serverURL)
                 await client.setAuthToken(token)
-                let response = try await client.pushBatch(progress: records, library: [])
+                _ = try await client.pushBatch(progress: records, library: [])
                 guard self.syncGeneration == generation else { return }
-                if self.syncCursor > 0 && response.cursor == self.syncCursor + Int64(response.appliedProgress) {
-                    self.syncCursor = response.cursor
-                }
                 let now = Date()
                 self.lastSyncDate = now
                 self.lastSyncedAtMs = Self.epochMilliseconds(now)
@@ -2977,11 +2979,8 @@ public final class AppStore {
             do {
                 let client = try self.resolvedSyncClient(for: serverURL)
                 await client.setAuthToken(token)
-                let response = try await client.pushBatch(progress: [], library: records)
+                _ = try await client.pushBatch(progress: [], library: records)
                 guard self.syncGeneration == generation else { return }
-                if self.syncCursor > 0 && response.cursor == self.syncCursor + Int64(response.appliedLibrary) {
-                    self.syncCursor = response.cursor
-                }
                 let now = Date()
                 self.lastSyncDate = now
                 self.lastSyncedAtMs = Self.epochMilliseconds(now)
