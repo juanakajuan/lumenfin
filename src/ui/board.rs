@@ -1,7 +1,7 @@
 use crate::{
     CINEMA, ContinueWatchingDismissScope, Page, Session, SettingsSection,
     addon::Meta,
-    ui::{components::*, icons, spotlight::SPOTLIGHT_MAX_ITEMS, theme::*},
+    ui::{GridLayout, components::*, icons, spotlight::SPOTLIGHT_MAX_ITEMS, theme::*},
 };
 use gpui::{prelude::*, *};
 use std::collections::HashSet;
@@ -673,7 +673,7 @@ impl Session {
         column().w_full().gap(sp(14.)).child(header).child(body)
     }
 
-    pub fn render_search(&mut self, cols: usize, cx: &Context<Self>) -> Div {
+    pub fn render_search(&mut self, layout: GridLayout, cx: &Context<Self>) -> Div {
         let mut scroll = div()
             .id(("search-scroll", self.generation))
             .size_full()
@@ -684,7 +684,7 @@ impl Session {
         if self.screen.query.is_empty() {
             scroll = scroll.child(self.render_search_empty());
         } else {
-            scroll = scroll.child(self.render_search_results(cols, cx));
+            scroll = scroll.child(self.render_search_results(layout, cx));
         }
 
         div().size_full().child(scroll)
@@ -761,7 +761,7 @@ impl Session {
             .child(grid)
     }
 
-    fn render_search_results(&mut self, cols: usize, cx: &Context<Self>) -> Div {
+    fn render_search_results(&mut self, layout: GridLayout, cx: &Context<Self>) -> Div {
         let mut results = div()
             .w_full()
             .pt(sp(16.))
@@ -835,7 +835,7 @@ impl Session {
                     ),
             );
         } else {
-            let skel_count = cols.max(6);
+            let skel_count = layout.cols.max(6);
             let history_index = HistoryIndex::build(&self.data);
             for i in 0..shelf_count {
                 results = results.child(self.render_catalog_row(
@@ -845,7 +845,7 @@ impl Session {
                     CatalogRowLayout {
                         skel_count,
                         item_cap: None,
-                        card_width: 162.,
+                        card_width: layout.card_width,
                     },
                     cx,
                 ));

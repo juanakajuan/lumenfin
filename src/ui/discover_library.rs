@@ -4,6 +4,7 @@ use crate::{
     calendar::{self, CalendarEpisode},
     profiles::{LockReason, ProfileLockState},
     ui::{
+        GridLayout,
         board::{art_cover_rounded_chain, open_genre_in_discover},
         components::*,
         icons,
@@ -97,7 +98,7 @@ struct LibraryRow {
 }
 
 impl Session {
-    pub fn render_discover(&mut self, cols: usize, cx: &Context<Self>) -> Div {
+    pub fn render_discover(&mut self, layout: GridLayout, cx: &Context<Self>) -> Div {
         let mut all_catalogs: Vec<(usize, Catalog)> = self
             .catalogs()
             .filter(|(_, c)| c.required.iter().all(|r| r == "genre"))
@@ -354,7 +355,7 @@ impl Session {
                     ("discover-card", idx),
                     meta,
                     CardOptions {
-                        width: 152.,
+                        width: layout.card_width,
                         selected,
                         watched,
                         ..Default::default()
@@ -382,9 +383,9 @@ impl Session {
         }
 
         if loading {
-            let skeleton_count = (cols * 2).clamp(8, 16);
+            let skeleton_count = (layout.cols * 2).clamp(8, 16);
             for _ in 0..skeleton_count {
-                grid = grid.child(skeleton_card(152.));
+                grid = grid.child(skeleton_card(layout.card_width));
             }
         }
 
@@ -868,7 +869,12 @@ impl Session {
         )
     }
 
-    pub fn render_library(&mut self, continue_only: bool, cx: &Context<Self>) -> Div {
+    pub fn render_library(
+        &mut self,
+        continue_only: bool,
+        card_width: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let mut header_left = row().flex_wrap().gap(sp(10.));
 
         if continue_only {
@@ -1039,7 +1045,7 @@ impl Session {
                     let card = self.continue_watching_card(
                         ("cw-card", idx),
                         entry,
-                        288.,
+                        card_width,
                         ContinueWatchingDismissScope::Episode,
                         cx,
                     );
@@ -1164,7 +1170,7 @@ impl Session {
                         ("lib-card", idx),
                         meta,
                         CardOptions {
-                            width: 162.,
+                            width: card_width,
                             progress: item.progress,
                             watched: item.watched,
                             show_dismiss: true,

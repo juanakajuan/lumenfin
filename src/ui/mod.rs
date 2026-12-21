@@ -24,6 +24,31 @@ use theme::*;
 
 const TOP_NAV_INSET: f32 = 76.0;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GridLayout {
+    pub cols: usize,
+    pub card_width: f32,
+}
+
+impl GridLayout {
+    pub fn compute(
+        avail: f32,
+        target_width: f32,
+        gap: f32,
+        min_cols: usize,
+        max_cols: usize,
+        min_card_width: f32,
+    ) -> Self {
+        let avail = avail.max(0.0);
+        let cols =
+            (((avail + gap) / (target_width + gap)).round() as usize).clamp(min_cols, max_cols);
+        let row_avail = (avail - 1.0).max(0.0);
+        let card_width = ((row_avail - (cols.saturating_sub(1) as f32) * gap) / (cols as f32))
+            .max(min_card_width);
+        Self { cols, card_width }
+    }
+}
+
 fn bleeds_under_top_nav(page: Page, show_spotlight: bool) -> bool {
     page == Page::Details || (page == Page::Board && show_spotlight)
 }
@@ -853,25 +878,31 @@ impl Render for Session {
         let standard = self.data.nav_style == NavStyle::Standard;
         let full_bleed = matches!(page, Page::Details | Page::UserProfiles | Page::Intro);
         let side_offset = if standard && !full_bleed { 84.0 } else { 0.0 };
-        let hero_width = (f32::from(vw) / scale - side_offset).max(320.0);
-        let avail = (f32::from(vw) / scale - side_offset - 64.0).max(0.0);
-        let cols = (((avail + 16.0) / 178.0).round() as usize).clamp(2, 24);
-        let cw_cols = (((avail + 14.0) / 302.0).round() as usize).clamp(1, 16);
-        let row_avail = (avail - 1.0).max(0.0);
-        let card_width =
-            ((row_avail - (cols.saturating_sub(1) as f32) * 16.0) / (cols as f32)).max(110.0);
-        let cw_width =
-            ((row_avail - (cw_cols.saturating_sub(1) as f32) * 14.0) / (cw_cols as f32)).max(200.0);
+        let content_width = (f32::from(vw) / scale - side_offset).max(0.0);
+        let hero_width = content_width.max(320.0);
+        let board_grid = GridLayout::compute(content_width - 64.0, 162.0, 16.0, 2, 24, 110.0);
+        let board_cw = GridLayout::compute(content_width - 64.0, 288.0, 14.0, 1, 16, 200.0);
+        let library_grid = GridLayout::compute(content_width - 56.0, 162.0, 16.0, 2, 24, 110.0);
+        let library_cw = GridLayout::compute(content_width - 56.0, 288.0, 14.0, 1, 16, 200.0);
+        let discover_grid =
+            GridLayout::compute(content_width - 380.0 - 48.0, 152.0, 16.0, 2, 24, 110.0);
 
         let body = match page {
-            Page::Board => self.render_board(cols, card_width, cw_cols, cw_width, hero_width, cx),
-            Page::Discover => self.render_discover(cols, cx),
-            Page::Library => self.render_library(false, cx),
-            Page::ContinueWatching => self.render_library(true, cx),
+            Page::Board => self.render_board(
+                board_grid.cols,
+                board_grid.card_width,
+                board_cw.cols,
+                board_cw.card_width,
+                hero_width,
+                cx,
+            ),
+            Page::Discover => self.render_discover(discover_grid, cx),
+            Page::Library => self.render_library(false, library_grid.card_width, cx),
+            Page::ContinueWatching => self.render_library(true, library_cw.card_width, cx),
             Page::Calendar => self.render_calendar(cx),
             Page::Addons => self.render_addons(cx),
             Page::Settings => self.render_settings(cx),
-            Page::Search => self.render_search(cols, cx),
+            Page::Search => self.render_search(board_grid, cx),
             Page::Details => self.render_details(cx),
             Page::Downloads => self.render_downloads(cx),
             Page::UserProfiles => self.render_user_profiles(cx),
@@ -1179,8 +1210,52 @@ impl Render for Session {
 
 #[cfg(test)]
 mod tests {
-    use super::{InputKind, apply_input_chars, nav_direction_from_keystroke};
+    use super::{GridLayout, InputKind, apply_input_chars, nav_direction_from_keystroke};
     use gpui::{Keystroke, Modifiers, NavigationDirection};
+
+    #[test]
+    fn grid_layout_fills_available_width_without_right_gap_or_overflow() {
+        let presets = [
+            (162.0, 16.0, 2, 24, 110.0),
+            (288.0, 14.0, 1, 16, 200.0),
+            (152.0, 16.0, 2, 24, 110.0),
+        ];
+        for (target, gap, min_cols, max_cols, min_card) in presets {
+            for vw in (640..=3840).step_by(17) {
+                let avail = vw as f32;
+                let layout = GridLayout::compute(avail, target, gap, min_cols, max_cols, min_card);
+                assert!(layout.cols >= min_cols && layout.cols <= max_cols);
+                assert!(layout.card_width >= min_card);
+                let row_span =
+                    layout.cols as f32 * layout.card_width + (layout.cols - 1) as f32 * gap;
+                assert!(
+                    row_span <= avail,
+                    "row overflow for avail={avail}: span={row_span} cols={} w={}",
+                    layout.cols,
+                    layout.card_width
+                );
+                assert!(
+                    (avail - row_span) <= 1.05,
+                    "excess right gap for avail={avail}: gap={} cols={} w={}",
+                    avail - row_span,
+                    layout.cols,
+                    layout.card_width
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn grid_layout_library_1280_and_2560_fill_row() {
+        let g1280 = GridLayout::compute(1280.0 - 56.0, 162.0, 16.0, 2, 24, 110.0);
+        assert_eq!(g1280.cols, 7);
+        assert!((g1280.card_width - 161.0).abs() < 0.01);
+
+        let g2560 = GridLayout::compute(2560.0 - 56.0, 162.0, 16.0, 2, 24, 110.0);
+        assert_eq!(g2560.cols, 14);
+        let span = g2560.cols as f32 * g2560.card_width + (g2560.cols - 1) as f32 * 16.0;
+        assert!(((2560.0 - 56.0) - span - 1.0).abs() < 0.01);
+    }
 
     #[test]
     fn apply_input_chars_filters_digits_and_caps_pin_length() {
