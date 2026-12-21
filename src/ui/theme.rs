@@ -165,14 +165,6 @@ pub fn glass_shadow_lg() -> Vec<BoxShadow> {
     ]
 }
 
-pub fn scrim_left() -> Background {
-    linear_gradient(
-        90.0,
-        linear_color_stop(cha(0x0b0b0be6), 0.0),
-        linear_color_stop(cha(0x0b0b0b00), 0.72),
-    )
-}
-
 pub fn scrim_bottom() -> Background {
     linear_gradient(
         0.0,
@@ -210,5 +202,29 @@ pub fn cw_card_scrim() -> Background {
         0.0,
         linear_color_stop(cha(0x000000eb), 0.0),
         linear_color_stop(cha(0x00000000), 0.68),
+    )
+}
+
+pub fn details_scrim_left() -> Background {
+    linear_gradient(
+        90.0,
+        linear_color_stop(cha(0x090b10e0), 0.0),
+        linear_color_stop(cha(0x090b1000), 0.62),
+    )
+}
+
+pub fn details_scrim_bottom() -> Background {
+    linear_gradient(
+        0.0,
+        linear_color_stop(cha(0x090b10eb), 0.0),
+        linear_color_stop(cha(0x090b1000), 0.56),
+    )
+}
+
+pub fn details_episode_scrim() -> Background {
+    linear_gradient(
+        0.0,
+        linear_color_stop(cha(0x06080df5), 0.0),
+        linear_color_stop(cha(0x06080d00), 0.82),
     )
 }

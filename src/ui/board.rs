@@ -17,34 +17,6 @@ fn capitalize_kind(kind: &str) -> String {
     }
 }
 
-pub(crate) fn episode_code(meta: &Meta, video_id: &str) -> Option<String> {
-    if let Some(v) = meta.videos.iter().find(|v| v.id == video_id) {
-        return Some(format!("S{:02}E{:02}", v.season, v.episode));
-    }
-    if video_id == meta.id {
-        return None;
-    }
-    if let Some(rest) = video_id
-        .strip_prefix(meta.id.as_str())
-        .and_then(|s| s.strip_prefix(':'))
-        && let Some((season_s, ep_s)) = rest.split_once(':')
-        && let (Ok(season), Ok(ep)) = (season_s.parse::<u32>(), ep_s.parse::<u32>())
-    {
-        return Some(format!("S{season:02}E{ep:02}"));
-    }
-    if meta.kind == "series" {
-        let mut parts = video_id.split(':');
-        if let (Some(prefix), Some(season_s), Some(ep_s), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-            && !prefix.is_empty()
-            && let (Ok(season), Ok(ep)) = (season_s.parse::<u32>(), ep_s.parse::<u32>())
-        {
-            return Some(format!("S{season:02}E{ep:02}"));
-        }
-    }
-    None
-}
-
 pub(crate) fn art_cover_rounded_chain_loaded(
     session: &Session,
     candidates: &[Option<&String>],

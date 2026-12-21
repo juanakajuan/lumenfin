@@ -384,6 +384,13 @@ fn fetch_meta_from_addons(addons: &[Addon], kind: &str, id: &str) -> Result<Meta
     result
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SeasonDisplayMode {
+    #[default]
+    Posters,
+    Chips,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub enum Dropdown {
     #[default]
@@ -396,8 +403,9 @@ pub enum Dropdown {
     LibraryType,
     AddonsCatalog,
     AddonsType,
-    DetailsSeason,
     DetailsAddon,
+    DetailsActions,
+    DetailsTrailerCategory,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1024,6 +1032,16 @@ pub struct Screen {
     pub video: String,
     pub episode_search: String,
     pub description_expanded: bool,
+    pub details_enrichment: Option<details_enrichment::DetailsEnrichment>,
+    pub details_enrichment_requested: bool,
+    pub details_season_mode: SeasonDisplayMode,
+    pub details_hovered_season: Option<u32>,
+    pub details_trailer_category: Option<String>,
+    pub details_episode_search_open: bool,
+    pub details_episodes_scroll: ScrollHandle,
+    pub details_seasons_scroll: ScrollHandle,
+    pub details_cast_scroll: ScrollHandle,
+    pub details_trailers_scroll: ScrollHandle,
     pub sources: Vec<(usize, Stream)>,
     pub details_addon_filter: Option<usize>,
     pub library_type: Option<String>,
@@ -1066,6 +1084,16 @@ impl Screen {
             video: String::new(),
             episode_search: String::new(),
             description_expanded: false,
+            details_enrichment: None,
+            details_enrichment_requested: false,
+            details_season_mode: SeasonDisplayMode::Posters,
+            details_hovered_season: None,
+            details_trailer_category: None,
+            details_episode_search_open: false,
+            details_episodes_scroll: ScrollHandle::new(),
+            details_seasons_scroll: ScrollHandle::new(),
+            details_cast_scroll: ScrollHandle::new(),
+            details_trailers_scroll: ScrollHandle::new(),
             sources: vec![],
             details_addon_filter: None,
             library_type: None,
@@ -1125,6 +1153,7 @@ pub enum Message {
     Suggestions(u64, Vec<Meta>),
     Shelf(u64, usize, Result<Vec<Meta>, String>),
     Details(u64, Result<Box<Meta>, String>),
+    DetailsEnriched(u64, String, details_enrichment::DetailsEnrichment),
     PlayingMeta(u64, Result<Box<Meta>, String>),
     HistoryMeta(Box<Meta>),
     Sources(u64, usize, Result<Vec<Stream>, String>),
@@ -4429,6 +4458,7 @@ impl Session {
                         let is_movie = arc.videos.is_empty();
                         let default_vid = arc.video_id().to_owned();
                         self.screen.title = Some(arc.clone());
+                        self.maybe_fetch_details_enrichment(&arc);
                         if stored_changed {
                             self.save();
                         }
@@ -4441,6 +4471,11 @@ impl Session {
                         }
                     }
                     Err(e) => self.screen.errors.push(e),
+                }
+            }
+            Message::DetailsEnriched(g, meta_id, enrichment) if g == self.generation => {
+                if self.screen.title.as_ref().is_some_and(|m| m.id == meta_id) {
+                    self.screen.details_enrichment = Some(enrichment);
                 }
             }
             Message::PlayingMeta(g, result) if g == self.playback_generation => {
@@ -4711,7 +4746,37 @@ impl Session {
         self.task(move || Message::Shelf(g, index, addon.catalog(&catalog, &query, &genre, skip)));
     }
 
+    fn maybe_fetch_details_enrichment(&mut self, meta: &Meta) {
+        if self.screen.details_enrichment_requested || meta.local.is_some() {
+            return;
+        }
+        if !(meta.kind == "series" || !meta.videos.is_empty()) {
+            return;
+        }
+        let Some(imdb_id) = details_enrichment::resolve_imdb_id(meta) else {
+            return;
+        };
+        let has_remote_meta_addon = self
+            .data
+            .addons
+            .iter()
+            .any(|a| a.supports("meta", &meta.kind, &meta.id) && !addon::is_loopback_url(&a.url));
+        if !has_remote_meta_addon {
+            return;
+        }
+        self.screen.details_enrichment_requested = true;
+        let g = self.generation;
+        let meta_id = meta.id.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            if let Some(enrichment) = details_enrichment::fetch_tvmaze_enrichment(&imdb_id) {
+                let _ = tx.send_blocking(Message::DetailsEnriched(g, meta_id, enrichment));
+            }
+        });
+    }
+
     fn fetch_details_meta(&mut self, m: Meta) {
+        self.maybe_fetch_details_enrichment(&m);
         let g = self.generation;
         let addons = self.data.addons.clone();
         self.screen.pending = 1;
