@@ -45,7 +45,6 @@ public struct CalendarYMD: Hashable, Comparable, Codable, Sendable {
         }
     }
 
-    // Howard Hinnant's exact civil-date <-> days-since-1970-01-01 algorithms (zero ICU allocations).
     private static func daysFromCivil(year: Int, month: Int, day: Int) -> Int {
         let y = year - (month <= 2 ? 1 : 0)
         let era = (y >= 0 ? y : y - 399) / 400

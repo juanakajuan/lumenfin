@@ -1,7 +1,5 @@
 import Foundation
 
-// MARK: - Skip Segment Models
-
 public enum SkipSegmentKind: String, Codable, Hashable, Sendable, CaseIterable {
     case recap
     case intro
@@ -58,8 +56,6 @@ public struct SkipSegment: Identifiable, Hashable, Sendable {
         self.source = source
     }
 
-    /// Returns `true` when playback `time` falls inside this segment and there is
-    /// still enough time left before `endTime` for skipping to feel meaningful.
     public func contains(_ time: Double, edgeMargin: Double = 0.35) -> Bool {
         guard time.isFinite, startTime.isFinite, endTime.isFinite, endTime > startTime else {
             return false
@@ -135,12 +131,6 @@ public struct SkipLookupQuery: Hashable, Sendable {
         self.isMovie = isMovie
     }
 
-    /// Parses Stremio-style media & episode identifiers such as:
-    /// - `tt0903747` + `tt0903747:2:1`
-    /// - `tmdb:1396` + `tmdb:1396:2:1`
-    /// - `kitsu:7442` + `kitsu:7442:1`
-    /// - `mal:16498` + `mal:16498:1`
-    /// - `anilist:16498` + `anilist:16498:1`
     public static func parse(
         metaId: String,
         metaKind: String,
@@ -226,13 +216,10 @@ public struct SkipLookupQuery: Hashable, Sendable {
     }
 }
 
-// MARK: - Pure Parsing, Classification & Merging
-
 public enum SkipSegmentResolver {
     public static let minSegmentDuration: Double = 2.0
     public static let maxSegmentDuration: Double = 420.0
 
-    /// Extracts `.recap` and `.intro` segments from embedded container chapters (MKV/MP4).
     public static func segments(
         from chapters: [MediaChapter],
         duration: Double
@@ -281,7 +268,6 @@ public enum SkipSegmentResolver {
         let normalized = normalizeChapterTitle(rawTitle)
         guard !normalized.isEmpty else { return nil }
 
-        // Reject ending/outro/preview/scene titles so they are never misclassified.
         let blockedSubstrings = [
             "outro",
             "ending",
@@ -372,11 +358,9 @@ public enum SkipSegmentResolver {
             .replacingOccurrences(of: ":", with: " ")
             .replacingOccurrences(of: "/", with: " ")
 
-        // Strip surrounding brackets or parentheses like "[OP]" or "(Intro)"
         let trimChars = CharacterSet(charactersIn: "[](){}•·.")
         s = s.trimmingCharacters(in: trimChars).trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // Strip leading chapter numbering like "01. ", "2 ", "chapter 1 ", "ch 02 "
         var tokens = s.split(whereSeparator: \.isWhitespace).map(String.init)
         if tokens.count >= 2 {
             let first = tokens[0].trimmingCharacters(in: CharacterSet(charactersIn: "."))
@@ -393,8 +377,6 @@ public enum SkipSegmentResolver {
         return tokens.joined(separator: " ")
     }
 
-    /// Merges embedded chapter segments and remote database segments.
-    /// Higher-priority sources win per segment kind (`.chapter` > `.introDB` > `.theIntroDB` > `.aniSkip`).
     public static func merge(
         chapterSegments: [SkipSegment],
         remoteSegments: [SkipSegment],
@@ -470,9 +452,6 @@ public enum SkipSegmentResolver {
         )
     }
 
-    // MARK: - API Response Decoders
-
-    /// Parses `https://api.introdb.app/segments` JSON payloads.
     public static func parseIntroDB(data: Data) -> [SkipSegment] {
         struct IntroDBSpan: Decodable {
             let startSec: Double?
@@ -516,7 +495,6 @@ public enum SkipSegmentResolver {
         return segments
     }
 
-    /// Parses `https://api.theintrodb.org/v2/media` JSON payloads.
     public static func parseTheIntroDB(data: Data) -> [SkipSegment] {
         struct Span: Decodable {
             let startMs: Double?
@@ -555,7 +533,6 @@ public enum SkipSegmentResolver {
         return segments
     }
 
-    /// Parses `https://api.aniskip.com/v2/skip-times/{malId}/{episode}` JSON payloads.
     public static func parseAniSkip(data: Data) -> [SkipSegment] {
         struct Interval: Decodable {
             let startTime: Double
@@ -600,8 +577,6 @@ public enum SkipSegmentResolver {
         return segments
     }
 }
-
-// MARK: - Multi-Source Remote Skip Segment Service
 
 public actor SkipSegmentService {
     public static let shared = SkipSegmentService()
@@ -651,7 +626,6 @@ public actor SkipSegmentService {
             collected.append(contentsOf: idbResults)
             collected.append(contentsOf: tidbResults)
 
-            // Fallback to AniSkip via ARM ID mapping if neither IntroDB nor TheIntroDB had an intro.
             if !collected.contains(where: { $0.kind == .intro }) {
                 if let malId = await resolveMalIdFromImdb(imdbId: imdbId, season: season) {
                     let aniResults = await fetchAniSkip(
@@ -720,8 +694,6 @@ public actor SkipSegmentService {
         if let anilistId = query.anilistId { return ("anilist", anilistId) }
         return nil
     }
-
-    // MARK: - Provider Requests
 
     private func fetchIntroDB(imdbId: String, season: Int, episode: Int) async -> [SkipSegment] {
         var components = URLComponents(string: "\(Self.introDBBase)/segments")

@@ -3,8 +3,6 @@ import XCTest
 
 final class SubtitleCueParserTests: XCTestCase {
     func testIgnoresKSPlayerForcedFontAndFFmpegDefaultWhiteOnSRT() {
-        // Simulates FFmpeg decoding an embedded MKV SRT track through AssParse
-        // + KSPlayer's SubtitleModel stamping SubtitleModel.textFont (16pt system font).
         let attrs: [NSAttributedString.Key: Any] = [
             .font: UIFont.systemFont(ofSize: 16),
             .foregroundColor: UIColor.white,

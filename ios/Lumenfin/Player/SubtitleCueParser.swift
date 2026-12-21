@@ -1,9 +1,6 @@
 import Foundation
 import UIKit
 
-/// Converts KSPlayer subtitle output (which may contain KSPlayer's forced default font,
-/// FFmpeg's synthetic ASS wrapper on SRT tracks, or raw HTML tags like `<i>`/`<b>`)
-/// into clean semantic `SubtitleCueLine` values so user appearance settings always work.
 public enum SubtitleCueParser {
     public static func isNativeASSTrack(codec: String, isExternal: Bool) -> Bool {
         let normalized = codec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -14,10 +11,6 @@ public enum SubtitleCueParser {
         return false
     }
 
-    /// Parses an `NSAttributedString` produced by KSPlayer into semantic cue lines.
-    /// Deliberately ignores KSPlayer's `SubtitleModel.textFont` and FFmpeg's default
-    /// synthetic `Arial 16pt` / white color so user font size, weight, color, and outline
-    /// settings always take immediate visual effect.
     public static func parse(
         attributedText: NSAttributedString,
         isASSTrack: Bool,
@@ -109,8 +102,6 @@ public enum SubtitleCueParser {
             .replacingOccurrences(of: "\r", with: "\n")
     }
 
-    /// Parses common SRT/VTT HTML inline tags (`<i>`, `<b>`, `<u>`, `<s>`, `<font color="...">`)
-    /// while stripping unrecognized tags cleanly.
     public static func parseInlineHTML(
         _ input: String,
         baseItalic: Bool = false,
@@ -307,8 +298,6 @@ public enum SubtitleCueParser {
             .replacingOccurrences(of: "&nbsp;", with: " ")
     }
 
-    /// Returns a 24-bit RGB hex value ONLY for deliberate non-default accent colors
-    /// (ignoring default pure white / near-white / near-black so user Text Color always works).
     private static func nonDefaultAccentColorHex(from color: UIColor) -> UInt32? {
         var r: CGFloat = 0
         var g: CGFloat = 0
@@ -317,7 +306,7 @@ public enum SubtitleCueParser {
         guard color.getRed(&r, green: &g, blue: &b, alpha: &a), a > 0.1 else {
             return nil
         }
-        // Ignore pure/near white (FFmpeg's default ASS PrimaryColour is &HFFFFFF) and near-black.
+        // EXTERNAL(FFmpeg libavcodec/ass.h): default ASS PrimaryColour is &HFFFFFF, so ignore near-white and near-black as unstyled.
         if r > 0.94 && g > 0.94 && b > 0.94 {
             return nil
         }

@@ -742,8 +742,6 @@ public struct CatalogGridView: View {
     }
 }
 
-// MARK: - Shared Discover Components
-
 private enum DiscoverFormatting {
     static func typeLabel(for kind: String) -> String {
         switch kind.lowercased() {

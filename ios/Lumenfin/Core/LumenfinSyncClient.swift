@@ -1,7 +1,5 @@
 import Foundation
 
-// MARK: - Errors
-
 public enum SyncError: LocalizedError, Sendable, Equatable {
     case invalidBaseURL
     case invalidCredentials(String)
@@ -33,8 +31,6 @@ public enum SyncError: LocalizedError, Sendable, Equatable {
         }
     }
 }
-
-// MARK: - Wire Models
 
 public struct SyncAccount: Codable, Hashable, Identifiable, Sendable {
     public let id: String
@@ -460,11 +456,7 @@ public struct SyncPullResponse: Codable, Hashable, Sendable {
     }
 }
 
-// MARK: - Pure Merge and Exact-Resume Helpers
-
 public enum LumenfinSyncLogic: Sendable {
-    /// Returns the exact playback resume offset in seconds.
-    /// Never rounds up to completed and never auto-advances to the next episode.
     public static func exactResumePositionSeconds(for record: SyncProgressRecord) -> Double {
         guard !record.removed, record.positionMs > 0 else {
             return 0
@@ -472,8 +464,6 @@ public enum LumenfinSyncLogic: Sendable {
         return Double(record.positionMs) / 1000.0
     }
 
-    /// Merges local and remote progress records using Last-Write-Wins on `updatedAtMs`.
-    /// When timestamps are equal, the remote record wins so all clients converge.
     public static func mergeProgress(
         local: [SyncProgressRecord],
         remote: [SyncProgressRecord]
@@ -509,8 +499,6 @@ public enum LumenfinSyncLogic: Sendable {
         }
     }
 
-    /// Merges local and remote library records using Last-Write-Wins on `updatedAtMs`.
-    /// When timestamps are equal, the remote record wins so all clients converge.
     public static func mergeLibrary(
         local: [SyncLibraryRecord],
         remote: [SyncLibraryRecord]
@@ -546,8 +534,6 @@ public enum LumenfinSyncLogic: Sendable {
         }
     }
 }
-
-// MARK: - Sync HTTP Client
 
 public actor LumenfinSyncClient {
     private static let defaultSession: URLSession = {
@@ -858,8 +844,6 @@ public actor LumenfinSyncClient {
         authToken = nil
     }
 
-    // MARK: - Static Account Management Convenience Methods
-
     public static func changePassword(
         baseURL: URL,
         token: String,
@@ -933,8 +917,6 @@ public actor LumenfinSyncClient {
         let client = LumenfinSyncClient(baseURL: normalized, authToken: token)
         try await client.deleteAccount(password: password)
     }
-
-    // MARK: - Private Wire Types
 
     private struct RegisterRequest: Encodable, Sendable {
         let email: String
@@ -1038,8 +1020,6 @@ public actor LumenfinSyncClient {
             return message
         }
     }
-
-    // MARK: - Request Execution
 
     private static func validateSessionId(_ sessionId: String) throws -> String {
         guard sessionId.utf8.count == 24,
@@ -1174,7 +1154,6 @@ public actor LumenfinSyncClient {
             return empty
         }
 
-        // Decode the expected success payload first (single-pass); only inspect ErrorEnvelope on decode failure.
         do {
             return try decoder.decode(ResponsePayload.self, from: data)
         } catch let decodeError {

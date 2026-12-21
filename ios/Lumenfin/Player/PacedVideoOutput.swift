@@ -55,7 +55,7 @@ final class PacedVideoOutput: UIView, @preconcurrency VideoOutput, @preconcurren
 
     func play() {
         guard displayLink == nil else { return }
-        // MetalPlayView's private link stays paused. Drive its renderer once per display update.
+        // EXTERNAL(KSPlayer 2.3.4 MetalPlayView): private displayLink stays paused; drive renderer.readNextFrame() once per display update.
         let link = CADisplayLink(target: self, selector: #selector(drawFrame))
         displayLink = link
         updateRefreshRate()
@@ -90,7 +90,7 @@ final class PacedVideoOutput: UIView, @preconcurrency VideoOutput, @preconcurren
     }
 
     func getVideoOutputRender(force: Bool) -> VideoVTBFrame? {
-        // KSPlayer forces preview frames through readNextFrame. Timed draws must still check audio sync.
+        // EXTERNAL(KSPlayer 2.3.4 MetalPlayView): readNextFrame() forces draw(force: true); gate force on readingPreview so timed draws keep audio sync.
         guard let frame = renderSource?.getVideoOutputRender(force: force && readingPreview) else { return nil }
         if sourceFPS != frame.fps {
             sourceFPS = frame.fps

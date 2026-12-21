@@ -109,7 +109,7 @@ public struct RootTabView: View {
             }
 
             if let playURL = verifyOptions.playURL {
-                // Let the native tab controller finish presenting before transitioning into playback.
+                // EXTERNAL(SwiftUI TabView / UIKit): .task runs before the root UITabBarController finishes presenting, racing fullScreenCover.
                 try? await Task.sleep(for: .milliseconds(450))
                 guard !Task.isCancelled else { return }
                 let title = verifyOptions.playTitle ?? "Verify Stream"
@@ -167,7 +167,6 @@ public struct RootTabView: View {
                     OrientationManager.shared.lock(presentedPlayback != nil ? .landscape : .portrait)
                 }
                 store.startSyncPollingIfNeeded()
-                // Only sync here when returning from background/inactive (cold launch already syncs in bootstrap()).
                 if oldPhase != .active && store.isSyncSignedIn {
                     Task {
                         await store.syncNow(backgroundPoll: true)
@@ -201,7 +200,6 @@ public struct RootTabView: View {
     }
 
     private func handlePlaybackChange(to newSession: PlaybackSession?) {
-        // Switching episodes or streams while already playing in landscape: update in place.
         if let newSession, presentedPlayback != nil, !isTransitioningPlayback {
             presentedPlayback = newSession
             return
@@ -224,7 +222,6 @@ public struct RootTabView: View {
                     return
                 }
 
-                // Dismiss any open sheet (e.g. StreamPickerSheet) silently behind the black curtain.
                 curtain.dismissPresentedModalsWithoutAnimation()
                 try? await Task.sleep(for: .milliseconds(32))
                 guard !Task.isCancelled else {
@@ -232,7 +229,6 @@ public struct RootTabView: View {
                     return
                 }
 
-                // Present the fullScreenCover without a portrait slide-up animation.
                 UIView.setAnimationsEnabled(false)
                 var noAnim = Transaction()
                 noAnim.disablesAnimations = true

@@ -24,10 +24,7 @@ final class WatchedEpisodesTests: XCTestCase {
         )
     }
 
-    // MARK: - WatchCompletionPolicy
-
     func testWatchCompletionPolicyForEpisodes() {
-        // 44-minute episode (2640s): 90% = 2376s (4m24s left <= 5m) -> watched
         XCTAssertFalse(
             WatchCompletionPolicy.shouldMarkWatched(
                 positionSeconds: 2100,
@@ -45,7 +42,6 @@ final class WatchedEpisodesTests: XCTestCase {
             )
         )
 
-        // 22-minute anime/sitcom episode (1320s): 90% = 1188s -> watched
         XCTAssertTrue(
             WatchCompletionPolicy.shouldMarkWatched(
                 positionSeconds: 1188,
@@ -55,7 +51,6 @@ final class WatchedEpisodesTests: XCTestCase {
             )
         )
 
-        // 60-minute drama (3600s): 90% has 6m remaining (> 5m), 92% has 4m48s remaining (<= 5m)
         XCTAssertFalse(
             WatchCompletionPolicy.shouldMarkWatched(
                 positionSeconds: 3240,
@@ -73,7 +68,6 @@ final class WatchedEpisodesTests: XCTestCase {
             )
         )
 
-        // Short test clips (< 60s) only mark watched on actual EOF
         XCTAssertFalse(
             WatchCompletionPolicy.shouldMarkWatched(
                 positionSeconds: 11,
@@ -93,7 +87,6 @@ final class WatchedEpisodesTests: XCTestCase {
     }
 
     func testWatchCompletionPolicyForMoviesAndNextEpisodeAdvance() {
-        // 2-hour movie (7200s): 90% has 12m remaining -> false; 93.5% has ~7.8m remaining -> true
         XCTAssertFalse(
             WatchCompletionPolicy.shouldMarkWatched(
                 positionSeconds: 6480,
@@ -111,7 +104,6 @@ final class WatchedEpisodesTests: XCTestCase {
             )
         )
 
-        // Advancing to next episode marks watched at >= 85%
         XCTAssertFalse(
             WatchCompletionPolicy.shouldMarkWatchedWhenAdvancingNext(
                 positionSeconds: 1000,
@@ -128,8 +120,6 @@ final class WatchedEpisodesTests: XCTestCase {
         )
     }
 
-    // MARK: - AppStore Watched Episode Operations
-
     @MainActor
     func testMarkUnwatchedResetsStalePositionAndRemovesFromContinueWatching() {
         let store = AppStore(profileURL: makeTempProfileURL())
@@ -143,7 +133,6 @@ final class WatchedEpisodesTests: XCTestCase {
             url: URL(string: "https://example.com/s01e01.mkv")!
         )
 
-        // Record playback reaching credits (watched = true, position near end)
         store.recordProgress(
             meta: series,
             episode: ep1,
@@ -155,7 +144,6 @@ final class WatchedEpisodesTests: XCTestCase {
         XCTAssertTrue(store.isEpisodeWatched(for: series, episode: ep1))
         XCTAssertTrue(store.continueWatchingEntries.isEmpty)
 
-        // Mark unwatched -> must clear positionSeconds so no stale progress bar remains
         store.markWatched(meta: series, episode: ep1, watched: false)
         XCTAssertFalse(store.isEpisodeWatched(for: series, episode: ep1))
         let entry = store.historyEntry(for: series, episode: ep1)
@@ -173,20 +161,17 @@ final class WatchedEpisodesTests: XCTestCase {
         XCTAssertEqual(initialS1.total, 3)
         XCTAssertFalse(initialS1.allReleasedWatched)
 
-        // Mark Season 1 watched
         store.markSeasonWatched(meta: series, season: 1, watched: true)
         let afterS1 = store.seasonWatchStats(for: series, season: 1)
         XCTAssertEqual(afterS1.watched, 3)
         XCTAssertEqual(afterS1.total, 3)
         XCTAssertTrue(afterS1.allReleasedWatched)
 
-        // Season 2 should remain unwatched
         let s2Stats = store.seasonWatchStats(for: series, season: 2)
         XCTAssertEqual(s2Stats.watched, 0)
         XCTAssertEqual(s2Stats.total, 3)
         XCTAssertFalse(s2Stats.allReleasedWatched)
 
-        // Mark Season 2 watched -> skips future episode 2099-01-01, still marks all released watched
         store.markSeasonWatched(meta: series, season: 2, watched: true)
         let afterS2 = store.seasonWatchStats(for: series, season: 2)
         XCTAssertEqual(afterS2.watched, 2)
@@ -194,7 +179,6 @@ final class WatchedEpisodesTests: XCTestCase {
         XCTAssertTrue(afterS2.allReleasedWatched)
         XCTAssertTrue(store.isMediaWatched(series))
 
-        // Unmark Season 1 -> clears Season 1 while keeping Season 2 watched
         store.markSeasonWatched(meta: series, season: 1, watched: false)
         XCTAssertEqual(store.seasonWatchStats(for: series, season: 1).watched, 0)
         XCTAssertEqual(store.seasonWatchStats(for: series, season: 2).watched, 2)
@@ -214,7 +198,6 @@ final class WatchedEpisodesTests: XCTestCase {
         XCTAssertFalse(store.hasUnwatchedEpisodesBefore(meta: series, episode: ep1))
         XCTAssertTrue(store.hasUnwatchedEpisodesBefore(meta: series, episode: s2ep1))
 
-        // Mark everything up to S02E01 as watched
         store.markEpisodesWatchedUpTo(meta: series, episode: s2ep1)
         XCTAssertTrue(store.isEpisodeWatched(for: series, episode: ep1))
         XCTAssertTrue(store.isEpisodeWatched(for: series, episode: ep2))
@@ -223,7 +206,6 @@ final class WatchedEpisodesTests: XCTestCase {
         XCTAssertFalse(store.isEpisodeWatched(for: series, episode: s2ep2))
         XCTAssertFalse(store.hasUnwatchedEpisodesBefore(meta: series, episode: s2ep1))
 
-        // Next unwatched episode should automatically be S02E02
         let next = store.nextUnwatchedEpisode(for: series, after: s2ep1)
         XCTAssertEqual(next?.id, s2ep2.id)
     }
@@ -240,7 +222,6 @@ final class WatchedEpisodesTests: XCTestCase {
             url: URL(string: "https://example.com/s01e02.mkv")!
         )
 
-        // History saved with a different videoId format but matching meta.id + season/episode
         let alternateEpisode = VideoEpisode(
             id: "alt-provider:1:2",
             title: "Wendigo",
@@ -256,7 +237,6 @@ final class WatchedEpisodesTests: XCTestCase {
             watched: true
         )
 
-        // Lookup with canonical Cinemeta episode should still recognize it as watched
         let canonicalEp2 = series.videos[1]
         XCTAssertTrue(store.isEpisodeWatched(for: series, episode: canonicalEp2))
         XCTAssertEqual(store.historyEntry(for: series, episode: canonicalEp2)?.watched, true)

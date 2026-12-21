@@ -2,13 +2,11 @@ import SwiftUI
 import UIKit
 
 public enum LumenfinTheme {
-    // Pure monochrome dark background and surface tokens (exact match to desktop theme.rs)
     public static let bgPrimary = Color(hex: 0x0B0B0B)
     public static let bgElevated = Color(hex: 0x131317)
     public static let cardBg = Color(hex: 0x161616)
     public static let pureBlack = Color(hex: 0x000000)
 
-    // Translucent monochrome overlays and borders
     public static let surface = Color.white.opacity(0.07)
     public static let surfaceHover = Color.white.opacity(0.13)
     public static let surfaceStrong = Color.white.opacity(0.19)
@@ -25,13 +23,11 @@ public enum LumenfinTheme {
     public static let progressTrack = Color.white.opacity(0.30)
     public static let modalBackdrop = Color.black.opacity(0.50)
 
-    // Foreground monochrome text hierarchy
     public static let fgPrimary = Color.white.opacity(0.92)
     public static let fgSecondary = Color.white.opacity(0.65)
     public static let fgTertiary = Color.white.opacity(0.45)
     public static let fgMuted = Color.white.opacity(0.30)
 
-    // Authentic Stremio accent & semantic colors
     public static let accent = Color(hex: 0x7B5BF5)
     public static let accentHover = Color(hex: 0x8F74F8)
     public static let accentSoft = Color(hex: 0x7B5BF5, alpha: 0.18)
@@ -52,7 +48,6 @@ public enum LumenfinTheme {
     public static let dangerSoft = Color(hex: 0xDC2626, alpha: 0.15)
     public static let dangerBorder = Color(hex: 0xDC2626, alpha: 0.40)
 
-    // Pure black OLED dark background matching native iOS dark mode & Stremio
     public static let pageBackgroundGradient = Color(uiColor: .systemBackground)
 
     public static let pageBackground = pageBackgroundGradient
@@ -123,7 +118,6 @@ private struct LumenfinBrandShape: Shape {
         }
 
         var path = Path()
-        // Sculpted Fin — lit leading face (matches desktop icons::BRAND)
         path.move(to: pt(15.6, 3.6))
         path.addCurve(to: pt(4.0, 18.7), control1: pt(9.5, 5.3), control2: pt(5.2, 10.6))
         path.addCurve(to: pt(4.9, 19.8), control1: pt(3.9, 19.3), control2: pt(4.3, 19.8))
@@ -131,7 +125,6 @@ private struct LumenfinBrandShape: Shape {
         path.addCurve(to: pt(15.6, 3.6), control1: pt(10.8, 13.5), control2: pt(12.7, 8.2))
         path.closeSubpath()
 
-        // Sculpted Fin — shadowed trailing face
         path.move(to: pt(17.3, 4.5))
         path.addCurve(to: pt(12.5, 19.8), control1: pt(14.7, 9.2), control2: pt(13.1, 14.2))
         path.addLine(to: pt(19.4, 19.8))

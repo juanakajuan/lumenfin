@@ -185,7 +185,6 @@ public enum JSONValue: Decodable, Hashable, Sendable {
         }
     }
 
-    /// Fast zero-exception parser backed by Foundation's C `JSONSerialization` parser.
     public static func parse(from data: Data) throws -> JSONValue {
         let obj = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
         return fromFoundation(obj)
@@ -582,8 +581,6 @@ public final class StremioClient: Sendable {
         return entries.compactMap { parseSubtitle($0) }
     }
 
-    // MARK: - Networking
-
     private func fetchJSON(from url: URL, cacheTTL: Duration? = nil) async throws -> JSONValue {
         return try await responseCache.coalescedFetch(for: url, ttl: cacheTTL) { [session] in
             var request = URLRequest(url: url)
@@ -629,8 +626,6 @@ public final class StremioClient: Sendable {
             }
         }
     }
-
-    // MARK: - Endpoint Building
 
     private func buildEndpoint(
         for addon: Addon,
@@ -682,8 +677,6 @@ public final class StremioClient: Sendable {
         }
         return url
     }
-
-    // MARK: - Manifest & Payload Parsing
 
     private func parseManifest(url: URL, value: JSONValue) throws -> Addon {
         if value["behaviorHints"]?["configurationRequired"]?.boolValue == true {
@@ -1081,7 +1074,6 @@ public final class StremioClient: Sendable {
             resolvedURL = externalURL
             isExternal = true
         } else {
-            // Bare P2P infoHash streams without a direct HTTP URL are not playable on iOS.
             return nil
         }
 

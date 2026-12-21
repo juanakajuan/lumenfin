@@ -199,16 +199,13 @@ public struct PlayerView: View {
                 : 0
 
             ZStack {
-                // Layer 0: True OLED black backdrop
                 LumenfinTheme.pureBlack
                     .ignoresSafeArea()
 
-                // Layer 1: Video surface
                 KSPlayerSurfaceView(controller: controller)
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
 
-                // Layer 1.5: Native styled subtitle overlay
                 if !controller.isPipActive {
                     PlayerSubtitleOverlay(
                         cueLines: controller.activeSubtitleCues,
@@ -223,7 +220,6 @@ public struct PlayerView: View {
                     .allowsHitTesting(false)
                 }
 
-                // Layer 2: Full-screen landscape gesture layer
                 if !controller.isPipActive {
                     PlayerGestureOverlay(
                         isLocked: isLocked,
@@ -253,20 +249,17 @@ public struct PlayerView: View {
                     .allowsHitTesting(activeSheet == nil)
                 }
 
-                // Layer 2.5: Clean Picture in Picture active controls (AVKit renders the centered PiP indicator natively)
                 if controller.isPipActive && !controller.isPipStopping && !controller.hasError {
                     pipActiveOverlay
                         .transition(.opacity)
                 }
 
-                // Layer 3: Quality telemetry inspector card (interactive copy button when HUD visible)
                 if isTelemetryVisible {
                     telemetryOverlay
                         .allowsHitTesting(isHUDVisible)
                         .transition(.opacity)
                 }
 
-                // Layer 4: Buffering / caching spinner when HUD center button is not shown
                 if isBufferingIndicatorVisible && (!isHUDVisible) && activeSheet == nil {
                     ProgressView()
                         .progressViewStyle(.circular)
@@ -278,7 +271,6 @@ public struct PlayerView: View {
                         .transition(.opacity)
                 }
 
-                // Layer 5: Lock indicator OR full landscape frosted-glass HUD (hidden while drawer is open or in PiP)
                 if !controller.hasError && !controller.isPipActive && activeSheet == nil {
                     if isLocked {
                         if showControls {
@@ -291,7 +283,6 @@ public struct PlayerView: View {
                     }
                 }
 
-                // Layer 5.25: Floating "Skip Intro" / "Skip Recap" glass pill (isolated 10 Hz leaf observer)
                 if store.skipSegmentsEnabled,
                    !controller.hasError,
                    !controller.isPipActive,
@@ -314,7 +305,6 @@ public struct PlayerView: View {
                     )
                 }
 
-                // Layer 5.5: Stremio "Up Next" floating glass popup card (isolated 10 Hz leaf observer)
                 if let next = nextEpisode,
                    !dismissedNextEpisodePopup,
                    !controller.hasError,
@@ -348,13 +338,11 @@ public struct PlayerView: View {
                     )
                 }
 
-                // Layer 6: Playback error recovery card
                 if controller.hasError {
                     errorOverlayCard
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
 
-                // Layer 7: Landscape trailing side drawer (Tracks / Subtitles / Settings / Episodes)
                 if let sheet = activeSheet {
                     sideDrawerOverlay(
                         for: sheet,
@@ -435,8 +423,6 @@ public struct PlayerView: View {
         }
     }
 
-    // MARK: - Telemetry Overlay
-
     private var telemetryOverlay: some View {
         GeometryReader { proxy in
             let hInset = max(proxy.safeAreaInsets.leading, proxy.safeAreaInsets.trailing, 24)
@@ -459,8 +445,6 @@ public struct PlayerView: View {
             .animation(.easeInOut(duration: 0.22), value: isHUDVisible)
         }
     }
-
-    // MARK: - Playback Side Drawer
 
     private func sideDrawerWidth(for viewportSize: CGSize) -> CGFloat {
         let totalWidth = viewportSize.width
@@ -562,8 +546,6 @@ public struct PlayerView: View {
         }
     }
 
-    // MARK: - Picture in Picture Overlay
-
     private var pipActiveOverlay: some View {
         GeometryReader { proxy in
             let hInset = max(proxy.safeAreaInsets.leading, proxy.safeAreaInsets.trailing, 24)
@@ -595,8 +577,6 @@ public struct PlayerView: View {
         }
     }
 
-    // MARK: - Lock Overlay
-
     private var lockedUnlockOverlay: some View {
         GeometryReader { proxy in
             let bottomInset = max(proxy.safeAreaInsets.bottom, 14)
@@ -620,11 +600,8 @@ public struct PlayerView: View {
         }
     }
 
-    // MARK: - Full Landscape HUD Overlay
-
     private var hudOverlay: some View {
         ZStack {
-            // Full-bleed edge-to-edge scrims behind Dynamic Island and Home Indicator
             Color.black.opacity(0.22)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
@@ -639,7 +616,6 @@ public struct PlayerView: View {
             .ignoresSafeArea()
             .allowsHitTesting(false)
 
-            // Symmetric landscape safe-area HUD layout
             GeometryReader { proxy in
                 let hInset = max(proxy.safeAreaInsets.leading, proxy.safeAreaInsets.trailing, 24)
                 let bottomInset = max(proxy.safeAreaInsets.bottom, 14)
@@ -971,8 +947,6 @@ public struct PlayerView: View {
         .onDisappear { isChoosingSpeed = false }
     }
 
-    // MARK: - Skip Intro / Skip Recap Helpers
-
     private func skipSegment(_ segment: SkipSegment) {
         let target: Double
         if controller.duration.isFinite && controller.duration > 1 {
@@ -1033,8 +1007,6 @@ public struct PlayerView: View {
         .buttonStyle(.borderless)
         .accessibilityLabel(accessibilityLabel)
     }
-
-    // MARK: - Error Overlay
 
     private var errorOverlayCard: some View {
         VStack(spacing: 14) {
@@ -1132,8 +1104,6 @@ public struct PlayerView: View {
         }
         .lumenfinButton(.secondary, size: .small)
     }
-
-    // MARK: - Playback & Persistence Actions
 
     private func startSession(_ session: PlaybackSession) {
         metaHydrationTask?.cancel()
@@ -1273,8 +1243,6 @@ public struct PlayerView: View {
             controller.stopPictureInPicture()
         }
         if let onClose {
-            // Pause on the current frame while the transition curtain fades to black;
-            // onDisappear stops and tears down KSPlayer once fully covered.
             if !didStopController {
                 controller.pause()
                 if !controller.didEndPlayback && !didPersistOnClose {
@@ -1409,8 +1377,6 @@ public struct PlayerView: View {
         }
     }
 
-    // MARK: - Formatting Helpers
-
     private func seekSymbolName(forward: Bool, seconds: Int) -> String {
         let base = forward ? "goforward" : "gobackward"
         switch seconds {
@@ -1434,9 +1400,6 @@ public struct PlayerView: View {
     }
 }
 
-// MARK: - Isolated 10 Hz Leaf Observers
-
-/// Isolates 10 Hz `currentTime` / `bufferedTime` observation from `PlayerView.body`.
 private struct PlayerTimelineRow: View {
     let controller: KSPlayerController
     let seekInterval: Int
@@ -1509,7 +1472,6 @@ private struct PlayerTimelineRow: View {
     }
 }
 
-/// Isolates Skip Intro / Skip Recap 10 Hz time checks from `PlayerView.body`.
 private struct PlayerSkipSegmentOverlay: View {
     let controller: KSPlayerController
     let segments: [SkipSegment]
@@ -1593,8 +1555,6 @@ private struct PlayerSkipSegmentOverlay: View {
     }
 }
 
-/// Isolates Up Next countdown time checks from `PlayerView.body` so hidden-HUD series playback
-/// does not re-evaluate the entire 1,300-line player view hierarchy at 10 Hz.
 private struct PlayerUpNextOverlay: View {
     let controller: KSPlayerController
     let episode: VideoEpisode

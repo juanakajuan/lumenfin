@@ -93,10 +93,8 @@ public struct AddonsSettingsView: View {
         LanguageOption(code: "zho", label: "Chinese"),
     ]
 
-    // Settings Search
     @State private var settingsSearchQuery = ""
 
-    // Add-ons state
     @State private var manifestInput = ""
     @State private var addonTab: AddonCatalogTab = .installed
     @State private var addonSearchQuery = ""
@@ -107,7 +105,6 @@ public struct AddonsSettingsView: View {
     @State private var directoryError: String?
     @State private var selectedAddonDetail: AddonDetailItem?
 
-    // Lumenfin Sync state
     @State private var syncAuthMode: SyncAuthMode = .signIn
     @State private var syncServerURLInput = ""
     @State private var syncEmailInput = ""
@@ -119,7 +116,6 @@ public struct AddonsSettingsView: View {
     @State private var exportErrorMessage: String?
     @State private var exportedFile: ExportedFileItem?
 
-    // Stremio state
     @State private var stremioEmailInput = ""
     @State private var stremioPasswordInput = ""
     @State private var isStremioFormExpanded = false
@@ -128,7 +124,6 @@ public struct AddonsSettingsView: View {
     @State private var stremioStatusMessage: String?
     @State private var stremioErrorMessage: String?
 
-    // Sheets & Alerts
     @State private var showCreateProfileSheet = false
     @State private var editingProfile: ProfileMeta?
     @State private var deletingProfile: ProfileMeta?
@@ -311,8 +306,6 @@ public struct AddonsSettingsView: View {
         }
     }
 
-    // MARK: - Manage Profiles Card
-
     private var profilesCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -492,8 +485,6 @@ public struct AddonsSettingsView: View {
         )
     }
 
-    // MARK: - Interface Card
-
     private var interfaceCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             Label("Interface", systemImage: "sparkles.rectangle.stack")
@@ -519,8 +510,6 @@ public struct AddonsSettingsView: View {
         }
         .padding(.vertical, 6)
     }
-
-    // MARK: - Audio & Playback Card
 
     private var audioAndPlaybackCard: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -765,8 +754,6 @@ public struct AddonsSettingsView: View {
         .padding(.vertical, 6)
     }
 
-    // MARK: - Subtitles Card
-
     private var subtitlesCard: some View {
         let appearance = store.subtitleAppearance
         let isCustomized = appearance != SubtitleAppearance()
@@ -846,8 +833,6 @@ public struct AddonsSettingsView: View {
         }
         .padding(.vertical, 6)
     }
-
-    // MARK: - Add-ons Management
 
     private var addonsManagementSection: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -1335,8 +1320,6 @@ public struct AddonsSettingsView: View {
         )
     }
 
-    // MARK: - Lumenfin Cloud Sync Card
-
     private var lumenfinSyncCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -1639,8 +1622,6 @@ public struct AddonsSettingsView: View {
         return false
     }
 
-    // MARK: - Stremio Account Card
-
     private var stremioAccountCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -1774,8 +1755,6 @@ public struct AddonsSettingsView: View {
         .padding(.vertical, 6)
     }
 
-    // MARK: - Clear Watch History Card
-
     private var clearWatchHistoryCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
@@ -1801,8 +1780,6 @@ public struct AddonsSettingsView: View {
         }
         .padding(.vertical, 6)
     }
-
-    // MARK: - Help & About Card
 
     private var helpAndAboutCard: some View {
         let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
@@ -1878,8 +1855,6 @@ public struct AddonsSettingsView: View {
         }
     }
 
-    // MARK: - Shared UI Helpers
-
     private func badgePill(_ text: String, fg: Color, bg: Color, border: Color) -> some View {
         Text(text)
             .font(.system(size: 10, weight: .semibold))
@@ -1940,8 +1915,6 @@ public struct AddonsSettingsView: View {
                 )
         )
     }
-
-    // MARK: - Actions
 
     private func loadAddonDirectory(official: Bool) async {
         isLoadingDirectory = true

@@ -509,8 +509,6 @@ public final class KSPlayerController {
         }
     }
 
-    // MARK: - Playback Setup & Lifecycle
-
     private static func configureGlobalDefaultsIfNeeded() {
         guard !didConfigureGlobalDefaults else { return }
         didConfigureGlobalDefaults = true
@@ -895,8 +893,6 @@ public final class KSPlayerController {
         }
     }
 
-    // MARK: - PiP Delegate Callbacks
-
     fileprivate func handlePipWillStart(generation: UInt64) {
         guard generation == sessionGeneration else { return }
         Self.pipLogger.info("PiP will start (manual=\(self.didStartPipManually))")
@@ -1001,8 +997,6 @@ public final class KSPlayerController {
         Self.pipLogger.info("PiP skipByInterval=\(deltaSeconds)")
         seek(to: currentTime + deltaSeconds, completion: completion)
     }
-
-    // MARK: - App & Scene Background / Foreground Lifecycle
 
     private var mainApplicationScene: UIWindowScene? {
         if let hostScene = hostView?.window?.windowScene,
@@ -1154,8 +1148,6 @@ public final class KSPlayerController {
         externalSubtitlePollTask?.cancel()
         externalSubtitlePollTask = nil
     }
-
-    // MARK: - KSPlayerLayerDelegate Handlers
 
     fileprivate func handleStateChange(layer: KSPlayerLayer, state: KSPlayerState, generation: UInt64) {
         guard generation == sessionGeneration else { return }
@@ -1337,8 +1329,6 @@ public final class KSPlayerController {
         }
     }
 
-    // MARK: - Tracks, Chapters & Subtitles
-
     private func refreshChapters(from layer: KSPlayerLayer) {
         let mapped = layer.player.chapters.map { chapter in
             MediaChapter(
@@ -1370,7 +1360,7 @@ public final class KSPlayerController {
             mapped.append(
                 PlayerTrack(
                     id: trackId,
-                    kind: "audio",
+                    kind: .audio,
                     title: track.name,
                     language: track.languageCode ?? "",
                     codec: codecName,
@@ -1514,7 +1504,7 @@ public final class KSPlayerController {
             let meta = subtitleMetadataById[id]
             return PlayerTrack(
                 id: id,
-                kind: "sub",
+                kind: .sub,
                 title: meta?.title ?? info.name,
                 language: meta?.language ?? "",
                 codec: meta?.codec ?? "",
@@ -1615,8 +1605,6 @@ public final class KSPlayerController {
             activeSubtitleImage = image
         }
     }
-
-    // MARK: - Telemetry & Progress
 
     private func maybeRefreshLiveTelemetry(from layer: KSPlayerLayer) {
         let now = Date()
@@ -1805,8 +1793,6 @@ public final class KSPlayerController {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
-    // MARK: - System Observers (Audio Route & App Lifecycle)
-
     private func installSystemObservers() {
         let center = NotificationCenter.default
         if routeObserverToken.routeObserver == nil {
@@ -1908,8 +1894,6 @@ public final class KSPlayerController {
     private func teardownSystemObservers() {
         routeObserverToken.removeAll()
     }
-
-    // MARK: - Pure Helpers
 
     private static func selectTrack(_ track: any MediaPlayerTrack, on player: any MediaPlayerProtocol) {
         func openAndSelect<T: MediaPlayerTrack>(_ concreteTrack: T, on target: any MediaPlayerProtocol) {
@@ -2151,8 +2135,6 @@ public final class KSPlayerController {
     }
 }
 
-// MARK: - SwiftUI Surface Representable
-
 public struct KSPlayerSurfaceView: UIViewRepresentable {
     private let controller: KSPlayerController
 
@@ -2176,8 +2158,6 @@ public struct KSPlayerSurfaceView: UIViewRepresentable {
     }
 }
 
-// MARK: - Delegate Proxy & Internal Types
-
 final class PacedPlayerOptions: KSOptions {
     weak var layer: KSPlayerLayer?
     var displayTime: CFTimeInterval?
@@ -2187,7 +2167,7 @@ final class PacedPlayerOptions: KSOptions {
         if isLive {
             return 4
         }
-        // Cap decoded IOSurface count on 4K streams to prevent Jetsam OOM (~25 MB per 10-bit 4K surface).
+        // EXTERNAL(KSPlayer 2.3.4 / iOS Jetsam): KSOptions defaults to 16 decoded frames; cap 4K IOSurfaces (~25 MB each) to avoid Jetsam OOM.
         if naturalSize.width >= 3000 || naturalSize.height >= 2000 {
             return 8
         }
@@ -2289,8 +2269,6 @@ private final class KSPictureInPictureDelegateProxy: NSObject,
         }
     }
 
-    // MARK: AVPictureInPictureControllerDelegate
-
     func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         runOnMainActor { owner, generation in
             owner.handlePipWillStart(generation: generation)
@@ -2350,8 +2328,6 @@ private final class KSPictureInPictureDelegateProxy: NSObject,
             }
         }
     }
-
-    // MARK: AVPictureInPictureSampleBufferPlaybackDelegate
 
     func pictureInPictureController(
         _ pictureInPictureController: AVPictureInPictureController,

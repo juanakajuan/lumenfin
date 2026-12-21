@@ -366,8 +366,6 @@ public final class StremioAccountClient: Sendable {
         }
     }
 
-    // MARK: - Typed Request / Response Models
-
     private func get<ResultPayload: Decodable & Sendable>(
         from url: URL
     ) async throws -> ResultPayload {

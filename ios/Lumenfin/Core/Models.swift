@@ -247,7 +247,6 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
         return []
     }
 
-    /// Formats runtimes like `"167 min"` into `"2h 47m"`, preserving already-formatted strings.
     public var formattedRuntime: String? {
         guard let raw = runtime?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty
@@ -275,7 +274,6 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
         return raw
     }
 
-    /// Returns explicit status if present, or derives `"Released"` / `"Upcoming"` for movies from release date.
     public var resolvedStatus: String? {
         if let explicit = status?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
             return explicit
@@ -323,7 +321,6 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
             .sorted { $0.episode < $1.episode }
     }
 
-    /// Lightweight summary copy without episode lists, cast, or long text for compact watch history storage.
     public func slimSummary() -> MediaMeta {
         if videos.isEmpty && cast.isEmpty && castMembers.isEmpty && directors.isEmpty && writers.isEmpty && description == nil && awards == nil && trailer == nil && trailers.isEmpty && status == nil && released == nil && certification == nil && country == nil && originalLanguage == nil {
             return self
@@ -704,12 +701,10 @@ public struct WatchHistoryEntry: Codable, Hashable, Identifiable, Sendable {
         return min(max(positionSeconds / durationSeconds, 0), 1)
     }
 
-    /// Explicit watched flag only — never derived from percentage thresholds.
     public var isCompleted: Bool {
         watched
     }
 
-    /// Remaining playback seconds when duration is known.
     public var remainingSeconds: Double? {
         guard durationSeconds.isFinite, durationSeconds > 1 else { return nil }
         let pos = positionSeconds.isFinite ? max(positionSeconds, 0) : 0
@@ -743,7 +738,6 @@ public struct WatchHistoryEntry: Codable, Hashable, Identifiable, Sendable {
         episodeThumbnail ?? matchedVideo?.thumbnail
     }
 
-    /// Ordered artwork candidates for Continue Watching: episode still -> widescreen backdrop -> poster.
     public var continueWatchingArtworkURLs: [URL] {
         var urls: [URL] = []
         for candidate in [resolvedEpisodeThumbnail, meta.background, meta.poster] {
@@ -754,7 +748,6 @@ public struct WatchHistoryEntry: Codable, Hashable, Identifiable, Sendable {
         return urls
     }
 
-    /// Episode preview still when available, falling back to widescreen backdrop, then poster.
     public var continueWatchingArtworkURL: URL? {
         continueWatchingArtworkURLs.first
     }
@@ -890,8 +883,6 @@ public enum WatchCompletionPolicy: Sendable {
     public static let movieMaxRemainingSeconds: Double = 480.0
     public static let nextEpisodeAdvanceProgressThreshold: Double = 0.85
 
-    /// Determines whether playback progress represents a finished episode or movie
-    /// (for example reaching end credits or natural EOF).
     public static func shouldMarkWatched(
         positionSeconds: Double,
         durationSeconds: Double,
@@ -917,8 +908,6 @@ public enum WatchCompletionPolicy: Sendable {
             || (progress >= movieFallbackProgressThreshold && remaining <= movieMaxRemainingSeconds)
     }
 
-    /// Determines whether advancing to the next episode (e.g. via Up Next or Next Episode)
-    /// should mark the current episode as watched.
     public static func shouldMarkWatchedWhenAdvancingNext(
         positionSeconds: Double,
         durationSeconds: Double,
@@ -1430,8 +1419,13 @@ public enum VideoFillMode: String, Codable, CaseIterable, Identifiable, Sendable
 }
 
 public struct PlayerTrack: Identifiable, Hashable, Sendable {
+    public enum Kind: String, Hashable, Sendable {
+        case audio
+        case sub
+    }
+
     public let id: Int
-    public let kind: String // "audio" | "sub"
+    public let kind: Kind
     public let title: String
     public let language: String
     public let codec: String
@@ -1484,7 +1478,7 @@ public struct PlayerTrack: Identifiable, Hashable, Sendable {
 
     public init(
         id: Int,
-        kind: String,
+        kind: Kind,
         title: String = "",
         language: String = "",
         codec: String = "",

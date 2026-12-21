@@ -1,7 +1,5 @@
 import Foundation
 
-// MARK: - Errors
-
 public enum SyncError: LocalizedError, Sendable, Equatable {
     case invalidBaseURL
     case invalidCredentials(String)
@@ -33,8 +31,6 @@ public enum SyncError: LocalizedError, Sendable, Equatable {
         }
     }
 }
-
-// MARK: - Wire Models
 
 public struct SyncAccount: Codable, Hashable, Identifiable, Sendable {
     public let id: String
@@ -270,11 +266,7 @@ public struct SyncPullResponse: Codable, Hashable, Sendable {
     }
 }
 
-// MARK: - Pure Merge and Exact-Resume Helpers
-
 public enum LumenfinSyncLogic: Sendable {
-    /// Returns the exact playback resume offset in seconds.
-    /// Never rounds up to completed and never auto-advances to the next episode.
     public static func exactResumePositionSeconds(for record: SyncProgressRecord) -> Double {
         guard !record.removed, record.positionMs > 0 else {
             return 0
@@ -282,8 +274,6 @@ public enum LumenfinSyncLogic: Sendable {
         return Double(record.positionMs) / 1000.0
     }
 
-    /// Merges local and remote progress records using Last-Write-Wins on `updatedAtMs`.
-    /// When timestamps are equal, the remote record wins so all clients converge.
     public static func mergeProgress(
         local: [SyncProgressRecord],
         remote: [SyncProgressRecord]
@@ -319,8 +309,6 @@ public enum LumenfinSyncLogic: Sendable {
         }
     }
 
-    /// Merges local and remote library records using Last-Write-Wins on `updatedAtMs`.
-    /// When timestamps are equal, the remote record wins so all clients converge.
     public static func mergeLibrary(
         local: [SyncLibraryRecord],
         remote: [SyncLibraryRecord]
@@ -356,8 +344,6 @@ public enum LumenfinSyncLogic: Sendable {
         }
     }
 }
-
-// MARK: - Sync HTTP Client
 
 public actor LumenfinSyncClient {
     private let baseURL: URL
@@ -514,8 +500,6 @@ public actor LumenfinSyncClient {
         )
     }
 
-    // MARK: - Private Wire Types
-
     private struct RegisterRequest: Encodable, Sendable {
         let email: String
         let password: String
@@ -560,8 +544,6 @@ public actor LumenfinSyncClient {
         let error: String?
         let message: String?
     }
-
-    // MARK: - Request Execution
 
     private static func normalizeToken(_ token: String?) -> String? {
         guard let trimmed = token?.trimmingCharacters(in: .whitespacesAndNewlines),

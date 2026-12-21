@@ -166,8 +166,6 @@ public struct HomeView: View {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
-    // MARK: - Board Content
-
     private var boardContent: some View {
         let cwEntries = store.continueWatchingEntries
         return ScrollView(.vertical, showsIndicators: false) {
@@ -204,8 +202,6 @@ public struct HomeView: View {
             await store.refreshBoard()
         }
     }
-
-    // MARK: - Continue Watching
 
     private func continueWatchingSection(entries: [WatchHistoryEntry]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -269,8 +265,6 @@ public struct HomeView: View {
             streamPickerTarget = StreamPickerTarget(meta: entry.meta, episode: entry.resolvedEpisode)
         }
     }
-
-    // MARK: - Catalog Shelves
 
     private func boardCatalogRail(_ rail: CatalogRail) -> some View {
         let option = store.catalogOption(for: rail)
@@ -416,8 +410,6 @@ public struct HomeView: View {
         .padding(14)
         .groupedCard(cornerRadius: 14)
     }
-
-    // MARK: - Error, Skeleton & Empty States
 
     private func boardErrorBanner(_ message: String) -> some View {
         HStack(spacing: 12) {

@@ -10,6 +10,9 @@ const SKIPPED_DIRS: &[&str] = &[
     ".audit",
     ".claude",
     "node_modules",
+    "DerivedData",
+    ".build",
+    ".wrangler",
 ];
 const MAX_SHEBANG_BYTES: u64 = 256;
 const MAX_SNIPPET_CHARS: usize = 120;
@@ -19,6 +22,9 @@ const FIX_GUIDANCE: &str = "Delete this comment and express intent through names
 enum SourceKind {
     Rust,
     C,
+    Swift,
+    JsTs,
+    Sql,
     Shell,
     Python,
 }
@@ -30,6 +36,7 @@ enum CommentStyle {
     Block,
     DocBlock,
     Hash,
+    SqlLine,
 }
 
 impl CommentStyle {
@@ -40,6 +47,7 @@ impl CommentStyle {
             Self::Block => "block",
             Self::DocBlock => "doc-block",
             Self::Hash => "hash",
+            Self::SqlLine => "sql-line",
         }
     }
 }
@@ -71,7 +79,7 @@ enum ViolationReason {
 impl ViolationReason {
     fn message(self) -> &'static str {
         match self {
-            Self::DocCommentDisallowed => "doc comments are disallowed in this binary crate",
+            Self::DocCommentDisallowed => "doc comments are disallowed in this repository",
             Self::MultiLineCommentDisallowed => "multi-line block comments are disallowed",
             Self::MalformedExternalTag => "expected EXTERNAL(<source>): <reason>",
             Self::MalformedIssueTag => "expected ISSUE(<https://...|RFC ...|#digits>): <reason>",
@@ -162,6 +170,9 @@ fn classify_extension(path: &Path) -> Option<SourceKind> {
     match path.extension()?.to_str()? {
         "rs" => Some(SourceKind::Rust),
         "c" | "h" => Some(SourceKind::C),
+        "swift" => Some(SourceKind::Swift),
+        "js" | "mjs" | "cjs" | "jsx" | "ts" | "tsx" | "mts" | "cts" => Some(SourceKind::JsTs),
+        "sql" => Some(SourceKind::Sql),
         "sh" => Some(SourceKind::Shell),
         "py" => Some(SourceKind::Python),
         _ => None,
@@ -174,6 +185,10 @@ fn classify_shebang(first_line: &str) -> Option<SourceKind> {
         Some(SourceKind::Python)
     } else if shebang.contains("bash") || shebang.contains("sh") {
         Some(SourceKind::Shell)
+    } else if shebang.contains("node") || shebang.contains("deno") || shebang.contains("bun") {
+        Some(SourceKind::JsTs)
+    } else if shebang.contains("swift") {
+        Some(SourceKind::Swift)
     } else {
         None
     }
@@ -846,10 +861,464 @@ fn scan_python(source: &str) -> Vec<CommentSpan> {
     comments
 }
 
+fn swift_string_delimiter(rest: &str) -> Option<(usize, bool)> {
+    let bytes = rest.as_bytes();
+    let hashes = bytes.iter().take_while(|&&b| b == b'#').count();
+    let after = &rest[hashes..];
+    if after.starts_with("\"\"\"") {
+        Some((hashes, true))
+    } else if after.starts_with('"') {
+        Some((hashes, false))
+    } else {
+        None
+    }
+}
+
+fn swift_extended_regex_hashes(rest: &str) -> Option<usize> {
+    let bytes = rest.as_bytes();
+    let hashes = bytes.iter().take_while(|&&b| b == b'#').count();
+    if hashes > 0 && bytes.get(hashes) == Some(&b'/') {
+        Some(hashes)
+    } else {
+        None
+    }
+}
+
+fn skip_swift_extended_regex(cursor: &mut Cursor<'_>, hashes: usize) {
+    cursor.bump_chars(hashes + 1);
+    while let Some(ch) = cursor.bump_char() {
+        if ch == '/' && cursor.rest().len() >= hashes {
+            let matches_hashes = cursor.rest().as_bytes()[..hashes]
+                .iter()
+                .all(|&b| b == b'#');
+            if matches_hashes {
+                cursor.bump_chars(hashes);
+                return;
+            }
+        }
+    }
+}
+
+fn skip_swift_string(
+    cursor: &mut Cursor<'_>,
+    hashes: usize,
+    is_multiline: bool,
+    comments: &mut Vec<CommentSpan>,
+) {
+    cursor.bump_chars(hashes + if is_multiline { 3 } else { 1 });
+    while !cursor.is_eof() {
+        let rest = cursor.rest();
+        if let Some(after_backslash) = rest.strip_prefix('\\') {
+            let has_escape_hashes = after_backslash.len() >= hashes
+                && after_backslash.as_bytes()[..hashes]
+                    .iter()
+                    .all(|&b| b == b'#');
+            if has_escape_hashes {
+                cursor.bump_chars(1 + hashes);
+                if cursor.peek_char() == Some('(') {
+                    cursor.bump_char();
+                    scan_swift_segment(cursor, true, comments);
+                } else {
+                    cursor.bump_char();
+                }
+                continue;
+            }
+            cursor.bump_char();
+            continue;
+        }
+        if is_multiline {
+            if let Some(after_close) = rest.strip_prefix("\"\"\"")
+                && after_close.len() >= hashes
+                && after_close.as_bytes()[..hashes].iter().all(|&b| b == b'#')
+            {
+                cursor.bump_chars(3 + hashes);
+                return;
+            }
+            cursor.bump_char();
+        } else {
+            if let Some(after_close) = rest.strip_prefix('"')
+                && after_close.len() >= hashes
+                && after_close.as_bytes()[..hashes].iter().all(|&b| b == b'#')
+            {
+                cursor.bump_chars(1 + hashes);
+                return;
+            }
+            if cursor.bump_char() == Some('\n') {
+                return;
+            }
+        }
+    }
+}
+
+fn scan_swift_segment(
+    cursor: &mut Cursor<'_>,
+    stop_at_rparen: bool,
+    comments: &mut Vec<CommentSpan>,
+) {
+    let mut nested_parens = 0usize;
+    while !cursor.is_eof() {
+        let rest = cursor.rest();
+        if let Some((hashes, is_multiline)) = swift_string_delimiter(rest) {
+            skip_swift_string(cursor, hashes, is_multiline, comments);
+            continue;
+        }
+        if let Some(hashes) = swift_extended_regex_hashes(rest) {
+            skip_swift_extended_regex(cursor, hashes);
+            continue;
+        }
+        if rest.starts_with("//") {
+            let start = cursor.pos;
+            let line = cursor.line;
+            let column = cursor.column;
+            cursor.consume_to_line_end();
+            let raw = cursor.slice_from(start).trim_end_matches('\r');
+            let style = if raw.starts_with("///") && !raw.starts_with("////") {
+                CommentStyle::DocLine
+            } else {
+                CommentStyle::Line
+            };
+            comments.push(CommentSpan {
+                style,
+                line,
+                column,
+                raw: raw.to_owned(),
+            });
+            continue;
+        }
+        if rest.starts_with("/*") {
+            let start = cursor.pos;
+            let line = cursor.line;
+            let column = cursor.column;
+            cursor.bump_chars(2);
+            let mut depth = 1usize;
+            while depth > 0 && !cursor.is_eof() {
+                if cursor.rest().starts_with("/*") {
+                    cursor.bump_chars(2);
+                    depth += 1;
+                } else if cursor.rest().starts_with("*/") {
+                    cursor.bump_chars(2);
+                    depth -= 1;
+                } else {
+                    cursor.bump_char();
+                }
+            }
+            let raw = cursor.slice_from(start);
+            let style = if raw.starts_with("/**") && !raw.starts_with("/***") && raw != "/**/" {
+                CommentStyle::DocBlock
+            } else {
+                CommentStyle::Block
+            };
+            comments.push(CommentSpan {
+                style,
+                line,
+                column,
+                raw: raw.to_owned(),
+            });
+            continue;
+        }
+        if let Some(ch) = cursor.bump_char()
+            && stop_at_rparen
+        {
+            if ch == '(' {
+                nested_parens += 1;
+            } else if ch == ')' {
+                if nested_parens == 0 {
+                    return;
+                }
+                nested_parens -= 1;
+            }
+        }
+    }
+}
+
+fn scan_swift(source: &str) -> Vec<CommentSpan> {
+    let mut cursor = Cursor::new(source);
+    let mut comments = Vec::new();
+    if cursor.rest().starts_with("#!") {
+        cursor.consume_to_line_end();
+        if cursor.peek_char() == Some('\n') {
+            cursor.bump_char();
+        }
+    }
+    scan_swift_segment(&mut cursor, false, &mut comments);
+    comments
+}
+
+fn is_js_ident_start(ch: char) -> bool {
+    ch == '_' || ch == '$' || ch.is_alphabetic()
+}
+
+fn is_js_ident_continue(ch: char) -> bool {
+    ch == '_' || ch == '$' || ch.is_alphanumeric()
+}
+
+fn js_keyword_allows_regex(ident: &str) -> bool {
+    matches!(
+        ident,
+        "return"
+            | "case"
+            | "throw"
+            | "in"
+            | "of"
+            | "instanceof"
+            | "typeof"
+            | "void"
+            | "delete"
+            | "new"
+            | "yield"
+            | "await"
+            | "else"
+            | "do"
+            | "export"
+            | "default"
+    )
+}
+
+fn skip_js_regex(cursor: &mut Cursor<'_>) {
+    cursor.bump_char();
+    let mut in_char_class = false;
+    while let Some(ch) = cursor.bump_char() {
+        if ch == '\\' {
+            if cursor.peek_char() != Some('\n') {
+                cursor.bump_char();
+            }
+            continue;
+        }
+        if ch == '\n' {
+            return;
+        }
+        if ch == '[' {
+            in_char_class = true;
+        } else if ch == ']' {
+            in_char_class = false;
+        } else if ch == '/' && !in_char_class {
+            while cursor.peek_char().is_some_and(|c| c.is_ascii_alphabetic()) {
+                cursor.bump_char();
+            }
+            return;
+        }
+    }
+}
+
+fn skip_js_template_literal(cursor: &mut Cursor<'_>, comments: &mut Vec<CommentSpan>) {
+    cursor.bump_char();
+    while !cursor.is_eof() {
+        let rest = cursor.rest();
+        if rest.starts_with('\\') {
+            cursor.bump_char();
+            cursor.bump_char();
+            continue;
+        }
+        if rest.starts_with("${") {
+            cursor.bump_chars(2);
+            scan_js_ts_segment(cursor, true, comments);
+            continue;
+        }
+        if cursor.bump_char() == Some('`') {
+            return;
+        }
+    }
+}
+
+fn scan_js_ts_segment(
+    cursor: &mut Cursor<'_>,
+    stop_at_rbrace: bool,
+    comments: &mut Vec<CommentSpan>,
+) {
+    let mut regex_allowed = true;
+    let mut nested_braces = 0usize;
+    while !cursor.is_eof() {
+        let rest = cursor.rest();
+        if rest.starts_with('"') {
+            skip_quoted_with_escapes(cursor, '"', true);
+            regex_allowed = false;
+            continue;
+        }
+        if rest.starts_with('\'') {
+            skip_quoted_with_escapes(cursor, '\'', true);
+            regex_allowed = false;
+            continue;
+        }
+        if rest.starts_with('`') {
+            skip_js_template_literal(cursor, comments);
+            regex_allowed = false;
+            continue;
+        }
+        if rest.starts_with("//") {
+            let start = cursor.pos;
+            let line = cursor.line;
+            let column = cursor.column;
+            cursor.consume_to_line_end();
+            let raw = cursor.slice_from(start).trim_end_matches('\r');
+            comments.push(CommentSpan {
+                style: CommentStyle::Line,
+                line,
+                column,
+                raw: raw.to_owned(),
+            });
+            continue;
+        }
+        if rest.starts_with("/*") {
+            let start = cursor.pos;
+            let line = cursor.line;
+            let column = cursor.column;
+            cursor.bump_chars(2);
+            while !cursor.is_eof() {
+                if cursor.rest().starts_with("*/") {
+                    cursor.bump_chars(2);
+                    break;
+                }
+                cursor.bump_char();
+            }
+            let raw = cursor.slice_from(start);
+            let style = if raw.starts_with("/**") && !raw.starts_with("/***") && raw != "/**/" {
+                CommentStyle::DocBlock
+            } else {
+                CommentStyle::Block
+            };
+            comments.push(CommentSpan {
+                style,
+                line,
+                column,
+                raw: raw.to_owned(),
+            });
+            continue;
+        }
+        if rest.starts_with('/') && regex_allowed {
+            skip_js_regex(cursor);
+            regex_allowed = false;
+            continue;
+        }
+        if let Some(ch) = cursor.peek_char() {
+            if ch.is_whitespace() {
+                cursor.bump_char();
+                continue;
+            }
+            if is_js_ident_start(ch) {
+                let start = cursor.pos;
+                cursor.bump_char();
+                while cursor.peek_char().is_some_and(is_js_ident_continue) {
+                    cursor.bump_char();
+                }
+                let ident = cursor.slice_from(start);
+                regex_allowed = js_keyword_allows_regex(ident);
+                continue;
+            }
+            if ch.is_ascii_digit() {
+                while cursor
+                    .peek_char()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.'))
+                {
+                    cursor.bump_char();
+                }
+                regex_allowed = false;
+                continue;
+            }
+            if rest.starts_with("++") || rest.starts_with("--") {
+                cursor.bump_chars(2);
+                continue;
+            }
+            cursor.bump_char();
+            if stop_at_rbrace {
+                if ch == '{' {
+                    nested_braces += 1;
+                } else if ch == '}' {
+                    if nested_braces == 0 {
+                        return;
+                    }
+                    nested_braces -= 1;
+                }
+            }
+            regex_allowed = !matches!(ch, ')' | ']');
+        }
+    }
+}
+
+fn scan_js_ts(source: &str) -> Vec<CommentSpan> {
+    let mut cursor = Cursor::new(source);
+    let mut comments = Vec::new();
+    if cursor.rest().starts_with("#!") {
+        cursor.consume_to_line_end();
+        if cursor.peek_char() == Some('\n') {
+            cursor.bump_char();
+        }
+    }
+    scan_js_ts_segment(&mut cursor, false, &mut comments);
+    comments
+}
+
+fn skip_sql_quoted(cursor: &mut Cursor<'_>, quote: char) {
+    cursor.bump_char();
+    while let Some(ch) = cursor.bump_char() {
+        if ch == quote {
+            if cursor.peek_char() == Some(quote) {
+                cursor.bump_char();
+            } else {
+                return;
+            }
+        }
+    }
+}
+
+fn scan_sql(source: &str) -> Vec<CommentSpan> {
+    let mut cursor = Cursor::new(source);
+    let mut comments = Vec::new();
+    while !cursor.is_eof() {
+        let rest = cursor.rest();
+        if rest.starts_with('\'') {
+            skip_sql_quoted(&mut cursor, '\'');
+            continue;
+        }
+        if rest.starts_with('"') {
+            skip_sql_quoted(&mut cursor, '"');
+            continue;
+        }
+        if rest.starts_with("--") {
+            let start = cursor.pos;
+            let line = cursor.line;
+            let column = cursor.column;
+            cursor.consume_to_line_end();
+            let raw = cursor.slice_from(start).trim_end_matches('\r');
+            comments.push(CommentSpan {
+                style: CommentStyle::SqlLine,
+                line,
+                column,
+                raw: raw.to_owned(),
+            });
+            continue;
+        }
+        if rest.starts_with("/*") {
+            let start = cursor.pos;
+            let line = cursor.line;
+            let column = cursor.column;
+            cursor.bump_chars(2);
+            while !cursor.is_eof() {
+                if cursor.rest().starts_with("*/") {
+                    cursor.bump_chars(2);
+                    break;
+                }
+                cursor.bump_char();
+            }
+            comments.push(CommentSpan {
+                style: CommentStyle::Block,
+                line,
+                column,
+                raw: cursor.slice_from(start).to_owned(),
+            });
+            continue;
+        }
+        cursor.bump_char();
+    }
+    comments
+}
+
 fn scan_source(kind: SourceKind, source: &str) -> Vec<CommentSpan> {
     match kind {
         SourceKind::Rust => scan_rust(source),
         SourceKind::C => scan_c(source),
+        SourceKind::Swift => scan_swift(source),
+        SourceKind::JsTs => scan_js_ts(source),
+        SourceKind::Sql => scan_sql(source),
         SourceKind::Shell => scan_shell(source),
         SourceKind::Python => scan_python(source),
     }
@@ -899,6 +1368,7 @@ fn classify_comment(comment: &CommentSpan) -> Result<AllowedException, Violation
             inner
         }
         CommentStyle::Hash => comment.raw.strip_prefix('#').unwrap_or(&comment.raw),
+        CommentStyle::SqlLine => comment.raw.strip_prefix("--").unwrap_or(&comment.raw),
     };
     let body = stripped.trim();
     if let Some(license) = body.strip_prefix("SPDX-License-Identifier:")
@@ -1025,6 +1495,22 @@ mod tests {
             Some(SourceKind::C)
         );
         assert_eq!(
+            classify_extension(Path::new("ios/Lumenfin/App/LumenfinApp.swift")),
+            Some(SourceKind::Swift)
+        );
+        assert_eq!(
+            classify_extension(Path::new("sync-server/src/index.ts")),
+            Some(SourceKind::JsTs)
+        );
+        assert_eq!(
+            classify_extension(Path::new("sync-server/dev-server.mjs")),
+            Some(SourceKind::JsTs)
+        );
+        assert_eq!(
+            classify_extension(Path::new("sync-server/schema.sql")),
+            Some(SourceKind::Sql)
+        );
+        assert_eq!(
             classify_extension(Path::new("scripts/package.sh")),
             Some(SourceKind::Shell)
         );
@@ -1048,8 +1534,167 @@ mod tests {
             Some(SourceKind::Shell)
         );
         assert_eq!(classify_shebang("#!/bin/sh"), Some(SourceKind::Shell));
-        assert_eq!(classify_shebang("#!/usr/bin/env node"), None);
+        assert_eq!(
+            classify_shebang("#!/usr/bin/env node"),
+            Some(SourceKind::JsTs)
+        );
+        assert_eq!(
+            classify_shebang("#!/usr/bin/env swift"),
+            Some(SourceKind::Swift)
+        );
+        assert_eq!(classify_shebang("#!/usr/bin/env ruby"), None);
         assert_eq!(classify_shebang("# just a comment"), None);
+    }
+
+    #[test]
+    fn scans_swift_comments_and_ignores_strings_interpolations_and_extended_delimiters() {
+        let src = concat!(
+            "#!/usr/bin/env swift\n",
+            "let url = \"https://example.com /* not comment */\"\n",
+            "let interp = \"value: \\(compute(/* inside interp */ 1))\" // trailing\n",
+            "let raw = #\"// not comment \\\" /* nope */\"#\n",
+            "let rawInterp = #\"x = \\#(foo(1 /* raw interp */))\"#\n",
+            "let multi = \"\"\"\n",
+            "// inside multiline\n",
+            "/* still string */\n",
+            "\"\"\"\n",
+            "let rx = #/https?://[^/]+/#\n",
+            "/// doc line\n",
+            "//// four slashes\n",
+            "/* outer /* nested */ end */\n",
+            "/** doc block */\n",
+            "/**/\n",
+        );
+        let found = scan_swift(src);
+        assert_eq!(
+            found,
+            vec![
+                CommentSpan {
+                    style: CommentStyle::Block,
+                    line: 3,
+                    column: 32,
+                    raw: "/* inside interp */".to_owned(),
+                },
+                CommentSpan {
+                    style: CommentStyle::Line,
+                    line: 3,
+                    column: 57,
+                    raw: "// trailing".to_owned(),
+                },
+                CommentSpan {
+                    style: CommentStyle::Block,
+                    line: 5,
+                    column: 32,
+                    raw: "/* raw interp */".to_owned(),
+                },
+                CommentSpan {
+                    style: CommentStyle::DocLine,
+                    line: 11,
+                    column: 1,
+                    raw: "/// doc line".to_owned(),
+                },
+                CommentSpan {
+                    style: CommentStyle::Line,
+                    line: 12,
+                    column: 1,
+                    raw: "//// four slashes".to_owned(),
+                },
+                CommentSpan {
+                    style: CommentStyle::Block,
+                    line: 13,
+                    column: 1,
+                    raw: "/* outer /* nested */ end */".to_owned(),
+                },
+                CommentSpan {
+                    style: CommentStyle::DocBlock,
+                    line: 14,
+                    column: 1,
+                    raw: "/** doc block */".to_owned(),
+                },
+                CommentSpan {
+                    style: CommentStyle::Block,
+                    line: 15,
+                    column: 1,
+                    raw: "/**/".to_owned(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn scans_js_ts_comments_and_ignores_strings_templates_and_regexes() {
+        let src = concat!(
+            "#!/usr/bin/env node\n",
+            "const url = \"https://example.com\" + '/* single */'; // trailing\n",
+            "const tpl = `http://${host /* interp */}/v1`;\n",
+            "const rx = /^https?:\\/\\/[a-z/]+$/i;\n",
+            "const ratio = total / count; // division not regex\n",
+            "function check(s: string) { return /\\/\\/not-comment/.test(s); }\n",
+            "/** jsdoc */\n",
+            "/* block */\n",
+        );
+        let found = scan_js_ts(src);
+        assert_eq!(
+            found,
+            vec![
+                CommentSpan {
+                    style: CommentStyle::Line,
+                    line: 2,
+                    column: 53,
+                    raw: "// trailing".to_owned(),
+                },
+                CommentSpan {
+                    style: CommentStyle::Block,
+                    line: 3,
+                    column: 28,
+                    raw: "/* interp */".to_owned(),
+                },
+                CommentSpan {
+                    style: CommentStyle::Line,
+                    line: 5,
+                    column: 30,
+                    raw: "// division not regex".to_owned(),
+                },
+                CommentSpan {
+                    style: CommentStyle::DocBlock,
+                    line: 7,
+                    column: 1,
+                    raw: "/** jsdoc */".to_owned(),
+                },
+                CommentSpan {
+                    style: CommentStyle::Block,
+                    line: 8,
+                    column: 1,
+                    raw: "/* block */".to_owned(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn scans_sql_comments_and_ignores_quoted_literals() {
+        let src = concat!(
+            "SELECT '-- not comment '' /* still */' AS \"-- col\"; -- real sql\n",
+            "/* block sql */ SELECT 1;\n",
+        );
+        let found = scan_sql(src);
+        assert_eq!(
+            found,
+            vec![
+                CommentSpan {
+                    style: CommentStyle::SqlLine,
+                    line: 1,
+                    column: 53,
+                    raw: "-- real sql".to_owned(),
+                },
+                CommentSpan {
+                    style: CommentStyle::Block,
+                    line: 2,
+                    column: 1,
+                    raw: "/* block sql */".to_owned(),
+                },
+            ]
+        );
     }
 
     #[test]
@@ -1380,6 +2025,18 @@ mod tests {
 
         assert_eq!(
             classify_comment(&span(
+                CommentStyle::SqlLine,
+                "-- EXTERNAL(SQLite): PRAGMA foreign_keys must be enabled per connection"
+            )),
+            Ok(AllowedException::ExternalConstraint)
+        );
+        assert_eq!(
+            classify_comment(&span(CommentStyle::SqlLine, "-- ordinary sql comment")),
+            Err(ViolationReason::DisallowedComment)
+        );
+
+        assert_eq!(
+            classify_comment(&span(
                 CommentStyle::DocLine,
                 "/// EXTERNAL(libmpv): doc comments are still rejected"
             )),
@@ -1564,6 +2221,7 @@ mod tests {
         assert_eq!(
             relative,
             vec![
+                (".agents/scripts/node-tool".to_owned(), SourceKind::JsTs),
                 (".agents/scripts/py-tool".to_owned(), SourceKind::Python),
                 (".agents/scripts/sh-tool".to_owned(), SourceKind::Shell),
                 ("src/a.c".to_owned(), SourceKind::C),

@@ -31,7 +31,6 @@ public struct PlayerSubtitleOverlay: View {
         self.trailingObstruction = trailingObstruction
     }
 
-    /// Convenience initializer for plain string lines.
     public init(
         lines: [String],
         image: UIImage? = nil,
@@ -121,8 +120,6 @@ public struct PlayerSubtitleOverlay: View {
         return min(hudClearance, maxLift)
     }
 }
-
-// MARK: - Shared Cinema-Grade Subtitle Text Renderer
 
 public struct SubtitleRenderView: View {
     public let cueLines: [SubtitleCueLine]

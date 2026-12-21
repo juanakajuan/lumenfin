@@ -537,8 +537,6 @@ public struct StreamPickerSheet: View {
         if stream.external {
             openURL(stream.url)
         } else {
-            // Let the root playback transition curtain fade smoothly over the sheet
-            // and dismiss it cleanly behind black before rotating to landscape.
             store.startPlayback(meta: meta, episode: episode, stream: stream)
         }
     }

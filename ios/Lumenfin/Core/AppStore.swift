@@ -37,8 +37,6 @@ public final class AppStore {
     public static let coreCinemetaManifestId = "com.linvo.cinemeta"
     private static let maxSearchHistoryCount = 12
 
-    // MARK: - Multi-Profile & Lock State
-
     public private(set) var profiles: [StoredProfile] = [StoredProfile(meta: .mainDefault())]
     public private(set) var activeProfileId: ProfileId = .main
     public private(set) var lockState: ProfileLockState = .unlocked(lastActivity: Date())
@@ -48,8 +46,6 @@ public final class AppStore {
             ?? profiles.first?.meta
             ?? .mainDefault()
     }
-
-    // MARK: - Active Profile Collections
 
     public private(set) var addons: [Addon] = [] {
         didSet {
@@ -68,8 +64,6 @@ public final class AppStore {
     }
     public private(set) var searchHistory: [String] = []
     public private(set) var rememberedSeasons: [String: Int] = [:]
-
-    // MARK: - Playback & Appearance Settings
 
     public var preferredPlayer: PreferredPlayer = .inApp {
         didSet {
@@ -272,7 +266,6 @@ public final class AppStore {
     }
 
     public var verifyShowTelemetry: Bool = false
-    // MARK: - Accounts & Sync State
 
     public private(set) var stremioEmail: String?
     public var isStremioLinked: Bool { stremioAuthKey != nil }
@@ -292,8 +285,6 @@ public final class AppStore {
     public private(set) var lastSyncedAtMs: Int64?
     public var syncStatusMessage: String?
     public var syncErrorMessage: String?
-
-    // MARK: - Board, Search, Calendar & Playback UI State
 
     public private(set) var boardRails: [CatalogRail] = []
     public private(set) var featuredMeta: MediaMeta?
@@ -336,7 +327,6 @@ public final class AppStore {
     @ObservationIgnored private var libraryRemovedAtMs: [String: Int64] = [:]
     @ObservationIgnored private var lastActivityDate: Date = Date()
 
-    // Derived O(1) lookup indices (rebuilt lazily when library/history/addons mutate).
     @ObservationIgnored private var libraryIndexDirty: Bool = true
     @ObservationIgnored private var cachedLibraryKeySet: Set<String> = []
     @ObservationIgnored private var historyIndexDirty: Bool = true
@@ -367,8 +357,6 @@ public final class AppStore {
         loadProfile()
         self.hasLoadedProfile = true
     }
-
-    // MARK: - Multi-Profile Management
 
     @discardableResult
     public func createProfile(
@@ -550,8 +538,6 @@ public final class AppStore {
         }
     }
 
-    // MARK: - PIN Lock State Machine
-
     public func setProfilePin(id: ProfileId, newPin: String) throws {
         guard let index = profiles.firstIndex(where: { $0.id == id }) else {
             throw AppStoreProfileError.profileNotFound
@@ -651,8 +637,6 @@ public final class AppStore {
         }
     }
 
-    // MARK: - Search History
-
     public func rememberSearch(_ query: String) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -669,8 +653,6 @@ public final class AppStore {
         searchHistory = []
         scheduleSave()
     }
-
-    // MARK: - Bootstrap & Board
 
     public func bootstrap() async {
         if addons.isEmpty {
@@ -775,10 +757,8 @@ public final class AppStore {
             ?? allItems.first
     }
 
-    // MARK: - Discover
-
     private func ensureDiscoverCache() {
-        // Touch observed `addons` so SwiftUI registers observation dependency.
+        // EXTERNAL(Swift Observation): read tracked addons before checking @ObservationIgnored discoverCacheDirty so SwiftUI registers dependency.
         let currentAddons = addons
         guard discoverCacheDirty else { return }
         discoverCacheDirty = false
@@ -895,8 +875,6 @@ public final class AppStore {
         !catalog.required.contains { $0.caseInsensitiveCompare("search") == .orderedSame }
     }
 
-    // MARK: - Search
-
     public func performSearch() async {
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else {
@@ -980,8 +958,6 @@ public final class AppStore {
         }
     }
 
-    // MARK: - Meta & Streams
-
     public func fetchFullMeta(for meta: MediaMeta) async throws -> MediaMeta {
         let supportingAddons = addons.filter {
             $0.supports(resource: "meta", kind: meta.kind, id: meta.id)
@@ -1056,13 +1032,10 @@ public final class AppStore {
         )
     }
 
-    /// Backfills episode preview thumbnails, episode titles, and widescreen backdrops
-    /// onto slim or synced Continue Watching entries so cards show episode stills instead of posters.
     public func hydrateContinueWatchingMetadataIfNeeded() async {
         let entries = continueWatchingEntries
         guard !entries.isEmpty else { return }
 
-        // First apply any already-loaded library metadata without network calls.
         let libraryByKey = Dictionary(
             library.map { (Self.libraryKey(kind: $0.kind, id: $0.id), $0) },
             uniquingKeysWith: { first, _ in first }
@@ -1082,7 +1055,6 @@ public final class AppStore {
             enrichHistoryMetadata(with: libraryMetasToApply)
         }
 
-        // Now fetch full meta for any Continue Watching titles still missing episode stills/backdrops.
         let remainingEntries = continueWatchingEntries
         var metasToFetchByKey: [String: MediaMeta] = [:]
         var newlyAttemptedKeys: [String] = []
@@ -1279,8 +1251,6 @@ public final class AppStore {
         return result
     }
 
-    // MARK: - Add-ons & Directory
-
     public func isCoreAddon(_ addon: Addon) -> Bool {
         addon.manifestId.caseInsensitiveCompare(Self.coreCinemetaManifestId) == .orderedSame
             || addon.url.absoluteString.caseInsensitiveCompare(StremioClient.defaultCinemetaManifestURL) == .orderedSame
@@ -1341,8 +1311,6 @@ public final class AppStore {
         }
     }
 
-    // MARK: - Calendar
-
     public func refreshCalendar() async {
         guard !calendarLoading else { return }
         calendarLoading = true
@@ -1396,8 +1364,6 @@ public final class AppStore {
             windowDays: windowDays
         )
     }
-
-    // MARK: - Library
 
     private func ensureLibraryIndex() {
         let currentLibrary = library
@@ -1511,8 +1477,6 @@ public final class AppStore {
             }.map(\.meta)
         }
     }
-
-    // MARK: - Watch History
 
     private func ensureHistoryIndex() {
         let currentHistory = history
@@ -2007,8 +1971,6 @@ public final class AppStore {
         pushProgressBatchInBackground(tombstones)
     }
 
-    // MARK: - Playback
-
     @discardableResult
     public func resumeContinueWatching(_ entry: WatchHistoryEntry) -> Bool {
         guard let stream = entry.lastStream?.asStreamSource() else {
@@ -2090,8 +2052,6 @@ public final class AppStore {
         return nextEpisode(for: meta, after: episode) ?? candidates.first
     }
 
-    // MARK: - Remembered Seasons
-
     public func rememberedSeason(for metaId: String) -> Int? {
         let key = metaId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return nil }
@@ -2105,8 +2065,6 @@ public final class AppStore {
         rememberedSeasons[key] = season
         saveProfile()
     }
-
-    // MARK: - Stremio Account Sync
 
     public func createStremioLinkCode() async throws -> StremioLinkCode {
         try await accountClient.createLinkCode()
@@ -2282,8 +2240,6 @@ public final class AppStore {
         saveProfile()
     }
 
-    // MARK: - Lumenfin Cloud Sync
-
     public func registerLumenfinSync(
         serverURL: String,
         email: String,
@@ -2397,7 +2353,6 @@ public final class AppStore {
                 syncCursor = delta.cursor
             }
 
-            // Skip unnecessary @Observable churn and disk writes on quiet background polls with no changes.
             if backgroundPoll && !hasRemoteChanges && !cursorAdvanced && !didPushInitial {
                 return
             }
@@ -2618,8 +2573,6 @@ public final class AppStore {
         syncPollTask?.cancel()
         syncPollTask = nil
     }
-
-    // MARK: - Sync Helpers
 
     private func clearLocalSyncSession() {
         syncGeneration &+= 1
@@ -3043,8 +2996,6 @@ public final class AppStore {
         }
     }
 
-    // MARK: - Static Helpers
-
     private static func releasedEpisodes(for meta: MediaMeta) -> [VideoEpisode] {
         let regular = meta.videos.filter { $0.season > 0 }
         let candidates = regular.isEmpty ? meta.videos : regular
@@ -3283,8 +3234,6 @@ public final class AppStore {
         }
         return sanitized
     }
-
-    // MARK: - Persistence & Profile Switching Helpers
 
     private func openExternalURL(_ url: URL) {
         #if canImport(UIKit)
@@ -3586,16 +3535,12 @@ public final class AppStore {
         }
     }
 
-    // Keep all profile persistence off the main thread on a serial queue so
-    // writes remain strictly ordered without ever stalling UI frames.
     private static let profileWriter = DispatchQueue(label: "com.juanix.lumenfin.profile-writer", qos: .utility)
 
     private func saveProfile(inBackground: Bool = true) {
         pendingSaveTask?.cancel()
         pendingSaveTask = nil
 
-        // Build snapshot locally without mutating `@Observable profiles` to avoid
-        // invalidating profile UI across every tab on routine saves.
         let activeSnapshot = currentProfileData()
         var snapshotProfiles = profiles
         if let index = snapshotProfiles.firstIndex(where: { $0.id == activeProfileId }) {

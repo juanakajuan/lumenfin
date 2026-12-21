@@ -156,8 +156,6 @@ public struct CalendarView: View {
         }
     }
 
-    // MARK: - Header
-
     private var calendarHeader: some View {
         HStack {
             Button("Previous month", systemImage: "chevron.left") { stepMonth(by: -1) }
@@ -171,8 +169,6 @@ public struct CalendarView: View {
                 .lumenfinIconButton(size: .small)
         }
     }
-
-    // MARK: - Monthly Grid
 
     private func monthGridCard(episodesByDay: [Int: [CalendarEpisode]], today: CalendarYMD) -> some View {
         VStack(spacing: 6) {
@@ -327,8 +323,6 @@ public struct CalendarView: View {
         return LumenfinTheme.accent
     }
 
-    // MARK: - Episode Lists
-
     private func selectedDaySection(episodes: [CalendarEpisode], today: CalendarYMD) -> some View {
         let heading = "\(selectedDate.formattedRelative(from: today)) · \(formattedShortDate(selectedDate))"
 
@@ -403,8 +397,6 @@ public struct CalendarView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Legend, Error & Empty States
-
     private var legendFooter: some View {
         HStack(spacing: 16) {
             legendItem(color: LumenfinTheme.action, label: "Watched")
@@ -468,8 +460,6 @@ public struct CalendarView: View {
             .padding(.top, 4)
         }
     }
-
-    // MARK: - Date Helpers
 
     private func stepMonth(by delta: Int) {
         var nextMonth = displayedMonth + delta

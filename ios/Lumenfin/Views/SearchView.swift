@@ -275,8 +275,6 @@ public struct SearchContentView: View {
         }
     }
 
-    // MARK: - Special Action Cards (Add-on, Stream URL, IMDb ID)
-
     private func addonInstallCard(rawURL: String) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
@@ -403,8 +401,6 @@ public struct SearchContentView: View {
         .groupedCard(cornerRadius: 16)
     }
 
-    // MARK: - Live Autocomplete
-
     private var autocompleteSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             Button {
@@ -486,8 +482,6 @@ public struct SearchContentView: View {
             }
         }
     }
-
-    // MARK: - Per-Catalog Grouped Results
 
     private var groupedResultsSection: some View {
         let allLoadedEmpty = shelves.allSatisfy { !$0.isLoading && $0.items.isEmpty && $0.error == nil }
@@ -597,8 +591,6 @@ public struct SearchContentView: View {
         .padding(12)
         .groupedCard(cornerRadius: 13)
     }
-
-    // MARK: - Empty States & History
 
     private var emptyPromptState: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -776,8 +768,6 @@ public struct SearchContentView: View {
         .padding(13)
         .groupedCard(cornerRadius: 13)
     }
-
-    // MARK: - Actions & Search Execution
 
     private func consumePendingSearchQuery() {
         guard let pending = router.pendingSearchQuery?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1113,8 +1103,6 @@ public struct SearchContentView: View {
             }
         }
     }
-
-    // MARK: - Classification & Ranking Helpers
 
     private static func classify(_ raw: String) -> SearchInputAction {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)

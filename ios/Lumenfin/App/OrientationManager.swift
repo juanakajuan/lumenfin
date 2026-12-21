@@ -41,8 +41,7 @@ public final class OrientationManager {
         let deadline = clock.now.advanced(by: timeout)
         while clock.now < deadline {
             if isOrientationSatisfied(mask) {
-                // UIWindowScene updates effectiveGeometry at the start of the rotation animation (~0.32s).
-                // Keep the black curtain closed until the rotation animation has fully completed.
+                // EXTERNAL(UIKit UIWindowScene): requestGeometryUpdate has no completion callback and effectiveGeometry updates at rotation start (~0.32s).
                 try? await Task.sleep(for: .milliseconds(340))
                 return
             }
@@ -227,7 +226,6 @@ public final class LumenfinAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        // Configure a generously sized shared URLCache so artwork and API responses persist across views.
         URLCache.shared = URLCache(
             memoryCapacity: 50 * 1024 * 1024,
             diskCapacity: 250 * 1024 * 1024,

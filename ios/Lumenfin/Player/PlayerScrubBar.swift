@@ -182,7 +182,6 @@ public struct PlayerScrubBar: View {
         let usableWidth = max(0, trackWidth)
 
         ZStack(alignment: .leading) {
-            // Base track + buffered + played fill + yellow intro/recap highlights
             ZStack(alignment: .leading) {
                 Capsule(style: .continuous)
                     .fill(Color.white.opacity(0.24))
@@ -225,7 +224,6 @@ public struct PlayerScrubBar: View {
             }
             .clipShape(Capsule(style: .continuous))
 
-            // Playhead thumb rendered on top of both accent fill and yellow highlights
             if canScrub && usableWidth > 0 {
                 let rawCenter = playedFraction * usableWidth
                 let clampedCenter = min(max(rawCenter, thumbDiameter / 2), max(thumbDiameter / 2, usableWidth - thumbDiameter / 2))

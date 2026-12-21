@@ -47,8 +47,6 @@ public struct DetailView: View {
         self._fullMeta = State(initialValue: meta)
     }
 
-    // MARK: - Derived State
-
     private var historyEntry: WatchHistoryEntry? {
         store.historyEntry(for: fullMeta)
     }
@@ -296,8 +294,6 @@ public struct DetailView: View {
         return fullMeta.name
     }
 
-    // MARK: - Body
-
     public var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 0) {
@@ -416,8 +412,6 @@ public struct DetailView: View {
         }
     }
 
-    // MARK: - Collapsed Navigation Bar Title
-
     @ViewBuilder
     private var collapsedToolbarTitle: some View {
         if let logoURL = fullMeta.logo {
@@ -439,8 +433,6 @@ public struct DetailView: View {
                 .lineLimit(1)
         }
     }
-
-    // MARK: - Hero
 
     private var heroSection: some View {
         ZStack(alignment: .bottom) {
@@ -548,8 +540,6 @@ public struct DetailView: View {
         }
         .frame(maxWidth: .infinity, alignment: .center)
     }
-
-    // MARK: - Primary Action Bar
 
     private var primaryActionBar: some View {
         HStack(spacing: 12) {
@@ -669,8 +659,6 @@ public struct DetailView: View {
                 )
         )
     }
-
-    // MARK: - Metadata Summary, Credits & Synopsis
 
     private var metadataSummaryRow: some View {
         HStack(spacing: 12) {
@@ -800,8 +788,6 @@ public struct DetailView: View {
         }
     }
 
-    // MARK: - Cast Section
-
     private var castSection: some View {
         let members = Array(fullMeta.resolvedCastMembers.prefix(20))
         return VStack(alignment: .leading, spacing: 14) {
@@ -879,8 +865,6 @@ public struct DetailView: View {
                 .foregroundStyle(Color.white.opacity(0.74))
         }
     }
-
-    // MARK: - Trailers Section
 
     private var trailersSection: some View {
         let trailers = filteredTrailers
@@ -995,8 +979,6 @@ public struct DetailView: View {
         }
     }
 
-    // MARK: - Movie / Series Details Table
-
     private var detailsTableSection: some View {
         let rows = detailRows
         return VStack(alignment: .leading, spacing: 6) {
@@ -1030,8 +1012,6 @@ public struct DetailView: View {
             }
         }
     }
-
-    // MARK: - Episodes
 
     @ViewBuilder
     private var episodesSection: some View {
@@ -1576,8 +1556,6 @@ public struct DetailView: View {
                 .foregroundStyle(LumenfinTheme.fgMuted)
         }
     }
-
-    // MARK: - Helpers
 
     private func handlePrimaryPlay() {
         if canDirectResume,

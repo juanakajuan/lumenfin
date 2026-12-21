@@ -85,13 +85,9 @@ public struct PlayerGestureOverlay: View {
     }
 }
 
-// MARK: - Landscape Gesture Calibration
-
 private enum GestureLayout {
     static let doubleTapSideZoneFraction: CGFloat = 0.32
 }
-
-// MARK: - Feedback State
 
 private enum SeekSide: Equatable {
     case left
@@ -229,8 +225,6 @@ private final class OverlayFeedbackState {
         isSpeedBoostActive = false
     }
 }
-
-// MARK: - UIKit Gesture Capture Surface
 
 private final class GestureCaptureView: UIView {
     var onSafeAreaInsetsChange: (@MainActor (EdgeInsets) -> Void)?
@@ -416,8 +410,6 @@ private struct GestureCaptureRepresentable: UIViewRepresentable {
             config.onLongPressBoost(false)
         }
 
-        // MARK: - UIGestureRecognizerDelegate
-
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             if gestureRecognizer === singleTapRecognizer {
                 return true
@@ -441,8 +433,6 @@ private struct GestureCaptureRepresentable: UIViewRepresentable {
         ) -> Bool {
             false
         }
-
-        // MARK: - Gesture Actions
 
         @objc
         private func handleSingleTap(_ recognizer: UITapGestureRecognizer) {
@@ -537,8 +527,6 @@ private struct GestureCaptureRepresentable: UIViewRepresentable {
         }
     }
 }
-
-// MARK: - Visual Feedback Overlays
 
 private struct SeekFeedbackOverlay: View {
     let feedback: SeekFeedback

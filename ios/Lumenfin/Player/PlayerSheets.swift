@@ -69,8 +69,6 @@ private enum SubtitlePanelSection: String, CaseIterable, Identifiable {
     }
 }
 
-// MARK: - Tracks Sheet (Audio & Subtitles)
-
 public struct PlayerTracksSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -224,8 +222,6 @@ public struct PlayerTracksSheet: View {
         }
     }
 
-    // MARK: Audio Tab
-
     @ViewBuilder
     private var audioTabContent: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -278,8 +274,6 @@ public struct PlayerTracksSheet: View {
             .drawerCardSurface()
         }
     }
-
-    // MARK: Subtitles -> Tracks
 
     @ViewBuilder
     private var subtitleTracksContent: some View {
@@ -391,8 +385,6 @@ public struct PlayerTracksSheet: View {
         }
     }
 
-    // MARK: Subtitles -> Style
-
     @ViewBuilder
     private var subtitleStyleContent: some View {
         SubtitlePreviewStage(
@@ -407,8 +399,6 @@ public struct PlayerTracksSheet: View {
             controller.setAssStyling(newValue)
         }
     }
-
-    // MARK: Subtitles -> Sync
 
     @ViewBuilder
     private var subtitleSyncContent: some View {
@@ -622,8 +612,6 @@ public struct PlayerTracksSheet: View {
         onlineSubtitles = merged
     }
 }
-
-// MARK: - Settings Sheet
 
 public struct PlayerSettingsSheet: View {
     @Environment(AppStore.self) private var store
@@ -955,8 +943,6 @@ public struct PlayerSettingsSheet: View {
     }
 }
 
-// MARK: - Episodes & Streams Side Sheet
-
 public struct PlayerEpisodesSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -1180,8 +1166,6 @@ public struct PlayerEpisodesSheet: View {
             .padding(.horizontal, 14)
         }
     }
-
-    // MARK: Streams Tab
 
     private var streamFilterBar: some View {
         Picker("Stream Filter", selection: $streamFilter) {
@@ -1738,8 +1722,6 @@ public struct PlayerEpisodesSheet: View {
             )
     }
 }
-
-// MARK: - Landscape Side Drawer Chrome
 
 private struct PlayerSheetNavigation: ViewModifier {
     let title: String

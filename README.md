@@ -72,7 +72,7 @@ cargo build --locked
 bash tests/desktop.sh
 ```
 
-`tests/no_comments.rs` forbids comments except `SPDX-License-Identifier:`, `EXTERNAL(<source>): <reason>`, and `ISSUE(<url-or-rfc>): <reason>`. Clippy denies `#[allow(...)]` and any `#[expect(...)]` without a reason.
+`tests/no_comments.rs` scans Rust, C, Swift, TypeScript/JavaScript, SQL, Shell, and Python sources and forbids comments except `SPDX-License-Identifier:`, `EXTERNAL(<source>): <reason>`, and `ISSUE(<url-or-rfc>): <reason>`. Clippy denies `#[allow(...)]` and any `#[expect(...)]` without a reason.
 
 The ignored tests use public Cinemeta, add-on directories and an unsigned device code. The desktop test needs Xvfb, xdotool, ImageMagick, FFmpeg, Python with PyQt6, mpv and a working graphics driver. It uses a new X11 display and a temporary profile. It installs a local test manifest, searches Cinemeta and plays a generated clip. It checks the saved history after playback.
 

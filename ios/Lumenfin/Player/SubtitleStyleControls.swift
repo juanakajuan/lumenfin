@@ -1,7 +1,5 @@
 import SwiftUI
 
-// MARK: - Live Cinema Subtitle Preview Stage
-
 public struct SubtitlePreviewStage: View {
     public let appearance: SubtitleAppearance
     public let backgroundColor: SubtitleBackgroundColor
@@ -58,7 +56,6 @@ public struct SubtitlePreviewStage: View {
 
     public var body: some View {
         ZStack(alignment: .bottom) {
-            // Subtle cinematic scene backdrop (mix of dark shadow & warm highlights to test contrast)
             LinearGradient(
                 stops: [
                     .init(color: Color(hex: 0x1E2233), location: 0.0),
@@ -116,8 +113,6 @@ public struct SubtitlePreviewStage: View {
     }
 }
 
-// MARK: - Quick 1-Tap Subtitle Style Presets
-
 public struct SubtitlePresetStrip: View {
     @Environment(AppStore.self) private var store
 
@@ -142,7 +137,6 @@ public struct SubtitlePresetStrip: View {
                 Button {
                     withAnimation(.snappy(duration: 0.18)) {
                         var next = preset.appearance
-                        // Keep the user's preferred font size and vertical offset when switching style presets
                         next.fontSize = store.subtitleAppearance.fontSize
                         next.verticalMargin = store.subtitleAppearance.verticalMargin
                         store.subtitleAppearance = next
@@ -175,8 +169,6 @@ public struct SubtitlePresetStrip: View {
     }
 }
 
-// MARK: - Shared Subtitle Style Editor
-
 public struct SubtitleStyleEditor: View {
     @Environment(AppStore.self) private var store
 
@@ -201,12 +193,9 @@ public struct SubtitleStyleEditor: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: compact ? 10 : 12) {
-            // Quick 1-tap style presets
             SubtitlePresetStrip()
 
-            // Typography Card (Size, Font Family, Bold)
             groupedSection {
-                // Font Size
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(spacing: 8) {
                         Text("Font Size")
@@ -244,7 +233,6 @@ public struct SubtitleStyleEditor: View {
 
                 hairlineDivider
 
-                // Font Family
                 VStack(alignment: .leading, spacing: 7) {
                     Text("Font")
                         .font(.system(size: 13, weight: .semibold))
@@ -267,7 +255,6 @@ public struct SubtitleStyleEditor: View {
 
                 hairlineDivider
 
-                // Bold Weight
                 Toggle(
                     isOn: Binding(
                         get: { store.subtitleAppearance.isBold },
@@ -281,9 +268,7 @@ public struct SubtitleStyleEditor: View {
                 .tint(LumenfinTheme.accent)
             }
 
-            // Colors & Edge Card
             groupedSection {
-                // Direct 1-tap Text Color swatches
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text("Text Color")
@@ -329,7 +314,6 @@ public struct SubtitleStyleEditor: View {
 
                 hairlineDivider
 
-                // Outline Thickness + Color
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text("Outline")
@@ -371,7 +355,6 @@ public struct SubtitleStyleEditor: View {
 
                 hairlineDivider
 
-                // Drop Shadow Toggle
                 Toggle(
                     isOn: Binding(
                         get: { store.subtitleAppearance.dropShadow },
@@ -385,9 +368,7 @@ public struct SubtitleStyleEditor: View {
                 .tint(LumenfinTheme.accent)
             }
 
-            // Background & Position Card
             groupedSection {
-                // Background Style Chips
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text("Background")
@@ -472,7 +453,6 @@ public struct SubtitleStyleEditor: View {
 
                 hairlineDivider
 
-                // Vertical Offset
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
                         Text("Bottom Offset")
@@ -514,7 +494,6 @@ public struct SubtitleStyleEditor: View {
 
                 hairlineDivider
 
-                // ASS / Styled Subtitles
                 Toggle(
                     isOn: Binding(
                         get: { store.assStyling },

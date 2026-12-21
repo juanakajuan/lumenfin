@@ -1,8 +1,6 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Shared Sheet Styling Helpers
-
 private func sheetStatusBanner(text: String, isError: Bool) -> some View {
     HStack(spacing: 8) {
         Image(systemName: isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
@@ -59,8 +57,6 @@ private struct AvatarColorPicker: View {
         .groupedCard(cornerRadius: 14)
     }
 }
-
-// MARK: - 1. Create Profile Sheet
 
 public struct CreateProfileSheet: View {
     @Environment(AppStore.self) private var store
@@ -144,8 +140,6 @@ public struct CreateProfileSheet: View {
     }
 }
 
-// MARK: - 2. Edit Profile Sheet
-
 public struct EditProfileSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -217,8 +211,6 @@ public struct EditProfileSheet: View {
         }
     }
 }
-
-// MARK: - 3. Delete Profile Sheet
 
 public struct DeleteProfileSheet: View {
     @Environment(AppStore.self) private var store
@@ -328,8 +320,6 @@ public struct DeleteProfileSheet: View {
         }
     }
 }
-
-// MARK: - 4. PIN Setup Sheet
 
 public struct PinSetupSheet: View {
     @Environment(AppStore.self) private var store
@@ -474,8 +464,6 @@ public struct PinSetupSheet: View {
     }
 }
 
-// MARK: - 5. Clone Add-ons Sheet
-
 public struct CloneAddonsSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -571,8 +559,6 @@ public struct CloneAddonsSheet: View {
         }
     }
 }
-
-// MARK: - 6. Change Password Sheet
 
 public struct ChangePasswordSheet: View {
     @Environment(AppStore.self) private var store
@@ -684,8 +670,6 @@ public struct ChangePasswordSheet: View {
         }
     }
 }
-
-// MARK: - 7. Active Sessions Sheet
 
 public struct ActiveSessionsSheet: View {
     @Environment(AppStore.self) private var store
@@ -861,8 +845,6 @@ public struct ActiveSessionsSheet: View {
     }
 }
 
-// MARK: - 8. Clear Cloud History Sheet
-
 public struct ClearCloudHistorySheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -948,8 +930,6 @@ public struct ClearCloudHistorySheet: View {
         }
     }
 }
-
-// MARK: - 9. Delete Account Sheet
 
 public struct DeleteAccountSheet: View {
     @Environment(AppStore.self) private var store
@@ -1047,8 +1027,6 @@ public struct DeleteAccountSheet: View {
         }
     }
 }
-
-// MARK: - 10. Stremio Device Link Sheet
 
 public struct StremioDeviceLinkSheet: View {
     @Environment(AppStore.self) private var store
@@ -1202,8 +1180,6 @@ public struct StremioDeviceLinkSheet: View {
         }
     }
 }
-
-// MARK: - 11. Add-on Detail Sheet
 
 public enum AddonDetailItem: Identifiable, Hashable, Sendable {
     case installed(Addon)
@@ -1553,8 +1529,6 @@ public struct AddonDetailSheet: View {
         }
     }
 }
-
-// MARK: - 12. Native Share Sheet Wrapper for File Export
 
 public struct ActivityShareSheet: UIViewControllerRepresentable {
     public let activityItems: [URL]

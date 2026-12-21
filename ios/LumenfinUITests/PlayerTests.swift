@@ -121,11 +121,9 @@ final class PlayerTests: XCTestCase {
         let windowFrame = window.frame
         XCTAssertGreaterThan(windowFrame.width, windowFrame.height)
 
-        // Single tap open area to hide HUD controls
         window.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
         XCTAssertTrue(play.waitForNonExistence(timeout: 3))
 
-        // Vertical drags on left (former brightness) and right (former volume) edges should not show any meter
         let percentPredicate = NSPredicate(format: "label MATCHES '^[0-9]{1,3}%$'")
         let leftStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.72))
         let leftEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.28))
@@ -137,7 +135,6 @@ final class PlayerTests: XCTestCase {
         rightStart.press(forDuration: 0.05, thenDragTo: rightEnd)
         XCTAssertFalse(app.staticTexts.matching(percentPredicate).firstMatch.waitForExistence(timeout: 0.6))
 
-        // Double tap right side to seek forward and verify compact feedback pill
         let seekFeedback = app.descendants(matching: .any)["player-seek-feedback"].firstMatch
         window.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).doubleTap()
         XCTAssertTrue(waitQuickly { seekFeedback.exists && seekFeedback.label == "+10s" })
@@ -150,7 +147,6 @@ final class PlayerTests: XCTestCase {
         forwardShot.lifetime = .keepAlways
         add(forwardShot)
 
-        // Double tap left side to seek backward and verify compact feedback pill
         window.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5)).doubleTap()
         XCTAssertTrue(waitQuickly { seekFeedback.exists && seekFeedback.label == "-10s" })
         let backwardFrame = seekFeedback.frame
@@ -218,7 +214,6 @@ final class PlayerTests: XCTestCase {
             findStreams.tap()
         }
 
-        // Tap the stream row directly (including badge area) to verify no ScrollView swallows taps.
         let streamRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '1080p'")).firstMatch
         XCTAssertTrue(streamRow.waitForExistence(timeout: 5))
         streamRow.tap()
@@ -226,7 +221,6 @@ final class PlayerTests: XCTestCase {
         let closePlayer = app.buttons["Close Player"].firstMatch
         XCTAssertTrue(closePlayer.waitForExistence(timeout: 10))
 
-        // Verify the player settled in landscape geometry (width > height).
         let windowFrame = app.windows.firstMatch.frame
         XCTAssertGreaterThan(windowFrame.width, windowFrame.height, "Player should be in landscape orientation")
 
@@ -259,7 +253,6 @@ final class PlayerTests: XCTestCase {
         let timeline = app.sliders["Playback timeline"]
         XCTAssertTrue(timeline.waitForExistence(timeout: 3))
 
-        // Seek into Recap (0s..3s) -> Skip Recap button appears and jumps past 3s
         timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5)).tap()
         let skipRecap = app.buttons["Skip Recap"]
         XCTAssertTrue(skipRecap.waitForExistence(timeout: 4))
@@ -267,7 +260,6 @@ final class PlayerTests: XCTestCase {
         XCTAssertTrue(waitForTimestamp("00:03", on: timeline))
         XCTAssertTrue(skipRecap.waitForNonExistence(timeout: 3))
 
-        // Seek into Intro (5s..9.5s) -> Skip Intro button appears and jumps past 9.5s
         timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.5)).tap()
         let skipIntro = app.buttons["Skip Intro"]
         XCTAssertTrue(skipIntro.waitForExistence(timeout: 4))
@@ -316,7 +308,6 @@ final class PlayerTests: XCTestCase {
         XCTAssertTrue(pauseButton.waitForExistence(timeout: 6), "Playback should be actively playing")
         saveDebugScreenshot("01-fullscreen-playing")
 
-        // Cycle 1: Switch to another app -> automatic PiP starts over that app.
         let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
         settings.activate()
         XCTAssertTrue(settings.wait(for: .runningForeground, timeout: 5))
@@ -325,7 +316,6 @@ final class PlayerTests: XCTestCase {
         Thread.sleep(forTimeInterval: 2.0)
         saveDebugScreenshot("03-pip-auto-1-later")
 
-        // Return to Lumenfin via app activation (without tapping PiP restore button).
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
 
@@ -337,12 +327,10 @@ final class PlayerTests: XCTestCase {
         Thread.sleep(forTimeInterval: 1.0)
         saveDebugScreenshot("04-returned-to-app-1")
 
-        // Reveal HUD and confirm playback is still running and PiP can be entered again.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(pauseButton.waitForExistence(timeout: 5), "Playback should still be playing after returning from PiP")
         XCTAssertTrue(pipButton.waitForExistence(timeout: 5), "PiP button should remain available after returning")
 
-        // Cycle 2: Switch away a second time -> automatic PiP starts again -> return to app.
         settings.activate()
         XCTAssertTrue(settings.wait(for: .runningForeground, timeout: 5))
         Thread.sleep(forTimeInterval: 1.5)
@@ -374,19 +362,16 @@ final class PlayerTests: XCTestCase {
         let pipButton = app.buttons["Picture in Picture"].firstMatch
         XCTAssertTrue(pipButton.waitForExistence(timeout: 12), "PiP button should appear when playback starts")
 
-        // Manual enter PiP in-app.
         pipButton.tap()
         let returnButton = app.buttons["Return to Full Screen"].firstMatch
         XCTAssertTrue(returnButton.waitForExistence(timeout: 5), "Return to Full Screen button should appear in PiP")
         Thread.sleep(forTimeInterval: 1.0)
         saveDebugScreenshot("07-pip-manual-in-app")
 
-        // Manual return to full screen.
         returnButton.tap()
         XCTAssertTrue(returnButton.waitForNonExistence(timeout: 5), "Tapping Return to Full Screen should exit PiP")
         Thread.sleep(forTimeInterval: 0.8)
 
-        // Manual enter PiP again, switch to another app, then return to Lumenfin -> must auto-exit PiP.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(pipButton.waitForExistence(timeout: 5))
         pipButton.tap()
@@ -442,19 +427,16 @@ final class PlayerTests: XCTestCase {
 
         let pause = app.buttons["Pause"]
         XCTAssertTrue(pause.waitForExistence(timeout: 10))
-        // Let playback advance ~1.5s so subtitle cue is active on screen
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
         pause.tap()
         XCTAssertTrue(app.buttons["Play"].waitForExistence(timeout: 3))
 
-        // Capture live video with HUD hidden so we inspect clean subtitle rendering
         let window = app.windows.firstMatch
         window.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.45)).tap()
         XCTAssertTrue(app.buttons["Play"].waitForNonExistence(timeout: 3))
         RunLoop.current.run(until: Date().addingTimeInterval(0.35))
         saveShot("01-live-subtitles-stremio-default")
 
-        // Tap to reveal HUD, open Subtitles drawer
         window.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.45)).tap()
         let subtitlesBtn = app.buttons["Subtitles"]
         XCTAssertTrue(subtitlesBtn.waitForExistence(timeout: 4))
@@ -464,35 +446,30 @@ final class PlayerTests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
         saveShot("02-player-subtitles-tracks-drawer")
 
-        // Switch to Style tab
         let styleTab = app.buttons["Style"]
         XCTAssertTrue(styleTab.waitForExistence(timeout: 3))
         styleTab.tap()
         RunLoop.current.run(until: Date().addingTimeInterval(0.35))
         saveShot("03-player-subtitles-style-drawer")
 
-        // Tap Cinema preset (yellow text) and verify live subtitle updates immediately on left
         let cinemaPreset = app.buttons["Cinema"]
         XCTAssertTrue(cinemaPreset.waitForExistence(timeout: 3))
         cinemaPreset.tap()
         RunLoop.current.run(until: Date().addingTimeInterval(0.35))
         saveShot("04-player-subtitles-style-cinema-live")
 
-        // Switch to Sync tab
         let syncTab = app.buttons["Sync"]
         XCTAssertTrue(syncTab.waitForExistence(timeout: 3))
         syncTab.tap()
         RunLoop.current.run(until: Date().addingTimeInterval(0.35))
         saveShot("05-player-subtitles-sync-drawer")
 
-        // Restore Stremio preset before closing
         styleTab.tap()
         let stremioPreset = app.buttons["Stremio"]
         if stremioPreset.waitForExistence(timeout: 2) {
             stremioPreset.tap()
         }
 
-        // Close Subtitles drawer and open Playback Settings drawer
         app.buttons["Close"].tap()
         let settingsBtn = app.buttons["Playback Settings"]
         XCTAssertTrue(settingsBtn.waitForExistence(timeout: 4))
@@ -504,13 +481,11 @@ final class PlayerTests: XCTestCase {
         app.buttons["Close"].tap()
         app.buttons["Close Player"].tap()
 
-        // Navigate to App Settings -> Subtitles section in portrait
         let settingsTab = app.tabBars.buttons["Settings"].firstMatch
         XCTAssertTrue(settingsTab.waitForExistence(timeout: 6))
         settingsTab.tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 4))
 
-        // Scroll down until the Subtitles section in App Settings is cleanly framed
         let subtitlesHeader = app.staticTexts["Subtitles"].firstMatch
         for _ in 0..<5 {
             if subtitlesHeader.exists && subtitlesHeader.isHittable {
@@ -519,7 +494,6 @@ final class PlayerTests: XCTestCase {
             app.swipeUp()
             RunLoop.current.run(until: Date().addingTimeInterval(0.35))
         }
-        // One small nudge up to bring the preview & presets well into view
         let startCoord = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
         let endCoord = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
         startCoord.press(forDuration: 0.05, thenDragTo: endCoord)
