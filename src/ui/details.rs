@@ -3,7 +3,7 @@ use crate::{
     addon::{Meta, Stream, Video},
     store::EpisodeWatchState,
     ui::{
-        board::{art_cover_rounded, episode_code, open_genre_in_discover},
+        board::{art_cover_rounded_chain, episode_code, open_genre_in_discover},
         components::{self, TooltipExt},
         icons,
         theme::*,
@@ -55,7 +55,7 @@ impl Session {
             None
         };
 
-        let backdrop = self.art_cover(meta.background.as_ref().or(meta.poster.as_ref()));
+        let backdrop = self.art_cover_chain(&[meta.background.as_ref(), meta.poster.as_ref()]);
         let hero_col = self.render_details_hero(meta.clone(), active_episode.as_ref(), cx);
         let right_panel = if show_streams {
             self.render_details_streams_panel(meta, active_episode.as_ref(), cx)
@@ -178,18 +178,16 @@ impl Session {
             let ep_watch_state = self.data.episode_watch_state(&meta.kind, &ep.id);
             let ep_watched = ep_watch_state.is_watched();
             let blur_ep_spoiler = self.data.blur_unwatched && !ep_watched;
-            let still = if ep.thumbnail.is_some() {
-                art_cover_rounded(self, ep.thumbnail.as_ref(), 12.)
-            } else {
-                div()
-                    .size_full()
-                    .rounded(sp(12.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(c(CARD_BG))
-                    .child(icons::icon(icons::TV, 34., cha(FG_MUTED)))
-            };
+            let still = art_cover_rounded_chain(
+                self,
+                &[
+                    ep.thumbnail.as_ref(),
+                    meta.background.as_ref(),
+                    meta.poster.as_ref(),
+                ],
+                12.,
+                Some((icons::TV, 34.)),
+            );
             top_block = top_block
                 .child(
                     div()
@@ -2088,18 +2086,16 @@ impl Session {
                         .is_some_and(|d| d.len() == 10 && d > today.as_str());
                     let date_display = date_str.unwrap_or_else(|| "TBA".into());
 
-                    let thumb_img = if ep.thumbnail.is_some() {
-                        art_cover_rounded(self, ep.thumbnail.as_ref(), 8.)
-                    } else {
-                        div()
-                            .size_full()
-                            .rounded(sp(8.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(c(CARD_BG))
-                            .child(icons::icon(icons::TV, 22., cha(FG_MUTED)))
-                    };
+                    let thumb_img = art_cover_rounded_chain(
+                        self,
+                        &[
+                            ep.thumbnail.as_ref(),
+                            meta.background.as_ref(),
+                            meta.poster.as_ref(),
+                        ],
+                        8.,
+                        Some((icons::TV, 22.)),
+                    );
 
                     let blur_spoiler = blur_unwatched && !watched;
                     let mut thumb = div()

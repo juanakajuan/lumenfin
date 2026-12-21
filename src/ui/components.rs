@@ -1379,21 +1379,17 @@ pub fn contained_logo(
 }
 
 impl Session {
-    pub fn art_cover_loaded(&self, url: Option<&String>) -> Div {
+    pub fn art_cover_chain_loaded(&self, candidates: &[Option<&String>]) -> Div {
         let mut node = div().size_full().bg(c(CARD_BG)).overflow_hidden();
-        if let Some(url) = url
-            && let Some(image) = self.loaded_art(url).cloned()
-        {
+        if let Some(image) = self.loaded_art_chain(candidates).cloned() {
             node = node.child(img(image).size_full().object_fit(ObjectFit::Cover));
         }
         node
     }
 
-    pub fn art_cover(&mut self, url: Option<&String>) -> Div {
-        if let Some(url) = url {
-            self.request_art(url);
-        }
-        self.art_cover_loaded(url)
+    pub fn art_cover_chain(&mut self, candidates: &[Option<&String>]) -> Div {
+        self.request_art_chain(candidates);
+        self.art_cover_chain_loaded(candidates)
     }
 
     pub fn is_in_library(&self, m: &Meta) -> bool {
@@ -1584,10 +1580,10 @@ impl Session {
         } else {
             opts.width * 1.464
         };
-        let art_url = if opts.landscape {
-            meta.background.as_ref().or(meta.poster.as_ref())
+        let art_candidates = if opts.landscape {
+            [meta.background.as_ref(), meta.poster.as_ref()]
         } else {
-            meta.poster.as_ref().or(meta.background.as_ref())
+            [meta.poster.as_ref(), meta.background.as_ref()]
         };
         let mut poster = div()
             .relative()
@@ -1603,8 +1599,11 @@ impl Session {
                 ca(TRANSPARENT)
             })
             .hover(|s| s.border_color(ca(BORDER_ACTIVE)))
-            .child(crate::ui::board::art_cover_rounded_loaded(
-                self, art_url, 12.,
+            .child(crate::ui::board::art_cover_rounded_chain_loaded(
+                self,
+                &art_candidates,
+                12.,
+                None,
             ));
 
         if opts.show_play_overlay {
@@ -1804,9 +1803,15 @@ impl Session {
 
         let (ep_label, ep_title, ep_thumb) =
             continue_watching_episode_info(&entry.meta, &entry.video_id);
-        let art_url = ep_thumb
-            .or(entry.meta.background.as_ref())
-            .or(entry.meta.poster.as_ref());
+        let fallback_icon = if entry.meta.kind == "series"
+            || entry.meta.kind == "anime"
+            || !entry.meta.videos.is_empty()
+            || entry.video_id != entry.meta.id
+        {
+            icons::TV
+        } else {
+            icons::TRAILER
+        };
         let time_left = remaining_time_label(entry.position, entry.duration);
         let progress = (entry.duration > 0.).then(|| (entry.position / entry.duration) as f32);
 
@@ -1894,8 +1899,15 @@ impl Session {
             .border_color(ca(TRANSPARENT))
             .cursor_pointer()
             .hover(|s| s.border_color(ca(BORDER_ACTIVE)))
-            .child(crate::ui::board::art_cover_rounded_loaded(
-                self, art_url, 12.,
+            .child(crate::ui::board::art_cover_rounded_chain_loaded(
+                self,
+                &[
+                    ep_thumb,
+                    entry.meta.background.as_ref(),
+                    entry.meta.poster.as_ref(),
+                ],
+                12.,
+                Some((fallback_icon, 24.)),
             ))
             .child(
                 div()

@@ -34,15 +34,6 @@ pub struct CalendarEpisode {
     pub thumbnail: Option<String>,
 }
 
-impl CalendarEpisode {
-    pub fn thumbnail(&self) -> Option<&String> {
-        self.thumbnail
-            .as_ref()
-            .or(self.meta.background.as_ref())
-            .or(self.meta.poster.as_ref())
-    }
-}
-
 pub fn parse_ymd(raw: &str) -> Option<NaiveDate> {
     let trimmed = raw.trim();
     let prefix = trimmed.get(..10)?;

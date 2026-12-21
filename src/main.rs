@@ -16,12 +16,12 @@ use async_channel::Sender;
 use chrono::Datelike;
 use gpui::{prelude::*, *};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io::Read,
     rc::Rc,
     sync::{Arc, Mutex},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use store::{Data, Entry};
 
@@ -31,6 +31,9 @@ pub const PLAYER_OVERLAY_IDLE_TIMEOUT: Duration = Duration::from_secs(3);
 pub const TOAST_AUTO_DISMISS: Duration = Duration::from_millis(3500);
 const ART_CACHE_LIMIT: usize = 450;
 const ART_RETRY_COOLDOWN: Duration = Duration::from_secs(30);
+const ART_NOT_FOUND_RETRY_COOLDOWN: Duration = Duration::from_secs(10 * 60);
+const METAHUB_STALE_404_MIN_AGE_SECS: u64 = 1800;
+const METAHUB_CACHE_BUST_BUCKET_SECS: u64 = 6 * 3600;
 const VOLUME_SAVE_DEBOUNCE: Duration = Duration::from_millis(350);
 
 const ICON_SVG: &[u8] = include_bytes!("../assets/lumenfin.svg");
@@ -305,6 +308,70 @@ pub(crate) fn should_hydrate_playing_meta(meta: &Meta, video_id: &str) -> bool {
         && (meta.kind == "series" || meta.kind == "anime" || video_id != meta.id)
 }
 
+pub(crate) fn enrich_stored_meta(data: &mut Data, fresh: &Meta) -> bool {
+    let mut changed = false;
+    for saved in &mut data.library {
+        if saved.id == fresh.id && saved.kind == fresh.kind && *saved != *fresh {
+            *saved = fresh.clone();
+            changed = true;
+        }
+    }
+    for entry in &mut data.history {
+        if entry.meta.id == fresh.id && entry.meta.kind == fresh.kind && entry.meta != *fresh {
+            entry.meta = fresh.clone();
+            changed = true;
+        }
+    }
+    changed
+}
+
+pub(crate) fn entry_needs_continue_watching_meta_hydration(entry: &Entry) -> bool {
+    if entry.watched || entry.meta.local.is_some() {
+        return false;
+    }
+    if entry.meta.background.is_none() {
+        return true;
+    }
+    let is_episodic = entry.meta.kind == "series"
+        || entry.meta.kind == "anime"
+        || entry.video_id != entry.meta.id;
+    if !is_episodic {
+        return false;
+    }
+    entry
+        .meta
+        .videos
+        .iter()
+        .find(|v| v.id == entry.video_id)
+        .is_none_or(|v| v.thumbnail.is_none())
+}
+
+fn is_richer_meta_for_entry(candidate: &Meta, entry: &Entry) -> bool {
+    if candidate.kind != entry.meta.kind || candidate.id != entry.meta.id {
+        return false;
+    }
+    if candidate.videos.len() < entry.meta.videos.len() {
+        return false;
+    }
+    if entry.meta.background.is_some() && candidate.background.is_none() {
+        return false;
+    }
+    let adds_background = entry.meta.background.is_none() && candidate.background.is_some();
+    let adds_videos = candidate.videos.len() > entry.meta.videos.len();
+    let current_has_thumb = entry
+        .meta
+        .videos
+        .iter()
+        .find(|v| v.id == entry.video_id)
+        .is_some_and(|v| v.thumbnail.is_some());
+    let candidate_has_thumb = candidate
+        .videos
+        .iter()
+        .find(|v| v.id == entry.video_id)
+        .is_some_and(|v| v.thumbnail.is_some());
+    adds_background || adds_videos || (!current_has_thumb && candidate_has_thumb)
+}
+
 fn fetch_meta_from_addons(addons: &[Addon], kind: &str, id: &str) -> Result<Meta, String> {
     let mut result = Err("No metadata provider for this title.".into());
     for a in addons.iter().filter(|a| a.supports("meta", kind, id)) {
@@ -345,7 +412,81 @@ pub enum SyncOp {
 pub enum ArtEntry {
     Pending,
     Loaded(Arc<RenderImage>),
-    Failed(Instant),
+    Failed { at: Instant, retry_after: Duration },
+}
+
+pub enum ArtFetchResult {
+    Loaded(Arc<RenderImage>),
+    NotFound,
+    Failed,
+}
+
+pub(crate) fn metahub_stale_404_retry_url(
+    src: &str,
+    status: reqwest::StatusCode,
+    cf_cache_status: Option<&str>,
+    age_secs: Option<u64>,
+    now_unix_secs: u64,
+) -> Option<String> {
+    if status != reqwest::StatusCode::NOT_FOUND {
+        return None;
+    }
+    if !cf_cache_status.is_some_and(|v| v.trim().eq_ignore_ascii_case("HIT")) {
+        return None;
+    }
+    if !age_secs.is_some_and(|age| age >= METAHUB_STALE_404_MIN_AGE_SECS) {
+        return None;
+    }
+    let parsed = url::Url::parse(src).ok()?;
+    if parsed.scheme() != "https" || parsed.query().is_some() {
+        return None;
+    }
+    if !matches!(
+        parsed.host_str(),
+        Some("episodes.metahub.space" | "images.metahub.space")
+    ) {
+        return None;
+    }
+    Some(format!(
+        "{src}?r={}",
+        now_unix_secs / METAHUB_CACHE_BUST_BUCKET_SECS
+    ))
+}
+
+pub(crate) fn next_art_url_in_chain<'a>(
+    art: &HashMap<String, ArtEntry>,
+    candidates: &[Option<&'a String>],
+) -> Option<&'a str> {
+    let mut seen: Vec<&'a str> = Vec::with_capacity(candidates.len());
+    for candidate in candidates.iter().flatten() {
+        let url = candidate.as_str();
+        if url.is_empty() || seen.contains(&url) {
+            continue;
+        }
+        seen.push(url);
+        match art.get(url) {
+            Some(ArtEntry::Loaded(_) | ArtEntry::Pending) => return None,
+            Some(ArtEntry::Failed { at, retry_after }) if at.elapsed() < *retry_after => continue,
+            Some(ArtEntry::Failed { .. }) | None => return Some(url),
+        }
+    }
+    None
+}
+
+pub(crate) fn loaded_art_url_in_chain<'a>(
+    art: &HashMap<String, ArtEntry>,
+    candidates: &[Option<&'a String>],
+) -> Option<&'a str> {
+    for candidate in candidates.iter().flatten() {
+        let url = candidate.as_str();
+        if url.is_empty() {
+            continue;
+        }
+        if matches!(art.get(url), Some(ArtEntry::Loaded(_))) {
+            return Some(url);
+        }
+    }
+    None
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -984,12 +1125,13 @@ pub enum Message {
     Shelf(u64, usize, Result<Vec<Meta>, String>),
     Details(u64, Result<Box<Meta>, String>),
     PlayingMeta(u64, Result<Box<Meta>, String>),
+    HistoryMeta(Box<Meta>),
     Sources(u64, usize, Result<Vec<Stream>, String>),
     Subs(u64, Result<Vec<Subtitle>, String>),
     Playback(u64, player::Event),
     SkipSegments(u64, Vec<skip_segments::SkipSegment>),
     DiscordStatus(discord::Status),
-    Art(String, Option<Arc<RenderImage>>),
+    Art(String, ArtFetchResult),
     SpotlightBackdrop(String, u32, Option<Arc<ui::spotlight::PreparedBackdrop>>),
     SaveError(String),
 }
@@ -1015,9 +1157,10 @@ fn classify_message_for_notify(msg: &Message) -> PlaybackMsgNotifyKind {
         )
         | Message::SkipSegments(..)
         | Message::SaveError(_) => PlaybackMsgNotifyKind::AlwaysNotify,
-        Message::SyncProgressPushed(..) | Message::DiscordStatus(_) | Message::Art(..) => {
-            PlaybackMsgNotifyKind::BackgroundQuiet
-        }
+        Message::SyncProgressPushed(..)
+        | Message::DiscordStatus(_)
+        | Message::Art(..)
+        | Message::HistoryMeta(..) => PlaybackMsgNotifyKind::BackgroundQuiet,
         _ => PlaybackMsgNotifyKind::AlwaysNotify,
     }
 }
@@ -1111,6 +1254,7 @@ pub struct Session {
     pub art_tx: Sender<String>,
     pub art: HashMap<String, ArtEntry>,
     art_order: VecDeque<String>,
+    hydrated_cw_meta: HashSet<(String, String)>,
     pub status: String,
     pub toast: Option<String>,
     toast_seq: u64,
@@ -1181,22 +1325,56 @@ fn fetch_art(
     client: &reqwest::blocking::Client,
     svg_renderer: &SvgRenderer,
     src: &str,
-) -> Option<Arc<RenderImage>> {
-    let response = client.get(src).send().ok()?.error_for_status().ok()?;
+) -> ArtFetchResult {
+    let Ok(mut response) = client.get(src).send() else {
+        return ArtFetchResult::Failed;
+    };
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        let cf_cache_status = response
+            .headers()
+            .get("cf-cache-status")
+            .and_then(|v| v.to_str().ok());
+        let age_secs = response
+            .headers()
+            .get(reqwest::header::AGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok());
+        let now_unix_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        if let Some(retry_url) = metahub_stale_404_retry_url(
+            src,
+            response.status(),
+            cf_cache_status,
+            age_secs,
+            now_unix_secs,
+        ) {
+            let Ok(retry_response) = client.get(&retry_url).send() else {
+                return ArtFetchResult::Failed;
+            };
+            response = retry_response;
+        }
+    }
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return ArtFetchResult::NotFound;
+    }
+    if !response.status().is_success() {
+        return ArtFetchResult::Failed;
+    }
     let mut bytes = vec![];
-    response.take(8_000_001).read_to_end(&mut bytes).ok()?;
-    if bytes.len() > 8_000_000 {
-        return None;
+    if response.take(8_000_001).read_to_end(&mut bytes).is_err() || bytes.len() > 8_000_000 {
+        return ArtFetchResult::Failed;
     }
     let format = match bytes.as_slice() {
         [255, 216, ..] => ImageFormat::Jpeg,
         [137, 80, 78, 71, ..] => ImageFormat::Png,
         [82, 73, 70, 70, ..] if bytes.get(8..12) == Some(b"WEBP") => ImageFormat::Webp,
-        _ => return None,
+        _ => return ArtFetchResult::Failed,
     };
-    Image::from_bytes(format, bytes)
-        .to_image_data(svg_renderer.clone())
-        .ok()
+    match Image::from_bytes(format, bytes).to_image_data(svg_renderer.clone()) {
+        Ok(img) => ArtFetchResult::Loaded(img),
+        Err(_) => ArtFetchResult::Failed,
+    }
 }
 
 impl Session {
@@ -1356,6 +1534,7 @@ impl Session {
             art_tx,
             art: HashMap::new(),
             art_order: VecDeque::new(),
+            hydrated_cw_meta: HashSet::new(),
             status,
             toast: None,
             toast_seq: 0,
@@ -1954,6 +2133,7 @@ impl Session {
         self.calendar_loading = false;
         self.calendar_fetched = false;
         self.calendar_fetched_series.clear();
+        self.hydrated_cw_meta.clear();
         self.back.clear();
         self.account_security_form = AccountSecurityFormState::default();
         self.sync_server_input = self
@@ -2672,10 +2852,80 @@ impl Session {
     }
 
     pub fn needs_art(&self, url: &str) -> bool {
+        if url.is_empty() {
+            return false;
+        }
         match self.art.get(url) {
             Some(ArtEntry::Loaded(_) | ArtEntry::Pending) => false,
-            Some(ArtEntry::Failed(at)) => at.elapsed() >= ART_RETRY_COOLDOWN,
+            Some(ArtEntry::Failed { at, retry_after }) => at.elapsed() >= *retry_after,
             None => true,
+        }
+    }
+
+    pub fn next_art_to_request<'a>(&self, candidates: &[Option<&'a String>]) -> Option<&'a str> {
+        next_art_url_in_chain(&self.art, candidates)
+    }
+
+    pub fn request_art_chain(&mut self, candidates: &[Option<&String>]) {
+        if let Some(url) = self.next_art_to_request(candidates).map(str::to_owned) {
+            self.request_art(&url);
+        }
+    }
+
+    pub fn loaded_art_chain(&self, candidates: &[Option<&String>]) -> Option<&Arc<RenderImage>> {
+        let url = loaded_art_url_in_chain(&self.art, candidates)?;
+        self.loaded_art(url)
+    }
+
+    pub(crate) fn hydrate_continue_watching_meta_if_needed(&mut self) {
+        let richer_from_library: Vec<Meta> = self
+            .data
+            .history
+            .iter()
+            .filter(|entry| entry_needs_continue_watching_meta_hydration(entry))
+            .filter_map(|entry| {
+                self.data
+                    .library
+                    .iter()
+                    .find(|m| is_richer_meta_for_entry(m, entry))
+                    .cloned()
+            })
+            .collect();
+        let mut changed = false;
+        for fresh in &richer_from_library {
+            changed |= enrich_stored_meta(&mut self.data, fresh);
+        }
+        if changed {
+            self.save();
+        }
+
+        let to_fetch: Vec<(String, String)> = self
+            .data
+            .history
+            .iter()
+            .filter(|entry| entry_needs_continue_watching_meta_hydration(entry))
+            .map(|entry| (entry.meta.kind.clone(), entry.meta.id.clone()))
+            .collect();
+
+        for (kind, id) in to_fetch {
+            if !self
+                .data
+                .addons
+                .iter()
+                .any(|a| a.supports("meta", &kind, &id))
+            {
+                continue;
+            }
+            if !self.hydrated_cw_meta.insert((kind.clone(), id.clone())) {
+                continue;
+            }
+            let addons = self.data.addons.clone();
+            let tx = self.tx.clone();
+            thread::spawn(move || {
+                if let Ok(meta) = fetch_meta_from_addons(&addons, &kind, &id) {
+                    let _ = tx.send_blocking(Message::HistoryMeta(Box::new(meta)));
+                }
+            });
         }
     }
 
@@ -2691,10 +2941,13 @@ impl Session {
     }
 
     pub fn request_art(&mut self, url: &str) {
+        if url.is_empty() {
+            return;
+        }
         match self.art.get(url) {
             Some(ArtEntry::Loaded(_) | ArtEntry::Pending) => return,
-            Some(ArtEntry::Failed(at)) if at.elapsed() < ART_RETRY_COOLDOWN => return,
-            Some(ArtEntry::Failed(_)) => {
+            Some(ArtEntry::Failed { at, retry_after }) if at.elapsed() < *retry_after => return,
+            Some(ArtEntry::Failed { .. }) => {
                 if self.art_tx.try_send(url.to_owned()).is_ok()
                     && let Some(entry) = self.art.get_mut(url)
                 {
@@ -3813,10 +4066,12 @@ impl Session {
                     Ok(records) => {
                         let (titles, history) = account::merge(&mut self.data, records);
                         self.calendar_fetched = false;
+                        self.hydrated_cw_meta.clear();
                         self.show_toast(format!(
                             "Imported {titles} titles and {history} history entries."
                         ));
-                        self.save()
+                        self.save();
+                        self.hydrate_continue_watching_meta_if_needed();
                     }
                     Err(e) => self.show_toast(e),
                 }
@@ -3860,7 +4115,13 @@ impl Session {
                         if summary.library_added > 0 || summary.library_removed > 0 {
                             self.calendar_fetched = false;
                         }
+                        if summary.progress_updated > 0 || summary.library_added > 0 {
+                            self.hydrated_cw_meta.clear();
+                        }
                         self.save();
+                        if summary.progress_updated > 0 || summary.library_added > 0 {
+                            self.hydrate_continue_watching_meta_if_needed();
+                        }
                         let updated = summary.progress_updated + summary.library_added;
                         self.sync_status_text = Some(format!(
                             "Synced ({} pulled, {} pushed)",
@@ -3891,7 +4152,9 @@ impl Session {
                         if summary.library_added > 0 || summary.library_removed > 0 {
                             self.calendar_fetched = false;
                         }
+                        self.hydrated_cw_meta.clear();
                         self.save();
+                        self.hydrate_continue_watching_meta_if_needed();
                         self.sync_status_text = Some("Synced".into());
                     }
                 }
@@ -4078,6 +4341,7 @@ impl Session {
                         let name = addon.name.clone();
                         self.data.install(addon);
                         self.calendar_fetched = false;
+                        self.hydrated_cw_meta.clear();
                         self.back.clear();
                         if initial && self.screen.page == Page::Board {
                             self.navigate(Page::Board)
@@ -4094,10 +4358,17 @@ impl Session {
                     Err(e) => self.show_toast(e),
                 }
             }
-            Message::Art(url, image) => {
-                let entry = match image {
-                    Some(img) => ArtEntry::Loaded(img),
-                    None => ArtEntry::Failed(Instant::now()),
+            Message::Art(url, result) => {
+                let entry = match result {
+                    ArtFetchResult::Loaded(img) => ArtEntry::Loaded(img),
+                    ArtFetchResult::NotFound => ArtEntry::Failed {
+                        at: Instant::now(),
+                        retry_after: ART_NOT_FOUND_RETRY_COOLDOWN,
+                    },
+                    ArtFetchResult::Failed => ArtEntry::Failed {
+                        at: Instant::now(),
+                        retry_after: ART_RETRY_COOLDOWN,
+                    },
                 };
                 if !self.art.contains_key(&url) {
                     self.evict_art_if_needed();
@@ -4150,18 +4421,12 @@ impl Session {
                             .or_else(|| m.videos.iter().find(|v| v.season > 0))
                             .or(m.videos.first())
                             .map_or(self.screen.season, |v| v.season);
-                        let mut library_changed = false;
-                        for saved in &mut self.data.library {
-                            if saved.id == m.id && saved.kind == m.kind && *saved != m {
-                                *saved = m.clone();
-                                library_changed = true;
-                            }
-                        }
+                        let stored_changed = enrich_stored_meta(&mut self.data, &m);
                         let arc = Arc::new(m);
                         let is_movie = arc.videos.is_empty();
                         let default_vid = arc.video_id().to_owned();
                         self.screen.title = Some(arc.clone());
-                        if library_changed {
+                        if stored_changed {
                             self.save();
                         }
                         if is_movie
@@ -4195,16 +4460,14 @@ impl Session {
                         }
                         playing.meta = loaded.clone();
                     }
-                    let mut library_changed = false;
-                    for saved in &mut self.data.library {
-                        if saved.id == loaded.id && saved.kind == loaded.kind && *saved != loaded {
-                            *saved = loaded.clone();
-                            library_changed = true;
-                        }
-                    }
-                    if library_changed {
+                    if enrich_stored_meta(&mut self.data, &loaded) {
                         self.save();
                     }
+                }
+            }
+            Message::HistoryMeta(meta) => {
+                if enrich_stored_meta(&mut self.data, &meta) {
+                    self.save();
                 }
             }
             Message::Sources(g, provider, res) if g == self.streams_generation => {
@@ -6315,5 +6578,437 @@ mod tests {
             ..slim_series
         };
         assert!(!should_hydrate_playing_meta(&local_series, "tt123:1:1"));
+    }
+
+    #[test]
+    fn metahub_stale_404_retry_url_handles_cache_headers_and_hosts() {
+        use super::{
+            METAHUB_CACHE_BUST_BUCKET_SECS, METAHUB_STALE_404_MIN_AGE_SECS,
+            metahub_stale_404_retry_url,
+        };
+        use reqwest::StatusCode;
+
+        let ep_url = "https://episodes.metahub.space/tt1234567/1/2/w780.jpg";
+        let img_url = "https://images.metahub.space/background/medium/tt1234567/img";
+        let now = METAHUB_CACHE_BUST_BUCKET_SECS * 10 + 42;
+
+        assert_eq!(
+            metahub_stale_404_retry_url(
+                ep_url,
+                StatusCode::NOT_FOUND,
+                Some("HIT"),
+                Some(METAHUB_STALE_404_MIN_AGE_SECS),
+                now,
+            ),
+            Some(format!("{ep_url}?r=10"))
+        );
+        assert_eq!(
+            metahub_stale_404_retry_url(
+                img_url,
+                StatusCode::NOT_FOUND,
+                Some(" hit "),
+                Some(METAHUB_STALE_404_MIN_AGE_SECS + 500),
+                METAHUB_CACHE_BUST_BUCKET_SECS - 1,
+            ),
+            Some(format!("{img_url}?r=0"))
+        );
+        assert_eq!(
+            metahub_stale_404_retry_url(
+                img_url,
+                StatusCode::NOT_FOUND,
+                Some("HIT"),
+                Some(METAHUB_STALE_404_MIN_AGE_SECS),
+                METAHUB_CACHE_BUST_BUCKET_SECS,
+            ),
+            Some(format!("{img_url}?r=1"))
+        );
+        assert_eq!(
+            metahub_stale_404_retry_url(
+                ep_url,
+                StatusCode::NOT_FOUND,
+                Some("HIT"),
+                Some(METAHUB_STALE_404_MIN_AGE_SECS - 1),
+                now,
+            ),
+            None
+        );
+        assert_eq!(
+            metahub_stale_404_retry_url(ep_url, StatusCode::NOT_FOUND, Some("HIT"), None, now),
+            None
+        );
+        assert_eq!(
+            metahub_stale_404_retry_url(
+                ep_url,
+                StatusCode::NOT_FOUND,
+                Some("MISS"),
+                Some(METAHUB_STALE_404_MIN_AGE_SECS),
+                now,
+            ),
+            None
+        );
+        assert_eq!(
+            metahub_stale_404_retry_url(
+                ep_url,
+                StatusCode::NOT_FOUND,
+                None,
+                Some(METAHUB_STALE_404_MIN_AGE_SECS),
+                now,
+            ),
+            None
+        );
+        assert_eq!(
+            metahub_stale_404_retry_url(
+                ep_url,
+                StatusCode::OK,
+                Some("HIT"),
+                Some(METAHUB_STALE_404_MIN_AGE_SECS),
+                now,
+            ),
+            None
+        );
+        assert_eq!(
+            metahub_stale_404_retry_url(
+                "https://episodes.metahub.space/tt1234567/1/2/w780.jpg?r=9",
+                StatusCode::NOT_FOUND,
+                Some("HIT"),
+                Some(METAHUB_STALE_404_MIN_AGE_SECS),
+                now,
+            ),
+            None
+        );
+        assert_eq!(
+            metahub_stale_404_retry_url(
+                "http://episodes.metahub.space/tt1234567/1/2/w780.jpg",
+                StatusCode::NOT_FOUND,
+                Some("HIT"),
+                Some(METAHUB_STALE_404_MIN_AGE_SECS),
+                now,
+            ),
+            None
+        );
+        assert_eq!(
+            metahub_stale_404_retry_url(
+                "https://cdn.example.com/tt1234567/1/2/w780.jpg",
+                StatusCode::NOT_FOUND,
+                Some("HIT"),
+                Some(METAHUB_STALE_404_MIN_AGE_SECS),
+                now,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn art_chain_resolution_advances_through_fallbacks_and_retries_primary() {
+        use super::{
+            ART_NOT_FOUND_RETRY_COOLDOWN, ART_RETRY_COOLDOWN, ArtEntry, loaded_art_url_in_chain,
+            next_art_url_in_chain,
+        };
+        use gpui::RenderImage;
+        use std::collections::HashMap;
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let make_img = || {
+            Arc::new(RenderImage::new([image::Frame::new(
+                image::RgbaImage::new(1, 1),
+            )]))
+        };
+
+        let empty = String::new();
+        let ep = "https://episodes.metahub.space/tt1/1/1/w780.jpg".to_owned();
+        let bg = "https://images.metahub.space/background/medium/tt1/img".to_owned();
+        let poster = "https://images.metahub.space/poster/medium/tt1/img".to_owned();
+        let chain = [
+            None,
+            Some(&empty),
+            Some(&ep),
+            Some(&ep),
+            Some(&bg),
+            Some(&poster),
+        ];
+
+        let mut art: HashMap<String, ArtEntry> = HashMap::new();
+        assert_eq!(next_art_url_in_chain(&art, &chain), Some(ep.as_str()));
+        assert_eq!(loaded_art_url_in_chain(&art, &chain), None);
+
+        art.insert(ep.clone(), ArtEntry::Pending);
+        assert_eq!(next_art_url_in_chain(&art, &chain), None);
+        assert_eq!(loaded_art_url_in_chain(&art, &chain), None);
+
+        art.insert(bg.clone(), ArtEntry::Loaded(make_img()));
+        assert_eq!(next_art_url_in_chain(&art, &chain), None);
+        assert_eq!(loaded_art_url_in_chain(&art, &chain), Some(bg.as_str()));
+
+        art.remove(&bg);
+        art.insert(
+            ep.clone(),
+            ArtEntry::Failed {
+                at: Instant::now(),
+                retry_after: ART_NOT_FOUND_RETRY_COOLDOWN,
+            },
+        );
+        assert_eq!(next_art_url_in_chain(&art, &chain), Some(bg.as_str()));
+        assert_eq!(loaded_art_url_in_chain(&art, &chain), None);
+
+        art.insert(
+            bg.clone(),
+            ArtEntry::Failed {
+                at: Instant::now(),
+                retry_after: ART_RETRY_COOLDOWN,
+            },
+        );
+        assert_eq!(next_art_url_in_chain(&art, &chain), Some(poster.as_str()));
+
+        art.insert(poster.clone(), ArtEntry::Loaded(make_img()));
+        assert_eq!(next_art_url_in_chain(&art, &chain), None);
+        assert_eq!(loaded_art_url_in_chain(&art, &chain), Some(poster.as_str()));
+
+        art.insert(
+            ep.clone(),
+            ArtEntry::Failed {
+                at: Instant::now() - Duration::from_secs(60),
+                retry_after: ART_RETRY_COOLDOWN,
+            },
+        );
+        assert_eq!(next_art_url_in_chain(&art, &chain), Some(ep.as_str()));
+        assert_eq!(loaded_art_url_in_chain(&art, &chain), Some(poster.as_str()));
+
+        art.insert(ep.clone(), ArtEntry::Loaded(make_img()));
+        assert_eq!(next_art_url_in_chain(&art, &chain), None);
+        assert_eq!(loaded_art_url_in_chain(&art, &chain), Some(ep.as_str()));
+    }
+
+    #[test]
+    fn enrich_stored_meta_updates_library_and_history_preserving_entry_state() {
+        use super::{Data, Entry, Meta, enrich_stored_meta};
+        use crate::addon::Video;
+        use crate::store::SavedStream;
+
+        let slim = Meta {
+            id: "tt777".into(),
+            kind: "series".into(),
+            name: "Show".into(),
+            ..Default::default()
+        };
+        let other_kind = Meta {
+            id: "tt777".into(),
+            kind: "movie".into(),
+            name: "Movie".into(),
+            ..Default::default()
+        };
+        let fresh = Meta {
+            id: "tt777".into(),
+            kind: "series".into(),
+            name: "Show".into(),
+            background: Some("https://images.metahub.space/background/medium/tt777/img".into()),
+            poster: Some("https://images.metahub.space/poster/medium/tt777/img".into()),
+            videos: vec![Video {
+                id: "tt777:1:3".into(),
+                title: "Episode 3".into(),
+                season: 1,
+                episode: 3,
+                thumbnail: Some("https://episodes.metahub.space/tt777/1/3/w780.jpg".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let saved_stream = SavedStream {
+            url: url::Url::parse("https://cdn.example.com/ep3.mkv").unwrap(),
+            name: "1080p".into(),
+            description: String::new(),
+            label: "Show S01E03".into(),
+            binge_group: Some("group-1".into()),
+            headers: Default::default(),
+            provider_url: None,
+        };
+
+        let mut data = Data {
+            library: vec![slim.clone(), other_kind.clone()],
+            history: vec![
+                Entry {
+                    meta: slim,
+                    video_id: "tt777:1:3".into(),
+                    position: 412.5,
+                    duration: 2800.0,
+                    watched: false,
+                    times_watched: 2,
+                    last_stream: Some(saved_stream.clone()),
+                    updated_at: 1_700_000_123,
+                },
+                Entry {
+                    meta: other_kind.clone(),
+                    video_id: "tt777".into(),
+                    position: 100.0,
+                    duration: 5000.0,
+                    watched: false,
+                    times_watched: 0,
+                    last_stream: None,
+                    updated_at: 1_700_000_000,
+                },
+            ],
+            ..Default::default()
+        };
+
+        assert!(enrich_stored_meta(&mut data, &fresh));
+        assert!(data.library[0] == fresh);
+        assert!(data.library[1] == other_kind);
+        assert!(data.history[0].meta == fresh);
+        assert_eq!(data.history[0].video_id, "tt777:1:3");
+        assert_eq!(data.history[0].position, 412.5);
+        assert_eq!(data.history[0].duration, 2800.0);
+        assert!(!data.history[0].watched);
+        assert_eq!(data.history[0].times_watched, 2);
+        assert_eq!(data.history[0].last_stream, Some(saved_stream));
+        assert_eq!(data.history[0].updated_at, 1_700_000_123);
+        assert!(data.history[1].meta == other_kind);
+        assert!(!enrich_stored_meta(&mut data, &fresh));
+    }
+
+    #[test]
+    fn entry_needs_continue_watching_meta_hydration_covers_all_cases() {
+        use super::{
+            Entry, Meta, entry_needs_continue_watching_meta_hydration, is_richer_meta_for_entry,
+        };
+        use crate::addon::Video;
+        use std::path::PathBuf;
+
+        let make_entry = |meta: Meta, video_id: &str, watched: bool| Entry {
+            meta,
+            video_id: video_id.into(),
+            position: 60.0,
+            duration: 1800.0,
+            watched,
+            times_watched: 0,
+            last_stream: None,
+            updated_at: 100,
+        };
+
+        let watched_slim = make_entry(
+            Meta {
+                id: "tt1".into(),
+                kind: "series".into(),
+                ..Default::default()
+            },
+            "tt1:1:1",
+            true,
+        );
+        assert!(!entry_needs_continue_watching_meta_hydration(&watched_slim));
+
+        let local_entry = make_entry(
+            Meta {
+                id: "local-1".into(),
+                kind: "local".into(),
+                local: Some(PathBuf::from("/tmp/ep.mkv")),
+                ..Default::default()
+            },
+            "local-1",
+            false,
+        );
+        assert!(!entry_needs_continue_watching_meta_hydration(&local_entry));
+
+        let movie_no_bg = make_entry(
+            Meta {
+                id: "tt2".into(),
+                kind: "movie".into(),
+                ..Default::default()
+            },
+            "tt2",
+            false,
+        );
+        assert!(entry_needs_continue_watching_meta_hydration(&movie_no_bg));
+
+        let movie_with_bg = make_entry(
+            Meta {
+                id: "tt2".into(),
+                kind: "movie".into(),
+                background: Some("https://images.metahub.space/background/medium/tt2/img".into()),
+                ..Default::default()
+            },
+            "tt2",
+            false,
+        );
+        assert!(!entry_needs_continue_watching_meta_hydration(
+            &movie_with_bg
+        ));
+
+        let series_missing_video = make_entry(
+            Meta {
+                id: "tt3".into(),
+                kind: "series".into(),
+                background: Some("https://images.metahub.space/background/medium/tt3/img".into()),
+                ..Default::default()
+            },
+            "tt3:1:2",
+            false,
+        );
+        assert!(entry_needs_continue_watching_meta_hydration(
+            &series_missing_video
+        ));
+
+        let series_video_without_thumb = make_entry(
+            Meta {
+                id: "tt3".into(),
+                kind: "series".into(),
+                background: Some("https://images.metahub.space/background/medium/tt3/img".into()),
+                videos: vec![Video {
+                    id: "tt3:1:2".into(),
+                    season: 1,
+                    episode: 2,
+                    thumbnail: None,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            "tt3:1:2",
+            false,
+        );
+        assert!(entry_needs_continue_watching_meta_hydration(
+            &series_video_without_thumb
+        ));
+
+        let series_complete = make_entry(
+            Meta {
+                id: "tt3".into(),
+                kind: "series".into(),
+                background: Some("https://images.metahub.space/background/medium/tt3/img".into()),
+                videos: vec![Video {
+                    id: "tt3:1:2".into(),
+                    season: 1,
+                    episode: 2,
+                    thumbnail: Some("https://episodes.metahub.space/tt3/1/2/w780.jpg".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            "tt3:1:2",
+            false,
+        );
+        assert!(!entry_needs_continue_watching_meta_hydration(
+            &series_complete
+        ));
+
+        let episodic_by_video_id = make_entry(
+            Meta {
+                id: "tt4".into(),
+                kind: "movie".into(),
+                background: Some("https://images.metahub.space/background/medium/tt4/img".into()),
+                ..Default::default()
+            },
+            "tt4:1:1",
+            false,
+        );
+        assert!(entry_needs_continue_watching_meta_hydration(
+            &episodic_by_video_id
+        ));
+
+        assert!(is_richer_meta_for_entry(
+            &series_complete.meta,
+            &series_video_without_thumb
+        ));
+        assert!(!is_richer_meta_for_entry(
+            &series_missing_video.meta,
+            &series_video_without_thumb
+        ));
     }
 }

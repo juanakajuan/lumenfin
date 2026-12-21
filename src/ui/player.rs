@@ -523,10 +523,11 @@ impl Session {
         let mut missing_art = Vec::new();
         if let Some(entry) = self.playing.as_ref() {
             if !self.native_video_ready && self.frame.is_none() {
-                if let Some(url) = entry.meta.background.as_ref()
-                    && self.needs_art(url)
-                {
-                    missing_art.push(url.clone());
+                if let Some(url) = self.next_art_to_request(&[
+                    entry.meta.background.as_ref(),
+                    entry.meta.poster.as_ref(),
+                ]) {
+                    missing_art.push(url.to_owned());
                 }
                 if let Some(url) = entry.meta.logo.as_ref()
                     && self.needs_art(url)
@@ -558,10 +559,12 @@ impl Session {
                     .iter()
                     .filter(|v| v.season == selected_season)
                 {
-                    if let Some(url) = v.thumbnail.as_ref()
-                        && self.needs_art(url)
-                    {
-                        missing_art.push(url.clone());
+                    if let Some(url) = self.next_art_to_request(&[
+                        v.thumbnail.as_ref(),
+                        entry.meta.background.as_ref(),
+                        entry.meta.poster.as_ref(),
+                    ]) {
+                        missing_art.push(url.to_owned());
                     }
                 }
             }
@@ -880,7 +883,8 @@ impl Session {
     }
 
     fn render_player_loading_backdrop_loaded(&self, meta: &Meta) -> Div {
-        let backdrop = self.art_cover_loaded(meta.background.as_ref());
+        let backdrop =
+            self.art_cover_chain_loaded(&[meta.background.as_ref(), meta.poster.as_ref()]);
         let logo_image = meta
             .logo
             .as_deref()
@@ -927,9 +931,7 @@ impl Session {
     }
 
     fn render_player_loading_backdrop(&mut self, meta: &Meta) -> Div {
-        if let Some(url) = meta.background.as_ref() {
-            self.request_art(url);
-        }
+        self.request_art_chain(&[meta.background.as_ref(), meta.poster.as_ref()]);
         if let Some(url) = meta.logo.as_ref() {
             self.request_art(url);
         }
@@ -1734,27 +1736,16 @@ impl Session {
                 .unwrap_or(EpisodeWatchState::Unwatched);
             let watched = watch_state.is_watched();
             let progress = watch_state.progress();
-            let thumb = if let Some(url) = video.thumbnail.as_ref() {
-                if let Some(image) = self.loaded_art(url).cloned() {
-                    div().size_full().rounded(sp(8.)).overflow_hidden().child(
-                        img(image)
-                            .size_full()
-                            .rounded(sp(8.))
-                            .object_fit(ObjectFit::Cover),
-                    )
-                } else {
-                    div().size_full().rounded(sp(8.)).bg(c(CARD_BG))
-                }
-            } else {
-                div()
-                    .size_full()
-                    .rounded(sp(8.))
-                    .bg(c(CARD_BG))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icons::icon(icons::TV, 18., cha(FG_MUTED)))
-            };
+            let thumb = crate::ui::board::art_cover_rounded_chain_loaded(
+                self,
+                &[
+                    video.thumbnail.as_ref(),
+                    entry.meta.background.as_ref(),
+                    entry.meta.poster.as_ref(),
+                ],
+                8.,
+                Some((icons::TV, 18.)),
+            );
             let ep_id = video.id.clone();
             let ep_id_watch = video.id.clone();
             let ep_season = video.season;

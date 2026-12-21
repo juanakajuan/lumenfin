@@ -4,7 +4,7 @@ use crate::{
     calendar::{self, CalendarEpisode},
     profiles::{LockReason, ProfileLockState},
     ui::{
-        board::{art_cover_rounded, open_genre_in_discover},
+        board::{art_cover_rounded_chain, open_genre_in_discover},
         components::*,
         icons,
         theme::*,
@@ -333,10 +333,10 @@ impl Session {
         let mut missing_art = Vec::new();
         if let Some(shelf) = self.screen.shelves.first() {
             for meta in &shelf.items {
-                if let Some(url) = meta.poster.as_ref().or(meta.background.as_ref())
-                    && self.needs_art(url)
+                if let Some(url) =
+                    self.next_art_to_request(&[meta.poster.as_ref(), meta.background.as_ref()])
                 {
-                    missing_art.push(url.clone());
+                    missing_art.push(url.to_owned());
                 }
             }
         }
@@ -581,7 +581,6 @@ impl Session {
         let video_id = m.video_id().to_owned();
         let watched = self.is_meta_watched(&m);
         let can_toggle_watched = !(m.kind == "series" && m.videos.is_empty());
-        let backdrop_url = m.background.clone().or_else(|| m.poster.clone());
 
         let header_art = div()
             .relative()
@@ -591,7 +590,12 @@ impl Session {
             .rounded(sp(12.))
             .overflow_hidden()
             .bg(c(CARD_BG))
-            .child(art_cover_rounded(self, backdrop_url.as_ref(), 12.))
+            .child(art_cover_rounded_chain(
+                self,
+                &[m.background.as_ref(), m.poster.as_ref()],
+                12.,
+                None,
+            ))
             .child(
                 div()
                     .absolute()
@@ -993,6 +997,7 @@ impl Session {
             .pt(sp(8.));
 
         if continue_only {
+            self.hydrate_continue_watching_meta_if_needed();
             let entry_indices: Vec<usize> = self
                 .data
                 .history
@@ -1016,13 +1021,12 @@ impl Session {
                     let entry = &self.data.history[hist_idx];
                     let (_, _, ep_thumb) =
                         continue_watching_episode_info(&entry.meta, &entry.video_id);
-                    let art_url = ep_thumb
-                        .or(entry.meta.background.as_ref())
-                        .or(entry.meta.poster.as_ref());
-                    if let Some(url) = art_url
-                        && self.needs_art(url)
-                    {
-                        missing_art.push(url.clone());
+                    if let Some(url) = self.next_art_to_request(&[
+                        ep_thumb,
+                        entry.meta.background.as_ref(),
+                        entry.meta.poster.as_ref(),
+                    ]) {
+                        missing_art.push(url.to_owned());
                     }
                 }
                 for url in missing_art {
@@ -1050,10 +1054,10 @@ impl Session {
             let mut missing_art = Vec::new();
             for m in &self.data.library {
                 if type_filter.as_deref().is_none_or(|wanted| m.kind == wanted)
-                    && let Some(url) = m.poster.as_ref().or(m.background.as_ref())
-                    && self.needs_art(url)
+                    && let Some(url) =
+                        self.next_art_to_request(&[m.poster.as_ref(), m.background.as_ref()])
                 {
-                    missing_art.push(url.clone());
+                    missing_art.push(url.to_owned());
                 }
             }
             for url in missing_art {
@@ -1525,7 +1529,12 @@ impl Session {
                             .rounded(sp(6.))
                             .overflow_hidden()
                             .bg(c(CARD_BG))
-                            .child(art_cover_rounded(self, ep.meta.poster.as_ref(), 6.)),
+                            .child(art_cover_rounded_chain(
+                                self,
+                                &[ep.meta.poster.as_ref(), ep.meta.background.as_ref()],
+                                6.,
+                                None,
+                            )),
                     );
                 }
                 if eps.len() > 2 {
@@ -1933,7 +1942,6 @@ impl Session {
         show_date: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let thumb_url = ep.thumbnail().cloned();
         let click_meta = ep.meta.clone();
         let click_vid = ep.video_id.clone();
         let click_season = ep.season;
@@ -2002,7 +2010,16 @@ impl Session {
             .rounded(sp(8.))
             .overflow_hidden()
             .bg(c(CARD_BG))
-            .child(art_cover_rounded(self, thumb_url.as_ref(), 8.))
+            .child(art_cover_rounded_chain(
+                self,
+                &[
+                    ep.thumbnail.as_ref(),
+                    ep.meta.background.as_ref(),
+                    ep.meta.poster.as_ref(),
+                ],
+                8.,
+                Some((icons::TV, 18.)),
+            ))
             .when(blur_spoiler, |d| {
                 d.child(
                     div()

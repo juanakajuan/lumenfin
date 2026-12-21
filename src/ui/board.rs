@@ -45,34 +45,42 @@ pub(crate) fn episode_code(meta: &Meta, video_id: &str) -> Option<String> {
     None
 }
 
-pub(crate) fn art_cover_rounded_loaded(
+pub(crate) fn art_cover_rounded_chain_loaded(
     session: &Session,
-    url: Option<&String>,
+    candidates: &[Option<&String>],
     radius: f32,
+    fallback_icon: Option<(&'static [u8], f32)>,
 ) -> Div {
     let mut node = div()
         .size_full()
         .rounded(sp(radius))
         .bg(c(CARD_BG))
         .overflow_hidden();
-    if let Some(url) = url
-        && let Some(image) = session.loaded_art(url).cloned()
-    {
+    if let Some(image) = session.loaded_art_chain(candidates).cloned() {
         node = node.child(
             img(image)
                 .size_full()
                 .rounded(sp(radius))
                 .object_fit(ObjectFit::Cover),
         );
+    } else if let Some((icon, size)) = fallback_icon {
+        node = node
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icons::icon(icon, size, cha(FG_MUTED)));
     }
     node
 }
 
-pub(crate) fn art_cover_rounded(session: &mut Session, url: Option<&String>, radius: f32) -> Div {
-    if let Some(url) = url {
-        session.request_art(url);
-    }
-    art_cover_rounded_loaded(session, url, radius)
+pub(crate) fn art_cover_rounded_chain(
+    session: &mut Session,
+    candidates: &[Option<&String>],
+    radius: f32,
+    fallback_icon: Option<(&'static [u8], f32)>,
+) -> Div {
+    session.request_art_chain(candidates);
+    art_cover_rounded_chain_loaded(session, candidates, radius, fallback_icon)
 }
 
 pub(crate) fn open_genre_in_discover(s: &mut Session, kind: &str, genre: String) {
@@ -221,10 +229,10 @@ impl Session {
         let mut missing_art = Vec::new();
         for shelf in &self.screen.shelves {
             for item in shelf.items.iter().take(cols) {
-                if let Some(url) = item.poster.as_ref().or(item.background.as_ref())
-                    && self.needs_art(url)
+                if let Some(url) =
+                    self.next_art_to_request(&[item.poster.as_ref(), item.background.as_ref()])
                 {
-                    missing_art.push(url.clone());
+                    missing_art.push(url.to_owned());
                 }
             }
         }
@@ -387,6 +395,7 @@ impl Session {
         cw_width: f32,
         cx: &Context<Self>,
     ) -> Div {
+        self.hydrate_continue_watching_meta_if_needed();
         let mut seen: HashSet<(&str, &str)> = HashSet::new();
         let entry_indices: Vec<usize> = self
             .data
@@ -402,13 +411,12 @@ impl Session {
         for &hist_idx in &entry_indices {
             let entry = &self.data.history[hist_idx];
             let (_, _, ep_thumb) = continue_watching_episode_info(&entry.meta, &entry.video_id);
-            let art_url = ep_thumb
-                .or(entry.meta.background.as_ref())
-                .or(entry.meta.poster.as_ref());
-            if let Some(url) = art_url
-                && self.needs_art(url)
-            {
-                missing_art.push(url.clone());
+            if let Some(url) = self.next_art_to_request(&[
+                ep_thumb,
+                entry.meta.background.as_ref(),
+                entry.meta.poster.as_ref(),
+            ]) {
+                missing_art.push(url.to_owned());
             }
         }
         for url in missing_art {
@@ -789,10 +797,10 @@ impl Session {
         let mut missing_art = Vec::new();
         for shelf in &self.screen.shelves {
             for item in &shelf.items {
-                if let Some(url) = item.poster.as_ref().or(item.background.as_ref())
-                    && self.needs_art(url)
+                if let Some(url) =
+                    self.next_art_to_request(&[item.poster.as_ref(), item.background.as_ref()])
                 {
-                    missing_art.push(url.clone());
+                    missing_art.push(url.to_owned());
                 }
             }
         }
