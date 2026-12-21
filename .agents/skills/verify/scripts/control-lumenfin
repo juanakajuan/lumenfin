@@ -140,6 +140,12 @@ def base_env(display: str | None = None, state: RunState | None = None) -> dict[
         env["XDG_DATA_HOME"] = state["xdg_data_home"]
         env["XDG_CONFIG_HOME"] = state["xdg_config_home"]
         env["XDG_CACHE_HOME"] = state["xdg_cache_home"]
+        fixture_url = state.get("fixture_url")
+        if fixture_url:
+            env["LUMENFIN_INTRODB_URL"] = fixture_url
+            env["LUMENFIN_THEINTRODB_URL"] = fixture_url
+            env["LUMENFIN_ANISKIP_URL"] = fixture_url
+            env["LUMENFIN_ARM_URL"] = fixture_url
     return env
 
 
@@ -796,6 +802,10 @@ def cmd_launch(args: argparse.Namespace) -> int:
         app_env["XDG_DATA_HOME"] = str(xdg_data)
         app_env["XDG_CONFIG_HOME"] = str(xdg_config)
         app_env["XDG_CACHE_HOME"] = str(xdg_cache)
+        app_env["LUMENFIN_INTRODB_URL"] = fixture_url
+        app_env["LUMENFIN_THEINTRODB_URL"] = fixture_url
+        app_env["LUMENFIN_ANISKIP_URL"] = fixture_url
+        app_env["LUMENFIN_ARM_URL"] = fixture_url
 
         app_log = run_dir / "app.log"
         with app_log.open("wb") as app_out:
@@ -993,7 +1003,7 @@ def cmd_click(args: argparse.Namespace) -> int:
         check=False,
     )
     subprocess.run(
-        ["xdotool", "mousemove", "--sync", str(abs_x), str(abs_y), "click", "1"],
+        ["xdotool", "mousemove", "--sync", str(abs_x), str(abs_y), "click", str(args.button)],
         env=env,
         check=True,
     )
@@ -1100,6 +1110,7 @@ def cmd_profile(args: argparse.Namespace) -> int:
                 "duration": h.get("duration"),
                 "watched": h.get("watched"),
                 "times_watched": h.get("times_watched"),
+                "has_last_stream": bool(h.get("last_stream")),
             }
             for h in data.get("history", [])
         ],
@@ -1107,6 +1118,7 @@ def cmd_profile(args: argparse.Namespace) -> int:
         "ui_scale": data.get("ui_scale"),
         "nav_style": data.get("nav_style"),
         "spotlight_autoplay": data.get("spotlight_autoplay"),
+        "skip_segments_enabled": data.get("skip_segments_enabled"),
         "discord_rich_presence": data.get("discord_rich_presence"),
         "active_profile_id": data.get("active_profile_id"),
         "profiles": [
@@ -1270,6 +1282,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_click = sub.add_parser("click", help="Click window-relative (x, y) coordinates")
     p_click.add_argument("--run-id")
+    p_click.add_argument("--button", type=int, choices=(1, 2, 3), default=1)
     p_click.add_argument("--wait", type=float, default=0.5)
     p_click.add_argument("x", type=int)
     p_click.add_argument("y", type=int)

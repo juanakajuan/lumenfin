@@ -313,11 +313,34 @@ def make_handler(ctx: FixtureContext) -> type[BaseHTTPRequestHandler]:
             )
 
         def _dispatch(self, head_only: bool) -> None:
-            path = urllib.parse.urlsplit(self.path).path
+            parsed_url = urllib.parse.urlsplit(self.path)
+            path = parsed_url.path
+            query = urllib.parse.parse_qs(parsed_url.query)
             base = ctx.base_url
 
             if path == "/health":
                 self._send_json({"ok": True}, head_only=head_only)
+                return
+
+            if path == "/segments":
+                imdb_id = query.get("imdb_id", [""])[0]
+                season = query.get("season", [""])[0]
+                episode = query.get("episode", [""])[0]
+                if imdb_id == "tt0903747" and season == "1" and episode == "1":
+                    self._send_json(
+                        {"intro": {"start_sec": 0.5, "end_sec": 5.5}},
+                        head_only=head_only,
+                    )
+                else:
+                    self._send_json({}, head_only=head_only)
+                return
+
+            if (
+                path == "/v2/media"
+                or path.startswith("/v2/skip-times/")
+                or path == "/api/v2/single"
+            ):
+                self._send_json({}, head_only=head_only)
                 return
 
             if path in ctx.art:
