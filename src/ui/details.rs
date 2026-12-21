@@ -63,6 +63,41 @@ fn scroll_horizontal_rail(handle: &ScrollHandle, direction: f32, scale: f32) {
     handle.set_offset(point(next_x, cur.y));
 }
 
+fn auto_scroll_target_index(selected: usize, len: usize) -> Option<usize> {
+    if len <= 1 || selected == 0 || selected >= len {
+        return None;
+    }
+    Some((selected + 1).min(len - 1))
+}
+
+fn focus_episode_index(
+    meta: &Meta,
+    episode_indices: &[usize],
+    resumable_video: Option<&str>,
+    watch_states: &HashMap<String, EpisodeWatchState>,
+    today: NaiveDate,
+) -> usize {
+    if let Some(resume_vid) = resumable_video
+        && let Some(pos) = episode_indices
+            .iter()
+            .position(|&ep_idx| meta.videos[ep_idx].id == resume_vid)
+    {
+        return pos;
+    }
+    if let Some(pos) = episode_indices.iter().position(|&ep_idx| {
+        let ep = &meta.videos[ep_idx];
+        let watched = watch_states
+            .get(&ep.id)
+            .copied()
+            .is_some_and(EpisodeWatchState::is_watched);
+        let upcoming = parse_release_date(ep.released.as_deref()).is_some_and(|d| d > today);
+        !watched && !upcoming
+    }) {
+        return pos;
+    }
+    0
+}
+
 fn wrap_horizontal_rail(
     track: Stateful<Div>,
     handle: ScrollHandle,
@@ -419,7 +454,7 @@ fn details_dropdown_item(
 }
 
 impl Session {
-    pub fn render_details(&mut self, cx: &Context<Self>) -> Div {
+    pub fn render_details(&mut self, cx: &mut Context<Self>) -> Div {
         let Some(meta) = self.screen.title.clone() else {
             return div()
                 .relative()
@@ -962,7 +997,7 @@ impl Session {
         current_season: u32,
         enrichment: Option<&DetailsEnrichment>,
         watch_states: &HashMap<String, EpisodeWatchState>,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Div {
         let mode = self.screen.details_season_mode;
         let utc_today = chrono::Utc::now().date_naive();
@@ -1006,7 +1041,10 @@ impl Session {
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.screen.details_season_mode = match s.screen.details_season_mode {
                                 SeasonDisplayMode::Posters => SeasonDisplayMode::Chips,
-                                SeasonDisplayMode::Chips => SeasonDisplayMode::Posters,
+                                SeasonDisplayMode::Chips => {
+                                    s.screen.details_seasons_auto_scrolled = false;
+                                    SeasonDisplayMode::Posters
+                                }
                             };
                             cx.notify();
                         }))
@@ -1017,6 +1055,19 @@ impl Session {
 
             match mode {
                 SeasonDisplayMode::Posters => {
+                    if !self.screen.details_seasons_auto_scrolled {
+                        self.screen.details_seasons_auto_scrolled = true;
+                        if let Some(selected_idx) =
+                            seasons.iter().position(|&s| s == current_season)
+                            && let Some(target_idx) =
+                                auto_scroll_target_index(selected_idx, seasons.len())
+                        {
+                            self.screen
+                                .details_seasons_scroll
+                                .scroll_to_item(target_idx);
+                            cx.notify();
+                        }
+                    }
                     let hovered_season = self.screen.details_hovered_season;
                     let mut posters_row = div()
                         .id("details-seasons-scroll")
@@ -1174,6 +1225,7 @@ impl Session {
                                     s.screen
                                         .details_episodes_scroll
                                         .set_offset(point(px(0.), px(0.)));
+                                    s.screen.details_episodes_auto_scrolled_season = None;
                                     cx.notify();
                                 }))
                                 .tip(format!(
@@ -1256,6 +1308,7 @@ impl Session {
                                     s.screen
                                         .details_episodes_scroll
                                         .set_offset(point(px(0.), px(0.)));
+                                    s.screen.details_episodes_auto_scrolled_season = None;
                                     cx.notify();
                                 }))
                                 .tip(format!(
@@ -1365,7 +1418,7 @@ impl Session {
         current_season: u32,
         enrichment: Option<&DetailsEnrichment>,
         watch_states: &HashMap<String, EpisodeWatchState>,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Div {
         if self.screen.pending > 0 && meta.videos.is_empty() {
             let mut skeletons = div().flex().flex_row().gap(sp(16.));
@@ -1456,6 +1509,35 @@ impl Session {
         }
 
         let episode_count = episode_indices.len();
+        if !searching_all
+            && self.screen.details_episodes_auto_scrolled_season != Some(current_season)
+        {
+            self.screen.details_episodes_auto_scrolled_season = Some(current_season);
+            let resumable_video = self
+                .data
+                .history
+                .iter()
+                .find(|e| {
+                    e.meta.id == meta.id
+                        && e.meta.kind == meta.kind
+                        && !e.watched
+                        && (e.position > 0.0 || e.last_stream.is_some())
+                })
+                .map(|e| e.video_id.as_str());
+            let focus_idx = focus_episode_index(
+                &meta,
+                &episode_indices,
+                resumable_video,
+                watch_states,
+                today,
+            );
+            if let Some(target_idx) = auto_scroll_target_index(focus_idx, episode_count) {
+                self.screen
+                    .details_episodes_scroll
+                    .scroll_to_item(target_idx);
+                cx.notify();
+            }
+        }
         let active_video_id = self.screen.video.clone();
         let mut scroll_track = div()
             .id(("details-ep-carousel", current_season))
@@ -3221,13 +3303,14 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::{
-        HeroCta, HeroCtaAction, actor_initials, build_hero_cta, format_release_date,
-        normalize_status,
+        HeroCta, HeroCtaAction, actor_initials, auto_scroll_target_index, build_hero_cta,
+        focus_episode_index, format_release_date, normalize_status,
     };
     use crate::{
         addon::{Meta, Video},
         store::EpisodeWatchState,
     };
+    use chrono::NaiveDate;
     use std::collections::HashMap;
 
     #[test]
@@ -3342,6 +3425,70 @@ mod tests {
                     video_id: "tt0133093".into()
                 }
             }
+        );
+    }
+
+    #[test]
+    fn auto_scroll_target_index_brings_selected_item_and_next_neighbor_into_view() {
+        assert_eq!(auto_scroll_target_index(0, 16), None);
+        assert_eq!(auto_scroll_target_index(14, 16), Some(15));
+        assert_eq!(auto_scroll_target_index(15, 16), Some(15));
+        assert_eq!(auto_scroll_target_index(5, 16), Some(6));
+        assert_eq!(auto_scroll_target_index(0, 0), None);
+    }
+
+    #[test]
+    fn focus_episode_index_prefers_resumable_then_first_unwatched_released() {
+        let series = Meta {
+            id: "tt0460681".into(),
+            kind: "series".into(),
+            name: "Supernatural".into(),
+            videos: vec![
+                Video {
+                    id: "tt0460681:15:1".into(),
+                    title: "Back and to the Future".into(),
+                    season: 15,
+                    episode: 1,
+                    released: Some("2019-10-11".into()),
+                    ..Default::default()
+                },
+                Video {
+                    id: "tt0460681:15:14".into(),
+                    title: "Last Holiday".into(),
+                    season: 15,
+                    episode: 14,
+                    released: Some("2020-10-08".into()),
+                    ..Default::default()
+                },
+                Video {
+                    id: "tt0460681:15:15".into(),
+                    title: "Gimme Shelter".into(),
+                    season: 15,
+                    episode: 15,
+                    released: Some("2020-10-15".into()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let indices = vec![0, 1, 2];
+        let today = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+        let mut watched = HashMap::new();
+        watched.insert("tt0460681:15:1".into(), EpisodeWatchState::Watched);
+        watched.insert("tt0460681:15:14".into(), EpisodeWatchState::Watched);
+
+        assert_eq!(
+            focus_episode_index(&series, &indices, Some("tt0460681:15:15"), &watched, today),
+            2
+        );
+        assert_eq!(
+            focus_episode_index(&series, &indices, None, &watched, today),
+            2
+        );
+        watched.insert("tt0460681:15:15".into(), EpisodeWatchState::Watched);
+        assert_eq!(
+            focus_episode_index(&series, &indices, None, &watched, today),
+            0
         );
     }
 }

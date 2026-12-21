@@ -1040,6 +1040,8 @@ pub struct Screen {
     pub details_episode_search_open: bool,
     pub details_episodes_scroll: ScrollHandle,
     pub details_seasons_scroll: ScrollHandle,
+    pub details_seasons_auto_scrolled: bool,
+    pub details_episodes_auto_scrolled_season: Option<u32>,
     pub details_cast_scroll: ScrollHandle,
     pub details_trailers_scroll: ScrollHandle,
     pub sources: Vec<(usize, Stream)>,
@@ -1092,6 +1094,8 @@ impl Screen {
             details_episode_search_open: false,
             details_episodes_scroll: ScrollHandle::new(),
             details_seasons_scroll: ScrollHandle::new(),
+            details_seasons_auto_scrolled: false,
+            details_episodes_auto_scrolled_season: None,
             details_cast_scroll: ScrollHandle::new(),
             details_trailers_scroll: ScrollHandle::new(),
             sources: vec![],
@@ -4443,6 +4447,7 @@ impl Session {
                             .find(|e| e.meta.kind == m.kind && e.meta.id == m.id);
                         let target_video =
                             (!self.screen.video.is_empty()).then_some(self.screen.video.as_str());
+                        let prev_season = self.screen.season;
                         self.screen.season = target_video
                             .and_then(|vid| m.videos.iter().find(|v| v.id == vid))
                             .or_else(|| {
@@ -4453,6 +4458,10 @@ impl Session {
                             .or_else(|| m.videos.iter().find(|v| v.season > 0))
                             .or(m.videos.first())
                             .map_or(self.screen.season, |v| v.season);
+                        if self.screen.season != prev_season {
+                            self.screen.details_seasons_auto_scrolled = false;
+                            self.screen.details_episodes_auto_scrolled_season = None;
+                        }
                         let stored_changed = enrich_stored_meta(&mut self.data, &m);
                         let arc = Arc::new(m);
                         let is_movie = arc.videos.is_empty();
