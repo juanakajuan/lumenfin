@@ -951,6 +951,41 @@ public enum WatchCompletionPolicy: Sendable {
     }
 }
 
+public enum BackgroundPlaybackAction: Equatable, Sendable {
+    case keepPictureInPicture
+    case continueAudioOnly
+    case pause
+}
+
+public enum BackgroundPlaybackPolicy: Sendable {
+    public static func actionOnBackground(
+        backgroundPlayEnabled: Bool,
+        isPipActiveOrStarting: Bool,
+        hasAudioTrack: Bool
+    ) -> BackgroundPlaybackAction {
+        if isPipActiveOrStarting {
+            return .keepPictureInPicture
+        }
+        if backgroundPlayEnabled && hasAudioTrack {
+            return .continueAudioOnly
+        }
+        return .pause
+    }
+
+    public static func shouldDeferBackgroundActionForAutoPiP(
+        canAutoStartPiP: Bool,
+        isPipPossible: Bool
+    ) -> Bool {
+        canAutoStartPiP && isPipPossible
+    }
+
+    public static func shouldProhibitBackgroundAudioPlayback(
+        backgroundPlayEnabled: Bool
+    ) -> Bool {
+        !backgroundPlayEnabled
+    }
+}
+
 public enum PreferredPlayer: String, Codable, CaseIterable, Identifiable, Sendable {
     case inApp = "in_app"
     case infuse = "infuse"
@@ -1585,6 +1620,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
     public var showPlayerClock: Bool
     public var showPlayerStats: Bool
     public var skipSegmentsEnabled: Bool
+    public var backgroundPlayEnabled: Bool
     public var autoplayNextEpisode: Bool
     public var nextVideoCountdownSecs: Int
     public var defaultPlaybackSpeed: Double
@@ -1627,6 +1663,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
         showPlayerClock: Bool = false,
         showPlayerStats: Bool = false,
         skipSegmentsEnabled: Bool = true,
+        backgroundPlayEnabled: Bool = true,
         autoplayNextEpisode: Bool = true,
         nextVideoCountdownSecs: Int = 10,
         defaultPlaybackSpeed: Double = 1.0,
@@ -1668,6 +1705,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.showPlayerClock = showPlayerClock
         self.showPlayerStats = showPlayerStats
         self.skipSegmentsEnabled = skipSegmentsEnabled
+        self.backgroundPlayEnabled = backgroundPlayEnabled
         self.autoplayNextEpisode = autoplayNextEpisode
         self.nextVideoCountdownSecs = nextVideoCountdownSecs
         self.defaultPlaybackSpeed = defaultPlaybackSpeed
@@ -1691,7 +1729,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
         case subtitleAppearance, rememberedSeasons
         case syncServerURL, syncToken, syncEmail, syncAccountId, syncCursor
         case themeId, spotlightAutoplay, showSpotlight, blurUnwatched
-        case showPlayerClock, showPlayerStats, skipSegmentsEnabled, autoplayNextEpisode, nextVideoCountdownSecs
+        case showPlayerClock, showPlayerStats, skipSegmentsEnabled, backgroundPlayEnabled, autoplayNextEpisode, nextVideoCountdownSecs
         case defaultPlaybackSpeed, primaryAudioLanguage, secondaryAudioLanguage
         case primarySubLanguage, secondarySubLanguage, assStyling, audioChannels
         case subtitleBackgroundColor, subtitleOutlineColor, searchHistory
@@ -1725,6 +1763,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.showPlayerClock = try c.decodeIfPresent(Bool.self, forKey: .showPlayerClock) ?? false
         self.showPlayerStats = try c.decodeIfPresent(Bool.self, forKey: .showPlayerStats) ?? false
         self.skipSegmentsEnabled = try c.decodeIfPresent(Bool.self, forKey: .skipSegmentsEnabled) ?? true
+        self.backgroundPlayEnabled = try c.decodeIfPresent(Bool.self, forKey: .backgroundPlayEnabled) ?? true
         self.autoplayNextEpisode = try c.decodeIfPresent(Bool.self, forKey: .autoplayNextEpisode) ?? true
         self.nextVideoCountdownSecs = try c.decodeIfPresent(Int.self, forKey: .nextVideoCountdownSecs) ?? 10
         self.defaultPlaybackSpeed = try c.decodeIfPresent(Double.self, forKey: .defaultPlaybackSpeed) ?? 1.0

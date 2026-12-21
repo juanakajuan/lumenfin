@@ -35,6 +35,7 @@ public final class KSPlayerController {
     public private(set) var fillMode: VideoFillMode = .fit
     public private(set) var audioChannels: AudioChannels = .auto
     public private(set) var assStyling: Bool = true
+    public private(set) var backgroundPlayEnabled: Bool = true
     public private(set) var hdrMode: HDRMode = .auto
     public private(set) var telemetry: PlayerTelemetry = PlayerTelemetry()
     public private(set) var telemetrySnapshot: PlayerTelemetrySnapshot = PlayerTelemetrySnapshot()
@@ -47,7 +48,7 @@ public final class KSPlayerController {
 
     @ObservationIgnored private weak var hostView: UIView?
     @ObservationIgnored private var playerLayer: KSPlayerLayer?
-    @ObservationIgnored private var currentOptions: KSOptions?
+    @ObservationIgnored private var currentOptions: PacedPlayerOptions?
     @ObservationIgnored private var delegateProxy: KSPlayerDelegateProxy?
     @ObservationIgnored private var pipController: AVPictureInPictureController?
     @ObservationIgnored private var pipDelegateProxy: KSPictureInPictureDelegateProxy?
@@ -61,7 +62,9 @@ public final class KSPlayerController {
     @ObservationIgnored private var shouldStopPipWhenStarted: Bool = false
     @ObservationIgnored private var appDidEnterBackground: Bool = false
     @ObservationIgnored private var didActivateAudioSession: Bool = false
-    @ObservationIgnored private var backgroundPauseTask: Task<Void, Never>?
+    @ObservationIgnored private var backgroundTransitionTask: Task<Void, Never>?
+    @ObservationIgnored private var isAudioOnlyBackground: Bool = false
+    @ObservationIgnored private var suspendedVideoTracks: [any MediaPlayerTrack] = []
     @ObservationIgnored private var subtitleModel: SubtitleModel = SubtitleModel()
 
     @ObservationIgnored private var activeSession: PlaybackSession?
@@ -117,13 +120,20 @@ public final class KSPlayerController {
         playbackRate: Float,
         preferredAudioLanguages: [String],
         preferredSubtitleLanguages: [String],
-        assStyling: Bool
+        assStyling: Bool,
+        backgroundPlayEnabled: Bool = true
     ) {
         self.audioChannels = audioChannels
         self.initialPlaybackRate = Self.clampRate(playbackRate)
         self.preferredAudioLanguages = Self.normalizedLanguagePreferences(preferredAudioLanguages)
         self.preferredSubtitleLanguages = Self.normalizedLanguagePreferences(preferredSubtitleLanguages)
         self.assStyling = assStyling
+        setBackgroundPlayEnabled(backgroundPlayEnabled)
+    }
+
+    public func setBackgroundPlayEnabled(_ enabled: Bool) {
+        backgroundPlayEnabled = enabled
+        pipDelegateProxy?.updateBackgroundPlayEnabled(enabled)
     }
 
     public func setAssStyling(_ enabled: Bool) {
@@ -211,6 +221,7 @@ public final class KSPlayerController {
         telemetrySnapshot.isPaused = false
         UIApplication.shared.isIdleTimerDisabled = true
         syncPictureInPictureState(forceTimebase: true)
+        updateNowPlayingMetadata()
     }
 
     public func pause() {
@@ -223,6 +234,7 @@ public final class KSPlayerController {
         telemetrySnapshot.isPaused = true
         UIApplication.shared.isIdleTimerDisabled = false
         syncPictureInPictureState(forceTimebase: true)
+        updateNowPlayingMetadata()
 
         if !didEndPlayback {
             reportProgressNow(completed: false)
@@ -287,6 +299,7 @@ public final class KSPlayerController {
                 }
                 self.evaluateSubtitles(at: self.currentTime, forceRefresh: true)
                 self.syncPictureInPictureState(forceTimebase: true)
+                self.updateNowPlayingMetadata()
                 completion?()
             }
         }
@@ -681,6 +694,9 @@ public final class KSPlayerController {
 
     private func teardownActiveLayer(clearHostSubviews: Bool) {
         teardownPictureInPicture()
+        isAudioOnlyBackground = false
+        suspendedVideoTracks.removeAll()
+        currentOptions?.setAudioOnlyBackground(false)
 
         subtitleModel.selectedSubtitleInfo = nil
         if let layer = playerLayer {
@@ -820,8 +836,8 @@ public final class KSPlayerController {
     }
 
     private func teardownPictureInPicture() {
-        backgroundPauseTask?.cancel()
-        backgroundPauseTask = nil
+        backgroundTransitionTask?.cancel()
+        backgroundTransitionTask = nil
 
         pipPossibleObservation?.invalidate()
         pipPossibleObservation = nil
@@ -861,7 +877,11 @@ public final class KSPlayerController {
 
     private func syncPictureInPictureState(forceTimebase: Bool) {
         let playingForPip = isReadyToPlay && !userPaused && !didEndPlayback && !hasError && (isPlaying || isBuffering)
-        pipDelegateProxy?.updateSnapshot(isPlaying: playingForPip, duration: duration)
+        pipDelegateProxy?.updateSnapshot(
+            isPlaying: playingForPip,
+            duration: duration,
+            backgroundPlayEnabled: backgroundPlayEnabled
+        )
 
         let autoStart = shouldAutoStartPictureInPicture()
         if let pip = pipController {
@@ -896,8 +916,9 @@ public final class KSPlayerController {
     fileprivate func handlePipWillStart(generation: UInt64) {
         guard generation == sessionGeneration else { return }
         Self.pipLogger.info("PiP will start (manual=\(self.didStartPipManually))")
-        backgroundPauseTask?.cancel()
-        backgroundPauseTask = nil
+        backgroundTransitionTask?.cancel()
+        backgroundTransitionTask = nil
+        exitAudioOnlyBackgroundIfNeeded(seekToSync: true)
         isPipStarting = true
         isPipStopping = false
         isPipActive = true
@@ -929,7 +950,7 @@ public final class KSPlayerController {
         isPipActive = false
         isPipSupported = pipController?.isPictureInPicturePossible ?? false
         if isMainApplicationSceneInBackground && isPlaying {
-            pause()
+            applyBackgroundPlaybackPolicy()
         }
     }
 
@@ -1033,41 +1054,116 @@ public final class KSPlayerController {
             .contains { $0.session.role == .windowApplication && ObjectIdentifier($0) == sceneID }
     }
 
+    private var isPipActiveOrStarting: Bool {
+        isPipActive || isPipStarting || (pipController?.isPictureInPictureActive ?? false)
+    }
+
+    private func hasActiveAudioTrack() -> Bool {
+        guard let layer = playerLayer else { return false }
+        return !layer.player.tracks(mediaType: .audio).isEmpty
+    }
+
+    private func applyBackgroundPlaybackPolicy() {
+        let action = BackgroundPlaybackPolicy.actionOnBackground(
+            backgroundPlayEnabled: backgroundPlayEnabled,
+            isPipActiveOrStarting: isPipActiveOrStarting,
+            hasAudioTrack: hasActiveAudioTrack()
+        )
+        switch action {
+        case .keepPictureInPicture:
+            return
+        case .continueAudioOnly:
+            enterAudioOnlyBackgroundIfNeeded()
+        case .pause:
+            Self.pipLogger.info("Pausing playback in background (backgroundPlayEnabled=\(self.backgroundPlayEnabled))")
+            pause()
+        }
+    }
+
+    private func enterAudioOnlyBackgroundIfNeeded() {
+        guard !isAudioOnlyBackground, let layer = playerLayer else { return }
+        isAudioOnlyBackground = true
+        currentOptions?.setAudioOnlyBackground(true)
+        let enabledVideoTracks = layer.player.tracks(mediaType: .video).filter(\.isEnabled)
+        for track in enabledVideoTracks {
+            track.isEnabled = false
+        }
+        suspendedVideoTracks = enabledVideoTracks
+        if let pacedView = layer.player.view as? PacedVideoOutput {
+            pacedView.pause()
+        }
+        updateNowPlayingMetadata()
+        Self.pipLogger.info("Continuing audio-only playback in background")
+    }
+
+    private func exitAudioOnlyBackgroundIfNeeded(seekToSync: Bool) {
+        guard isAudioOnlyBackground else { return }
+        isAudioOnlyBackground = false
+        currentOptions?.setAudioOnlyBackground(false)
+        for track in suspendedVideoTracks {
+            track.isEnabled = true
+        }
+        suspendedVideoTracks.removeAll()
+
+        guard let layer = playerLayer else { return }
+        if let pacedView = layer.player.view as? PacedVideoOutput {
+            pacedView.flush()
+            if isPlaying {
+                pacedView.play()
+            }
+        }
+        if seekToSync, duration > 1, layer.player.seekable, !didEndPlayback {
+            let target = min(max(currentTime, 0), max(0, duration - 0.1))
+            seek(to: target)
+        } else {
+            updateNowPlayingMetadata()
+        }
+        Self.pipLogger.info("Restored video playback after background audio")
+    }
+
     private func handleAppDidEnterBackground() {
         appDidEnterBackground = true
         shouldStopPipWhenStarted = false
-        Self.pipLogger.info("Scene/App didEnterBackground (isPipActive=\(self.isPipActive), isPipStarting=\(self.isPipStarting), controllerActive=\(self.pipController?.isPictureInPictureActive ?? false))")
+        Self.pipLogger.info("Scene/App didEnterBackground (isPipActive=\(self.isPipActive), isPipStarting=\(self.isPipStarting), controllerActive=\(self.pipController?.isPictureInPictureActive ?? false), backgroundPlayEnabled=\(self.backgroundPlayEnabled))")
 
-        backgroundPauseTask?.cancel()
-        backgroundPauseTask = nil
+        backgroundTransitionTask?.cancel()
+        backgroundTransitionTask = nil
+        updateNowPlayingMetadata()
 
         guard activeSession != nil, isPlaying else { return }
-        if isPipActive || isPipStarting || pipController?.isPictureInPictureActive == true {
+        if isPipActiveOrStarting {
+            return
+        }
+
+        let shouldDefer = BackgroundPlaybackPolicy.shouldDeferBackgroundActionForAutoPiP(
+            canAutoStartPiP: shouldAutoStartPictureInPicture(),
+            isPipPossible: pipController?.isPictureInPicturePossible == true
+        )
+        guard shouldDefer else {
+            applyBackgroundPlaybackPolicy()
             return
         }
 
         let generation = sessionGeneration
-        backgroundPauseTask = Task { @MainActor [weak self] in
+        backgroundTransitionTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(550))
             guard !Task.isCancelled, let self, self.sessionGeneration == generation else { return }
-            guard self.isMainApplicationSceneInBackground else { return }
-            let pipRunning = self.isPipActive || self.isPipStarting || (self.pipController?.isPictureInPictureActive ?? false)
-            if !pipRunning && self.isPlaying {
-                Self.pipLogger.info("Pausing playback in background because PiP did not activate")
-                self.pause()
-            }
+            guard self.isMainApplicationSceneInBackground, self.isPlaying else { return }
+            self.applyBackgroundPlaybackPolicy()
         }
     }
 
     private func handleAppWillEnterForeground() {
-        backgroundPauseTask?.cancel()
-        backgroundPauseTask = nil
+        backgroundTransitionTask?.cancel()
+        backgroundTransitionTask = nil
+        exitAudioOnlyBackgroundIfNeeded(seekToSync: true)
         Self.pipLogger.info("Scene/App willEnterForeground (isPipActive=\(self.isPipActive), isPipStarting=\(self.isPipStarting), manual=\(self.didStartPipManually))")
     }
 
     private func handleAppDidBecomeActive() {
-        backgroundPauseTask?.cancel()
-        backgroundPauseTask = nil
+        backgroundTransitionTask?.cancel()
+        backgroundTransitionTask = nil
+        exitAudioOnlyBackgroundIfNeeded(seekToSync: true)
 
         let shouldAutoExit = appDidEnterBackground || !didStartPipManually
         appDidEnterBackground = false
@@ -1201,6 +1297,9 @@ public final class KSPlayerController {
             syncPictureInPictureState(forceTimebase: true)
 
         case .bufferFinished:
+            if layer.player.playbackState == .playing {
+                userPaused = false
+            }
             isPlaying = !userPaused
             isBuffering = false
             isPausedForCache = false
@@ -1211,6 +1310,15 @@ public final class KSPlayerController {
             telemetrySnapshot.isPaused = !isPlaying
             UIApplication.shared.isIdleTimerDisabled = isPlaying
             syncPictureInPictureState(forceTimebase: true)
+            updateNowPlayingMetadata()
+
+            if isPlaying && isMainApplicationSceneInBackground && !isPipActiveOrStarting {
+                if isAudioOnlyBackground {
+                    (layer.player.view as? PacedVideoOutput)?.pause()
+                } else {
+                    applyBackgroundPlaybackPolicy()
+                }
+            }
 
             if audioTracks.isEmpty {
                 refreshAudioTracks(from: layer)
@@ -1221,12 +1329,14 @@ public final class KSPlayerController {
             refreshTelemetry(from: layer)
 
         case .paused:
+            userPaused = true
             isPlaying = false
             isBuffering = false
             isPausedForCache = false
             telemetrySnapshot.isPaused = true
             UIApplication.shared.isIdleTimerDisabled = false
             syncPictureInPictureState(forceTimebase: true)
+            updateNowPlayingMetadata()
 
             if !didEndPlayback, duration > 1, currentTime > 0 {
                 reportProgressNow(completed: false)
@@ -2162,6 +2272,25 @@ final class PacedPlayerOptions: KSOptions {
     weak var layer: KSPlayerLayer?
     var displayTime: CFTimeInterval?
     private var pacer = FramePacer()
+    private let audioOnlyBackgroundLock = OSAllocatedUnfairLock(initialState: false)
+
+    func setAudioOnlyBackground(_ enabled: Bool) {
+        audioOnlyBackgroundLock.withLock { $0 = enabled }
+    }
+
+    var isAudioOnlyBackground: Bool {
+        audioOnlyBackgroundLock.withLock { $0 }
+    }
+
+    override func playable(capacitys: [CapacityProtocol], isFirst: Bool, isSeek: Bool) -> LoadingState {
+        if isAudioOnlyBackground {
+            let nonVideo = capacitys.filter { $0.mediaType != .video }
+            if !nonVideo.isEmpty {
+                return super.playable(capacitys: nonVideo, isFirst: isFirst, isSeek: isSeek)
+            }
+        }
+        return super.playable(capacitys: capacitys, isFirst: isFirst, isSeek: isSeek)
+    }
 
     override func videoFrameMaxCount(fps: Float, naturalSize: CGSize, isLive: Bool) -> UInt8 {
         if isLive {
@@ -2228,6 +2357,7 @@ private final class KSPlayerDelegateProxy: NSObject, KSPlayerLayerDelegate {
 private struct PipPlaybackSnapshot: Sendable {
     var isPlaying: Bool = false
     var duration: Double = 0
+    var backgroundPlayEnabled: Bool = true
 }
 
 private final class KSPictureInPictureDelegateProxy: NSObject,
@@ -2245,10 +2375,17 @@ private final class KSPictureInPictureDelegateProxy: NSObject,
         super.init()
     }
 
-    func updateSnapshot(isPlaying: Bool, duration: Double) {
+    func updateSnapshot(isPlaying: Bool, duration: Double, backgroundPlayEnabled: Bool) {
         snapshotLock.withLock { state in
             state.isPlaying = isPlaying
             state.duration = duration.isFinite && duration > 0 ? duration : 0
+            state.backgroundPlayEnabled = backgroundPlayEnabled
+        }
+    }
+
+    func updateBackgroundPlayEnabled(_ enabled: Bool) {
+        snapshotLock.withLock { state in
+            state.backgroundPlayEnabled = enabled
         }
     }
 
@@ -2383,7 +2520,10 @@ private final class KSPictureInPictureDelegateProxy: NSObject,
     func pictureInPictureControllerShouldProhibitBackgroundAudioPlayback(
         _ pictureInPictureController: AVPictureInPictureController
     ) -> Bool {
-        false
+        let enabled = snapshotLock.withLock { $0.backgroundPlayEnabled }
+        return BackgroundPlaybackPolicy.shouldProhibitBackgroundAudioPlayback(
+            backgroundPlayEnabled: enabled
+        )
     }
 }
 

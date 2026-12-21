@@ -177,6 +177,14 @@ public final class AppStore {
         }
     }
 
+    public var backgroundPlayEnabled: Bool = true {
+        didSet {
+            if hasLoadedProfile, backgroundPlayEnabled != oldValue {
+                scheduleSave()
+            }
+        }
+    }
+
     public var autoplayNextEpisode: Bool = true {
         didSet {
             if hasLoadedProfile, autoplayNextEpisode != oldValue {
@@ -3321,6 +3329,7 @@ public final class AppStore {
             showPlayerClock: showPlayerClock,
             showPlayerStats: showPlayerStats,
             skipSegmentsEnabled: skipSegmentsEnabled,
+            backgroundPlayEnabled: backgroundPlayEnabled,
             autoplayNextEpisode: autoplayNextEpisode,
             nextVideoCountdownSecs: nextVideoCountdownSecs,
             defaultPlaybackSpeed: defaultPlaybackSpeed,
@@ -3407,6 +3416,7 @@ public final class AppStore {
         showPlayerClock = profile.showPlayerClock
         showPlayerStats = profile.showPlayerStats
         skipSegmentsEnabled = profile.skipSegmentsEnabled
+        backgroundPlayEnabled = profile.backgroundPlayEnabled
         autoplayNextEpisode = profile.autoplayNextEpisode
         nextVideoCountdownSecs = profile.nextVideoCountdownSecs
         defaultPlaybackSpeed = profile.defaultPlaybackSpeed.isFinite && profile.defaultPlaybackSpeed > 0

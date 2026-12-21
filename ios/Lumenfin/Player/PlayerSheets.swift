@@ -794,6 +794,27 @@ public struct PlayerSettingsSheet: View {
 
                 Divider().overlay(LumenfinTheme.borderSubtle)
 
+                Toggle(isOn: Binding(
+                    get: { store.backgroundPlayEnabled },
+                    set: {
+                        store.backgroundPlayEnabled = $0
+                        controller.setBackgroundPlayEnabled($0)
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Background Play")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(LumenfinTheme.fgPrimary)
+                        Text("Continue audio when backgrounded or screen is locked")
+                            .font(.system(size: 11))
+                            .foregroundStyle(LumenfinTheme.fgTertiary)
+                            .lineLimit(2)
+                    }
+                }
+                .tint(LumenfinTheme.accent)
+
+                Divider().overlay(LumenfinTheme.borderSubtle)
+
                 Toggle(isOn: $showTelemetry) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Quality Stats Overlay")
