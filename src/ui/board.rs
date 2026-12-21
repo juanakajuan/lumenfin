@@ -156,6 +156,7 @@ fn see_all_btn(
 }
 
 struct CatalogRowLayout {
+    cols: usize,
     skel_count: usize,
     item_cap: Option<usize>,
     card_width: f32,
@@ -291,7 +292,8 @@ impl Session {
                     .id(("board-init-skel", row_idx))
                     .w_full()
                     .overflow_hidden()
-                    .flex()
+                    .grid()
+                    .grid_cols(cols as u16)
                     .gap(sp(16.))
                     .pb(sp(8.));
                 for _ in 0..skel_count {
@@ -314,6 +316,7 @@ impl Session {
                     i,
                     &history_index,
                     CatalogRowLayout {
+                        cols,
                         skel_count,
                         item_cap: Some(cols),
                         card_width,
@@ -441,7 +444,8 @@ impl Session {
             .id("cw-row")
             .w_full()
             .overflow_hidden()
-            .flex()
+            .grid()
+            .grid_cols(cw_cols as u16)
             .gap(sp(14.))
             .pb(sp(6.));
 
@@ -469,6 +473,7 @@ impl Session {
     ) -> Div {
         let shelf = &self.screen.shelves[shelf_idx];
         let CatalogRowLayout {
+            cols,
             skel_count,
             item_cap,
             card_width,
@@ -540,7 +545,8 @@ impl Session {
                 .id(SharedString::from(format!("{prefix}-skel-{shelf_idx}")))
                 .w_full()
                 .overflow_hidden()
-                .flex()
+                .grid()
+                .grid_cols(cols as u16)
                 .gap(sp(16.))
                 .pb(sp(8.));
             for _ in 0..skel_count {
@@ -594,8 +600,8 @@ impl Session {
                 .id(SharedString::from(format!("{prefix}-shelf-{shelf_idx}")))
                 .w_full()
                 .overflow_hidden()
-                .flex()
-                .when(prefix == "search", |d| d.flex_wrap())
+                .grid()
+                .grid_cols(cols as u16)
                 .gap(sp(16.))
                 .pb(sp(8.));
             let limit = item_cap.unwrap_or(shelf.items.len());
@@ -843,6 +849,7 @@ impl Session {
                     i,
                     &history_index,
                     CatalogRowLayout {
+                        cols: layout.cols,
                         skel_count,
                         item_cap: None,
                         card_width: layout.card_width,

@@ -346,7 +346,11 @@ impl Session {
         }
 
         let history_index = HistoryIndex::build(&self.data);
-        let mut grid = div().w_full().flex().flex_wrap().gap(sp(16.));
+        let mut grid = div()
+            .w_full()
+            .grid()
+            .grid_cols(layout.cols as u16)
+            .gap(sp(16.));
         if let Some(shelf) = self.screen.shelves.first() {
             for (idx, meta) in shelf.items.iter().enumerate() {
                 let selected = idx == selected_idx;
@@ -872,7 +876,7 @@ impl Session {
     pub fn render_library(
         &mut self,
         continue_only: bool,
-        card_width: f32,
+        layout: GridLayout,
         cx: &Context<Self>,
     ) -> Div {
         let mut header_left = row().flex_wrap().gap(sp(10.));
@@ -1039,13 +1043,17 @@ impl Session {
                     self.request_art(&url);
                 }
 
-                let mut grid = div().w_full().flex().flex_wrap().gap(sp(14.));
+                let mut grid = div()
+                    .w_full()
+                    .grid()
+                    .grid_cols(layout.cols as u16)
+                    .gap(sp(14.));
                 for (idx, hist_idx) in entry_indices.into_iter().enumerate() {
                     let entry = &self.data.history[hist_idx];
                     let card = self.continue_watching_card(
                         ("cw-card", idx),
                         entry,
-                        card_width,
+                        layout.card_width,
                         ContinueWatchingDismissScope::Episode,
                         cx,
                     );
@@ -1159,7 +1167,11 @@ impl Session {
                     cx,
                 ));
             } else {
-                let mut grid = div().w_full().flex().flex_wrap().gap(sp(16.));
+                let mut grid = div()
+                    .w_full()
+                    .grid()
+                    .grid_cols(layout.cols as u16)
+                    .gap(sp(16.));
                 for (idx, item) in items.into_iter().enumerate() {
                     let meta = &self.data.library[item.orig_idx];
                     let click_id = meta.id.clone();
@@ -1170,7 +1182,7 @@ impl Session {
                         ("lib-card", idx),
                         meta,
                         CardOptions {
-                            width: card_width,
+                            width: layout.card_width,
                             progress: item.progress,
                             watched: item.watched,
                             show_dismiss: true,

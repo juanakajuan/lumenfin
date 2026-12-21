@@ -42,9 +42,8 @@ impl GridLayout {
         let avail = avail.max(0.0);
         let cols =
             (((avail + gap) / (target_width + gap)).round() as usize).clamp(min_cols, max_cols);
-        let row_avail = (avail - 1.0).max(0.0);
-        let card_width = ((row_avail - (cols.saturating_sub(1) as f32) * gap) / (cols as f32))
-            .max(min_card_width);
+        let card_width =
+            ((avail - (cols.saturating_sub(1) as f32) * gap) / (cols as f32)).max(min_card_width);
         Self { cols, card_width }
     }
 }
@@ -897,8 +896,8 @@ impl Render for Session {
                 cx,
             ),
             Page::Discover => self.render_discover(discover_grid, cx),
-            Page::Library => self.render_library(false, library_grid.card_width, cx),
-            Page::ContinueWatching => self.render_library(true, library_cw.card_width, cx),
+            Page::Library => self.render_library(false, library_grid, cx),
+            Page::ContinueWatching => self.render_library(true, library_cw, cx),
             Page::Calendar => self.render_calendar(cx),
             Page::Addons => self.render_addons(cx),
             Page::Settings => self.render_settings(cx),
@@ -1229,15 +1228,8 @@ mod tests {
                 let row_span =
                     layout.cols as f32 * layout.card_width + (layout.cols - 1) as f32 * gap;
                 assert!(
-                    row_span <= avail,
-                    "row overflow for avail={avail}: span={row_span} cols={} w={}",
-                    layout.cols,
-                    layout.card_width
-                );
-                assert!(
-                    (avail - row_span) <= 1.05,
-                    "excess right gap for avail={avail}: gap={} cols={} w={}",
-                    avail - row_span,
+                    (avail - row_span).abs() <= 0.05,
+                    "row mismatch for avail={avail}: span={row_span} cols={} w={}",
                     layout.cols,
                     layout.card_width
                 );
@@ -1246,15 +1238,17 @@ mod tests {
     }
 
     #[test]
-    fn grid_layout_library_1280_and_2560_fill_row() {
+    fn grid_layout_library_1280_and_2560_scaled_130_compute_exact_tracks() {
         let g1280 = GridLayout::compute(1280.0 - 56.0, 162.0, 16.0, 2, 24, 110.0);
         assert_eq!(g1280.cols, 7);
-        assert!((g1280.card_width - 161.0).abs() < 0.01);
+        let span1280 = g1280.cols as f32 * g1280.card_width + (g1280.cols - 1) as f32 * 16.0;
+        assert!(((1280.0 - 56.0) - span1280).abs() < 0.01);
 
-        let g2560 = GridLayout::compute(2560.0 - 56.0, 162.0, 16.0, 2, 24, 110.0);
-        assert_eq!(g2560.cols, 14);
-        let span = g2560.cols as f32 * g2560.card_width + (g2560.cols - 1) as f32 * 16.0;
-        assert!(((2560.0 - 56.0) - span - 1.0).abs() < 0.01);
+        let avail_2560_130 = 2560.0 / 1.3 - 56.0;
+        let g2560 = GridLayout::compute(avail_2560_130, 162.0, 16.0, 2, 24, 110.0);
+        assert_eq!(g2560.cols, 11);
+        let span2560 = g2560.cols as f32 * g2560.card_width + (g2560.cols - 1) as f32 * 16.0;
+        assert!((avail_2560_130 - span2560).abs() < 0.01);
     }
 
     #[test]
