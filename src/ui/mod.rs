@@ -189,6 +189,27 @@ impl Session {
                     max_chars: None,
                 },
             )),
+            ActiveInput::DownloadsSearch => Some((
+                &mut self.screen.downloads_search,
+                InputKind::Text {
+                    allow_space: true,
+                    max_chars: None,
+                },
+            )),
+            ActiveInput::IntroEmail => Some((
+                &mut self.intro_email_input,
+                InputKind::Text {
+                    allow_space: false,
+                    max_chars: None,
+                },
+            )),
+            ActiveInput::IntroPassword => Some((
+                &mut self.intro_password_input,
+                InputKind::Text {
+                    allow_space: true,
+                    max_chars: Some(128),
+                },
+            )),
             ActiveInput::SyncServerUrl => Some((
                 &mut self.sync_server_input,
                 InputKind::Text {
@@ -285,6 +306,7 @@ impl Session {
             | ActiveInput::AccountNewPassword
             | ActiveInput::AccountConfirmPassword
             | ActiveInput::AccountDeletePassword => self.account_security_form.error = None,
+            ActiveInput::IntroEmail | ActiveInput::IntroPassword => self.intro_auth_error = None,
             _ => {}
         }
     }
@@ -367,7 +389,7 @@ impl Session {
             return;
         }
 
-        if self.playing.is_some() && !self.data.external_player {
+        if self.playing.is_some() && !self.data.external_player && !self.is_in_pip() {
             if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
                 return;
             }
@@ -409,6 +431,11 @@ impl Session {
                 }
                 "down" => self.send_control(Control::Quieter),
                 "m" => self.send_control(Control::ToggleMute),
+                "p" => {
+                    self.toggle_pip();
+                    cx.notify();
+                    return;
+                }
                 "q" => {
                     self.stop_playback();
                     stopping = true;
@@ -592,6 +619,9 @@ impl Session {
                         | ActiveInput::SyncEmail
                         | ActiveInput::SyncPassword
                         | ActiveInput::SyncConfirmPassword => self.submit_sync_auth(),
+                        ActiveInput::IntroEmail | ActiveInput::IntroPassword => {
+                            self.submit_stremio_email_auth();
+                        }
                         ActiveInput::DiscordClientId => self.save_discord_client_id(),
                         _ => {}
                     }
@@ -609,6 +639,8 @@ impl Session {
                             }
                         }
                         ActiveInput::SyncConfirmPassword => ActiveInput::SyncServerUrl,
+                        ActiveInput::IntroEmail => ActiveInput::IntroPassword,
+                        ActiveInput::IntroPassword => ActiveInput::IntroEmail,
                         other => other,
                     };
                     cx.notify();
@@ -648,6 +680,7 @@ impl Session {
                 "5" => self.navigate(Page::Addons),
                 "6" => self.navigate(Page::Settings),
                 "0" => self.open_search(),
+                "p" if self.is_in_pip() => self.toggle_pip(),
                 "f" => window.toggle_fullscreen(),
                 "backspace" => {
                     self.previous();
@@ -803,6 +836,9 @@ impl Render for Session {
         self.sync_spotlight_autoplay(cx);
         self.sync_window_background(window);
         self.sync_video_geometry(window);
+        if let Some(url) = self.pending_open_url.take() {
+            cx.open_url(&url);
+        }
         let scale = self.ui_scale_factor();
         window.set_rem_size(px(BASE_REM_PX * scale));
 
@@ -1186,6 +1222,7 @@ impl Render for Session {
             )
             .child(self.render_nav_chrome(window, cx))
             .children(ext_bar)
+            .children(self.render_pip_overlay(cx))
             .when(self.dev_launch, |root| {
                 root.child(
                     div()

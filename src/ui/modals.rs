@@ -110,9 +110,6 @@ impl Session {
             Modal::AddonDetails(info) => Some(self.render_addon_details_modal(info, cx)),
             Modal::Share { title, url } => Some(self.render_share_modal(title, url, cx)),
             Modal::Shortcuts => Some(self.render_shortcuts_modal(cx)),
-            Modal::NotImplemented { feature, detail } => {
-                Some(self.render_not_implemented_modal(feature, detail, cx))
-            }
             Modal::CreateProfile => Some(self.render_create_profile_modal(cx)),
             Modal::EditProfile { profile_id } => {
                 Some(self.render_edit_profile_modal(profile_id, cx))
@@ -861,43 +858,6 @@ impl Session {
             .child(make_group("GENERAL", SHORTCUTS_GENERAL))
             .child(make_group("PLAYER", SHORTCUTS_PLAYER));
         self.modal_shell("Keyboard Shortcuts", 760., body, cx)
-    }
-
-    fn render_not_implemented_modal(
-        &self,
-        feature: String,
-        detail: String,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let body = column()
-            .gap(sp(16.))
-            .child(
-                row()
-                    .w_full()
-                    .min_w_0()
-                    .flex_wrap()
-                    .gap(sp(10.))
-                    .child(not_implemented_badge())
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_base()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ca(FG_PRIMARY))
-                            .child(feature),
-                    ),
-            )
-            .child(div().text_sm().text_color(ca(FG_SECONDARY)).child(detail))
-            .child(
-                surface_pill_btn("ni-modal-ok", None, "Got it", cx, |s, _| {
-                    s.close_modal();
-                })
-                .mt(sp(8.))
-                .w_full()
-                .h(sp(42.))
-                .tip_with_shortcut("Dismiss notice", "Esc"),
-            );
-        self.modal_shell("Not yet implemented", 440., body, cx)
     }
 
     fn render_avatar_color_swatches(

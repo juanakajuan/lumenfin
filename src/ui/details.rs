@@ -1,7 +1,8 @@
 use crate::{
     ActiveInput, Dropdown, Modal, Page, Session,
     addon::{Meta, Stream, Video},
-    store::EpisodeWatchState,
+    i18n::{TextKey, tr},
+    store::{EpisodeWatchState, TitleRating},
     ui::{
         board::{art_cover_rounded_chain, episode_code, open_genre_in_discover},
         components::{self, TooltipExt},
@@ -500,6 +501,13 @@ impl Session {
             cx,
         ));
 
+        let rating = self.data.title_rating(&meta.kind, &meta.id);
+        let is_liked = rating == Some(TitleRating::Liked);
+        let is_loved = rating == Some(TitleRating::Loved);
+        let like_kind = meta.kind.clone();
+        let like_id = meta.id.clone();
+        let love_kind = meta.kind.clone();
+        let love_id = meta.id.clone();
         actions = actions.child(
             div()
                 .h(sp(44.))
@@ -507,8 +515,11 @@ impl Session {
                 .rounded_full()
                 .bg(ca(SURFACE))
                 .border_1()
-                .border_color(ca(BORDER_SUBTLE))
-                .opacity(0.65)
+                .border_color(if rating.is_some() {
+                    ca(BORDER_MEDIUM)
+                } else {
+                    ca(BORDER_SUBTLE)
+                })
                 .flex()
                 .items_center()
                 .gap(sp(2.))
@@ -519,20 +530,38 @@ impl Session {
                         .w(sp(40.))
                         .h(sp(36.))
                         .rounded_full()
+                        .bg(if is_liked {
+                            ca(ACCENT_SOFT)
+                        } else {
+                            ca(TRANSPARENT)
+                        })
                         .flex()
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
                         .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                        .child(icons::icon(icons::THUMBS_UP, 17., cha(FG_TERTIARY)))
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.open_modal(Modal::NotImplemented {
-                                feature: "Title Ratings (Like / Love)".into(),
-                                detail: "Community Like/Love ratings sync with Stremio accounts and are not yet implemented.".into(),
-                            });
+                        .child(icons::icon(
+                            icons::THUMBS_UP,
+                            17.,
+                            if is_liked {
+                                ch(ACCENT)
+                            } else {
+                                cha(FG_SECONDARY)
+                            },
+                        ))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.toggle_title_rating(
+                                like_kind.clone(),
+                                like_id.clone(),
+                                TitleRating::Liked,
+                            );
                             cx.notify();
                         }))
-                        .tip("Like this title (not yet implemented)"),
+                        .tip(if is_liked {
+                            "Remove Like"
+                        } else {
+                            tr(TextKey::DetailsLike)
+                        }),
                 )
                 .child(div().w(sp(1.)).h(sp(20.)).bg(ca(BORDER_SUBTLE)))
                 .child(
@@ -541,20 +570,38 @@ impl Session {
                         .w(sp(40.))
                         .h(sp(36.))
                         .rounded_full()
+                        .bg(if is_loved {
+                            ca(DANGER_SOFT)
+                        } else {
+                            ca(TRANSPARENT)
+                        })
                         .flex()
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
                         .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                        .child(icons::icon(icons::HEART, 17., cha(FG_TERTIARY)))
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.open_modal(Modal::NotImplemented {
-                                feature: "Title Ratings (Like / Love)".into(),
-                                detail: "Community Like/Love ratings sync with Stremio accounts and are not yet implemented.".into(),
-                            });
+                        .child(icons::icon(
+                            icons::HEART,
+                            17.,
+                            if is_loved {
+                                ch(DANGER)
+                            } else {
+                                cha(FG_SECONDARY)
+                            },
+                        ))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.toggle_title_rating(
+                                love_kind.clone(),
+                                love_id.clone(),
+                                TitleRating::Loved,
+                            );
                             cx.notify();
                         }))
-                        .tip("Love this title (not yet implemented)"),
+                        .tip(if is_loved {
+                            "Remove Love"
+                        } else {
+                            tr(TextKey::DetailsLove)
+                        }),
                 ),
         );
 
@@ -1843,20 +1890,79 @@ impl Session {
             }))
             .tip("Filter episodes by title, code, or date");
 
+        let notif_enabled = self
+            .data
+            .episode_notifications_enabled(&meta.kind, &meta.id);
+        let notif_meta = meta.clone();
         let notif_row = div()
+            .id("details-episode-notif-toggle")
             .flex()
             .items_center()
             .justify_between()
-            .px(sp(6.))
+            .px(sp(10.))
+            .py(sp(7.))
+            .rounded(sp(10.))
+            .bg(if notif_enabled {
+                ca(ACCENT_SOFT)
+            } else {
+                ca(SURFACE)
+            })
+            .border_1()
+            .border_color(if notif_enabled {
+                ca(ACCENT_BORDER)
+            } else {
+                ca(BORDER_SUBTLE)
+            })
             .gap(sp(8.))
+            .cursor_pointer()
+            .hover(|s| s.bg(ca(SURFACE_HOVER)))
             .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(ca(FG_TERTIARY))
-                    .child("Episode Notifications"),
+                components::row()
+                    .gap(sp(8.))
+                    .child(icons::icon(
+                        icons::CALENDAR,
+                        14.,
+                        if notif_enabled {
+                            ch(ACCENT)
+                        } else {
+                            cha(FG_SECONDARY)
+                        },
+                    ))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if notif_enabled {
+                                ca(FG_PRIMARY)
+                            } else {
+                                ca(FG_SECONDARY)
+                            })
+                            .child(tr(TextKey::DetailsEpisodeNotifications)),
+                    ),
             )
-            .child(components::not_implemented_badge());
+            .child(components::status_badge(
+                if notif_enabled { "On" } else { "Off" },
+                if notif_enabled { ACTION_SOFT } else { SURFACE },
+                if notif_enabled {
+                    ACTION_BORDER
+                } else {
+                    BORDER_SUBTLE
+                },
+                if notif_enabled {
+                    ch(ACTION)
+                } else {
+                    cha(FG_TERTIARY)
+                },
+            ))
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.toggle_episode_notifications((*notif_meta).clone());
+                cx.notify();
+            }))
+            .tip(if notif_enabled {
+                "Disable new episode alerts for this series"
+            } else {
+                "Notify when new episodes air for this series"
+            });
 
         let mut header = div().p(sp(16.)).pb(sp(10.)).flex().flex_col().gap(sp(10.));
         if !seasons.is_empty() {

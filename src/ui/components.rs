@@ -262,6 +262,7 @@ pub const SHORTCUTS_PLAYER: &[(&str, &[&str])] = &[
     ("Skip Intro / Recap", &["Enter"]),
     ("Volume Up / Down", &["↑", "↓"]),
     ("Mute / Unmute", &["M"]),
+    ("Picture-in-Picture", &["P"]),
     ("Toggle Fullscreen", &["F"]),
     ("Audio Menu", &["A"]),
     ("Subtitles Menu", &["S"]),
@@ -316,7 +317,12 @@ pub fn clock(seconds: f64) -> String {
     }
 }
 
-pub fn status_badge(label: impl Into<SharedString>, bg: u32, border: u32, fg: Hsla) -> Div {
+pub fn status_badge(
+    label: impl Into<SharedString>,
+    bg: impl IntoRgba,
+    border: impl IntoRgba,
+    fg: Hsla,
+) -> Div {
     div()
         .px(sp(8.))
         .py(sp(3.))
@@ -352,54 +358,6 @@ pub fn watched_badge() -> Div {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(c(ACTION))
                 .child("Watched"),
-        )
-}
-
-pub fn not_implemented_badge() -> Div {
-    status_badge(
-        "Not yet implemented",
-        WARNING_SOFT,
-        WARNING_BORDER,
-        ch(WARNING),
-    )
-}
-
-pub fn not_implemented_banner(
-    title: impl Into<SharedString>,
-    detail: impl Into<SharedString>,
-) -> Div {
-    row()
-        .w_full()
-        .p(sp(16.))
-        .gap(sp(14.))
-        .rounded(sp(12.))
-        .bg(ca(SURFACE))
-        .border_1()
-        .border_color(ca(BORDER_SUBTLE))
-        .child(icons::icon(icons::WARNING, 20., ch(WARNING)))
-        .child(
-            column()
-                .flex_1()
-                .min_w_0()
-                .gap(sp(4.))
-                .child(
-                    row()
-                        .gap(sp(10.))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(ca(FG_PRIMARY))
-                                .child(title.into()),
-                        )
-                        .child(not_implemented_badge()),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(ca(FG_SECONDARY))
-                        .child(detail.into()),
-                ),
         )
 }
 

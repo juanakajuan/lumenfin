@@ -8,7 +8,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{BufReader, BufWriter, ErrorKind, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -24,6 +24,13 @@ pub enum NavStyle {
     #[default]
     Minimalistic,
     Standard,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TitleRating {
+    Liked,
+    Loved,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -587,6 +594,12 @@ pub struct ProfilePayload {
     #[serde(default)]
     pub search_history: Vec<String>,
     #[serde(default)]
+    pub title_ratings: BTreeMap<String, TitleRating>,
+    #[serde(default)]
+    pub episode_notifications: BTreeSet<String>,
+    #[serde(default)]
+    pub notified_episodes: BTreeSet<String>,
+    #[serde(default)]
     pub player_prefs: PlayerPrefs,
 }
 
@@ -609,6 +622,9 @@ impl Default for ProfilePayload {
             skip_segments_enabled: true,
             seek_seconds: default_seek(),
             search_history: vec![],
+            title_ratings: BTreeMap::new(),
+            episode_notifications: BTreeSet::new(),
+            notified_episodes: BTreeSet::new(),
             player_prefs: PlayerPrefs::default(),
         }
     }
@@ -662,9 +678,17 @@ pub struct Data {
     #[serde(default)]
     pub search_history: Vec<String>,
     #[serde(default)]
+    pub title_ratings: BTreeMap<String, TitleRating>,
+    #[serde(default)]
+    pub episode_notifications: BTreeSet<String>,
+    #[serde(default)]
+    pub notified_episodes: BTreeSet<String>,
+    #[serde(default)]
     pub dismissed_server_warning: bool,
     #[serde(default = "default_theme")]
     pub theme_id: String,
+    #[serde(default)]
+    pub interface_language: crate::i18n::InterfaceLanguage,
     #[serde(default = "default_ui_scale")]
     pub ui_scale: u16,
     #[serde(default)]
@@ -679,6 +703,8 @@ pub struct Data {
     pub discord_rich_presence: bool,
     #[serde(default)]
     pub discord_client_id: String,
+    #[serde(default)]
+    pub downloads: Vec<crate::downloads::DownloadItem>,
 }
 
 impl Default for Data {
@@ -705,8 +731,12 @@ impl Default for Data {
             skip_segments_enabled: true,
             seek_seconds: 10,
             search_history: vec![],
+            title_ratings: BTreeMap::new(),
+            episode_notifications: BTreeSet::new(),
+            notified_episodes: BTreeSet::new(),
             dismissed_server_warning: false,
             theme_id: default_theme(),
+            interface_language: crate::i18n::InterfaceLanguage::default(),
             ui_scale: default_ui_scale(),
             window: WindowState::default(),
             torrent_profile: TorrentProfile::Default,
@@ -714,6 +744,7 @@ impl Default for Data {
             player_prefs: PlayerPrefs::default(),
             discord_rich_presence: false,
             discord_client_id: String::new(),
+            downloads: vec![],
         };
         data.normalize_profiles();
         data
@@ -1140,7 +1171,41 @@ impl Data {
             default_seek()
         };
         self.search_history = payload.search_history;
+        self.title_ratings = payload.title_ratings;
+        self.episode_notifications = payload.episode_notifications;
+        self.notified_episodes = payload.notified_episodes;
         self.player_prefs = payload.player_prefs.sanitized();
+    }
+
+    pub fn title_rating(&self, kind: &str, id: &str) -> Option<TitleRating> {
+        self.title_ratings.get(&library_key(kind, id)).copied()
+    }
+
+    pub fn set_title_rating(&mut self, kind: &str, id: &str, rating: Option<TitleRating>) {
+        let key = library_key(kind, id);
+        match rating {
+            Some(r) => {
+                self.title_ratings.insert(key, r);
+            }
+            None => {
+                self.title_ratings.remove(&key);
+            }
+        }
+    }
+
+    pub fn episode_notifications_enabled(&self, kind: &str, id: &str) -> bool {
+        self.episode_notifications.contains(&library_key(kind, id))
+    }
+
+    pub fn toggle_episode_notifications(&mut self, kind: &str, id: &str) -> bool {
+        let key = library_key(kind, id);
+        if self.episode_notifications.contains(&key) {
+            self.episode_notifications.remove(&key);
+            false
+        } else {
+            self.episode_notifications.insert(key);
+            true
+        }
     }
 
     pub fn install(&mut self, addon: Addon) {
@@ -1568,6 +1633,9 @@ impl Data {
             skip_segments_enabled: std::mem::replace(&mut self.skip_segments_enabled, true),
             seek_seconds: std::mem::replace(&mut self.seek_seconds, default_seek()),
             search_history: std::mem::take(&mut self.search_history),
+            title_ratings: std::mem::take(&mut self.title_ratings),
+            episode_notifications: std::mem::take(&mut self.episode_notifications),
+            notified_episodes: std::mem::take(&mut self.notified_episodes),
             player_prefs: std::mem::take(&mut self.player_prefs),
         }
     }

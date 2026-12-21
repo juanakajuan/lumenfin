@@ -17,6 +17,7 @@ struct RawWaylandGeometry {
     physical_width: u32,
     physical_height: u32,
     buffer_scale: i32,
+    above: bool,
 }
 
 #[repr(C)]
@@ -76,6 +77,7 @@ pub struct SurfaceGeometry {
     pub physical_width: u32,
     pub physical_height: u32,
     pub buffer_scale: i32,
+    pub above: bool,
 }
 
 impl Default for SurfaceGeometry {
@@ -88,6 +90,7 @@ impl Default for SurfaceGeometry {
             physical_width: 1280,
             physical_height: 720,
             buffer_scale: 1,
+            above: false,
         }
     }
 }
@@ -102,6 +105,7 @@ impl SurfaceGeometry {
             physical_width: self.physical_width.clamp(1, 16_384),
             physical_height: self.physical_height.clamp(1, 16_384),
             buffer_scale: self.buffer_scale.clamp(1, 16),
+            above: self.above,
         }
     }
 
@@ -115,6 +119,7 @@ impl SurfaceGeometry {
             physical_width: s.physical_width,
             physical_height: s.physical_height,
             buffer_scale: s.buffer_scale,
+            above: s.above,
         }
     }
 }
@@ -334,6 +339,7 @@ mod tests {
             physical_width: 0,
             physical_height: 99_999,
             buffer_scale: 0,
+            above: true,
         }
         .sanitized();
         assert_eq!(zeroed.x, -12);
@@ -343,6 +349,7 @@ mod tests {
         assert_eq!(zeroed.physical_width, 1);
         assert_eq!(zeroed.physical_height, 16_384);
         assert_eq!(zeroed.buffer_scale, 1);
+        assert!(zeroed.above);
 
         let oversized_scale = SurfaceGeometry {
             buffer_scale: 99,

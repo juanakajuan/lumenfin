@@ -1,10 +1,11 @@
 use crate::{
     addon::{Addon, Meta, Video},
-    store::Entry,
+    store::{Entry, library_key},
 };
 use chrono::{Datelike, NaiveDate, TimeDelta};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
+    process::{Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -198,6 +199,75 @@ pub fn collect_upcoming_and_recent(
     recent.sort_by(compare_episode_desc);
 
     (upcoming, recent)
+}
+
+pub fn collect_new_episode_alerts(
+    library: &[Meta],
+    history: &[Entry],
+    subscribed: &BTreeSet<String>,
+    already_notified: &BTreeSet<String>,
+    today: NaiveDate,
+    window_days: i64,
+) -> Vec<CalendarEpisode> {
+    if subscribed.is_empty() {
+        return Vec::new();
+    }
+    let window = window_days.max(0);
+    let earliest = today
+        .checked_sub_signed(TimeDelta::days(window))
+        .unwrap_or(NaiveDate::MIN);
+    let watched = watched_video_ids(history);
+    let mut seen: HashSet<(&str, &str)> = HashSet::new();
+    let mut alerts = Vec::new();
+
+    for meta in library {
+        if !subscribed.contains(&library_key(&meta.kind, &meta.id)) {
+            continue;
+        }
+        let mut shared_meta: Option<Arc<Meta>> = None;
+        for video in &meta.videos {
+            let Some(date) = video.released.as_deref().and_then(parse_ymd) else {
+                continue;
+            };
+            if date < earliest || date > today {
+                continue;
+            }
+            if watched.contains(&(meta.kind.as_str(), video.id.as_str()))
+                || already_notified.contains(&video.id)
+                || !seen.insert((meta.id.as_str(), video.id.as_str()))
+            {
+                continue;
+            }
+            let arc_meta = shared_meta
+                .get_or_insert_with(|| Arc::new(meta.clone()))
+                .clone();
+            alerts.push(CalendarEpisode {
+                meta: arc_meta,
+                video_id: video.id.clone(),
+                season: video.season,
+                episode: video.episode,
+                title: video.title.clone(),
+                released: date,
+                watched: false,
+                thumbnail: video.thumbnail.clone(),
+            });
+        }
+    }
+
+    alerts.sort_by(compare_episode_desc);
+    alerts
+}
+
+pub fn send_desktop_notification(summary: &str, body: &str) {
+    let _ = Command::new("notify-send")
+        .arg("--app-name=Lumenfin")
+        .arg("--")
+        .arg(summary)
+        .arg(body)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 fn fetch_series_meta(addons: &[Addon], kind: &str, id: &str) -> Option<Meta> {
@@ -619,5 +689,57 @@ mod tests {
         assert_eq!(no_addons.attempted, 2);
         assert_eq!(no_addons.failed, 2);
         assert!(no_addons.updated.is_empty());
+    }
+
+    #[test]
+    fn episode_alerts_filter_subscribed_unwatched_and_unnotified() {
+        let today = NaiveDate::from_ymd_opt(2026, 6, 15).unwrap();
+        let show = sample_series(
+            "tt555",
+            "Subscribed Show",
+            vec![
+                sample_video("tt555:1:1", 1, 1, "Old", Some("2026-05-01")),
+                sample_video("tt555:1:2", 1, 2, "Watched", Some("2026-06-12")),
+                sample_video("tt555:1:3", 1, 3, "Already Notified", Some("2026-06-13")),
+                sample_video("tt555:1:4", 1, 4, "Fresh Air", Some("2026-06-14")),
+                sample_video("tt555:1:5", 1, 5, "Future", Some("2026-06-20")),
+            ],
+        );
+        let unsubscribed = sample_series(
+            "tt666",
+            "Other Show",
+            vec![sample_video(
+                "tt666:1:1",
+                1,
+                1,
+                "Ignored",
+                Some("2026-06-14"),
+            )],
+        );
+        let history = vec![Entry {
+            meta: show.clone(),
+            video_id: "tt555:1:2".into(),
+            position: 0.0,
+            duration: 1800.0,
+            watched: true,
+            times_watched: 1,
+            last_stream: None,
+            updated_at: 0,
+        }];
+        let mut subscribed = BTreeSet::new();
+        subscribed.insert(library_key("series", "tt555"));
+        let mut notified = BTreeSet::new();
+        notified.insert("tt555:1:3".to_owned());
+
+        let alerts = collect_new_episode_alerts(
+            &[show, unsubscribed],
+            &history,
+            &subscribed,
+            &notified,
+            today,
+            14,
+        );
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].video_id, "tt555:1:4");
     }
 }

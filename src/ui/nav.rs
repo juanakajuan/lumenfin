@@ -1,5 +1,6 @@
 use crate::{
     ActiveInput, Dropdown, Modal, Page, Session, SettingsSection,
+    i18n::{TextKey, tr},
     store::NavStyle,
     ui::{components::*, icons, theme::*},
 };
@@ -47,7 +48,7 @@ impl Session {
                     s.previous();
                     cx.notify();
                 }))
-                .tip_with_shortcut("Go Back", "Esc")
+                .tip_with_shortcut(tr(TextKey::NavGoBack), "Esc")
         } else {
             div()
                 .id("float-logo-btn")
@@ -92,24 +93,30 @@ impl Session {
                 .occlude();
 
             for (idx, (p, label, shortcut, filled_ic, outline_ic)) in [
-                (Page::Board, "Board", "1", icons::HOME, icons::HOME_OUTLINE),
+                (
+                    Page::Board,
+                    tr(TextKey::NavBoard),
+                    "1",
+                    icons::HOME,
+                    icons::HOME_OUTLINE,
+                ),
                 (
                     Page::Discover,
-                    "Discover",
+                    tr(TextKey::NavDiscover),
                     "2",
                     icons::DISCOVER,
                     icons::DISCOVER_OUTLINE,
                 ),
                 (
                     Page::Library,
-                    "Library",
+                    tr(TextKey::NavLibrary),
                     "3",
                     icons::LIBRARY,
                     icons::LIBRARY_OUTLINE,
                 ),
                 (
                     Page::Calendar,
-                    "Calendar",
+                    tr(TextKey::NavCalendar),
                     "4",
                     icons::CALENDAR,
                     icons::CALENDAR_OUTLINE,
@@ -178,7 +185,7 @@ impl Session {
                             s.open_search();
                             cx.notify();
                         }))
-                        .tip_with_shortcut("Search", "Ctrl+K"),
+                        .tip_with_shortcut(tr(TextKey::NavSearch), "Ctrl+K"),
                 );
             pill
         };
@@ -224,9 +231,9 @@ impl Session {
                     .on_click(|_, w, _| w.toggle_fullscreen())
                     .tip_with_shortcut(
                         if fullscreen {
-                            "Exit Fullscreen"
+                            tr(TextKey::NavFullscreenExit)
                         } else {
-                            "Enter Fullscreen"
+                            tr(TextKey::NavFullscreenEnter)
                         },
                         "F",
                     ),
@@ -357,7 +364,7 @@ impl Session {
                                 s.previous();
                                 cx.notify();
                             }))
-                            .tip_with_shortcut("Go Back", "Esc"),
+                            .tip_with_shortcut(tr(TextKey::NavGoBack), "Esc"),
                     )
                     .child(self.render_search_text(cx))
                     .when(has_query, |d| {
@@ -460,7 +467,7 @@ impl Session {
                             s.previous();
                             cx.notify();
                         }))
-                        .tip_with_shortcut("Go Back", "Esc"),
+                        .tip_with_shortcut(tr(TextKey::NavGoBack), "Esc"),
                 )
         } else {
             div()
@@ -638,9 +645,9 @@ impl Session {
                     .on_click(|_, w, _| w.toggle_fullscreen())
                     .tip_with_shortcut(
                         if fullscreen {
-                            "Exit Fullscreen"
+                            tr(TextKey::NavFullscreenExit)
                         } else {
-                            "Enter Fullscreen"
+                            tr(TextKey::NavFullscreenEnter)
                         },
                         "F",
                     ),
@@ -718,38 +725,44 @@ impl Session {
             .gap(sp(10.));
 
         for (idx, (p, label, shortcut, filled_ic, outline_ic)) in [
-            (Page::Board, "Board", "1", icons::HOME, icons::HOME_OUTLINE),
+            (
+                Page::Board,
+                tr(TextKey::NavBoard),
+                "1",
+                icons::HOME,
+                icons::HOME_OUTLINE,
+            ),
             (
                 Page::Discover,
-                "Discover",
+                tr(TextKey::NavDiscover),
                 "2",
                 icons::DISCOVER,
                 icons::DISCOVER_OUTLINE,
             ),
             (
                 Page::Library,
-                "Library",
+                tr(TextKey::NavLibrary),
                 "3",
                 icons::LIBRARY,
                 icons::LIBRARY_OUTLINE,
             ),
             (
                 Page::Calendar,
-                "Calendar",
+                tr(TextKey::NavCalendar),
                 "4",
                 icons::CALENDAR,
                 icons::CALENDAR_OUTLINE,
             ),
             (
                 Page::Addons,
-                "Add-ons",
+                tr(TextKey::NavAddons),
                 "5",
                 icons::ADDONS,
                 icons::ADDONS_OUTLINE,
             ),
             (
                 Page::Settings,
-                "Settings",
+                tr(TextKey::NavSettings),
                 "6",
                 icons::SETTINGS,
                 icons::SETTINGS_OUTLINE,
@@ -1034,8 +1047,8 @@ impl Session {
             .child(menu_row(
                 "menu-downloads",
                 icons::DOWNLOAD,
-                "Downloads",
-                Some("Soon"),
+                tr(TextKey::NavDownloads),
+                None,
                 "View offline downloads",
                 None,
                 Box::new(|s, _| s.navigate(Page::Downloads)),
