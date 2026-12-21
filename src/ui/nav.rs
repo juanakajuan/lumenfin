@@ -21,13 +21,12 @@ impl Session {
 
     fn render_floating_nav(&self, window: &Window, cx: &Context<Self>) -> Div {
         let page = self.screen.page;
-        let is_details = page == Page::Details;
         let simplified = matches!(page, Page::Details | Page::UserProfiles | Page::Intro);
         let is_search = page == Page::Search;
         let fullscreen = window.is_fullscreen();
         let profile_max_h = self.profile_menu_max_height(window);
 
-        let left_pill = if is_details || !self.back.is_empty() {
+        let left_pill = if matches!(page, Page::Details | Page::Search) {
             div()
                 .id("float-back-btn")
                 .size(sp(46.))
@@ -428,12 +427,11 @@ impl Session {
 
     fn render_standard_top_bar(&self, window: &Window, cx: &Context<Self>) -> Div {
         let page = self.screen.page;
-        let is_details = page == Page::Details;
         let fullscreen = window.is_fullscreen();
         let menu_open = self.dropdown == Dropdown::ProfileMenu;
         let profile_max_h = self.profile_menu_max_height(window);
 
-        let left = if is_details || !self.back.is_empty() {
+        let left = if matches!(page, Page::Details | Page::Search) {
             div()
                 .w(sp(84.))
                 .flex_shrink_0()

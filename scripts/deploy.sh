@@ -85,53 +85,20 @@ if (( deploy_linux_flag == 0 && deploy_ios_flag == 0 )); then
     deploy_ios_flag=1
 fi
 
-restart_if_running() {
+is_lumenfin_running() {
     local bin="$1"
-    local resolved_bin pid exe i
-    local pids=() remaining=()
+    local resolved_bin pid exe
     resolved_bin=$(realpath -m -- "$bin")
 
     while IFS= read -r pid; do
         [[ -n "$pid" ]] || continue
         exe=$(readlink "/proc/$pid/exe" 2>/dev/null || true)
         if [[ "$exe" == "$resolved_bin" || "$exe" == "$resolved_bin (deleted)" ]]; then
-            pids+=("$pid")
+            return 0
         fi
     done < <(pgrep -u "$UID" -x lumenfin 2>/dev/null || true)
 
-    if (( ${#pids[@]} == 0 )); then
-        return 1
-    fi
-
-    kill -TERM "${pids[@]}" 2>/dev/null || true
-
-    for (( i = 0; i < 50; i++ )); do
-        remaining=()
-        for pid in "${pids[@]}"; do
-            if kill -0 "$pid" 2>/dev/null; then
-                remaining+=("$pid")
-            fi
-        done
-        if (( ${#remaining[@]} == 0 )); then
-            break
-        fi
-        sleep 0.1
-    done
-
-    if (( ${#remaining[@]} > 0 )); then
-        kill -KILL "${remaining[@]}" 2>/dev/null || true
-        sleep 0.1
-    fi
-
-    if command -v systemd-run >/dev/null && systemd-run --user --collect --quiet "$bin" >/dev/null 2>&1; then
-        return 0
-    fi
-
-    if command -v setsid >/dev/null; then
-        setsid -f "$bin" </dev/null >/dev/null 2>&1
-    else
-        nohup "$bin" </dev/null >/dev/null 2>&1 &
-    fi
+    return 1
 }
 
 deploy_linux() {
@@ -167,8 +134,8 @@ deploy_linux() {
         --set-key=Exec --set-value="\"${bin_dir//%/%%}/lumenfin\"" \
         --set-key=Icon --set-value="$icon" "$package/lumenfin.desktop"
 
-    if restart_if_running "$bin_dir/lumenfin"; then
-        echo "Installed and restarted Lumenfin."
+    if is_lumenfin_running "$bin_dir/lumenfin"; then
+        echo "Installed Lumenfin update. Restart Lumenfin from the in-app banner to apply."
     else
         echo "Installed Lumenfin. Open it from the application menu."
     fi

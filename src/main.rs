@@ -35,6 +35,8 @@ const ART_NOT_FOUND_RETRY_COOLDOWN: Duration = Duration::from_secs(10 * 60);
 const METAHUB_STALE_404_MIN_AGE_SECS: u64 = 1800;
 const METAHUB_CACHE_BUST_BUCKET_SECS: u64 = 6 * 3600;
 const VOLUME_SAVE_DEBOUNCE: Duration = Duration::from_millis(350);
+const MAX_NAV_HISTORY: usize = 64;
+const UPDATE_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 const ICON_SVG: &[u8] = include_bytes!("../assets/lumenfin.svg");
 const ICON_PNG_256: &[u8] = include_bytes!("../assets/lumenfin-256.png");
@@ -1092,6 +1094,180 @@ impl Screen {
     }
 }
 
+#[derive(Default)]
+pub struct NavigationHistory {
+    back: Vec<Screen>,
+    forward: Vec<Screen>,
+}
+
+impl NavigationHistory {
+    pub fn record(&mut self, current: Screen) {
+        self.back.push(current);
+        if self.back.len() > MAX_NAV_HISTORY {
+            let excess = self.back.len() - MAX_NAV_HISTORY;
+            self.back.drain(..excess);
+        }
+        self.forward.clear();
+    }
+
+    pub fn go_back(&mut self, current: Screen) -> Option<Screen> {
+        let prev = self.back.pop()?;
+        self.forward.push(current);
+        Some(prev)
+    }
+
+    pub fn go_forward(&mut self, current: Screen) -> Option<Screen> {
+        let next = self.forward.pop()?;
+        self.back.push(current);
+        Some(next)
+    }
+
+    pub fn clear(&mut self) {
+        self.back.clear();
+        self.forward.clear();
+    }
+
+    pub fn back_screens(&self) -> &[Screen] {
+        &self.back
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NavButtonAction {
+    Ignore,
+    CancelPendingEpisode,
+    StopPlayback,
+    CloseModal,
+    GoBack,
+    GoForward,
+}
+
+fn resolve_nav_button_action(
+    direction: NavigationDirection,
+    profile_locked: bool,
+    external_player: bool,
+    has_pending_episode: bool,
+    is_playing: bool,
+    has_modal: bool,
+) -> NavButtonAction {
+    if profile_locked {
+        return NavButtonAction::Ignore;
+    }
+    if has_pending_episode && !external_player {
+        return match direction {
+            NavigationDirection::Back => NavButtonAction::CancelPendingEpisode,
+            NavigationDirection::Forward => NavButtonAction::Ignore,
+        };
+    }
+    if is_playing && !external_player {
+        return match direction {
+            NavigationDirection::Back => NavButtonAction::StopPlayback,
+            NavigationDirection::Forward => NavButtonAction::Ignore,
+        };
+    }
+    if has_modal {
+        return match direction {
+            NavigationDirection::Back => NavButtonAction::CloseModal,
+            NavigationDirection::Forward => NavButtonAction::Ignore,
+        };
+    }
+    match direction {
+        NavigationDirection::Back => NavButtonAction::GoBack,
+        NavigationDirection::Forward => NavButtonAction::GoForward,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BinaryIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl BinaryIdentity {
+    fn from_path(path: &std::path::Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Some(Self {
+                dev: meta.dev(),
+                ino: meta.ino(),
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Some(Self {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            })
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpdateWatchState {
+    exe_path: Option<std::path::PathBuf>,
+    initial: Option<BinaryIdentity>,
+    detected: Option<BinaryIdentity>,
+    dismissed: Option<BinaryIdentity>,
+}
+
+impl UpdateWatchState {
+    fn capture_current_exe() -> Self {
+        let exe_path = std::env::current_exe().ok();
+        let initial = exe_path.as_deref().and_then(BinaryIdentity::from_path);
+        Self {
+            exe_path,
+            initial,
+            detected: None,
+            dismissed: None,
+        }
+    }
+
+    fn observe(&mut self, current: Option<BinaryIdentity>) -> bool {
+        let (Some(initial), Some(current)) = (&self.initial, current) else {
+            return false;
+        };
+        let next = (current != *initial).then_some(current);
+        if next == self.detected {
+            return false;
+        }
+        self.detected = next;
+        true
+    }
+
+    pub fn banner_visible(&self) -> bool {
+        self.detected.is_some() && self.detected != self.dismissed
+    }
+
+    pub fn dismiss(&mut self) -> bool {
+        if !self.banner_visible() {
+            return false;
+        }
+        self.dismissed = self.detected.clone();
+        true
+    }
+
+    pub fn exe_path(&self) -> Option<&std::path::Path> {
+        self.exe_path.as_deref()
+    }
+}
+
+fn spawn_restarted_app(exe: &std::path::Path) -> std::io::Result<()> {
+    std::process::Command::new(exe)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+}
+
 pub enum Message {
     CalendarLoaded(u64, calendar::CalendarFetchReport),
     Link(u64, Result<account::Link, String>),
@@ -1242,7 +1418,8 @@ pub struct Session {
     calendar_generation: u64,
     calendar_fetched_series: Vec<(String, String)>,
     pub screen: Screen,
-    pub back: Vec<Screen>,
+    pub nav_history: NavigationHistory,
+    pub update_watch: UpdateWatchState,
     pub generation: u64,
     pub streams_generation: u64,
     pub playback_generation: u64,
@@ -1522,7 +1699,8 @@ impl Session {
             calendar_generation: 0,
             calendar_fetched_series: vec![],
             screen: Screen::new(Page::Board),
-            back: vec![],
+            nav_history: NavigationHistory::default(),
+            update_watch: UpdateWatchState::capture_current_exe(),
             generation: 0,
             streams_generation: 0,
             playback_generation: 0,
@@ -1605,6 +1783,29 @@ impl Session {
         };
         if has_sync_account {
             s.sync_now(true);
+        }
+        if let Some(exe_path) = s.update_watch.exe_path().map(std::path::Path::to_path_buf) {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(UPDATE_POLL_INTERVAL).await;
+                    let exe = exe_path.clone();
+                    let current = cx
+                        .background_executor()
+                        .spawn(async move { BinaryIdentity::from_path(&exe) })
+                        .await;
+                    if this
+                        .update(cx, |s, cx| {
+                            if s.update_watch.observe(current) {
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
         }
         cx.spawn(async move |this, cx| {
             loop {
@@ -1728,7 +1929,7 @@ impl Session {
         if !s.read_only && s.data.addons.is_empty() {
             s.install(CINEMA.into(), true)
         } else if !s.read_only {
-            s.navigate(Page::Board)
+            s.navigate_root(Page::Board)
         }
         s
     }
@@ -1790,6 +1991,37 @@ impl Session {
             return;
         };
         self.task(move || Message::CacheCleared(eng.clear_cache()));
+    }
+
+    pub fn dismiss_update_banner(&mut self) -> bool {
+        self.update_watch.dismiss()
+    }
+
+    pub fn restart_for_update(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(exe) = self.update_watch.exe_path().map(std::path::Path::to_path_buf) else {
+            self.show_toast("Could not determine Lumenfin executable path.");
+            cx.notify();
+            return;
+        };
+        if !exe.is_file() {
+            self.show_toast("Updated Lumenfin executable not found.");
+            cx.notify();
+            return;
+        }
+        self.shutdown_player();
+        self.shutdown_discord();
+        self.flush_window_state(window);
+        self.shutdown_engine();
+        let _ = self.profile_saver.flush();
+        match spawn_restarted_app(&exe) {
+            Ok(()) => cx.quit(),
+            Err(err) => {
+                self.start_engine();
+                self.reconfigure_discord();
+                self.show_toast(format!("Failed to restart Lumenfin: {err}"));
+                cx.notify();
+            }
+        }
     }
 
     pub fn shutdown_engine(&mut self) {
@@ -2134,7 +2366,7 @@ impl Session {
         self.calendar_fetched = false;
         self.calendar_fetched_series.clear();
         self.hydrated_cw_meta.clear();
-        self.back.clear();
+        self.nav_history.clear();
         self.account_security_form = AccountSecurityFormState::default();
         self.sync_server_input = self
             .data
@@ -2157,7 +2389,7 @@ impl Session {
     ) {
         if target_id == self.data.active_profile_id {
             if !self.profile_lock.is_locked() && self.screen.page == Page::UserProfiles {
-                self.navigate(Page::Board);
+                self.navigate_root(Page::Board);
             }
             return;
         }
@@ -2193,10 +2425,10 @@ impl Session {
         self.close_modal();
         self.save();
         if stay_in_settings {
-            self.navigate(Page::Settings);
+            self.navigate_root(Page::Settings);
             self.screen.settings_section = SettingsSection::ManageProfiles;
         } else {
-            self.navigate(Page::Board);
+            self.navigate_root(Page::Board);
         }
         if self.data.addons.is_empty() && !self.read_only {
             self.install(CINEMA.into(), true);
@@ -3822,7 +4054,7 @@ impl Session {
         self.generation = self.generation.wrapping_add(1);
         self.streams_generation = self.streams_generation.wrapping_add(1);
         self.calendar_fetched = false;
-        self.back.clear();
+        self.nav_history.clear();
         self.save();
         self.show_toast("Add-on uninstalled.");
     }
@@ -4344,9 +4576,9 @@ impl Session {
                         self.data.install(addon);
                         self.calendar_fetched = false;
                         self.hydrated_cw_meta.clear();
-                        self.back.clear();
+                        self.nav_history.clear();
                         if initial && self.screen.page == Page::Board {
-                            self.navigate(Page::Board)
+                            self.navigate_root(Page::Board)
                         }
                         if !initial {
                             self.show_toast(if was_installed {
@@ -4547,35 +4779,97 @@ impl Session {
     }
 
     pub fn push(&mut self, page: Page) {
-        self.back.push(self.screen.clone());
+        self.nav_history.record(self.screen.clone());
         self.reset(page);
     }
 
-    pub fn previous(&mut self) {
-        if let Some(screen) = self.back.pop() {
-            self.reset(screen.page);
-            self.screen = screen;
-            self.screen.pending = 0;
-            self.screen.streams_pending = 0;
-            self.screen.waiting_subs = 0;
-            self.screen.selected = None;
-            self.input = self.screen.query.clone();
-            self.search_state.reset(self.input.len());
-            for i in 0..self.screen.shelves.len() {
-                if self.screen.shelves[i].loading {
-                    self.load(i)
-                }
+    fn restore_screen(&mut self, screen: Screen) {
+        let needs_details_meta = screen.page == Page::Details
+            && (screen.pending > 0
+                || screen.title.as_ref().is_some_and(|meta| {
+                    meta.local.is_none() && meta.videos.is_empty() && meta.kind == "series"
+                }));
+        let needs_streams = screen.page == Page::Details
+            && screen.streams_pending > 0
+            && !screen.video.is_empty();
+        self.reset(screen.page);
+        self.screen = screen;
+        self.screen.pending = 0;
+        self.screen.streams_pending = 0;
+        self.screen.waiting_subs = 0;
+        self.screen.selected = None;
+        self.input = self.screen.query.clone();
+        self.search_state.reset(self.input.len());
+        for i in 0..self.screen.shelves.len() {
+            if self.screen.shelves[i].loading {
+                self.load(i)
             }
-            if self.screen.page == Page::Details
-                && let Some(meta) = self.screen.title.clone()
-                && meta.local.is_none()
-                && meta.videos.is_empty()
-                && meta.kind == "series"
-            {
-                self.fetch_details_meta((*meta).clone());
-            }
+        }
+        if needs_details_meta
+            && let Some(meta) = self.screen.title.clone()
+            && meta.local.is_none()
+        {
+            self.fetch_details_meta((*meta).clone());
+        }
+        if needs_streams && let Some(meta) = self.screen.title.clone() {
+            let video_id = self.screen.video.clone();
+            self.fetch_streams(meta, video_id);
+        }
+        if self.screen.page == Page::Calendar && !self.calendar_fetched {
+            self.fetch_calendar(false);
+        }
+    }
+
+    pub fn previous(&mut self) -> bool {
+        if let Some(screen) = self.nav_history.go_back(self.screen.clone()) {
+            self.restore_screen(screen);
+            true
         } else if self.screen.page != Page::Board {
-            self.navigate(Page::Board)
+            self.navigate_root(Page::Board);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn forward(&mut self) -> bool {
+        if let Some(screen) = self.nav_history.go_forward(self.screen.clone()) {
+            self.restore_screen(screen);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn handle_nav_direction(&mut self, direction: NavigationDirection) -> bool {
+        let action = resolve_nav_button_action(
+            direction,
+            self.profile_lock.is_locked(),
+            self.data.external_player,
+            self.pending_episode.is_some(),
+            self.playing.is_some(),
+            self.modal != Modal::None,
+        );
+        if action == NavButtonAction::Ignore {
+            return false;
+        }
+        self.record_profile_activity();
+        match action {
+            NavButtonAction::Ignore => false,
+            NavButtonAction::CancelPendingEpisode => {
+                self.cancel_pending_episode();
+                true
+            }
+            NavButtonAction::StopPlayback => {
+                self.stop_playback();
+                true
+            }
+            NavButtonAction::CloseModal => {
+                self.close_modal();
+                true
+            }
+            NavButtonAction::GoBack => self.previous(),
+            NavButtonAction::GoForward => self.forward(),
         }
     }
 
@@ -4605,8 +4899,7 @@ impl Session {
         }
     }
 
-    pub fn navigate(&mut self, page: Page) {
-        self.back.clear();
+    fn load_page(&mut self, page: Page) {
         self.reset(page);
         match page {
             Page::Board => {
@@ -4634,9 +4927,28 @@ impl Session {
             Page::Calendar => {
                 self.fetch_calendar(false);
             }
-            Page::Search => self.open_search(),
             _ => {}
         }
+    }
+
+    pub fn navigate_root(&mut self, page: Page) {
+        self.nav_history.clear();
+        if page == Page::Search {
+            self.open_search();
+            return;
+        }
+        self.load_page(page);
+    }
+
+    pub fn navigate(&mut self, page: Page) {
+        if page == Page::Search {
+            self.open_search();
+            return;
+        }
+        if self.screen.page != page {
+            self.nav_history.record(self.screen.clone());
+        }
+        self.load_page(page);
     }
 
     pub fn search(&mut self) {
@@ -4646,7 +4958,9 @@ impl Session {
         }
         self.remember_search(&query);
 
-        if self.screen.page == Page::Search {
+        if self.screen.page == Page::Search
+            && (self.screen.query.is_empty() || self.screen.query == query)
+        {
             self.reset(Page::Search);
         } else {
             self.push(Page::Search);
@@ -5632,10 +5946,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        Data, DropCounts, FrameMetrics, PLAYER_OVERLAY_IDLE_TIMEOUT, PlayerOverlayIdle,
-        SearchAction, WindowVisibility, apply_playback_state, classify_search_input, player,
+        BinaryIdentity, Data, DropCounts, FrameMetrics, MAX_NAV_HISTORY, NavButtonAction,
+        NavigationHistory, PLAYER_OVERLAY_IDLE_TIMEOUT, Page, PlayerOverlayIdle, Screen,
+        SearchAction, UpdateWatchState, WindowVisibility, apply_playback_state,
+        classify_search_input, player, resolve_nav_button_action,
         should_pause_for_window_visibility, store,
     };
+    use gpui::NavigationDirection;
     use std::time::{Duration, Instant};
 
     #[test]
@@ -7038,5 +7355,217 @@ mod tests {
             &series_missing_video.meta,
             &series_video_without_thumb
         ));
+    }
+
+    #[test]
+    fn navigation_history_roundtrips_back_and_forward_and_clears_forward_on_record() {
+        let mut history = NavigationHistory::default();
+        let mut current = Screen::new(Page::Board);
+
+        assert!(history.go_back(current.clone()).is_none());
+        assert!(history.go_forward(current.clone()).is_none());
+
+        history.record(current);
+        current = Screen::new(Page::Discover);
+
+        history.record(current);
+        current = Screen::new(Page::Search);
+        current.query = "matrix".to_owned();
+
+        history.record(current);
+        current = Screen::new(Page::Details);
+
+        current = history.go_back(current).unwrap();
+        assert_eq!(current.page, Page::Search);
+        assert_eq!(current.query, "matrix");
+
+        current = history.go_back(current).unwrap();
+        assert_eq!(current.page, Page::Discover);
+
+        current = history.go_forward(current).unwrap();
+        assert_eq!(current.page, Page::Search);
+        assert_eq!(current.query, "matrix");
+
+        current = history.go_forward(current).unwrap();
+        assert_eq!(current.page, Page::Details);
+        assert!(history.go_forward(current.clone()).is_none());
+
+        current = history.go_back(current).unwrap();
+        assert_eq!(current.page, Page::Search);
+
+        history.record(current);
+        current = Screen::new(Page::Library);
+        assert!(history.go_forward(current.clone()).is_none());
+
+        current = history.go_back(current).unwrap();
+        assert_eq!(current.page, Page::Search);
+
+        history.clear();
+        assert!(history.go_back(current.clone()).is_none());
+        assert!(history.go_forward(current).is_none());
+    }
+
+    #[test]
+    fn navigation_history_enforces_max_depth() {
+        let mut history = NavigationHistory::default();
+        for i in 0..(MAX_NAV_HISTORY + 10) {
+            let mut screen = Screen::new(Page::Search);
+            screen.query = format!("q{i}");
+            history.record(screen);
+        }
+        assert_eq!(history.back_screens().len(), MAX_NAV_HISTORY);
+        assert_eq!(history.back_screens()[0].query, "q10");
+        assert_eq!(
+            history.back_screens().last().unwrap().query,
+            format!("q{}", MAX_NAV_HISTORY + 9)
+        );
+    }
+
+    #[test]
+    fn resolve_nav_button_action_handles_lock_player_modal_and_pages() {
+        assert_eq!(
+            resolve_nav_button_action(NavigationDirection::Back, true, false, false, false, false),
+            NavButtonAction::Ignore
+        );
+        assert_eq!(
+            resolve_nav_button_action(
+                NavigationDirection::Forward,
+                true,
+                false,
+                false,
+                false,
+                false
+            ),
+            NavButtonAction::Ignore
+        );
+
+        assert_eq!(
+            resolve_nav_button_action(NavigationDirection::Back, false, false, true, false, false),
+            NavButtonAction::CancelPendingEpisode
+        );
+        assert_eq!(
+            resolve_nav_button_action(
+                NavigationDirection::Forward,
+                false,
+                false,
+                true,
+                false,
+                false
+            ),
+            NavButtonAction::Ignore
+        );
+
+        assert_eq!(
+            resolve_nav_button_action(NavigationDirection::Back, false, false, false, true, false),
+            NavButtonAction::StopPlayback
+        );
+        assert_eq!(
+            resolve_nav_button_action(
+                NavigationDirection::Forward,
+                false,
+                false,
+                false,
+                true,
+                false
+            ),
+            NavButtonAction::Ignore
+        );
+
+        assert_eq!(
+            resolve_nav_button_action(NavigationDirection::Back, false, true, false, true, false),
+            NavButtonAction::GoBack
+        );
+        assert_eq!(
+            resolve_nav_button_action(
+                NavigationDirection::Forward,
+                false,
+                true,
+                false,
+                true,
+                false
+            ),
+            NavButtonAction::GoForward
+        );
+
+        assert_eq!(
+            resolve_nav_button_action(NavigationDirection::Back, false, false, false, false, true),
+            NavButtonAction::CloseModal
+        );
+        assert_eq!(
+            resolve_nav_button_action(
+                NavigationDirection::Forward,
+                false,
+                false,
+                false,
+                false,
+                true
+            ),
+            NavButtonAction::Ignore
+        );
+
+        assert_eq!(
+            resolve_nav_button_action(
+                NavigationDirection::Back,
+                false,
+                false,
+                false,
+                false,
+                false
+            ),
+            NavButtonAction::GoBack
+        );
+        assert_eq!(
+            resolve_nav_button_action(
+                NavigationDirection::Forward,
+                false,
+                false,
+                false,
+                false,
+                false
+            ),
+            NavButtonAction::GoForward
+        );
+    }
+
+    #[test]
+    fn update_watch_state_detects_replacement_respects_dismiss_and_retriggers_on_newer_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("lumenfin");
+        std::fs::write(&exe, b"v1").unwrap();
+        let id1 = BinaryIdentity::from_path(&exe).unwrap();
+
+        let mut watch = UpdateWatchState {
+            exe_path: Some(exe.clone()),
+            initial: Some(id1.clone()),
+            detected: None,
+            dismissed: None,
+        };
+        assert!(!watch.banner_visible());
+        assert!(!watch.observe(Some(id1)));
+        assert!(!watch.banner_visible());
+
+        let staged2 = dir.path().join("lumenfin.v2");
+        std::fs::write(&staged2, b"v2-longer").unwrap();
+        std::fs::rename(&staged2, &exe).unwrap();
+        let id2 = BinaryIdentity::from_path(&exe).unwrap();
+
+        assert!(watch.observe(Some(id2.clone())));
+        assert!(watch.banner_visible());
+        assert!(!watch.observe(Some(id2)));
+
+        assert!(watch.dismiss());
+        assert!(!watch.banner_visible());
+        assert!(!watch.dismiss());
+
+        assert!(!watch.observe(None));
+        assert!(!watch.banner_visible());
+
+        let staged3 = dir.path().join("lumenfin.v3");
+        std::fs::write(&staged3, b"v3-even-longer").unwrap();
+        std::fs::rename(&staged3, &exe).unwrap();
+        let id3 = BinaryIdentity::from_path(&exe).unwrap();
+
+        assert!(watch.observe(Some(id3)));
+        assert!(watch.banner_visible());
     }
 }
