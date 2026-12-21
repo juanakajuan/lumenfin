@@ -19,7 +19,7 @@ use std::{
 };
 
 const SEASON_HOVER_ANIM: Duration = Duration::from_millis(180);
-const EPISODE_CAROUSEL_STEP_PX: f32 = 796.0;
+const EPISODE_CAROUSEL_STEP_PX: f32 = 752.0;
 
 fn season_label(season: u32) -> String {
     if season == 0 {
@@ -225,7 +225,7 @@ fn resolved_trailers(meta: &Meta) -> Vec<TrailerItem> {
         let thumb = url
             .query_pairs()
             .find(|(k, _)| k == "v")
-            .map(|(_, id)| format!("https://img.youtube.com/vi/{id}/hqdefault.jpg"));
+            .map(|(_, id)| format!("https://img.youtube.com/vi/{id}/mqdefault.jpg"));
         return vec![TrailerItem {
             title: "Trailer".into(),
             kind: "Trailer".into(),
@@ -415,7 +415,7 @@ impl Session {
                     .absolute()
                     .inset_0()
                     .child(backdrop)
-                    .child(div().absolute().inset_0().bg(ca(0x090b1054)))
+                    .child(div().absolute().inset_0().bg(ca(0x090b106e)))
                     .child(div().absolute().inset_0().bg(details_scrim_left()))
                     .child(div().absolute().inset_0().bg(details_scrim_bottom()))
                     .child(div().absolute().inset_0().bg(scrim_top())),
@@ -946,6 +946,10 @@ impl Session {
                 SeasonDisplayMode::Posters => {
                     let hovered_season = self.screen.details_hovered_season;
                     let mut posters_row = div()
+                        .id("details-seasons-scroll")
+                        .w_full()
+                        .overflow_x_scroll()
+                        .track_scroll(&self.screen.details_seasons_scroll)
                         .flex()
                         .flex_row()
                         .items_start()
@@ -1105,14 +1109,7 @@ impl Session {
                         );
                     }
 
-                    section = section.child(
-                        div()
-                            .id("details-seasons-scroll")
-                            .w_full()
-                            .overflow_x_scroll()
-                            .track_scroll(&self.screen.details_seasons_scroll)
-                            .child(posters_row),
-                    );
+                    section = section.child(posters_row);
                 }
                 SeasonDisplayMode::Chips => {
                     let mut chips_row = div().flex().flex_wrap().items_center().gap(sp(8.));
@@ -1372,7 +1369,15 @@ impl Session {
 
         let episode_count = episode_indices.len();
         let active_video_id = self.screen.video.clone();
-        let mut row = div().flex().flex_row().gap(sp(16.)).py(sp(2.));
+        let mut scroll_track = div()
+            .id(("details-ep-carousel", current_season))
+            .w_full()
+            .overflow_x_scroll()
+            .track_scroll(&self.screen.details_episodes_scroll)
+            .flex()
+            .flex_row()
+            .gap(sp(16.))
+            .py(sp(2.));
 
         for (idx, ep_idx) in episode_indices.into_iter().enumerate() {
             let ep = &meta.videos[ep_idx];
@@ -1516,6 +1521,8 @@ impl Session {
                 overlay_content = overlay_content.child(
                     div()
                         .w_full()
+                        .min_w_0()
+                        .overflow_hidden()
                         .text_size(sp(12.5))
                         .line_height(relative(1.35))
                         .line_clamp(2)
@@ -1534,8 +1541,8 @@ impl Session {
             let card = div()
                 .id(("details-ep-card", idx))
                 .relative()
-                .w(sp(384.))
-                .h(sp(236.))
+                .w(sp(360.))
+                .h(sp(228.))
                 .flex_shrink_0()
                 .rounded(sp(12.))
                 .overflow_hidden()
@@ -1605,18 +1612,15 @@ impl Session {
                     ep.season, ep.episode, ep.title
                 ));
 
-            row = row.child(card);
+            scroll_track = scroll_track.child(card);
         }
 
-        let scroll_track = div()
-            .id(("details-ep-carousel", current_season))
-            .w_full()
-            .overflow_x_scroll()
-            .track_scroll(&self.screen.details_episodes_scroll)
-            .child(row);
-
-        let show_arrows = episode_count > 1;
-        let left_arrow = show_arrows.then(|| {
+        let ep_offset = self.screen.details_episodes_scroll.offset();
+        let ep_max = self.screen.details_episodes_scroll.max_offset();
+        let show_left_arrow = episode_count > 1 && ep_offset.x < px(-2.0);
+        let show_right_arrow =
+            episode_count > 2 && (ep_max.x <= px(0.0) || ep_offset.x > -ep_max.x + px(2.0));
+        let left_arrow = show_left_arrow.then(|| {
             div()
                 .id("details-ep-prev")
                 .absolute()
@@ -1647,7 +1651,7 @@ impl Session {
                 .tip("Scroll episodes left")
         });
 
-        let right_arrow = show_arrows.then(|| {
+        let right_arrow = show_right_arrow.then(|| {
             div()
                 .id("details-ep-next")
                 .absolute()
@@ -1698,6 +1702,10 @@ impl Session {
         }
 
         let mut row = div()
+            .id("details-cast-scroll")
+            .w_full()
+            .overflow_x_scroll()
+            .track_scroll(&self.screen.details_cast_scroll)
             .flex()
             .flex_row()
             .items_start()
@@ -1803,14 +1811,7 @@ impl Session {
                         .text_color(ca(FG_PRIMARY))
                         .child("Cast"),
                 )
-                .child(
-                    div()
-                        .id("details-cast-scroll")
-                        .w_full()
-                        .overflow_x_scroll()
-                        .track_scroll(&self.screen.details_cast_scroll)
-                        .child(row),
-                ),
+                .child(row),
         )
     }
 
@@ -1940,6 +1941,10 @@ impl Session {
             .children(dd_menu);
 
         let mut row = div()
+            .id("details-trailers-scroll")
+            .w_full()
+            .overflow_x_scroll()
+            .track_scroll(&self.screen.details_trailers_scroll)
             .flex()
             .flex_row()
             .items_start()
@@ -1947,9 +1952,15 @@ impl Session {
             .py(sp(2.));
         for (idx, item) in filtered.into_iter().enumerate() {
             let group_name = SharedString::from(format!("details-trailer-group-{idx}"));
+            let yt_hd_thumb = item
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "v")
+                .map(|(_, id)| format!("https://img.youtube.com/vi/{id}/maxresdefault.jpg"));
             let thumb = art_cover_rounded_chain(
                 self,
                 &[
+                    yt_hd_thumb.as_ref(),
                     item.thumbnail.as_ref(),
                     meta.background.as_ref(),
                     meta.poster.as_ref(),
@@ -2042,14 +2053,7 @@ impl Session {
                         )
                         .child(category_pill),
                 )
-                .child(
-                    div()
-                        .id("details-trailers-scroll")
-                        .w_full()
-                        .overflow_x_scroll()
-                        .track_scroll(&self.screen.details_trailers_scroll)
-                        .child(row),
-                ),
+                .child(row),
         )
     }
 

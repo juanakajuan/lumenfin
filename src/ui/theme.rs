@@ -208,8 +208,8 @@ pub fn cw_card_scrim() -> Background {
 pub fn details_scrim_left() -> Background {
     linear_gradient(
         90.0,
-        linear_color_stop(cha(0x090b10e0), 0.0),
-        linear_color_stop(cha(0x090b1000), 0.62),
+        linear_color_stop(cha(0x090b10e6), 0.0),
+        linear_color_stop(cha(0x090b1000), 0.74),
     )
 }
 

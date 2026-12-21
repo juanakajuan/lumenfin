@@ -163,7 +163,7 @@ fn youtube_id(v: &Value) -> Option<&str> {
     Some(id)
 }
 fn youtube_thumbnail(id: &str) -> String {
-    format!("https://img.youtube.com/vi/{id}/hqdefault.jpg")
+    format!("https://img.youtube.com/vi/{id}/mqdefault.jpg")
 }
 fn youtube(v: &Value) -> Option<Url> {
     let id = youtube_id(v)?;
@@ -1294,7 +1294,7 @@ mod tests {
         );
         assert_eq!(
             meta.trailers[0].thumbnail.as_deref(),
-            Some("https://img.youtube.com/vi/abc123_XY/hqdefault.jpg")
+            Some("https://img.youtube.com/vi/abc123_XY/mqdefault.jpg")
         );
         assert_eq!(meta.trailers[1].kind, "Teaser");
         assert_eq!(meta.trailers[1].title, "Season 2 Teaser");
