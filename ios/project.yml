@@ -43,8 +43,7 @@ targets:
     platform: iOS
     sources:
       - path: LumenfinTests
-      - path: Lumenfin/Core/Models.swift
-      - path: Lumenfin/Core/Profiles.swift
+      - path: Lumenfin/Core
       - path: Lumenfin/Player/FramePacer.swift
       - path: Lumenfin/Player/SkipSegmentService.swift
       - path: Lumenfin/Player/SubtitleCueParser.swift

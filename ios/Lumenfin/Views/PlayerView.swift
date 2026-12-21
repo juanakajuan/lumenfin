@@ -1197,6 +1197,7 @@ public struct PlayerView: View {
             assStyling: appStore.assStyling
         )
 
+        let isSeriesSession = isSeriesPlayback
         controller.load(
             session: session,
             hdrMode: appStore.hdrMode,
@@ -1204,32 +1205,50 @@ public struct PlayerView: View {
             subtitleScale: appStore.subtitleScale,
             subtitleOffset: appStore.subtitleOffset
         ) { position, duration, ended in
+            let autoWatched = WatchCompletionPolicy.shouldMarkWatched(
+                positionSeconds: position,
+                durationSeconds: duration,
+                isSeriesEpisode: isSeriesSession,
+                ended: ended
+            )
             appStore.recordProgress(
                 meta: session.meta,
                 episode: session.episode,
                 stream: session.stream,
                 positionSeconds: position,
                 durationSeconds: duration,
-                watched: ended ? true : nil,
-                immediateSync: ended,
+                watched: autoWatched ? true : nil,
+                immediateSync: ended || autoWatched,
                 lastStream: savedStream
             )
         }
         scheduleControlsHide()
     }
 
-    private func persistProgress() {
+    private func persistProgress(advancingToNextEpisode: Bool = false) {
         let duration = controller.duration
         guard duration.isFinite, duration > 1 else { return }
         let position = controller.currentTime
         guard position.isFinite, position >= 0 else { return }
+        let autoWatched = advancingToNextEpisode
+            ? WatchCompletionPolicy.shouldMarkWatchedWhenAdvancingNext(
+                positionSeconds: position,
+                durationSeconds: duration,
+                ended: controller.didEndPlayback
+            )
+            : WatchCompletionPolicy.shouldMarkWatched(
+                positionSeconds: position,
+                durationSeconds: duration,
+                isSeriesEpisode: isSeriesPlayback,
+                ended: controller.didEndPlayback
+            )
         store.recordProgress(
             meta: session.meta,
             episode: session.episode,
             stream: session.stream,
             positionSeconds: position,
             durationSeconds: duration,
-            watched: nil,
+            watched: autoWatched ? true : nil,
             immediateSync: true,
             lastStream: SavedStream(from: session.stream)
         )
@@ -1378,8 +1397,9 @@ public struct PlayerView: View {
                 return "No streams found for \(episode.shortCode.isEmpty ? episode.title : episode.shortCode)"
             }
 
+            let isAdvancingToNext = (episode.id == nextEpisode?.id)
             hideControlsTask?.cancel()
-            persistProgress()
+            persistProgress(advancingToNextEpisode: isAdvancingToNext)
             controller.stop()
             didStopController = true
             store.startPlayback(meta: effectiveMeta, episode: episode, stream: chosen)

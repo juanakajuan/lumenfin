@@ -527,6 +527,13 @@ public struct WatchHistoryEntry: Codable, Hashable, Identifiable, Sendable {
         watched
     }
 
+    /// Remaining playback seconds when duration is known.
+    public var remainingSeconds: Double? {
+        guard durationSeconds.isFinite, durationSeconds > 1 else { return nil }
+        let pos = positionSeconds.isFinite ? max(positionSeconds, 0) : 0
+        return max(durationSeconds - pos, 0)
+    }
+
     public var isSeriesEpisode: Bool {
         if meta.isSeries || videoId != meta.primaryVideoId {
             return true
@@ -689,6 +696,70 @@ public struct WatchHistoryEntry: Codable, Hashable, Identifiable, Sendable {
         self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
         self.bingeGroup = try c.decodeIfPresent(String.self, forKey: .bingeGroup)
         self.lastStream = try c.decodeIfPresent(SavedStream.self, forKey: .lastStream)
+    }
+}
+
+public enum WatchCompletionPolicy: Sendable {
+    public static let minimumDurationSeconds: Double = 60.0
+    public static let episodeWatchedProgressThreshold: Double = 0.90
+    public static let episodeMaxRemainingSeconds: Double = 300.0
+    public static let movieWatchedProgressThreshold: Double = 0.93
+    public static let movieFallbackProgressThreshold: Double = 0.90
+    public static let movieMaxRemainingSeconds: Double = 480.0
+    public static let nextEpisodeAdvanceProgressThreshold: Double = 0.85
+
+    /// Determines whether playback progress represents a finished episode or movie
+    /// (for example reaching end credits or natural EOF).
+    public static func shouldMarkWatched(
+        positionSeconds: Double,
+        durationSeconds: Double,
+        isSeriesEpisode: Bool,
+        ended: Bool = false
+    ) -> Bool {
+        if ended {
+            return true
+        }
+        guard durationSeconds.isFinite,
+              positionSeconds.isFinite,
+              durationSeconds >= minimumDurationSeconds,
+              positionSeconds > 0
+        else {
+            return false
+        }
+        let progress = positionSeconds / durationSeconds
+        let remaining = max(0, durationSeconds - positionSeconds)
+        if isSeriesEpisode {
+            return progress >= episodeWatchedProgressThreshold && remaining <= episodeMaxRemainingSeconds
+        }
+        return progress >= movieWatchedProgressThreshold
+            || (progress >= movieFallbackProgressThreshold && remaining <= movieMaxRemainingSeconds)
+    }
+
+    /// Determines whether advancing to the next episode (e.g. via Up Next or Next Episode)
+    /// should mark the current episode as watched.
+    public static func shouldMarkWatchedWhenAdvancingNext(
+        positionSeconds: Double,
+        durationSeconds: Double,
+        ended: Bool
+    ) -> Bool {
+        if ended {
+            return true
+        }
+        guard durationSeconds.isFinite,
+              positionSeconds.isFinite,
+              durationSeconds >= minimumDurationSeconds,
+              positionSeconds > 0
+        else {
+            return false
+        }
+        let progress = positionSeconds / durationSeconds
+        return progress >= nextEpisodeAdvanceProgressThreshold
+            || shouldMarkWatched(
+                positionSeconds: positionSeconds,
+                durationSeconds: durationSeconds,
+                isSeriesEpisode: true,
+                ended: false
+            )
     }
 }
 

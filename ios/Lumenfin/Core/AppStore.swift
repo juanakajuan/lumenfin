@@ -345,6 +345,7 @@ public final class AppStore {
     @ObservationIgnored private var cachedWatchedVideoIdsByMediaKey: [String: Set<String>] = [:]
     @ObservationIgnored private var cachedWatchedAnyByMediaKey: Set<String> = []
     @ObservationIgnored private var cachedHistoryByMetaAndVideo: [String: WatchHistoryEntry] = [:]
+    @ObservationIgnored private var cachedHistoryByMetaSeasonEpisode: [String: WatchHistoryEntry] = [:]
     @ObservationIgnored private var cachedContinueWatching: [WatchHistoryEntry] = []
     @ObservationIgnored private var discoverCacheDirty: Bool = true
     @ObservationIgnored private var cachedDiscoverTypes: [String] = []
@@ -1466,21 +1467,45 @@ public final class AppStore {
         var watchedVideoIdsByMedia: [String: Set<String>] = [:]
         var watchedAnyByMedia = Set<String>()
         var byMetaAndVideo: [String: WatchHistoryEntry] = [:]
+        var byMetaSeasonEpisode: [String: WatchHistoryEntry] = [:]
         var latestUnwatchedByMedia: [String: WatchHistoryEntry] = [:]
 
         byVideoKey.reserveCapacity(currentHistory.count)
         byMetaAndVideo.reserveCapacity(currentHistory.count)
+        byMetaSeasonEpisode.reserveCapacity(currentHistory.count)
 
         for entry in currentHistory {
             let mediaKey = Self.libraryKey(kind: entry.meta.kind, id: entry.meta.id)
             let fullKey = "\(mediaKey)::\(entry.videoId)"
             let metaVideoKey = "\(entry.meta.id)::\(entry.videoId)"
 
-            if byVideoKey[fullKey] == nil {
+            if let existing = byVideoKey[fullKey] {
+                if (entry.watched && !existing.watched) || entry.updatedAt > existing.updatedAt {
+                    byVideoKey[fullKey] = entry
+                }
+            } else {
                 byVideoKey[fullKey] = entry
             }
-            if byMetaAndVideo[metaVideoKey] == nil {
+            if let existing = byMetaAndVideo[metaVideoKey] {
+                if (entry.watched && !existing.watched) || entry.updatedAt > existing.updatedAt {
+                    byMetaAndVideo[metaVideoKey] = entry
+                }
+            } else {
                 byMetaAndVideo[metaVideoKey] = entry
+            }
+
+            let parsedSE = Self.parseSeasonEpisode(from: entry.videoId, metaId: entry.meta.id)
+            let resolvedSeason = entry.season ?? parsedSE?.season
+            let resolvedEpisode = entry.episode ?? parsedSE?.episode
+            if let resolvedSeason, let resolvedEpisode, resolvedSeason > 0 || resolvedEpisode > 0 {
+                let seKey = "\(entry.meta.id)::\(resolvedSeason)::\(resolvedEpisode)"
+                if let existing = byMetaSeasonEpisode[seKey] {
+                    if (entry.watched && !existing.watched) || entry.updatedAt > existing.updatedAt {
+                        byMetaSeasonEpisode[seKey] = entry
+                    }
+                } else {
+                    byMetaSeasonEpisode[seKey] = entry
+                }
             }
 
             if let existing = latestByMediaKey[mediaKey] {
@@ -1510,6 +1535,7 @@ public final class AppStore {
         cachedWatchedVideoIdsByMediaKey = watchedVideoIdsByMedia
         cachedWatchedAnyByMediaKey = watchedAnyByMedia
         cachedHistoryByMetaAndVideo = byMetaAndVideo
+        cachedHistoryByMetaSeasonEpisode = byMetaSeasonEpisode
         cachedContinueWatching = latestUnwatchedByMedia.values.sorted { $0.updatedAt > $1.updatedAt }
     }
 
@@ -1526,7 +1552,33 @@ public final class AppStore {
     public func historyEntry(for meta: MediaMeta, videoId: String) -> WatchHistoryEntry? {
         ensureHistoryIndex()
         let fullKey = "\(Self.libraryKey(kind: meta.kind, id: meta.id))::\(videoId)"
-        return cachedHistoryByVideoKey[fullKey]
+        if let exact = cachedHistoryByVideoKey[fullKey] {
+            return exact
+        }
+        return cachedHistoryByMetaAndVideo["\(meta.id)::\(videoId)"]
+    }
+
+    public func historyEntry(for meta: MediaMeta, episode: VideoEpisode) -> WatchHistoryEntry? {
+        ensureHistoryIndex()
+        let fullKey = "\(Self.libraryKey(kind: meta.kind, id: meta.id))::\(episode.id)"
+        if let exact = cachedHistoryByVideoKey[fullKey] {
+            return exact
+        }
+        if let byVideo = cachedHistoryByMetaAndVideo["\(meta.id)::\(episode.id)"] {
+            return byVideo
+        }
+        if episode.season > 0 || episode.episode > 0 {
+            let seKey = "\(meta.id)::\(episode.season)::\(episode.episode)"
+            return cachedHistoryByMetaSeasonEpisode[seKey]
+        }
+        return nil
+    }
+
+    public func isEpisodeWatched(for meta: MediaMeta, episode: VideoEpisode) -> Bool {
+        if let entry = historyEntry(for: meta, episode: episode) {
+            return entry.watched
+        }
+        return isEpisodeWatched(kind: meta.kind, metaId: meta.id, videoId: episode.id)
     }
 
     public func isEpisodeWatched(kind: String, metaId: String, videoId: String) -> Bool {
@@ -1547,15 +1599,28 @@ public final class AppStore {
         ensureHistoryIndex()
         let mediaKey = Self.libraryKey(kind: meta.kind, id: meta.id)
         if meta.isSeries && !meta.videos.isEmpty {
-            guard let watchedIds = cachedWatchedVideoIdsByMediaKey[mediaKey], !watchedIds.isEmpty else {
-                return false
-            }
             let released = Self.releasedEpisodes(for: meta)
             if !released.isEmpty {
-                return released.allSatisfy { watchedIds.contains($0.id) }
+                return released.allSatisfy { isEpisodeWatched(for: meta, episode: $0) }
             }
         }
         return cachedWatchedAnyByMediaKey.contains(mediaKey)
+    }
+
+    public func seasonWatchStats(for meta: MediaMeta, season: Int) -> (watched: Int, total: Int, allReleasedWatched: Bool) {
+        let episodes = meta.episodes(in: season)
+        guard !episodes.isEmpty else { return (0, 0, false) }
+        let watchedCount = episodes.filter { isEpisodeWatched(for: meta, episode: $0) }.count
+        let released = Self.releasedEpisodes(in: episodes)
+        let targetForAll = released.isEmpty ? episodes : released
+        let allReleasedWatched = !targetForAll.isEmpty
+            && targetForAll.allSatisfy { isEpisodeWatched(for: meta, episode: $0) }
+        return (watched: watchedCount, total: episodes.count, allReleasedWatched: allReleasedWatched)
+    }
+
+    public func hasUnwatchedEpisodesBefore(meta: MediaMeta, episode: VideoEpisode) -> Bool {
+        let predecessors = Self.episodesBefore(episode, in: meta)
+        return predecessors.contains { !isEpisodeWatched(for: meta, episode: $0) }
     }
 
     public func recordProgress(
@@ -1685,7 +1750,8 @@ public final class AppStore {
 
     public func markWatched(meta: MediaMeta, episode: VideoEpisode?, watched: Bool) {
         let videoId = episode?.id ?? meta.primaryVideoId
-        let existing = historyEntry(for: meta, videoId: videoId)
+        let existing = episode.flatMap { historyEntry(for: meta, episode: $0) }
+            ?? historyEntry(for: meta, videoId: videoId)
 
         let timesWatched: Int
         if watched {
@@ -1697,6 +1763,7 @@ public final class AppStore {
         }
 
         let matchedMetaVideo = meta.videos.first(where: { $0.id == videoId })
+        let resolvedPositionSeconds = watched ? (existing?.positionSeconds ?? 0) : 0
         let entry = WatchHistoryEntry(
             meta: Self.preservingArtwork(meta.slimSummary(), fallback: existing?.meta),
             videoId: videoId,
@@ -1704,7 +1771,7 @@ public final class AppStore {
             episodeThumbnail: episode?.thumbnail ?? matchedMetaVideo?.thumbnail ?? existing?.resolvedEpisodeThumbnail,
             season: episode?.season ?? matchedMetaVideo?.season ?? existing?.season,
             episode: episode?.episode ?? matchedMetaVideo?.episode ?? existing?.episode,
-            positionSeconds: existing?.positionSeconds ?? 0,
+            positionSeconds: resolvedPositionSeconds,
             durationSeconds: existing?.durationSeconds ?? 0,
             watched: watched,
             timesWatched: timesWatched,
@@ -1714,8 +1781,14 @@ public final class AppStore {
         )
 
         var updatedHistory = history
-        updatedHistory.removeAll {
-            $0.meta.kind == meta.kind && $0.meta.id == meta.id && $0.videoId == videoId
+        updatedHistory.removeAll { item in
+            if item.meta.kind == meta.kind && item.meta.id == meta.id && item.videoId == videoId {
+                return true
+            }
+            if let existing, item.id == existing.id {
+                return true
+            }
+            return false
         }
         updatedHistory.insert(entry, at: 0)
         history = updatedHistory
@@ -1726,23 +1799,52 @@ public final class AppStore {
     }
 
     public func markSeriesWatched(meta: MediaMeta, watched: Bool) {
-        let episodes = Self.releasedEpisodes(for: meta)
+        let episodes = watched ? Self.releasedEpisodes(for: meta) : meta.videos
         guard !episodes.isEmpty else {
             markWatched(meta: meta, episode: nil, watched: watched)
             return
         }
 
+        markEpisodesBatch(meta: meta, episodes: episodes, watched: watched)
+    }
+
+    public func markSeasonWatched(meta: MediaMeta, season: Int, watched: Bool) {
+        let seasonEpisodes = meta.episodes(in: season)
+        let episodes: [VideoEpisode]
+        if watched {
+            let released = Self.releasedEpisodes(in: seasonEpisodes)
+            episodes = released.isEmpty ? seasonEpisodes : released
+        } else {
+            episodes = seasonEpisodes
+        }
+        guard !episodes.isEmpty else { return }
+        markEpisodesBatch(meta: meta, episodes: episodes, watched: watched)
+    }
+
+    public func markEpisodesWatchedUpTo(meta: MediaMeta, episode: VideoEpisode) {
+        var targets = Self.episodesBefore(episode, in: meta)
+        targets.append(episode)
+        let unwatchedTargets = targets.filter { !isEpisodeWatched(for: meta, episode: $0) }
+        guard !unwatchedTargets.isEmpty else { return }
+        markEpisodesBatch(meta: meta, episodes: unwatchedTargets, watched: true)
+    }
+
+    private func markEpisodesBatch(meta: MediaMeta, episodes: [VideoEpisode], watched: Bool) {
         let slimMeta = meta.slimSummary()
         let now = Date()
         var syncRecords: [SyncProgressRecord] = []
         syncRecords.reserveCapacity(episodes.count)
         let episodeIds = Set(episodes.map(\.id))
+        var existingEntryIdsToRemove = Set<String>()
 
         var newEntries: [WatchHistoryEntry] = []
         newEntries.reserveCapacity(episodes.count)
 
         for episode in episodes {
-            let existing = historyEntry(for: meta, videoId: episode.id)
+            let existing = historyEntry(for: meta, episode: episode)
+            if let existing {
+                existingEntryIdsToRemove.insert(existing.id)
+            }
             let timesWatched: Int
             if watched {
                 timesWatched = existing?.watched == true
@@ -1752,6 +1854,7 @@ public final class AppStore {
                 timesWatched = existing?.timesWatched ?? 0
             }
 
+            let resolvedPositionSeconds = watched ? (existing?.positionSeconds ?? 0) : 0
             let entry = WatchHistoryEntry(
                 meta: Self.preservingArtwork(slimMeta, fallback: existing?.meta),
                 videoId: episode.id,
@@ -1759,7 +1862,7 @@ public final class AppStore {
                 episodeThumbnail: episode.thumbnail ?? existing?.resolvedEpisodeThumbnail,
                 season: episode.season,
                 episode: episode.episode,
-                positionSeconds: existing?.positionSeconds ?? 0,
+                positionSeconds: resolvedPositionSeconds,
                 durationSeconds: existing?.durationSeconds ?? 0,
                 watched: watched,
                 timesWatched: timesWatched,
@@ -1773,8 +1876,11 @@ public final class AppStore {
             syncRecords.append(makeSyncProgressRecord(from: entry, removed: false))
         }
 
-        var updatedHistory = history.filter {
-            !($0.meta.kind == meta.kind && $0.meta.id == meta.id && episodeIds.contains($0.videoId))
+        var updatedHistory = history.filter { item in
+            if existingEntryIdsToRemove.contains(item.id) {
+                return false
+            }
+            return !(item.meta.kind == meta.kind && item.meta.id == meta.id && episodeIds.contains(item.videoId))
         }
         updatedHistory.insert(contentsOf: newEntries, at: 0)
         updatedHistory.sort { $0.updatedAt > $1.updatedAt }
@@ -1857,9 +1963,10 @@ public final class AppStore {
 
     public func startPlayback(meta: MediaMeta, episode: VideoEpisode?, stream: StreamSource) {
         let videoId = episode?.id ?? meta.primaryVideoId
-        let existing = historyEntry(for: meta, videoId: videoId)
+        let existing = episode.flatMap { historyEntry(for: meta, episode: $0) }
+            ?? historyEntry(for: meta, videoId: videoId)
         let resumeSeconds: Double
-        if let existing, existing.positionSeconds > 1 {
+        if let existing, !existing.watched, existing.positionSeconds > 1 {
             resumeSeconds = existing.positionSeconds
         } else {
             resumeSeconds = 0
@@ -1902,6 +2009,28 @@ public final class AppStore {
         let nextIndex = ordered.index(after: currentIndex)
         guard nextIndex < ordered.endIndex else { return nil }
         return ordered[nextIndex]
+    }
+
+    public func nextUnwatchedEpisode(for meta: MediaMeta, after episode: VideoEpisode?) -> VideoEpisode? {
+        let ordered = meta.seasons.flatMap { meta.episodes(in: $0) }
+        guard !ordered.isEmpty else { return nil }
+        let released = Self.releasedEpisodes(in: ordered)
+        let candidates = released.isEmpty ? ordered : released
+
+        if let episode,
+           let currentIndex = candidates.firstIndex(where: { $0.id == episode.id })
+        {
+            let tail = candidates[candidates.index(after: currentIndex)...]
+            if let nextUnwatched = tail.first(where: { !isEpisodeWatched(for: meta, episode: $0) }) {
+                return nextUnwatched
+            }
+        }
+
+        if let firstUnwatched = candidates.first(where: { !isEpisodeWatched(for: meta, episode: $0) }) {
+            return firstUnwatched
+        }
+
+        return nextEpisode(for: meta, after: episode) ?? candidates.first
     }
 
     // MARK: - Remembered Seasons
@@ -2862,13 +2991,39 @@ public final class AppStore {
     private static func releasedEpisodes(for meta: MediaMeta) -> [VideoEpisode] {
         let regular = meta.videos.filter { $0.season > 0 }
         let candidates = regular.isEmpty ? meta.videos : regular
+        return releasedEpisodes(in: candidates)
+    }
+
+    private static func releasedEpisodes(in episodes: [VideoEpisode]) -> [VideoEpisode] {
         let today = CalendarYMD.today()
-        return candidates.filter { episode in
+        return episodes.filter { episode in
             guard let raw = episode.released, let date = CalendarYMD.parse(raw) else {
                 return true
             }
             return date <= today
         }
+    }
+
+    private static func episodesBefore(_ target: VideoEpisode, in meta: MediaMeta) -> [VideoEpisode] {
+        let candidates: [VideoEpisode]
+        if target.season > 0 {
+            candidates = meta.videos
+                .filter { ep in
+                    ep.season > 0
+                        && (ep.season < target.season || (ep.season == target.season && ep.episode < target.episode))
+                }
+                .sorted { lhs, rhs in
+                    if lhs.season != rhs.season { return lhs.season < rhs.season }
+                    return lhs.episode < rhs.episode
+                }
+        } else {
+            candidates = meta.videos
+                .filter { ep in
+                    ep.season == 0 && ep.episode < target.episode
+                }
+                .sorted { $0.episode < $1.episode }
+        }
+        return releasedEpisodes(in: candidates)
     }
 
     private static func replacingVideos(on meta: MediaMeta, with videos: [VideoEpisode]) -> MediaMeta {
@@ -3175,7 +3330,22 @@ public final class AppStore {
 
         addons = profile.addons
         library = profile.library
-        history = Self.sanitizeHistory(profile.history).sorted { $0.updatedAt > $1.updatedAt }
+        var sanitizedHistory = Self.sanitizeHistory(profile.history).sorted { $0.updatedAt > $1.updatedAt }
+        for index in sanitizedHistory.indices {
+            let entry = sanitizedHistory[index]
+            if !entry.watched,
+               WatchCompletionPolicy.shouldMarkWatched(
+                   positionSeconds: entry.positionSeconds,
+                   durationSeconds: entry.durationSeconds,
+                   isSeriesEpisode: entry.isSeriesEpisode,
+                   ended: false
+               )
+            {
+                sanitizedHistory[index].watched = true
+                sanitizedHistory[index].timesWatched = max(entry.timesWatched, 1)
+            }
+        }
+        history = sanitizedHistory
         preferredPlayer = profile.preferredPlayer
         stremioAuthKey = profile.stremioAuthKey
         stremioEmail = profile.stremioEmail

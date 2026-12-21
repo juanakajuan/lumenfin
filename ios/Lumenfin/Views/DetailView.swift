@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 public struct DetailView: View {
     @Environment(AppStore.self) private var store
@@ -51,22 +52,40 @@ public struct DetailView: View {
         }
 
         if let history = historyEntry {
-            if let match = fullMeta.videos.first(where: { $0.id == history.videoId }) {
-                return match
-            }
-            if let season = history.season,
-               let episodeNum = history.episode,
-               let match = fullMeta.videos.first(where: { $0.season == season && $0.episode == episodeNum })
+            let matched: VideoEpisode?
+            if let exact = fullMeta.videos.first(where: { $0.id == history.videoId }) {
+                matched = exact
+            } else if let season = history.season,
+                      let episodeNum = history.episode,
+                      let bySE = fullMeta.videos.first(where: { $0.season == season && $0.episode == episodeNum })
             {
-                return match
+                matched = bySE
+            } else {
+                matched = nil
             }
-            return VideoEpisode(
-                id: history.videoId,
-                title: history.episodeTitle ?? "",
-                season: history.season ?? 0,
-                episode: history.episode ?? 0,
-                thumbnail: history.resolvedEpisodeThumbnail
-            )
+
+            if history.watched {
+                if let nextUnwatched = store.nextUnwatchedEpisode(for: fullMeta, after: matched) {
+                    return nextUnwatched
+                }
+            }
+
+            if let matched {
+                return matched
+            }
+            if !history.watched {
+                return VideoEpisode(
+                    id: history.videoId,
+                    title: history.episodeTitle ?? "",
+                    season: history.season ?? 0,
+                    episode: history.episode ?? 0,
+                    thumbnail: history.resolvedEpisodeThumbnail
+                )
+            }
+        }
+
+        if let firstUnwatched = store.nextUnwatchedEpisode(for: fullMeta, after: nil) {
+            return firstUnwatched
         }
 
         if let firstSeason = fullMeta.seasons.first,
@@ -81,7 +100,7 @@ public struct DetailView: View {
     private var activeHistoryEntry: WatchHistoryEntry? {
         if fullMeta.isSeries {
             if let episode = primaryEpisode {
-                return store.historyEntry(for: fullMeta, videoId: episode.id)
+                return store.historyEntry(for: fullMeta, episode: episode)
             }
             return historyEntry
         }
@@ -112,11 +131,14 @@ public struct DetailView: View {
         }
 
         guard fullMeta.isSeries else {
-            return "Find Streams"
+            return isMediaWatched ? "Watch Again" : "Find Streams"
         }
 
         if let episode = primaryEpisode {
             let code = episode.shortCode
+            if isMediaWatched {
+                return code.isEmpty ? "Watch Again" : "Rewatch \(code)"
+            }
             return code.isEmpty ? "Watch Episode 1" : "Watch \(code)"
         }
 
@@ -383,6 +405,27 @@ public struct DetailView: View {
             }
 
             metadataPill(fullMeta.isSeries ? "Series" : "Movie")
+
+            if isMediaWatched {
+                HStack(spacing: 3) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 10, weight: .bold))
+                    Text("Watched")
+                        .font(.caption2.weight(.bold))
+                }
+                .foregroundStyle(LumenfinTheme.action)
+                .fixedSize()
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(
+                    Capsule()
+                        .fill(LumenfinTheme.actionSoft)
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(LumenfinTheme.actionBorder, lineWidth: 1)
+                        )
+                )
+            }
         }
     }
 
@@ -674,27 +717,105 @@ public struct DetailView: View {
     }
 
     private var seasonPickerRow: some View {
-        Picker("Season", selection: Binding(
-            get: { activeSeason },
-            set: { season in
-                guard let season else { return }
-                hasUserSelectedSeason = true
-                selectedSeason = season
-                store.setRememberedSeason(season, for: fullMeta.id)
+        let currentSeason = activeSeason
+        let stats = currentSeason.map { store.seasonWatchStats(for: fullMeta, season: $0) }
+
+        return HStack(spacing: 10) {
+            Picker("Season", selection: Binding(
+                get: { activeSeason },
+                set: { season in
+                    guard let season else { return }
+                    hasUserSelectedSeason = true
+                    selectedSeason = season
+                    store.setRememberedSeason(season, for: fullMeta.id)
+                }
+            )) {
+                ForEach(fullMeta.seasons, id: \.self) { season in
+                    Text(season == 0 ? "Specials" : "Season \(season)")
+                        .tag(Optional(season))
+                }
             }
-        )) {
-            ForEach(fullMeta.seasons, id: \.self) { season in
-                Text(season == 0 ? "Specials" : "Season \(season)").tag(Optional(season))
+            .pickerStyle(.menu)
+            .fixedSize()
+            .lumenfinButton(.secondary, size: .small)
+
+            if let stats, stats.total > 0 {
+                if stats.allReleasedWatched {
+                    HStack(spacing: 4) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 11, weight: .bold))
+                        Text("All watched")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(LumenfinTheme.action)
+                    .fixedSize()
+                } else if stats.watched > 0 {
+                    Text("\(stats.watched)/\(stats.total) watched")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(LumenfinTheme.fgSecondary)
+                        .fixedSize()
+                } else {
+                    Text("\(stats.total) \(stats.total == 1 ? "episode" : "episodes")")
+                        .font(.caption.weight(.medium).monospacedDigit())
+                        .foregroundStyle(LumenfinTheme.fgTertiary)
+                        .fixedSize()
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            if let currentSeason, let stats, stats.total > 0 {
+                let seasonName = currentSeason == 0 ? "Specials" : "Season \(currentSeason)"
+                Menu {
+                    if !stats.allReleasedWatched {
+                        Button {
+                            triggerLightHaptic()
+                            store.markSeasonWatched(meta: fullMeta, season: currentSeason, watched: true)
+                        } label: {
+                            Label("Mark \(seasonName) as Watched", systemImage: "checkmark.circle.fill")
+                        }
+                    }
+
+                    if stats.watched > 0 {
+                        Button {
+                            triggerLightHaptic()
+                            store.markSeasonWatched(meta: fullMeta, season: currentSeason, watched: false)
+                        } label: {
+                            Label("Mark \(seasonName) as Unwatched", systemImage: "eye.slash")
+                        }
+                    }
+
+                    if fullMeta.seasons.count > 1 {
+                        Divider()
+
+                        Button {
+                            triggerLightHaptic()
+                            store.markSeriesWatched(meta: fullMeta, watched: !isMediaWatched)
+                        } label: {
+                            Label(
+                                isMediaWatched ? "Mark All Seasons Unwatched" : "Mark All Seasons Watched",
+                                systemImage: isMediaWatched ? "eye.slash" : "checkmark.circle"
+                            )
+                        }
+                    }
+                } label: {
+                    Image(systemName: stats.allReleasedWatched ? "checkmark.circle.fill" : "ellipsis.circle")
+                        .font(.system(size: 16, weight: .semibold))
+                }
+                .lumenfinIconButton(
+                    size: .small,
+                    foreground: stats.allReleasedWatched ? LumenfinTheme.action : LumenfinTheme.fgSecondary
+                )
+                .accessibilityLabel("Season Watched Options")
             }
         }
-        .pickerStyle(.menu)
-        .lumenfinButton(.secondary, size: .small)
     }
 
     private func episodeRow(_ episode: VideoEpisode, showSeasonCode: Bool, today: CalendarYMD) -> some View {
-        let episodeHistory = store.historyEntry(for: fullMeta, videoId: episode.id)
-        let watched = episodeHistory?.watched ?? store.isEpisodeWatched(metaId: fullMeta.id, videoId: episode.id)
-        let progress = episodeHistory?.progress ?? 0
+        let episodeHistory = store.historyEntry(for: fullMeta, episode: episode)
+        let watched = episodeHistory?.watched ?? store.isEpisodeWatched(for: fullMeta, episode: episode)
+        let rawProgress = episodeHistory?.progress ?? 0
+        let inProgress: Double = (!watched && rawProgress > 0.01) ? rawProgress : 0
         let shouldBlurSpoiler = store.blurUnwatched && !watched
         let parsedReleaseDate = episode.released.flatMap { CalendarYMD.parse($0) }
         let isUpcoming = parsedReleaseDate?.isFuture(from: today) ?? false
@@ -702,30 +823,63 @@ public struct DetailView: View {
         let badgeCode = showSeasonCode && !episode.shortCode.isEmpty
             ? episode.shortCode
             : String(format: "E%02d", episode.episode)
+        let hasEarlierUnwatched = store.hasUnwatchedEpisodesBefore(meta: fullMeta, episode: episode)
+        let seasonStats = store.seasonWatchStats(for: fullMeta, season: episode.season)
+        let seasonName = episode.season == 0 ? "Specials" : "Season \(episode.season)"
 
         return HStack(alignment: .center, spacing: 10) {
             Button {
                 streamPickerTarget = StreamPickerTarget(meta: fullMeta, episode: episode)
             } label: {
                 HStack(alignment: .center, spacing: 12) {
-                    episodeThumbnail(episode, progress: progress, blurSpoiler: shouldBlurSpoiler)
+                    episodeThumbnail(
+                        episode,
+                        watched: watched,
+                        progress: inProgress,
+                        blurSpoiler: shouldBlurSpoiler
+                    )
 
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
                             Text(badgeCode)
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(LumenfinTheme.fgPrimary)
+                                .font(.caption2.weight(.bold).monospacedDigit())
+                                .foregroundStyle(watched ? LumenfinTheme.action : LumenfinTheme.fgPrimary)
+                                .fixedSize()
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(
                                     Capsule()
-                                        .fill(LumenfinTheme.surfaceStrong)
+                                        .fill(watched ? LumenfinTheme.actionSoft : LumenfinTheme.surfaceStrong)
+                                        .overlay(
+                                            Capsule()
+                                                .strokeBorder(
+                                                    watched ? LumenfinTheme.actionBorder : Color.clear,
+                                                    lineWidth: 0.75
+                                                )
+                                        )
                                 )
 
-                            if isUpcoming {
+                            if watched {
+                                Text("Watched")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(LumenfinTheme.action)
+                                    .fixedSize()
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(LumenfinTheme.actionSoft))
+                            } else if inProgress > 0.01 {
+                                Text("\(Int((min(max(inProgress, 0.01), 0.99) * 100).rounded()))%")
+                                    .font(.caption2.weight(.bold).monospacedDigit())
+                                    .foregroundStyle(LumenfinTheme.accent)
+                                    .fixedSize()
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(LumenfinTheme.accentSoft))
+                            } else if isUpcoming {
                                 Text("UPCOMING")
                                     .font(.system(size: 9, weight: .bold))
                                     .foregroundStyle(LumenfinTheme.notice)
+                                    .fixedSize()
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background(
@@ -740,6 +894,7 @@ public struct DetailView: View {
                                 Text("TBA")
                                     .font(.system(size: 9, weight: .bold))
                                     .foregroundStyle(LumenfinTheme.fgTertiary)
+                                    .fixedSize()
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background(
@@ -756,21 +911,15 @@ public struct DetailView: View {
                                 Text(airDate)
                                     .font(.caption2)
                                     .foregroundStyle(LumenfinTheme.fgTertiary)
-                            }
-
-                            if watched {
-                                Text("Watched")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(LumenfinTheme.action)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(LumenfinTheme.actionSoft))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .layoutPriority(-1)
                             }
                         }
 
                         Text(episode.title.isEmpty ? "Episode \(episode.episode)" : episode.title)
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(LumenfinTheme.fgPrimary)
+                            .foregroundStyle(watched ? LumenfinTheme.fgSecondary : LumenfinTheme.fgPrimary)
                             .lineLimit(1)
 
                         if let desc = episode.description?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -778,7 +927,7 @@ public struct DetailView: View {
                         {
                             Text(desc)
                                 .font(.caption)
-                                .foregroundStyle(LumenfinTheme.fgSecondary)
+                                .foregroundStyle(watched ? LumenfinTheme.fgTertiary : LumenfinTheme.fgSecondary)
                                 .lineLimit(2)
                                 .multilineTextAlignment(.leading)
                         }
@@ -790,18 +939,25 @@ public struct DetailView: View {
             .buttonStyle(.plain)
 
             Button {
+                triggerLightHaptic()
                 store.markWatched(meta: fullMeta, episode: episode, watched: !watched)
             } label: {
                 Image(systemName: watched ? "checkmark.circle.fill" : "checkmark.circle")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 18, weight: .semibold))
             }
-            .lumenfinIconButton(size: .small, foreground: watched ? LumenfinTheme.action : LumenfinTheme.fgSecondary)
-            .accessibilityLabel(watched ? "Mark as Unwatched" : "Mark as Watched")
+            .lumenfinIconButton(size: .small, foreground: watched ? LumenfinTheme.action : LumenfinTheme.fgTertiary)
+            .accessibilityLabel(watched ? "Mark \(badgeCode) as Unwatched" : "Mark \(badgeCode) as Watched")
+            .accessibilityIdentifier("episode-watch-toggle-\(episode.id)")
         }
         .padding(10)
         .groupedCard(cornerRadius: 14)
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(watched ? LumenfinTheme.actionBorder.opacity(0.45) : Color.clear, lineWidth: 1)
+        )
         .contextMenu {
             Button {
+                triggerLightHaptic()
                 store.markWatched(meta: fullMeta, episode: episode, watched: !watched)
             } label: {
                 Label(
@@ -809,11 +965,41 @@ public struct DetailView: View {
                     systemImage: watched ? "eye.slash" : "checkmark.circle"
                 )
             }
+
+            if hasEarlierUnwatched {
+                Button {
+                    triggerLightHaptic()
+                    store.markEpisodesWatchedUpTo(meta: fullMeta, episode: episode)
+                } label: {
+                    Label("Mark Previous Episodes Watched", systemImage: "checklist.checked")
+                }
+            }
+
+            Divider()
+
+            if !seasonStats.allReleasedWatched {
+                Button {
+                    triggerLightHaptic()
+                    store.markSeasonWatched(meta: fullMeta, season: episode.season, watched: true)
+                } label: {
+                    Label("Mark \(seasonName) as Watched", systemImage: "checkmark.circle.fill")
+                }
+            }
+
+            if seasonStats.watched > 0 {
+                Button {
+                    triggerLightHaptic()
+                    store.markSeasonWatched(meta: fullMeta, season: episode.season, watched: false)
+                } label: {
+                    Label("Mark \(seasonName) as Unwatched", systemImage: "eye.slash")
+                }
+            }
         }
     }
 
     private func episodeThumbnail(
         _ episode: VideoEpisode,
+        watched: Bool,
         progress: Double,
         blurSpoiler: Bool
     ) -> some View {
@@ -833,6 +1019,11 @@ public struct DetailView: View {
                         .scaledToFill()
                 } placeholder: {
                     episodeThumbnailFallback
+                }
+            }
+            .overlay {
+                if watched {
+                    Color.black.opacity(0.32)
                 }
             }
             .overlay {
@@ -864,20 +1055,57 @@ public struct DetailView: View {
                                 .foregroundStyle(LumenfinTheme.fgPrimary)
                                 .offset(x: 1)
                         }
+                        .opacity(watched ? 0.72 : 1.0)
                 }
             }
-            .overlay(alignment: .bottomLeading) {
-                if clampedProgress > 0.01 {
-                    ProgressView(value: clampedProgress)
-                        .progressViewStyle(.linear)
-                        .tint(LumenfinTheme.accent)
+            .overlay(alignment: .topTrailing) {
+                if watched {
+                    Circle()
+                        .fill(LumenfinTheme.action)
+                        .frame(width: 20, height: 20)
+                        .overlay {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(Color.white)
+                        }
+                        .overlay {
+                            Circle()
+                                .strokeBorder(Color.black.opacity(0.55), lineWidth: 1)
+                        }
+                        .padding(5)
+                        .accessibilityHidden(true)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if !watched && clampedProgress > 0.01 {
+                    LumenfinTheme.posterProgressScrim
+                        .frame(height: 18)
+                        .overlay(alignment: .bottom) {
+                            GeometryReader { geo in
+                                let width = geo.size.width
+                                ZStack(alignment: .leading) {
+                                    Capsule()
+                                        .fill(LumenfinTheme.progressTrack)
+                                    Capsule()
+                                        .fill(LumenfinTheme.accent)
+                                        .frame(width: max(width * min(max(clampedProgress, 0.04), 1.0), 4))
+                                }
+                            }
+                            .frame(height: 3.5)
+                            .padding(.horizontal, 6)
+                            .padding(.bottom, 5)
+                        }
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
+                    .strokeBorder(watched ? LumenfinTheme.actionBorder.opacity(0.6) : LumenfinTheme.borderSubtle, lineWidth: 1)
             )
+    }
+
+    private func triggerLightHaptic() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
     private var episodeThumbnailFallback: some View {

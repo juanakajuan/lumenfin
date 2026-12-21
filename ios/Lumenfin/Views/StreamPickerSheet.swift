@@ -117,21 +117,33 @@ public struct StreamPickerSheet: View {
         }
     }
 
+    private var isTargetWatched: Bool {
+        if let episode {
+            return store.isEpisodeWatched(for: meta, episode: episode)
+        }
+        return store.isMediaWatched(meta)
+    }
+
     public var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                if let snap = snapshot {
-                    HStack {
-                        if snap.shouldShowFilterBar {
-                            filterMenu(snap: snap)
-                        }
-                        Spacer()
+                HStack(spacing: 8) {
+                    if let snap = snapshot, snap.shouldShowFilterBar {
+                        filterMenu(snap: snap)
+                    }
+
+                    watchedToggleButton
+
+                    Spacer()
+
+                    if snapshot != nil {
                         Text(streamCountText)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
-                    .padding(.horizontal)
                 }
+                .padding(.horizontal)
+                .padding(.vertical, 6)
 
                 contentView
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -183,6 +195,36 @@ public struct StreamPickerSheet: View {
     private var streamCountText: String {
         let count = filteredRows.count
         return count == 1 ? "1 stream" : "\(count) streams"
+    }
+
+    private var watchedToggleButton: some View {
+        let watched = isTargetWatched
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            store.markWatched(meta: meta, episode: episode, watched: !watched)
+        } label: {
+            Label(
+                watched ? "Watched" : "Mark Watched",
+                systemImage: watched ? "checkmark.circle.fill" : "checkmark.circle"
+            )
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(watched ? LumenfinTheme.action : LumenfinTheme.fgSecondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                Capsule()
+                    .fill(watched ? LumenfinTheme.actionSoft : LumenfinTheme.surface)
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                watched ? LumenfinTheme.actionBorder : LumenfinTheme.borderSubtle,
+                                lineWidth: 1
+                            )
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(watched ? "Mark as Unwatched" : "Mark as Watched")
     }
 
     private func filterLabelText(snap: StreamPickerSnapshot) -> String {
@@ -506,7 +548,9 @@ public struct StreamPickerSheet: View {
         filter = .all
         do {
             let streams = try await store.fetchStreams(kind: meta.kind, videoId: videoId)
-            let savedStream = store.historyEntry(for: meta, videoId: videoId)?.lastStream
+            let historyEntry = episode.flatMap { store.historyEntry(for: meta, episode: $0) }
+                ?? store.historyEntry(for: meta, videoId: videoId)
+            let savedStream = historyEntry?.lastStream
             let matchedId: String?
             if let savedStream,
                let matchIndex = StreamSource.findMatchIndex(in: streams, saved: savedStream),

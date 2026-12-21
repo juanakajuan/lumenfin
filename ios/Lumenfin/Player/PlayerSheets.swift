@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 public enum PlayerTracksTab: String, CaseIterable, Identifiable, Sendable {
     case audio
@@ -1064,8 +1065,26 @@ public struct PlayerEpisodesSheet: View {
 
             if effectiveTab == .episodes {
                 if !fullMeta.seasons.isEmpty {
-                    HStack {
+                    let seasonStats = activeSeason.map { store.seasonWatchStats(for: fullMeta, season: $0) }
+                    HStack(spacing: 8) {
                         seasonPicker
+                        if let seasonStats, seasonStats.total > 0 {
+                            if seasonStats.allReleasedWatched {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                    Text("All watched")
+                                        .font(.system(size: 11, weight: .semibold))
+                                }
+                                .foregroundStyle(LumenfinTheme.action)
+                                .fixedSize()
+                            } else if seasonStats.watched > 0 {
+                                Text("\(seasonStats.watched)/\(seasonStats.total) watched")
+                                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(LumenfinTheme.fgSecondary)
+                                    .fixedSize()
+                            }
+                        }
                         Spacer()
                     }
                     .padding(.horizontal, 14)
@@ -1443,92 +1462,197 @@ public struct PlayerEpisodesSheet: View {
 
     private func episodeRow(_ episode: VideoEpisode) -> some View {
         let isCurrent = episode.id == session.episode?.id
-        let isWatched = store.isEpisodeWatched(metaId: fullMeta.id, videoId: episode.id)
+        let episodeHistory = store.historyEntry(for: fullMeta, episode: episode)
+        let isWatched = episodeHistory?.watched ?? store.isEpisodeWatched(for: fullMeta, episode: episode)
+        let rawProgress = episodeHistory?.progress ?? 0
+        let inProgress: Double = (!isWatched && rawProgress > 0.01) ? rawProgress : 0
         let isLoading = loadingEpisodeId == episode.id
+        let hasEarlierUnwatched = store.hasUnwatchedEpisodesBefore(meta: fullMeta, episode: episode)
+        let seasonStats = store.seasonWatchStats(for: fullMeta, season: episode.season)
+        let seasonName = episode.season == 0 ? "Specials" : "Season \(episode.season)"
+        let badgeCode = String(format: "E%02d", episode.episode)
 
-        return Button {
-            guard !isCurrent, loadingEpisodeId == nil else { return }
-            Task {
-                loadingEpisodeId = episode.id
-                errorMessage = nil
-                let failure = await onSelectEpisode(episode)
-                loadingEpisodeId = nil
-                if let failure {
-                    errorMessage = failure
-                } else {
-                    closeSheet()
+        return HStack(alignment: .center, spacing: 8) {
+            Button {
+                guard !isCurrent, loadingEpisodeId == nil else { return }
+                Task {
+                    loadingEpisodeId = episode.id
+                    errorMessage = nil
+                    let failure = await onSelectEpisode(episode)
+                    loadingEpisodeId = nil
+                    if let failure {
+                        errorMessage = failure
+                    } else {
+                        closeSheet()
+                    }
                 }
-            }
-        } label: {
-            HStack(alignment: .center, spacing: 10) {
-                episodeThumbnail(episode, isCurrent: isCurrent, isLoading: isLoading)
+            } label: {
+                HStack(alignment: .center, spacing: 10) {
+                    episodeThumbnail(
+                        episode,
+                        isCurrent: isCurrent,
+                        isWatched: isWatched,
+                        progress: inProgress,
+                        isLoading: isLoading
+                    )
 
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 5) {
-                        Text(String(format: "E%02d", episode.episode))
-                            .font(.system(size: 10, weight: .bold).monospacedDigit())
-                            .foregroundStyle(isCurrent ? Color.white : LumenfinTheme.fgPrimary)
-                            .padding(.horizontal, 5.5)
-                            .padding(.vertical, 2)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(isCurrent ? LumenfinTheme.accent : LumenfinTheme.surfaceStrong)
-                            )
-
-                        if isCurrent {
-                            Text("PLAYING")
-                                .font(.system(size: 8.5, weight: .bold))
-                                .foregroundStyle(LumenfinTheme.accent)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 5) {
+                            Text(badgeCode)
+                                .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                .foregroundStyle(
+                                    isCurrent
+                                        ? Color.white
+                                        : (isWatched ? LumenfinTheme.action : LumenfinTheme.fgPrimary)
+                                )
+                                .fixedSize()
                                 .padding(.horizontal, 5.5)
                                 .padding(.vertical, 2)
                                 .background(
                                     Capsule(style: .continuous)
-                                        .fill(LumenfinTheme.accentSoft)
+                                        .fill(
+                                            isCurrent
+                                                ? LumenfinTheme.accent
+                                                : (isWatched ? LumenfinTheme.actionSoft : LumenfinTheme.surfaceStrong)
+                                        )
                                 )
+
+                            if isCurrent {
+                                Text("PLAYING")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundStyle(LumenfinTheme.accent)
+                                    .fixedSize()
+                                    .padding(.horizontal, 5.5)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(LumenfinTheme.accentSoft)
+                                    )
+                            } else if isWatched {
+                                Text("Watched")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(LumenfinTheme.action)
+                                    .fixedSize()
+                                    .padding(.horizontal, 5.5)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(LumenfinTheme.actionSoft)
+                                    )
+                            } else if inProgress > 0.01 {
+                                Text("\(Int((min(max(inProgress, 0.01), 0.99) * 100).rounded()))%")
+                                    .font(.system(size: 9, weight: .bold).monospacedDigit())
+                                    .foregroundStyle(LumenfinTheme.accent)
+                                    .fixedSize()
+                                    .padding(.horizontal, 5.5)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(LumenfinTheme.accentSoft)
+                                    )
+                            }
                         }
 
-                        if isWatched {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(LumenfinTheme.action)
-                                .accessibilityLabel("Watched")
+                        Text(episode.title.isEmpty ? "Episode \(episode.episode)" : episode.title)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle((isWatched && !isCurrent) ? LumenfinTheme.fgSecondary : LumenfinTheme.fgPrimary)
+                            .lineLimit(1)
+
+                        if let desc = episode.description?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !desc.isEmpty {
+                            Text(desc)
+                                .font(.system(size: 11))
+                                .foregroundStyle((isWatched && !isCurrent) ? LumenfinTheme.fgTertiary : LumenfinTheme.fgSecondary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
                         }
                     }
-
-                    Text(episode.title.isEmpty ? "Episode \(episode.episode)" : episode.title)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-                        .lineLimit(1)
-
-                    if let desc = episode.description?.trimmingCharacters(in: .whitespacesAndNewlines),
-                       !desc.isEmpty {
-                        Text(desc)
-                            .font(.system(size: 11))
-                            .foregroundStyle(LumenfinTheme.fgSecondary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .padding(9)
-            .background(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(isCurrent ? LumenfinTheme.accentSoft.opacity(0.45) : Color.white.opacity(0.055))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .strokeBorder(isCurrent ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle, lineWidth: 1)
-                    )
-            )
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(isCurrent ? .isSelected : [])
+            .disabled(loadingEpisodeId != nil && !isLoading)
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                store.markWatched(meta: fullMeta, episode: episode, watched: !isWatched)
+            } label: {
+                Image(systemName: isWatched ? "checkmark.circle.fill" : "checkmark.circle")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(isWatched ? LumenfinTheme.action : LumenfinTheme.fgTertiary)
+                    .frame(width: 30, height: 30)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isWatched ? "Mark \(badgeCode) as Unwatched" : "Mark \(badgeCode) as Watched")
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isCurrent ? .isSelected : [])
-        .disabled(loadingEpisodeId != nil && !isLoading)
+        .padding(9)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(isCurrent ? LumenfinTheme.accentSoft.opacity(0.45) : Color.white.opacity(0.055))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(
+                            isCurrent
+                                ? LumenfinTheme.accentBorder
+                                : (isWatched ? LumenfinTheme.actionBorder.opacity(0.45) : LumenfinTheme.borderSubtle),
+                            lineWidth: 1
+                        )
+                )
+        )
+        .contextMenu {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                store.markWatched(meta: fullMeta, episode: episode, watched: !isWatched)
+            } label: {
+                Label(
+                    isWatched ? "Mark as Unwatched" : "Mark as Watched",
+                    systemImage: isWatched ? "eye.slash" : "checkmark.circle"
+                )
+            }
+
+            if hasEarlierUnwatched {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    store.markEpisodesWatchedUpTo(meta: fullMeta, episode: episode)
+                } label: {
+                    Label("Mark Previous Episodes Watched", systemImage: "checklist.checked")
+                }
+            }
+
+            Divider()
+
+            if !seasonStats.allReleasedWatched {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    store.markSeasonWatched(meta: fullMeta, season: episode.season, watched: true)
+                } label: {
+                    Label("Mark \(seasonName) as Watched", systemImage: "checkmark.circle.fill")
+                }
+            }
+
+            if seasonStats.watched > 0 {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    store.markSeasonWatched(meta: fullMeta, season: episode.season, watched: false)
+                } label: {
+                    Label("Mark \(seasonName) as Unwatched", systemImage: "eye.slash")
+                }
+            }
+        }
     }
 
-    private func episodeThumbnail(_ episode: VideoEpisode, isCurrent: Bool, isLoading: Bool) -> some View {
+    private func episodeThumbnail(
+        _ episode: VideoEpisode,
+        isCurrent: Bool,
+        isWatched: Bool,
+        progress: Double,
+        isLoading: Bool
+    ) -> some View {
         let thumbURL = episode.thumbnail ?? fullMeta.background ?? fullMeta.poster
+        let clampedProgress = min(max(progress, 0), 1)
         return Color.clear
             .frame(width: 84, height: 48)
             .overlay {
@@ -1538,6 +1662,11 @@ public struct PlayerEpisodesSheet: View {
                         .scaledToFill()
                 } placeholder: {
                     LumenfinTheme.cardBg
+                }
+            }
+            .overlay {
+                if isWatched && !isCurrent {
+                    Color.black.opacity(0.32)
                 }
             }
             .overlay {
@@ -1556,11 +1685,56 @@ public struct PlayerEpisodesSheet: View {
                                 .offset(x: isCurrent ? 0 : 1)
                         }
                     }
+                    .opacity((isWatched && !isCurrent) ? 0.72 : 1.0)
+            }
+            .overlay(alignment: .topTrailing) {
+                if isWatched {
+                    Circle()
+                        .fill(LumenfinTheme.action)
+                        .frame(width: 16, height: 16)
+                        .overlay {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(Color.white)
+                        }
+                        .overlay {
+                            Circle()
+                                .strokeBorder(Color.black.opacity(0.55), lineWidth: 0.75)
+                        }
+                        .padding(4)
+                        .accessibilityHidden(true)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if !isWatched && clampedProgress > 0.01 {
+                    LumenfinTheme.posterProgressScrim
+                        .frame(height: 14)
+                        .overlay(alignment: .bottom) {
+                            GeometryReader { geo in
+                                let width = geo.size.width
+                                ZStack(alignment: .leading) {
+                                    Capsule()
+                                        .fill(LumenfinTheme.progressTrack)
+                                    Capsule()
+                                        .fill(LumenfinTheme.accent)
+                                        .frame(width: max(width * min(max(clampedProgress, 0.05), 1.0), 4))
+                                }
+                            }
+                            .frame(height: 3)
+                            .padding(.horizontal, 4)
+                            .padding(.bottom, 4)
+                        }
+                }
             }
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(isCurrent ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle, lineWidth: 1)
+                    .strokeBorder(
+                        isCurrent
+                            ? LumenfinTheme.accentBorder
+                            : (isWatched ? LumenfinTheme.actionBorder.opacity(0.6) : LumenfinTheme.borderSubtle),
+                        lineWidth: 1
+                    )
             )
     }
 }
