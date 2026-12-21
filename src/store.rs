@@ -1,5 +1,5 @@
 use crate::{
-    addon::{Addon, Meta, Stream},
+    addon::{Addon, Meta, Stream, Video},
     profiles::{
         CloneAddonsMode, CloneAddonsResult, MAIN_PROFILE_ID, PROFILE_NAME_MAX_CHARS, PinCode,
         PinHash, ProfileAvatarColor, ProfileId, ProfileLockTimeout, ProfileMeta,
@@ -8,7 +8,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{BufReader, BufWriter, ErrorKind, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -844,6 +844,87 @@ pub struct Entry {
     pub updated_at: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EpisodeWatchState {
+    Unwatched,
+    InProgress {
+        progress: f32,
+        position: f64,
+        duration: f64,
+    },
+    Watched,
+}
+
+impl EpisodeWatchState {
+    pub fn is_watched(self) -> bool {
+        matches!(self, Self::Watched)
+    }
+
+    pub fn progress(self) -> Option<f32> {
+        match self {
+            Self::InProgress { progress, .. } => Some(progress),
+            Self::Unwatched | Self::Watched => None,
+        }
+    }
+
+    pub fn percent(self) -> Option<u8> {
+        match self {
+            Self::InProgress { progress, .. } => {
+                Some((progress.clamp(0.0, 1.0) * 100.0).round().clamp(1.0, 99.0) as u8)
+            }
+            Self::Unwatched | Self::Watched => None,
+        }
+    }
+
+    pub fn remaining_mins(self) -> Option<u64> {
+        match self {
+            Self::InProgress {
+                position, duration, ..
+            } if duration > position => Some(((duration - position) / 60.0).ceil().max(1.0) as u64),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SeasonWatchSummary {
+    pub watched: usize,
+    pub total: usize,
+}
+
+impl SeasonWatchSummary {
+    pub fn all_watched(self) -> bool {
+        self.total > 0 && self.watched >= self.total
+    }
+}
+
+pub fn released_episodes(videos: &[Video], today: chrono::NaiveDate) -> Vec<&Video> {
+    let refs: Vec<&Video> = videos.iter().collect();
+    released_episode_refs(&refs, today)
+}
+
+fn released_episode_refs<'a>(videos: &[&'a Video], today: chrono::NaiveDate) -> Vec<&'a Video> {
+    let any_dated = videos.iter().any(|v| {
+        v.released
+            .as_deref()
+            .and_then(crate::calendar::parse_ymd)
+            .is_some()
+    });
+    if !any_dated {
+        return videos.to_vec();
+    }
+    videos
+        .iter()
+        .copied()
+        .filter(|v| {
+            v.released
+                .as_deref()
+                .and_then(crate::calendar::parse_ymd)
+                .is_some_and(|d| d <= today)
+        })
+        .collect()
+}
+
 pub fn library_key(kind: &str, id: &str) -> String {
     format!("{kind}:{id}")
 }
@@ -1078,6 +1159,154 @@ impl Data {
     pub fn is_video_watched(&self, kind: &str, video_id: &str) -> bool {
         self.history_entry(kind, video_id)
             .is_some_and(|entry| entry.watched)
+    }
+
+    fn entry_watch_state(entry: &Entry) -> EpisodeWatchState {
+        if entry.watched {
+            EpisodeWatchState::Watched
+        } else if entry.duration > 0.0 && entry.position > 0.0 {
+            EpisodeWatchState::InProgress {
+                progress: (entry.position / entry.duration).clamp(0.0, 1.0) as f32,
+                position: entry.position,
+                duration: entry.duration,
+            }
+        } else {
+            EpisodeWatchState::Unwatched
+        }
+    }
+
+    pub fn episode_watch_state(&self, kind: &str, video_id: &str) -> EpisodeWatchState {
+        let mut best = EpisodeWatchState::Unwatched;
+        for entry in &self.history {
+            if entry.meta.kind == kind && entry.video_id == video_id {
+                let state = Self::entry_watch_state(entry);
+                if state.is_watched() {
+                    return EpisodeWatchState::Watched;
+                }
+                if matches!(best, EpisodeWatchState::Unwatched) {
+                    best = state;
+                }
+            }
+        }
+        best
+    }
+
+    pub fn episode_watch_states(&self, kind: &str) -> HashMap<&str, EpisodeWatchState> {
+        let mut states = HashMap::new();
+        for entry in &self.history {
+            if entry.meta.kind != kind {
+                continue;
+            }
+            let next = Self::entry_watch_state(entry);
+            match states.entry(entry.video_id.as_str()) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(next);
+                }
+                std::collections::hash_map::Entry::Occupied(mut slot) => {
+                    if next.is_watched()
+                        || (matches!(*slot.get(), EpisodeWatchState::Unwatched)
+                            && !matches!(next, EpisodeWatchState::Unwatched))
+                    {
+                        slot.insert(next);
+                    }
+                }
+            }
+        }
+        states
+    }
+
+    pub fn season_watch_summary(
+        &self,
+        meta: &Meta,
+        season: u32,
+        today: chrono::NaiveDate,
+    ) -> SeasonWatchSummary {
+        let season_videos: Vec<&Video> =
+            meta.videos.iter().filter(|v| v.season == season).collect();
+        let released = released_episode_refs(&season_videos, today);
+        if released.is_empty() {
+            return SeasonWatchSummary::default();
+        }
+        let states = self.episode_watch_states(&meta.kind);
+        let watched = released
+            .iter()
+            .filter(|v| {
+                states
+                    .get(v.id.as_str())
+                    .is_some_and(|state| state.is_watched())
+            })
+            .count();
+        SeasonWatchSummary {
+            watched,
+            total: released.len(),
+        }
+    }
+
+    pub fn set_videos_watched(
+        &mut self,
+        meta: &Meta,
+        video_ids: &[String],
+        watched: bool,
+        now_ms: i64,
+    ) -> Vec<crate::sync::ProgressRecord> {
+        let now_ms = if now_ms > 0 {
+            now_ms
+        } else {
+            chrono::Utc::now().timestamp_millis()
+        };
+        let mut records = Vec::new();
+        if watched {
+            for vid in video_ids {
+                if !self.is_video_watched(&meta.kind, vid) {
+                    self.record(Entry {
+                        meta: meta.clone(),
+                        video_id: vid.clone(),
+                        position: 0.0,
+                        duration: 0.0,
+                        watched: true,
+                        times_watched: 1,
+                        last_stream: None,
+                        updated_at: now_ms,
+                    });
+                    if let Some(saved) = self.history.first() {
+                        records.push(crate::sync::entry_to_record(saved));
+                    }
+                }
+            }
+        } else {
+            for vid in video_ids {
+                if let Some(entry) = self.history.iter_mut().find(|e| {
+                    e.meta.kind == meta.kind && e.video_id == *vid && e.last_stream.is_some()
+                }) {
+                    entry.watched = false;
+                    entry.position = 0.0;
+                    entry.updated_at = now_ms;
+                    records.push(crate::sync::entry_to_record(entry));
+                } else {
+                    self.history
+                        .retain(|e| e.meta.kind != meta.kind || e.video_id != *vid);
+                    let meta_id = if meta.id.is_empty() {
+                        vid.clone()
+                    } else {
+                        meta.id.clone()
+                    };
+                    records.push(crate::sync::ProgressRecord {
+                        kind: meta.kind.clone(),
+                        meta_id,
+                        video_id: vid.clone(),
+                        title: meta.name.clone(),
+                        poster: meta.poster.clone(),
+                        position_ms: 0,
+                        duration_ms: 0,
+                        watched: false,
+                        times_watched: 0,
+                        updated_at_ms: now_ms,
+                        removed: false,
+                    });
+                }
+            }
+        }
+        records
     }
 
     pub fn record(&mut self, mut entry: Entry) {
@@ -2787,5 +3016,243 @@ mod tests {
         data.write(dir.path()).unwrap();
         let reloaded = Data::read(dir.path()).unwrap();
         assert!(!reloaded.skip_segments_enabled);
+    }
+
+    #[test]
+    fn episode_watch_state_helpers_report_status_progress_and_remaining_minutes() {
+        let unwatched = EpisodeWatchState::Unwatched;
+        assert!(!unwatched.is_watched());
+        assert_eq!(unwatched.progress(), None);
+        assert_eq!(unwatched.percent(), None);
+        assert_eq!(unwatched.remaining_mins(), None);
+
+        let watched = EpisodeWatchState::Watched;
+        assert!(watched.is_watched());
+        assert_eq!(watched.progress(), None);
+        assert_eq!(watched.percent(), None);
+        assert_eq!(watched.remaining_mins(), None);
+
+        let in_progress = EpisodeWatchState::InProgress {
+            progress: 0.45,
+            position: 1350.0,
+            duration: 3000.0,
+        };
+        assert!(!in_progress.is_watched());
+        assert_eq!(in_progress.progress(), Some(0.45));
+        assert_eq!(in_progress.percent(), Some(45));
+        assert_eq!(in_progress.remaining_mins(), Some(28));
+
+        let near_end = EpisodeWatchState::InProgress {
+            progress: 0.998,
+            position: 1796.4,
+            duration: 1800.0,
+        };
+        assert!(!near_end.is_watched());
+        assert_eq!(near_end.percent(), Some(99));
+        assert_eq!(near_end.remaining_mins(), Some(1));
+    }
+
+    #[test]
+    fn episode_watch_states_isolates_kind_and_prefers_watched_over_duplicates() {
+        let mut data = Data::default();
+
+        let mut series_watched = entry("tt500:1:1", 1800.0);
+        series_watched.meta.kind = "series".into();
+        series_watched.duration = 1800.0;
+        series_watched.watched = true;
+
+        let mut series_in_progress = entry("tt500:1:2", 900.0);
+        series_in_progress.meta.kind = "series".into();
+        series_in_progress.duration = 1800.0;
+        series_in_progress.watched = false;
+
+        let mut movie_same_id = entry("tt500:1:2", 1800.0);
+        movie_same_id.meta.kind = "movie".into();
+        movie_same_id.duration = 1800.0;
+        movie_same_id.watched = true;
+
+        let mut series_dup_unwatched = entry("tt500:1:1", 300.0);
+        series_dup_unwatched.meta.kind = "series".into();
+        series_dup_unwatched.duration = 1800.0;
+        series_dup_unwatched.watched = false;
+
+        data.history = vec![
+            series_dup_unwatched,
+            series_watched,
+            series_in_progress,
+            movie_same_id,
+        ];
+
+        let series_states = data.episode_watch_states("series");
+        assert_eq!(
+            series_states.get("tt500:1:1"),
+            Some(&EpisodeWatchState::Watched)
+        );
+        assert_eq!(
+            series_states.get("tt500:1:2"),
+            Some(&EpisodeWatchState::InProgress {
+                progress: 0.5,
+                position: 900.0,
+                duration: 1800.0,
+            })
+        );
+        assert_eq!(
+            data.episode_watch_state("series", "tt500:1:1"),
+            EpisodeWatchState::Watched
+        );
+        assert_eq!(
+            data.episode_watch_state("movie", "tt500:1:2"),
+            EpisodeWatchState::Watched
+        );
+        assert_eq!(
+            data.episode_watch_state("anime", "tt500:1:1"),
+            EpisodeWatchState::Unwatched
+        );
+    }
+
+    #[test]
+    fn season_watch_summary_handles_released_upcoming_and_undated_episodes() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 6, 15).unwrap();
+        let make_ep = |id: &str, season: u32, episode: u32, released: Option<&str>| Video {
+            id: id.into(),
+            title: format!("Episode {episode}"),
+            season,
+            episode,
+            released: released.map(str::to_owned),
+            thumbnail: None,
+            description: None,
+        };
+        let meta = Meta {
+            id: "tt700".into(),
+            kind: "series".into(),
+            name: "Summary Show".into(),
+            videos: vec![
+                make_ep("tt700:1:1", 1, 1, Some("2026-06-01T00:00:00.000Z")),
+                make_ep("tt700:1:2", 1, 2, Some("2026-06-15T00:00:00.000Z")),
+                make_ep("tt700:1:3", 1, 3, Some("2026-07-01T00:00:00.000Z")),
+                make_ep("tt700:0:1", 0, 1, None),
+                make_ep("tt700:0:2", 0, 2, None),
+            ],
+            ..Meta::default()
+        };
+
+        let mut data = Data::default();
+        assert_eq!(
+            data.season_watch_summary(&meta, 1, today),
+            SeasonWatchSummary {
+                watched: 0,
+                total: 2
+            }
+        );
+        assert!(!data.season_watch_summary(&meta, 1, today).all_watched());
+        assert_eq!(
+            data.season_watch_summary(&meta, 0, today),
+            SeasonWatchSummary {
+                watched: 0,
+                total: 2
+            }
+        );
+        assert_eq!(
+            data.season_watch_summary(&meta, 9, today),
+            SeasonWatchSummary {
+                watched: 0,
+                total: 0
+            }
+        );
+        assert!(!data.season_watch_summary(&meta, 9, today).all_watched());
+
+        data.set_videos_watched(&meta, &["tt700:1:1".into()], true, 1_700_000_000_000);
+        assert_eq!(
+            data.season_watch_summary(&meta, 1, today),
+            SeasonWatchSummary {
+                watched: 1,
+                total: 2
+            }
+        );
+
+        data.set_videos_watched(&meta, &["tt700:1:2".into()], true, 1_700_000_001_000);
+        let done = data.season_watch_summary(&meta, 1, today);
+        assert_eq!(
+            done,
+            SeasonWatchSummary {
+                watched: 2,
+                total: 2
+            }
+        );
+        assert!(done.all_watched());
+    }
+
+    #[test]
+    fn set_videos_watched_preserves_last_stream_and_emits_sync_records() {
+        let mut data = Data::default();
+        let meta = Meta {
+            id: "tt800".into(),
+            kind: "series".into(),
+            name: "Sync Show".into(),
+            ..Meta::default()
+        };
+        let saved_stream = SavedStream {
+            url: Url::parse("https://cdn.example/s01e01.mkv").unwrap(),
+            name: "1080p".into(),
+            description: "Direct".into(),
+            label: "1080p Direct".into(),
+            binge_group: None,
+            headers: BTreeMap::new(),
+            provider_url: None,
+        };
+        data.record(Entry {
+            meta: meta.clone(),
+            video_id: "tt800:1:1".into(),
+            position: 600.0,
+            duration: 1800.0,
+            watched: false,
+            times_watched: 0,
+            last_stream: Some(saved_stream.clone()),
+            updated_at: 1_000,
+        });
+
+        let mark_records = data.set_videos_watched(
+            &meta,
+            &["tt800:1:1".into(), "tt800:1:2".into()],
+            true,
+            2_000,
+        );
+        assert_eq!(mark_records.len(), 2);
+        assert!(
+            mark_records
+                .iter()
+                .all(|r| r.watched && r.updated_at_ms == 2_000)
+        );
+        assert!(data.is_video_watched("series", "tt800:1:1"));
+        assert!(data.is_video_watched("series", "tt800:1:2"));
+        assert_eq!(
+            data.history_entry("series", "tt800:1:1")
+                .and_then(|e| e.last_stream.as_ref()),
+            Some(&saved_stream)
+        );
+
+        let repeat_records = data.set_videos_watched(&meta, &["tt800:1:1".into()], true, 2_500);
+        assert!(repeat_records.is_empty());
+
+        let unmark_records = data.set_videos_watched(
+            &meta,
+            &["tt800:1:1".into(), "tt800:1:2".into()],
+            false,
+            3_000,
+        );
+        assert_eq!(unmark_records.len(), 2);
+        assert!(
+            unmark_records
+                .iter()
+                .all(|r| !r.watched && r.updated_at_ms == 3_000)
+        );
+        assert!(!data.is_video_watched("series", "tt800:1:1"));
+        assert!(!data.is_video_watched("series", "tt800:1:2"));
+
+        let ep1 = data.history_entry("series", "tt800:1:1").unwrap();
+        assert_eq!(ep1.last_stream.as_ref(), Some(&saved_stream));
+        assert_eq!(ep1.position, 0.0);
+        assert_eq!(ep1.updated_at, 3_000);
+        assert!(data.history_entry("series", "tt800:1:2").is_none());
     }
 }

@@ -2,7 +2,7 @@ use crate::{
     ActiveInput, ContinueWatchingDismissScope, ContinueWatchingTarget, Dropdown, Session,
     addon::{Meta, Video},
     profiles::ProfileAvatarColor,
-    store::{Data, Entry},
+    store::{Data, Entry, released_episodes},
     ui::{icons, theme::*},
 };
 use gpui::{prelude::*, *};
@@ -329,6 +329,29 @@ pub fn status_badge(label: impl Into<SharedString>, bg: u32, border: u32, fg: Hs
         .whitespace_nowrap()
         .flex_shrink_0()
         .child(label.into())
+}
+
+pub fn watched_badge() -> Div {
+    div()
+        .px(sp(7.))
+        .py(sp(2.))
+        .rounded_full()
+        .bg(ca(ACTION_SOFT))
+        .border_1()
+        .border_color(ca(ACTION_BORDER))
+        .flex()
+        .items_center()
+        .gap(sp(4.))
+        .whitespace_nowrap()
+        .flex_shrink_0()
+        .child(icons::icon(icons::CHECK, 10., ch(ACTION)))
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c(ACTION))
+                .child("Watched"),
+        )
 }
 
 pub fn not_implemented_badge() -> Div {
@@ -1343,27 +1366,6 @@ impl Default for CardOptions {
     }
 }
 
-fn released_episodes(videos: &[Video], today: chrono::NaiveDate) -> Vec<&Video> {
-    let any_dated = videos.iter().any(|v| {
-        v.released
-            .as_deref()
-            .and_then(crate::calendar::parse_ymd)
-            .is_some()
-    });
-    if !any_dated {
-        return videos.iter().collect();
-    }
-    videos
-        .iter()
-        .filter(|v| {
-            v.released
-                .as_deref()
-                .and_then(crate::calendar::parse_ymd)
-                .is_some_and(|d| d <= today)
-        })
-        .collect()
-}
-
 pub fn contained_logo(
     image: std::sync::Arc<RenderImage>,
     max_width: Option<Rems>,
@@ -1466,61 +1468,65 @@ impl Session {
         self.sync_now(true);
     }
 
+    fn sync_playing_watched(&mut self, kind: &str, video_ids: &[String], watched: bool) {
+        if let Some(playing) = self.playing.as_mut()
+            && playing.meta.kind == kind
+            && video_ids.iter().any(|vid| vid == &playing.video_id)
+        {
+            playing.watched = watched;
+        }
+    }
+
     pub fn toggle_watched(&mut self, meta: Meta, video_id: String) {
         let now = chrono::Utc::now().timestamp_millis();
-        if self.data.is_video_watched(&meta.kind, &video_id) {
-            let mut preserved_stream = false;
-            let mut updated_entry: Option<Entry> = None;
-            for e in &mut self.data.history {
-                if e.meta.kind == meta.kind && e.video_id == video_id {
-                    if e.last_stream.is_some() {
-                        e.watched = false;
-                        e.position = 0.;
-                        e.updated_at = now;
-                        updated_entry = Some(e.clone());
-                        preserved_stream = true;
-                    }
-                    break;
-                }
-            }
-            if !preserved_stream {
-                self.data
-                    .history
-                    .retain(|e| e.meta.kind != meta.kind || e.video_id != video_id);
-                self.push_record_to_sync(crate::sync::ProgressRecord {
-                    kind: meta.kind.clone(),
-                    meta_id: meta.id.clone(),
-                    video_id,
-                    title: meta.name.clone(),
-                    poster: meta.poster.clone(),
-                    position_ms: 0,
-                    duration_ms: 0,
-                    watched: false,
-                    times_watched: 0,
-                    updated_at_ms: now,
-                    removed: false,
-                });
-            } else if let Some(entry) = updated_entry {
-                self.push_entry_to_sync(&entry);
-            }
-            self.show_toast("Marked as unwatched.");
+        let watched = !self.data.is_video_watched(&meta.kind, &video_id);
+        let ids = [video_id];
+        let records = self.data.set_videos_watched(&meta, &ids, watched, now);
+        self.sync_playing_watched(&meta.kind, &ids, watched);
+        self.push_records_to_sync(records);
+        self.show_toast(if watched {
+            "Marked as watched."
         } else {
-            self.data.record(Entry {
-                meta,
-                video_id,
-                position: 0.,
-                duration: 0.,
-                watched: true,
-                times_watched: 1,
-                last_stream: None,
-                updated_at: now,
-            });
-            if let Some(entry) = self.data.history.first().cloned() {
-                self.push_entry_to_sync(&entry);
-            }
-            self.show_toast("Marked as watched.");
-        }
+            "Marked as unwatched."
+        });
         self.save();
+    }
+
+    pub fn toggle_season_watched(&mut self, meta: Meta, season: u32) {
+        let season_videos: Vec<Video> = meta
+            .videos
+            .iter()
+            .filter(|v| v.season == season)
+            .cloned()
+            .collect();
+        let today = chrono::Utc::now().date_naive();
+        let released: Vec<String> = released_episodes(&season_videos, today)
+            .into_iter()
+            .map(|v| v.id.clone())
+            .collect();
+        if released.is_empty() {
+            return;
+        }
+        let all_watched = released
+            .iter()
+            .all(|vid| self.data.is_video_watched(&meta.kind, vid));
+        let watched = !all_watched;
+        let now = chrono::Utc::now().timestamp_millis();
+        let records = self.data.set_videos_watched(&meta, &released, watched, now);
+        self.sync_playing_watched(&meta.kind, &released, watched);
+        self.push_records_to_sync(records);
+        let label = if season == 0 {
+            "Specials".to_owned()
+        } else {
+            format!("Season {season}")
+        };
+        self.show_toast(if watched {
+            format!("Marked {label} as watched.")
+        } else {
+            format!("Marked {label} as unwatched.")
+        });
+        self.save();
+        self.sync_now(true);
     }
 
     pub fn toggle_series_watched(&mut self, meta: Meta) {
@@ -1549,43 +1555,16 @@ impl Session {
         let all_watched = released
             .iter()
             .all(|vid| self.data.is_video_watched(&meta.kind, vid));
-        if all_watched {
-            for vid in &released {
-                let mut preserved_stream = false;
-                for e in &mut self.data.history {
-                    if e.meta.kind == meta.kind && e.video_id == *vid {
-                        if e.last_stream.is_some() {
-                            e.watched = false;
-                            e.position = 0.;
-                            preserved_stream = true;
-                        }
-                        break;
-                    }
-                }
-                if !preserved_stream {
-                    self.data
-                        .history
-                        .retain(|e| e.meta.kind != meta.kind || e.video_id != *vid);
-                }
-            }
-            self.show_toast("Marked series as unwatched.");
+        let watched = !all_watched;
+        let now = chrono::Utc::now().timestamp_millis();
+        let records = self.data.set_videos_watched(&meta, &released, watched, now);
+        self.sync_playing_watched(&meta.kind, &released, watched);
+        self.push_records_to_sync(records);
+        self.show_toast(if watched {
+            "Marked all episodes as watched."
         } else {
-            for vid in released {
-                if !self.data.is_video_watched(&meta.kind, &vid) {
-                    self.data.record(Entry {
-                        meta: meta.clone(),
-                        video_id: vid,
-                        position: 0.,
-                        duration: 0.,
-                        watched: true,
-                        times_watched: 1,
-                        last_stream: None,
-                        updated_at: 0,
-                    });
-                }
-            }
-            self.show_toast("Marked all episodes as watched.");
-        }
+            "Marked series as unwatched."
+        });
         self.save();
         self.sync_now(true);
     }

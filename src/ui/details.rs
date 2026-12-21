@@ -1,6 +1,7 @@
 use crate::{
     ActiveInput, Dropdown, Modal, Page, Session,
     addon::{Meta, Stream, Video},
+    store::EpisodeWatchState,
     ui::{
         board::{art_cover_rounded, episode_code, open_genre_in_discover},
         components::{self, TooltipExt},
@@ -174,7 +175,8 @@ impl Session {
         let mut top_block = div().flex().flex_col().gap(sp(16.)).child(logo_node);
 
         if let Some(ep) = active_episode {
-            let ep_watched = self.is_video_watched(&meta.kind, &ep.id);
+            let ep_watch_state = self.data.episode_watch_state(&meta.kind, &ep.id);
+            let ep_watched = ep_watch_state.is_watched();
             let blur_ep_spoiler = self.data.blur_unwatched && !ep_watched;
             let still = if ep.thumbnail.is_some() {
                 art_cover_rounded(self, ep.thumbnail.as_ref(), 12.)
@@ -226,11 +228,31 @@ impl Session {
                         .flex_col()
                         .gap(sp(4.))
                         .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(ca(FG_TERTIARY))
-                                .child(format!("S{:02} · E{:02}", ep.season, ep.episode)),
+                            components::row()
+                                .gap(sp(8.))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(ca(FG_TERTIARY))
+                                        .child(format!("S{:02} · E{:02}", ep.season, ep.episode)),
+                                )
+                                .when(ep_watched, |d| d.child(components::watched_badge()))
+                                .when_some(ep_watch_state.percent(), |d, pct| {
+                                    d.child(
+                                        div()
+                                            .px(sp(7.))
+                                            .py(sp(2.))
+                                            .rounded_full()
+                                            .bg(ca(SURFACE_STRONG))
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(ca(FG_SECONDARY))
+                                            .whitespace_nowrap()
+                                            .flex_shrink_0()
+                                            .child(format!("{pct}%")),
+                                    )
+                                }),
                         )
                         .child(
                             div()
@@ -625,6 +647,69 @@ impl Session {
             }
         }
 
+        let watch_state = self.data.episode_watch_state(&meta.kind, &active_vid);
+        let is_watched = watch_state.is_watched();
+        let meta_watch = meta.clone();
+        let active_vid_watch = active_vid.clone();
+        let mut watched_btn = Some(
+            div()
+                .id("details-streams-watched-btn")
+                .h(sp(30.))
+                .px(sp(10.))
+                .rounded_full()
+                .border_1()
+                .when(is_watched, |d| {
+                    d.bg(ca(ACTION_SOFT))
+                        .border_color(ca(ACTION_BORDER))
+                        .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                })
+                .when(!is_watched, |d| {
+                    d.bg(ca(SURFACE))
+                        .border_color(ca(BORDER_MEDIUM))
+                        .hover(|s| s.bg(ca(ACTION_SOFT)).border_color(c(ACTION)))
+                })
+                .flex()
+                .items_center()
+                .gap(sp(5.))
+                .whitespace_nowrap()
+                .flex_shrink_0()
+                .cursor_pointer()
+                .child(icons::icon(
+                    icons::CHECK,
+                    12.,
+                    if is_watched {
+                        ch(ACTION)
+                    } else {
+                        cha(FG_SECONDARY)
+                    },
+                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(if is_watched {
+                            c(ACTION)
+                        } else {
+                            ca(FG_SECONDARY)
+                        })
+                        .child(if is_watched {
+                            "Watched"
+                        } else {
+                            "Mark watched"
+                        }),
+                )
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.toggle_watched((*meta_watch).clone(), active_vid_watch.clone());
+                    cx.notify();
+                }))
+                .tip(if is_watched {
+                    "Mark as unwatched"
+                } else {
+                    "Mark as watched"
+                }),
+        );
+
         let mut header = div().p(sp(18.)).pb(sp(10.)).flex().flex_col().gap(sp(10.));
 
         if is_series {
@@ -634,31 +719,39 @@ impl Session {
             header = header.child(
                 components::row()
                     .w_full()
+                    .justify_between()
                     .gap(sp(10.))
-                    .child(components::circle_icon_btn(
-                        "details-back-episodes",
-                        components::CircleIconButton {
-                            diameter: 34.,
-                            icon: icons::CHEVRON_BACK,
-                            icon_size: 16.,
-                            active: false,
-                            tooltip: "Back to episodes".into(),
-                        },
-                        cx,
-                        |s, _| {
-                            s.clear_episode_streams();
-                        },
-                    ))
                     .child(
-                        div()
+                        components::row()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(ca(FG_PRIMARY))
-                            .child(ep_heading),
-                    ),
+                            .gap(sp(10.))
+                            .child(components::circle_icon_btn(
+                                "details-back-episodes",
+                                components::CircleIconButton {
+                                    diameter: 34.,
+                                    icon: icons::CHEVRON_BACK,
+                                    icon_size: 16.,
+                                    active: false,
+                                    tooltip: "Back to episodes".into(),
+                                },
+                                cx,
+                                |s, _| {
+                                    s.clear_episode_streams();
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(ca(FG_PRIMARY))
+                                    .child(ep_heading),
+                            ),
+                    )
+                    .children(watched_btn.take()),
             );
         }
 
@@ -740,71 +833,92 @@ impl Session {
 
         if (torbox_count > 0 && total_sources > 1) || self.screen.torbox_only {
             let tb_only = self.screen.torbox_only;
+            let filter_pills = components::row()
+                .gap(sp(8.))
+                .child(
+                    div()
+                        .id("details-filter-all")
+                        .h(sp(30.))
+                        .px(sp(14.))
+                        .rounded_full()
+                        .bg(if !tb_only { c(ACCENT) } else { ca(SURFACE) })
+                        .flex()
+                        .items_center()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(if !tb_only {
+                            ca(FG_PRIMARY)
+                        } else {
+                            ca(FG_SECONDARY)
+                        })
+                        .cursor_pointer()
+                        .hover(move |s| {
+                            if !tb_only {
+                                s.bg(c(ACCENT_HOVER))
+                            } else {
+                                s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
+                            }
+                        })
+                        .child(format!("All ({total_sources})"))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.screen.torbox_only = false;
+                            cx.notify();
+                        }))
+                        .tip("Show streams from all providers"),
+                )
+                .child(
+                    div()
+                        .id("details-filter-torbox")
+                        .h(sp(30.))
+                        .px(sp(14.))
+                        .rounded_full()
+                        .bg(if tb_only { c(ACCENT) } else { ca(SURFACE) })
+                        .flex()
+                        .items_center()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(if tb_only {
+                            ca(FG_PRIMARY)
+                        } else {
+                            ca(FG_SECONDARY)
+                        })
+                        .cursor_pointer()
+                        .hover(move |s| {
+                            if tb_only {
+                                s.bg(c(ACCENT_HOVER))
+                            } else {
+                                s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
+                            }
+                        })
+                        .child(format!("TorBox ({torbox_count})"))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.screen.torbox_only = true;
+                            cx.notify();
+                        }))
+                        .tip("Show only TorBox cached streams"),
+                );
             header = header.child(
                 components::row()
+                    .w_full()
+                    .justify_between()
+                    .gap(sp(8.))
+                    .child(filter_pills)
+                    .children((!is_series).then(|| watched_btn.take()).flatten()),
+            );
+        } else if !is_series {
+            header = header.child(
+                components::row()
+                    .w_full()
+                    .justify_between()
                     .gap(sp(8.))
                     .child(
                         div()
-                            .id("details-filter-all")
-                            .h(sp(30.))
-                            .px(sp(14.))
-                            .rounded_full()
-                            .bg(if !tb_only { c(ACCENT) } else { ca(SURFACE) })
-                            .flex()
-                            .items_center()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if !tb_only {
-                                ca(FG_PRIMARY)
-                            } else {
-                                ca(FG_SECONDARY)
-                            })
-                            .cursor_pointer()
-                            .hover(move |s| {
-                                if !tb_only {
-                                    s.bg(c(ACCENT_HOVER))
-                                } else {
-                                    s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
-                                }
-                            })
-                            .child(format!("All ({total_sources})"))
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.screen.torbox_only = false;
-                                cx.notify();
-                            }))
-                            .tip("Show streams from all providers"),
+                            .text_sm()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(ca(FG_PRIMARY))
+                            .child("Streams"),
                     )
-                    .child(
-                        div()
-                            .id("details-filter-torbox")
-                            .h(sp(30.))
-                            .px(sp(14.))
-                            .rounded_full()
-                            .bg(if tb_only { c(ACCENT) } else { ca(SURFACE) })
-                            .flex()
-                            .items_center()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if tb_only {
-                                ca(FG_PRIMARY)
-                            } else {
-                                ca(FG_SECONDARY)
-                            })
-                            .cursor_pointer()
-                            .hover(move |s| {
-                                if tb_only {
-                                    s.bg(c(ACCENT_HOVER))
-                                } else {
-                                    s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
-                                }
-                            })
-                            .child(format!("TorBox ({torbox_count})"))
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.screen.torbox_only = true;
-                                cx.notify();
-                            }))
-                            .tip("Show only TorBox cached streams"),
-                    ),
+                    .children(watched_btn.take()),
             );
         }
 
@@ -1165,7 +1279,33 @@ impl Session {
                                                         .text_color(ca(FG_PRIMARY))
                                                         .child(stream.name.clone()),
                                                 )
-                                                .when(is_last_used, |d| {
+                                                .when(is_last_used && is_watched, |d| {
+                                                    d.child(
+                                                        div()
+                                                            .px(sp(7.))
+                                                            .py(sp(2.))
+                                                            .rounded_full()
+                                                            .bg(c(ACTION))
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap(sp(4.))
+                                                            .whitespace_nowrap()
+                                                            .flex_shrink_0()
+                                                            .child(icons::icon(
+                                                                icons::CHECK,
+                                                                10.,
+                                                                ch(PURE_BLACK),
+                                                            ))
+                                                            .child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .font_weight(FontWeight::BOLD)
+                                                                    .text_color(c(PURE_BLACK))
+                                                                    .child("Watched"),
+                                                            ),
+                                                    )
+                                                })
+                                                .when(is_last_used && !is_watched, |d| {
                                                     d.child(
                                                         div()
                                                             .px(sp(7.))
@@ -1560,13 +1700,33 @@ impl Session {
                 .into_any_element()
         };
 
+        let utc_today = chrono::Utc::now().date_naive();
+        let watch_states: HashMap<String, EpisodeWatchState> = self
+            .data
+            .episode_watch_states(&meta.kind)
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect();
+        let season_summary = self
+            .data
+            .season_watch_summary(&meta, current_season, utc_today);
+
         let season_dd_open = self.dropdown == Dropdown::DetailsSeason;
         let season_dd_menu = season_dd_open.then(|| {
             let list = div().w_full().flex().flex_col().gap(sp(2.)).children(
                 seasons.iter().enumerate().map(|(i, &sec)| {
+                    let summary = self.data.season_watch_summary(&meta, sec, utc_today);
+                    let base = season_label(sec);
+                    let label = if summary.all_watched() {
+                        format!("{base} · Watched")
+                    } else if summary.watched > 0 {
+                        format!("{base} · {}/{}", summary.watched, summary.total)
+                    } else {
+                        base
+                    };
                     components::dropdown_option(
                         ("season-opt", i),
-                        season_label(sec),
+                        label,
                         sec == current_season,
                         cx,
                         move |s, _| {
@@ -1703,6 +1863,86 @@ impl Session {
         let mut header = div().p(sp(16.)).pb(sp(10.)).flex().flex_col().gap(sp(10.));
         if !seasons.is_empty() {
             header = header.child(season_picker).child(search_box);
+            if season_summary.total > 0 && !has_search {
+                let all_watched = season_summary.all_watched();
+                let meta_season = meta.clone();
+                let summary_label: AnyElement = if all_watched {
+                    components::row()
+                        .gap(sp(6.))
+                        .child(icons::icon(icons::CHECK, 12., ch(ACTION)))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(ACTION))
+                                .child(format!("All {} watched", season_summary.total)),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ca(FG_SECONDARY))
+                        .child(format!(
+                            "{} / {} watched",
+                            season_summary.watched, season_summary.total
+                        ))
+                        .into_any_element()
+                };
+                let season_watch_btn = div()
+                    .id("details-season-watch-all")
+                    .h(sp(28.))
+                    .px(sp(10.))
+                    .rounded_full()
+                    .border_1()
+                    .when(all_watched, |d| {
+                        d.bg(ca(SURFACE))
+                            .border_color(ca(BORDER_MEDIUM))
+                            .text_color(ca(FG_SECONDARY))
+                            .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
+                    })
+                    .when(!all_watched, |d| {
+                        d.bg(ca(ACTION_SOFT))
+                            .border_color(ca(ACTION_BORDER))
+                            .text_color(c(ACTION))
+                            .hover(|s| s.bg(ca(ACTION_BORDER)).border_color(c(ACTION)))
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(sp(5.))
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .whitespace_nowrap()
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .when(!all_watched, |d| {
+                        d.child(icons::icon(icons::CHECK, 11., ch(ACTION)))
+                    })
+                    .child(if all_watched {
+                        "Mark season unwatched"
+                    } else {
+                        "Mark season watched"
+                    })
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.toggle_season_watched((*meta_season).clone(), current_season);
+                        cx.notify();
+                    }))
+                    .tip(if all_watched {
+                        "Mark all released episodes in this season as unwatched"
+                    } else {
+                        "Mark all released episodes in this season as watched"
+                    });
+                header = header.child(
+                    components::row()
+                        .w_full()
+                        .justify_between()
+                        .px(sp(6.))
+                        .gap(sp(8.))
+                        .child(summary_label)
+                        .child(season_watch_btn),
+                );
+            }
         } else {
             header = header.child(
                 div()
@@ -1829,23 +2069,14 @@ impl Session {
                     );
                 }
             } else {
-                let mut ep_history: HashMap<String, (bool, Option<f32>)> = HashMap::new();
-                for e in &self.data.history {
-                    if e.meta.kind == meta.kind {
-                        let entry = ep_history
-                            .entry(e.video_id.clone())
-                            .or_insert((false, None));
-                        if e.watched {
-                            entry.0 = true;
-                        } else if entry.1.is_none() && e.duration > 0.0 && e.position > 0.0 {
-                            entry.1 = Some((e.position / e.duration) as f32);
-                        }
-                    }
-                }
                 for (idx, ep_idx) in episode_indices.into_iter().enumerate() {
                     let ep = &meta.videos[ep_idx];
-                    let (watched, progress) =
-                        ep_history.get(&ep.id).copied().unwrap_or((false, None));
+                    let watch_state = watch_states
+                        .get(&ep.id)
+                        .copied()
+                        .unwrap_or(EpisodeWatchState::Unwatched);
+                    let watched = watch_state.is_watched();
+                    let progress = watch_state.progress();
 
                     let date_str = ep
                         .released
@@ -1902,19 +2133,27 @@ impl Session {
                     }
 
                     if watched {
-                        thumb = thumb.child(
-                            div()
-                                .absolute()
-                                .top(sp(6.))
-                                .right(sp(6.))
-                                .size(sp(20.))
-                                .rounded_full()
-                                .bg(c(NOTICE))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icons::icon(icons::CHECK, 11., ch(NOTICE_FG))),
-                        );
+                        thumb = thumb
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .rounded(sp(8.))
+                                    .bg(ca(THUMB_SCRIM)),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(sp(6.))
+                                    .right(sp(6.))
+                                    .size(sp(22.))
+                                    .rounded_full()
+                                    .bg(c(ACTION))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icons::icon(icons::CHECK, 12., cha(FG_PRIMARY))),
+                            );
                     }
 
                     if let Some(pct) = progress {
@@ -1924,7 +2163,7 @@ impl Session {
                                 .left(sp(6.))
                                 .right(sp(6.))
                                 .bottom(sp(6.))
-                                .h(sp(3.))
+                                .h(sp(4.))
                                 .rounded_full()
                                 .bg(ca(PROGRESS_TRACK))
                                 .overflow_hidden()
@@ -1932,7 +2171,7 @@ impl Session {
                                     div()
                                         .h_full()
                                         .w(relative(pct.clamp(0.03, 1.0)))
-                                        .bg(ca(FG_PRIMARY)),
+                                        .bg(c(ACCENT)),
                                 ),
                         );
                     }
@@ -1948,6 +2187,41 @@ impl Session {
                         format!("{}. {}", ep.episode, ep.title)
                     };
 
+                    let mut meta_line = components::row().flex_wrap().gap(sp(6.)).child(
+                        div()
+                            .text_xs()
+                            .text_color(ca(FG_TERTIARY))
+                            .child(date_display),
+                    );
+                    if watched {
+                        meta_line = meta_line.child(components::watched_badge());
+                    } else if let Some(pct) = watch_state.percent() {
+                        let label = match watch_state.remaining_mins() {
+                            Some(mins) => format!("{pct}% · {mins}m left"),
+                            None => format!("{pct}%"),
+                        };
+                        meta_line = meta_line.child(
+                            div()
+                                .px(sp(7.))
+                                .py(sp(2.))
+                                .rounded_full()
+                                .bg(ca(SURFACE_STRONG))
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ca(FG_SECONDARY))
+                                .whitespace_nowrap()
+                                .flex_shrink_0()
+                                .child(label),
+                        );
+                    } else if upcoming {
+                        meta_line = meta_line.child(components::status_badge(
+                            "UPCOMING",
+                            WARNING_SOFT,
+                            WARNING_BORDER,
+                            ch(NOTICE),
+                        ));
+                    }
+
                     let info_col = div()
                         .flex_1()
                         .min_w_0()
@@ -1960,71 +2234,53 @@ impl Session {
                                 .font_weight(FontWeight::MEDIUM)
                                 .line_clamp(2)
                                 .text_color(if watched {
-                                    ca(FG_TERTIARY)
+                                    ca(FG_SECONDARY)
                                 } else {
                                     ca(FG_PRIMARY)
                                 })
                                 .child(ep_title),
                         )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(sp(8.))
-                                .child(
-                                    components::row()
-                                        .gap(sp(8.))
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(ca(FG_TERTIARY))
-                                                .child(date_display),
-                                        )
-                                        .when(upcoming, |d| {
-                                            d.child(components::status_badge(
-                                                "UPCOMING",
-                                                WARNING_SOFT,
-                                                WARNING_BORDER,
-                                                ch(NOTICE),
-                                            ))
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .id(("ep-watch", idx))
-                                        .size(sp(26.))
-                                        .flex_shrink_0()
-                                        .rounded_full()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(ca(SURFACE_STRONG)))
-                                        .child(icons::icon(
-                                            icons::EYE,
-                                            14.,
-                                            if watched {
-                                                ch(NOTICE)
-                                            } else {
-                                                cha(FG_TERTIARY)
-                                            },
-                                        ))
-                                        .on_click(cx.listener(move |s, _, _, cx| {
-                                            cx.stop_propagation();
-                                            s.toggle_watched(
-                                                (*meta_ep_watch).clone(),
-                                                ep_id_watch.clone(),
-                                            );
-                                            cx.notify();
-                                        }))
-                                        .tip(if watched {
-                                            "Mark episode as unwatched"
-                                        } else {
-                                            "Mark episode as watched"
-                                        }),
-                                ),
-                        );
+                        .child(meta_line);
+
+                    let watch_btn = div()
+                        .id(("ep-watch", idx))
+                        .size(sp(30.))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .border_1()
+                        .when(watched, |d| {
+                            d.bg(c(ACTION))
+                                .border_color(c(ACTION))
+                                .hover(|s| s.bg(c(ACTION_HOVER)).border_color(c(ACTION_HOVER)))
+                        })
+                        .when(!watched, |d| {
+                            d.bg(ca(SURFACE))
+                                .border_color(ca(BORDER_MEDIUM))
+                                .hover(|s| s.bg(ca(ACTION_SOFT)).border_color(c(ACTION)))
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .child(icons::icon(
+                            icons::CHECK,
+                            14.,
+                            if watched {
+                                cha(FG_PRIMARY)
+                            } else {
+                                cha(FG_SECONDARY)
+                            },
+                        ))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.toggle_watched((*meta_ep_watch).clone(), ep_id_watch.clone());
+                            cx.notify();
+                        }))
+                        .tip(if watched {
+                            "Mark episode as unwatched"
+                        } else {
+                            "Mark episode as watched"
+                        });
 
                     body = body.child(
                         div()
@@ -2032,6 +2288,11 @@ impl Session {
                             .w_full()
                             .p(sp(10.))
                             .rounded(sp(12.))
+                            .border_1()
+                            .when(watched, |d| {
+                                d.bg(ca(SURFACE)).border_color(ca(ACTION_BORDER))
+                            })
+                            .when(!watched, |d| d.border_color(ca(TRANSPARENT)))
                             .flex()
                             .items_center()
                             .gap(sp(12.))
@@ -2039,6 +2300,7 @@ impl Session {
                             .hover(|s| s.bg(ca(SURFACE_HOVER)))
                             .child(thumb)
                             .child(info_col)
+                            .child(watch_btn)
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 s.screen.season = ep_season;
                                 s.fetch_streams(meta_ep.clone(), ep_id.clone());

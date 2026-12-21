@@ -4,9 +4,9 @@ use crate::{
     player::{Control, PlaybackState, PlayerStats, Track},
     server,
     store::{
-        AudioLeveler, Entry, PLAYBACK_SPEED_PRESETS, SUB_BG_COLORS, SUB_OFFSET_MAX,
-        SUB_OFFSET_STEP, SUB_SIZE_MAX, SUB_SIZE_MIN, SUB_SIZE_STEP, SUB_TEXT_COLORS,
-        parse_css_hex_rgba,
+        AudioLeveler, Entry, EpisodeWatchState, PLAYBACK_SPEED_PRESETS, SUB_BG_COLORS,
+        SUB_OFFSET_MAX, SUB_OFFSET_STEP, SUB_SIZE_MAX, SUB_SIZE_MIN, SUB_SIZE_STEP,
+        SUB_TEXT_COLORS, parse_css_hex_rgba,
     },
     ui::{components::*, icons, theme::*},
 };
@@ -1627,6 +1627,12 @@ impl Session {
                 .unwrap_or(1)
         };
 
+        let season_summary = self.data.season_watch_summary(
+            &entry.meta,
+            selected_season,
+            chrono::Utc::now().date_naive(),
+        );
+
         let mut meta_parts = Vec::new();
         if let Some(year) = &entry.meta.year {
             meta_parts.push(year.clone());
@@ -1636,6 +1642,12 @@ impl Session {
         }
         if let Some(rating) = &entry.meta.rating {
             meta_parts.push(format!("★ {rating}"));
+        }
+        if season_summary.total > 0 {
+            meta_parts.push(format!(
+                "{}/{} watched",
+                season_summary.watched, season_summary.total
+            ));
         }
         let release_info = meta_parts.join("  ·  ");
 
@@ -1706,13 +1718,7 @@ impl Session {
             .flex_col()
             .gap(sp(6.));
 
-        let watched_ids: std::collections::HashSet<&str> = self
-            .data
-            .history
-            .iter()
-            .filter(|h| h.watched)
-            .map(|h| h.video_id.as_str())
-            .collect();
+        let watch_states = self.data.episode_watch_states(&entry.meta.kind);
 
         for (idx, video) in entry
             .meta
@@ -1722,7 +1728,12 @@ impl Session {
             .enumerate()
         {
             let is_current = video.id == entry.video_id;
-            let watched = watched_ids.contains(video.id.as_str());
+            let watch_state = watch_states
+                .get(video.id.as_str())
+                .copied()
+                .unwrap_or(EpisodeWatchState::Unwatched);
+            let watched = watch_state.is_watched();
+            let progress = watch_state.progress();
             let thumb = if let Some(url) = video.thumbnail.as_ref() {
                 if let Some(image) = self.loaded_art(url).cloned() {
                     div().size_full().rounded(sp(8.)).overflow_hidden().child(
@@ -1745,6 +1756,7 @@ impl Session {
                     .child(icons::icon(icons::TV, 18., cha(FG_MUTED)))
             };
             let ep_id = video.id.clone();
+            let ep_id_watch = video.id.clone();
             let ep_season = video.season;
             let ep_tip = if is_current {
                 format!("Currently playing E{:02}", video.episode)
@@ -1753,6 +1765,49 @@ impl Session {
             } else {
                 format!("Switch to E{:02} — {}", video.episode, video.title.trim())
             };
+
+            let watch_btn = div()
+                .id(("drawer-ep-watch", idx))
+                .size(sp(26.))
+                .flex_shrink_0()
+                .rounded_full()
+                .border_1()
+                .when(watched, |d| {
+                    d.bg(c(ACTION))
+                        .border_color(c(ACTION))
+                        .hover(|s| s.bg(c(ACTION_HOVER)).border_color(c(ACTION_HOVER)))
+                })
+                .when(!watched, |d| {
+                    d.bg(ca(SURFACE))
+                        .border_color(ca(BORDER_MEDIUM))
+                        .hover(|s| s.bg(ca(ACTION_SOFT)).border_color(c(ACTION)))
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .child(icons::icon(
+                    icons::CHECK,
+                    12.,
+                    if watched {
+                        cha(FG_PRIMARY)
+                    } else {
+                        cha(FG_SECONDARY)
+                    },
+                ))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.wake_player_overlay();
+                    if let Some(meta) = s.playing.as_ref().map(|e| e.meta.clone()) {
+                        s.toggle_watched(meta, ep_id_watch.clone());
+                    }
+                    cx.notify();
+                }))
+                .tip(if watched {
+                    "Mark episode as unwatched"
+                } else {
+                    "Mark episode as watched"
+                });
 
             ep_list = ep_list.child(
                 div()
@@ -1767,6 +1822,8 @@ impl Session {
                     .border_1()
                     .border_color(if is_current {
                         c(ACCENT)
+                    } else if watched {
+                        ca(ACTION_BORDER)
                     } else {
                         ca(BORDER_SUBTLE)
                     })
@@ -1803,6 +1860,40 @@ impl Session {
                                         .justify_center()
                                         .child(icons::icon(icons::PLAY, 16., ch(ACCENT_HOVER))),
                                 )
+                            })
+                            .when(watched && !is_current, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top(sp(4.))
+                                        .right(sp(4.))
+                                        .size(sp(18.))
+                                        .rounded_full()
+                                        .bg(c(ACTION))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(icons::icon(icons::CHECK, 10., cha(FG_PRIMARY))),
+                                )
+                            })
+                            .when_some(progress, |d, pct| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .left(sp(4.))
+                                        .right(sp(4.))
+                                        .bottom(sp(4.))
+                                        .h(sp(3.))
+                                        .rounded_full()
+                                        .bg(ca(PROGRESS_TRACK))
+                                        .overflow_hidden()
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .w(relative(pct.clamp(0.03, 1.0)))
+                                                .bg(c(ACCENT)),
+                                        ),
+                                )
                             }),
                     )
                     .child(
@@ -1824,20 +1915,14 @@ impl Session {
                                             })
                                             .child(format!("E{:02}", video.episode)),
                                     )
-                                    .when(watched, |d| {
+                                    .when(watched, |d| d.child(watched_badge()))
+                                    .when_some(watch_state.percent(), |d, pct| {
                                         d.child(
                                             div()
-                                                .size(sp(14.))
-                                                .rounded_full()
-                                                .bg(c(NOTICE))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .child(icons::icon(
-                                                    icons::CHECK,
-                                                    9.,
-                                                    ch(NOTICE_FG),
-                                                )),
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(ca(FG_SECONDARY))
+                                                .child(format!("{pct}%")),
                                         )
                                     }),
                             )
@@ -1845,7 +1930,11 @@ impl Session {
                                 div()
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(ca(FG_PRIMARY))
+                                    .text_color(if watched && !is_current {
+                                        ca(FG_SECONDARY)
+                                    } else {
+                                        ca(FG_PRIMARY)
+                                    })
                                     .truncate()
                                     .child(video.title.clone()),
                             )
@@ -1854,6 +1943,7 @@ impl Session {
                                 d.child(muted(short))
                             }),
                     )
+                    .child(watch_btn)
                     .on_click(cx.listener(move |s, _, _, cx| {
                         cx.stop_propagation();
                         if is_current {

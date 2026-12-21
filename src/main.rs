@@ -2874,6 +2874,32 @@ impl Session {
         self.task(move || Message::SyncProgressPushed(g, sync::push_progress(&account, &record)));
     }
 
+    pub fn push_records_to_sync(&mut self, records: Vec<sync::ProgressRecord>) {
+        if records.is_empty() {
+            return;
+        }
+        if records.len() == 1 {
+            if let Some(record) = records.into_iter().next() {
+                self.push_record_to_sync(record);
+            }
+            return;
+        }
+        let Some(account) = self.data.sync_account.clone() else {
+            return;
+        };
+        let g = self.sync_generation;
+        self.last_sync_push_at = Some(Instant::now());
+        self.task(move || {
+            let res =
+                sync::push_batch(&account, &records, &[]).map(|resp| sync::ProgressPutResponse {
+                    cursor: resp.cursor,
+                    applied: resp.applied_progress > 0,
+                    record: None,
+                });
+            Message::SyncProgressPushed(g, res)
+        });
+    }
+
     pub fn sign_out_sync(&mut self) {
         let old = self.data.sync_account.take();
         self.sync_generation = self.sync_generation.wrapping_add(1);
@@ -5002,7 +5028,7 @@ impl Session {
                     .data
                     .history_entry(&e.meta.kind, &e.video_id)
                     .is_none_or(|h| {
-                        h.watched
+                        h.watched != e.watched
                             || h.last_stream != e.last_stream
                             || (h.position - pos).abs() >= 5.
                             || (h.duration == 0. && dur > 0.)
@@ -5033,7 +5059,8 @@ impl Session {
             }
             State(_) | Stats(_) | VideoReady => unreachable!(),
         }
-        if e.watched
+        if matches!(event, Ended)
+            && e.watched
             && self.data.autoplay
             && (self.screen.video.is_empty() || self.screen.video == e.video_id)
             && dismissed_for.as_deref() != Some(e.video_id.as_str())
