@@ -986,17 +986,74 @@ public final class AppStore {
         let supportingAddons = addons.filter {
             $0.supports(resource: "meta", kind: meta.kind, id: meta.id)
         }
+        var primary: MediaMeta?
         for addon in supportingAddons {
-            if let full = try? await stremioClient.fetchMeta(
+            guard let full = try? await stremioClient.fetchMeta(
                 addon: addon,
                 kind: meta.kind,
                 id: meta.id
-            ) {
-                enrichHistoryMetadata(with: full)
-                return full
+            ) else {
+                continue
+            }
+            if let existing = primary {
+                primary = Self.enrichMissingDetails(existing, from: full)
+            } else {
+                primary = full
+            }
+            if let current = primary,
+               current.castMembers.contains(where: { $0.photo != nil }),
+               current.certification != nil,
+               current.originalLanguage != nil
+            {
+                break
             }
         }
+        if let resolved = primary {
+            enrichHistoryMetadata(with: resolved)
+            return resolved
+        }
         return meta
+    }
+
+    private static func enrichMissingDetails(_ primary: MediaMeta, from supplemental: MediaMeta) -> MediaMeta {
+        let primaryHasCastPhotos = primary.castMembers.contains(where: { $0.photo != nil })
+        let supplementalHasCastPhotos = supplemental.castMembers.contains(where: { $0.photo != nil })
+        let resolvedCastMembers = (!primaryHasCastPhotos && supplementalHasCastPhotos)
+            ? supplemental.castMembers
+            : (primary.castMembers.isEmpty ? supplemental.castMembers : primary.castMembers)
+        let resolvedCast = resolvedCastMembers.isEmpty
+            ? (primary.cast.isEmpty ? supplemental.cast : primary.cast)
+            : resolvedCastMembers.map(\.name)
+        let resolvedTrailers = primary.trailers.isEmpty ? supplemental.trailers : primary.trailers
+
+        return MediaMeta(
+            id: primary.id,
+            kind: primary.kind,
+            name: primary.name.isEmpty ? supplemental.name : primary.name,
+            poster: primary.poster ?? supplemental.poster,
+            background: primary.background ?? supplemental.background,
+            logo: primary.logo ?? supplemental.logo,
+            description: primary.description ?? supplemental.description,
+            year: primary.year ?? supplemental.year,
+            rating: primary.rating ?? supplemental.rating,
+            genres: primary.genres.isEmpty ? supplemental.genres : primary.genres,
+            videos: primary.videos.isEmpty ? supplemental.videos : primary.videos,
+            defaultVideo: primary.defaultVideo ?? supplemental.defaultVideo,
+            runtime: primary.runtime ?? supplemental.runtime,
+            cast: resolvedCast,
+            castMembers: resolvedCastMembers,
+            directors: primary.directors.isEmpty ? supplemental.directors : primary.directors,
+            posterShape: primary.posterShape ?? supplemental.posterShape,
+            writers: primary.writers.isEmpty ? supplemental.writers : primary.writers,
+            awards: primary.awards ?? supplemental.awards,
+            trailer: primary.trailer ?? resolvedTrailers.first?.url ?? supplemental.trailer,
+            trailers: resolvedTrailers,
+            status: primary.status ?? supplemental.status,
+            released: primary.released ?? supplemental.released,
+            certification: primary.certification ?? supplemental.certification,
+            country: primary.country ?? supplemental.country,
+            originalLanguage: primary.originalLanguage ?? supplemental.originalLanguage
+        )
     }
 
     /// Backfills episode preview thumbnails, episode titles, and widescreen backdrops
@@ -3042,11 +3099,18 @@ public final class AppStore {
             defaultVideo: meta.defaultVideo,
             runtime: meta.runtime,
             cast: meta.cast,
+            castMembers: meta.castMembers,
             directors: meta.directors,
             posterShape: meta.posterShape,
             writers: meta.writers,
             awards: meta.awards,
-            trailer: meta.trailer
+            trailer: meta.trailer,
+            trailers: meta.trailers,
+            status: meta.status,
+            released: meta.released,
+            certification: meta.certification,
+            country: meta.country,
+            originalLanguage: meta.originalLanguage
         )
     }
 
@@ -3121,11 +3185,18 @@ public final class AppStore {
             defaultVideo: resolvedDefaultVideo,
             runtime: resolvedRuntime,
             cast: primary.cast,
+            castMembers: primary.castMembers,
             directors: primary.directors,
             posterShape: resolvedPosterShape,
             writers: primary.writers,
             awards: primary.awards,
-            trailer: primary.trailer
+            trailer: primary.trailer,
+            trailers: primary.trailers,
+            status: primary.status,
+            released: primary.released,
+            certification: primary.certification,
+            country: primary.country,
+            originalLanguage: primary.originalLanguage
         )
     }
 
@@ -3150,11 +3221,18 @@ public final class AppStore {
             defaultVideo: existing.defaultVideo,
             runtime: existing.runtime,
             cast: existing.cast,
+            castMembers: existing.castMembers,
             directors: existing.directors,
             posterShape: existing.posterShape,
             writers: existing.writers,
             awards: existing.awards,
-            trailer: existing.trailer
+            trailer: existing.trailer,
+            trailers: existing.trailers,
+            status: existing.status,
+            released: existing.released,
+            certification: existing.certification,
+            country: existing.country,
+            originalLanguage: existing.originalLanguage
         )
     }
 

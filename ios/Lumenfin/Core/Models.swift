@@ -126,6 +126,73 @@ public struct VideoEpisode: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
+public struct CastMember: Codable, Hashable, Identifiable, Sendable {
+    public var id: String { "\(name)::\(character ?? "")" }
+    public let name: String
+    public let character: String?
+    public let photo: URL?
+
+    public init(name: String, character: String? = nil, photo: URL? = nil) {
+        self.name = name
+        self.character = character
+        self.photo = photo
+    }
+
+    public var initials: String {
+        let parts = name
+            .split(whereSeparator: { $0.isWhitespace })
+            .prefix(2)
+            .compactMap { $0.first.map { String($0).uppercased() } }
+        return parts.isEmpty ? "?" : parts.joined()
+    }
+}
+
+public struct MediaTrailer: Codable, Hashable, Identifiable, Sendable {
+    public var id: String { "\(ytId ?? url.absoluteString)::\(type)" }
+    public let title: String
+    public let type: String
+    public let url: URL
+    public let ytId: String?
+
+    public init(title: String, type: String = "Trailer", url: URL, ytId: String? = nil) {
+        self.title = title
+        self.type = type
+        self.url = url
+        self.ytId = ytId
+    }
+
+    public var thumbnailURLs: [URL] {
+        guard let ytId, !ytId.isEmpty else { return [] }
+        return [
+            "https://img.youtube.com/vi/\(ytId)/maxresdefault.jpg",
+            "https://img.youtube.com/vi/\(ytId)/mqdefault.jpg",
+            "https://img.youtube.com/vi/\(ytId)/hqdefault.jpg",
+        ].compactMap(URL.init(string:))
+    }
+
+    public static func extractYouTubeId(from url: URL) -> String? {
+        guard let host = url.host?.lowercased() else { return nil }
+        if host == "youtu.be" || host.hasSuffix(".youtu.be") {
+            let candidate = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            return candidate.isEmpty ? nil : candidate
+        }
+        if host == "youtube.com" || host.hasSuffix(".youtube.com") {
+            if let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+               let v = items.first(where: { $0.name == "v" })?.value,
+               !v.isEmpty
+            {
+                return v
+            }
+            let parts = url.pathComponents
+            if let embedIndex = parts.firstIndex(of: "embed"), embedIndex + 1 < parts.count {
+                let candidate = parts[embedIndex + 1]
+                return candidate.isEmpty ? nil : candidate
+            }
+        }
+        return nil
+    }
+}
+
 public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
     public let id: String
     public let kind: String
@@ -142,10 +209,17 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
     public let defaultVideo: String?
     public let runtime: String?
     public let cast: [String]
+    public let castMembers: [CastMember]
     public let directors: [String]
     public let writers: [String]
     public let awards: String?
     public let trailer: URL?
+    public let trailers: [MediaTrailer]
+    public let status: String?
+    public let released: String?
+    public let certification: String?
+    public let country: String?
+    public let originalLanguage: String?
 
     public var primaryVideoId: String {
         defaultVideo ?? id
@@ -153,6 +227,85 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
 
     public var isSeries: Bool {
         kind == "series" || videos.contains { $0.season > 0 || $0.episode > 0 }
+    }
+
+    public var resolvedCastMembers: [CastMember] {
+        if !castMembers.isEmpty {
+            return castMembers
+        }
+        return cast.map { CastMember(name: $0) }
+    }
+
+    public var resolvedTrailers: [MediaTrailer] {
+        if !trailers.isEmpty {
+            return trailers
+        }
+        if let trailer {
+            let ytId = MediaTrailer.extractYouTubeId(from: trailer)
+            return [MediaTrailer(title: "Trailer", type: "Trailer", url: trailer, ytId: ytId)]
+        }
+        return []
+    }
+
+    /// Formats runtimes like `"167 min"` into `"2h 47m"`, preserving already-formatted strings.
+    public var formattedRuntime: String? {
+        guard let raw = runtime?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty
+        else {
+            return nil
+        }
+        let lower = raw.lowercased()
+        if lower.contains("h") {
+            return raw
+        }
+        let digits = raw.prefix(while: { $0.isNumber })
+        if let minutes = Int(digits), minutes > 0,
+           lower == String(minutes) || lower.hasSuffix("min") || lower.hasSuffix("mins") || lower.hasSuffix("minutes") || lower.hasSuffix("m")
+        {
+            let hours = minutes / 60
+            let mins = minutes % 60
+            if hours > 0 && mins > 0 {
+                return "\(hours)h \(mins)m"
+            } else if hours > 0 {
+                return "\(hours)h"
+            } else {
+                return "\(mins)m"
+            }
+        }
+        return raw
+    }
+
+    /// Returns explicit status if present, or derives `"Released"` / `"Upcoming"` for movies from release date.
+    public var resolvedStatus: String? {
+        if let explicit = status?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return explicit
+        }
+        if !isSeries {
+            if let released, let parsed = CalendarYMD.parse(released) {
+                return parsed.isFuture(from: CalendarYMD.today()) ? "Upcoming" : "Released"
+            }
+            if let year, let numericYear = Int(year.prefix(4)) {
+                let currentYear = CalendarYMD.today().year
+                if numericYear > currentYear {
+                    return "Upcoming"
+                } else if numericYear > 1880 {
+                    return "Released"
+                }
+            }
+        }
+        return nil
+    }
+
+    public var formattedOriginalLanguage: String? {
+        guard let raw = originalLanguage?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty
+        else {
+            return nil
+        }
+        if raw.count <= 3 {
+            return raw.uppercased()
+        }
+        return raw
     }
 
     public var seasons: [Int] {
@@ -172,7 +325,7 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
 
     /// Lightweight summary copy without episode lists, cast, or long text for compact watch history storage.
     public func slimSummary() -> MediaMeta {
-        if videos.isEmpty && cast.isEmpty && directors.isEmpty && writers.isEmpty && description == nil && awards == nil && trailer == nil {
+        if videos.isEmpty && cast.isEmpty && castMembers.isEmpty && directors.isEmpty && writers.isEmpty && description == nil && awards == nil && trailer == nil && trailers.isEmpty && status == nil && released == nil && certification == nil && country == nil && originalLanguage == nil {
             return self
         }
         return MediaMeta(
@@ -190,11 +343,18 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
             defaultVideo: defaultVideo,
             runtime: runtime,
             cast: [],
+            castMembers: [],
             directors: [],
             posterShape: posterShape,
             writers: [],
             awards: nil,
-            trailer: nil
+            trailer: nil,
+            trailers: [],
+            status: nil,
+            released: nil,
+            certification: nil,
+            country: nil,
+            originalLanguage: nil
         )
     }
 
@@ -213,11 +373,18 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
         defaultVideo: String? = nil,
         runtime: String? = nil,
         cast: [String] = [],
+        castMembers: [CastMember] = [],
         directors: [String] = [],
         posterShape: String? = nil,
         writers: [String] = [],
         awards: String? = nil,
-        trailer: URL? = nil
+        trailer: URL? = nil,
+        trailers: [MediaTrailer] = [],
+        status: String? = nil,
+        released: String? = nil,
+        certification: String? = nil,
+        country: String? = nil,
+        originalLanguage: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -234,16 +401,24 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
         self.defaultVideo = defaultVideo
         self.runtime = runtime
         self.cast = cast
+        self.castMembers = castMembers
         self.directors = directors
         self.writers = writers
         self.awards = awards
         self.trailer = trailer
+        self.trailers = trailers
+        self.status = status
+        self.released = released
+        self.certification = certification
+        self.country = country
+        self.originalLanguage = originalLanguage
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, kind, name, poster, background, logo, posterShape
         case description, year, rating, genres, videos, defaultVideo
-        case runtime, cast, directors, writers, awards, trailer
+        case runtime, cast, castMembers, directors, writers, awards, trailer
+        case trailers, status, released, certification, country, originalLanguage
     }
 
     public init(from decoder: Decoder) throws {
@@ -263,10 +438,17 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
         self.defaultVideo = try c.decodeIfPresent(String.self, forKey: .defaultVideo)
         self.runtime = try c.decodeIfPresent(String.self, forKey: .runtime)
         self.cast = try c.decodeIfPresent([String].self, forKey: .cast) ?? []
+        self.castMembers = try c.decodeIfPresent([CastMember].self, forKey: .castMembers) ?? []
         self.directors = try c.decodeIfPresent([String].self, forKey: .directors) ?? []
         self.writers = try c.decodeIfPresent([String].self, forKey: .writers) ?? []
         self.awards = try c.decodeIfPresent(String.self, forKey: .awards)
         self.trailer = try c.decodeIfPresent(URL.self, forKey: .trailer)
+        self.trailers = try c.decodeIfPresent([MediaTrailer].self, forKey: .trailers) ?? []
+        self.status = try c.decodeIfPresent(String.self, forKey: .status)
+        self.released = try c.decodeIfPresent(String.self, forKey: .released)
+        self.certification = try c.decodeIfPresent(String.self, forKey: .certification)
+        self.country = try c.decodeIfPresent(String.self, forKey: .country)
+        self.originalLanguage = try c.decodeIfPresent(String.self, forKey: .originalLanguage)
     }
 }
 

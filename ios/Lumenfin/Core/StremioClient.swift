@@ -765,7 +765,7 @@ public final class StremioClient: Sendable {
         )
     }
 
-    private func parseMeta(_ value: JSONValue, fallbackKind: String) -> MediaMeta? {
+    internal func parseMeta(_ value: JSONValue, fallbackKind: String) -> MediaMeta? {
         guard let id = value["id"]?.nonEmptyString,
               let name = value["name"]?.nonEmptyString
         else {
@@ -792,6 +792,9 @@ public final class StremioClient: Sendable {
 
         var directors = value["director"]?.stringArray ?? []
         if directors.isEmpty {
+            directors = parsePersonNames(value["app_extras"]?["directors"])
+        }
+        if directors.isEmpty {
             directors = (value["links"]?.arrayValue ?? []).compactMap { link in
                 guard let category = link["category"]?.nonEmptyString?.lowercased(),
                       category == "director" || category == "directors"
@@ -806,14 +809,48 @@ public final class StremioClient: Sendable {
         if writers.isEmpty {
             writers = value["writers"]?.stringArray ?? []
         }
+        if writers.isEmpty {
+            writers = parsePersonNames(value["app_extras"]?["writers"])
+        }
+        if writers.isEmpty {
+            writers = (value["links"]?.arrayValue ?? []).compactMap { link in
+                guard let category = link["category"]?.nonEmptyString?.lowercased(),
+                      category == "writer" || category == "writers"
+                else {
+                    return nil
+                }
+                return link["name"]?.nonEmptyString
+            }
+        }
 
-        let trailerFromStreams = (value["trailerStreams"]?.arrayValue ?? []).compactMap { entry in
-            entry["ytId"]?.youtubeURL ?? entry["url"]?.httpURL
-        }.first
-        let trailerFromLegacy = (value["trailers"]?.arrayValue ?? []).compactMap { entry in
-            entry["source"]?.youtubeURL
-        }.first
-        let trailer = trailerFromStreams ?? trailerFromLegacy
+        let castMembers = parseCastMembers(value)
+        let castNames = castMembers.map(\.name)
+        let trailers = parseTrailers(value, mediaName: name)
+        let trailer = trailers.first?.url
+
+        let certification = value["certification"]?.nonEmptyString
+            ?? value["ageRating"]?.nonEmptyString
+            ?? value["rated"]?.nonEmptyString
+            ?? value["contentRating"]?.nonEmptyString
+            ?? value["app_extras"]?["certification"]?.nonEmptyString
+
+        let country: String? = {
+            if let single = value["country"]?.nonEmptyString {
+                return single
+            }
+            let list = value["countries"]?.stringArray
+                ?? value["originCountry"]?.stringArray
+                ?? value["origin_country"]?.stringArray
+                ?? []
+            return list.isEmpty ? nil : list.joined(separator: ", ")
+        }()
+
+        let originalLanguage = value["originalLanguage"]?.nonEmptyString
+            ?? value["original_language"]?.nonEmptyString
+            ?? value["language"]?.nonEmptyString
+
+        let status = value["status"]?.nonEmptyString
+        let released = value["released"]?.nonEmptyString
 
         return MediaMeta(
             id: id,
@@ -829,13 +866,175 @@ public final class StremioClient: Sendable {
             videos: videos,
             defaultVideo: value["behaviorHints"]?["defaultVideoId"]?.nonEmptyString,
             runtime: value["runtime"]?.nonEmptyString,
-            cast: value["cast"]?.stringArray ?? [],
+            cast: castNames,
+            castMembers: castMembers,
             directors: directors,
             posterShape: value["posterShape"]?.nonEmptyString,
             writers: writers,
             awards: value["awards"]?.nonEmptyString,
-            trailer: trailer
+            trailer: trailer,
+            trailers: trailers,
+            status: status,
+            released: released,
+            certification: certification,
+            country: country,
+            originalLanguage: originalLanguage
         )
+    }
+
+    private func parsePersonNames(_ value: JSONValue?) -> [String] {
+        guard let items = value?.arrayValue else { return [] }
+        return items.compactMap { item in
+            item.nonEmptyString ?? item["name"]?.nonEmptyString
+        }
+    }
+
+    private func parseCastMembers(_ value: JSONValue) -> [CastMember] {
+        var result: [CastMember] = []
+        var seen = Set<String>()
+
+        func appendMember(name: String, character: String? = nil, photo: URL? = nil) {
+            let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedName.isEmpty else { return }
+            let key = trimmedName.lowercased()
+            let cleanChar = character?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedChar = (cleanChar?.isEmpty == false) ? cleanChar : nil
+            if seen.insert(key).inserted {
+                result.append(CastMember(name: trimmedName, character: resolvedChar, photo: photo))
+            } else if let idx = result.firstIndex(where: { $0.name.lowercased() == key }) {
+                let existing = result[idx]
+                if existing.photo == nil || existing.character == nil {
+                    result[idx] = CastMember(
+                        name: existing.name,
+                        character: existing.character ?? resolvedChar,
+                        photo: existing.photo ?? photo
+                    )
+                }
+            }
+        }
+
+        func parsePhotoURL(_ entry: JSONValue) -> URL? {
+            if let direct = entry["photo"]?.httpURL
+                ?? entry["image"]?.httpURL
+                ?? entry["avatar"]?.httpURL
+                ?? entry["profile"]?.httpURL
+            {
+                return direct
+            }
+            if let profilePath = entry["profile_path"]?.nonEmptyString ?? entry["profilePath"]?.nonEmptyString {
+                if profilePath.hasPrefix("http://") || profilePath.hasPrefix("https://") {
+                    return URL(string: profilePath)
+                }
+                if profilePath.hasPrefix("/") {
+                    return URL(string: "https://image.tmdb.org/t/p/w300\(profilePath)")
+                }
+            }
+            return nil
+        }
+
+        let richArrays: [[JSONValue]] = [
+            value["app_extras"]?["cast"]?.arrayValue ?? [],
+            value["credits_cast"]?.arrayValue ?? [],
+            value["cast"]?.arrayValue ?? [],
+        ]
+
+        for array in richArrays {
+            for entry in array {
+                if let name = entry.nonEmptyString {
+                    appendMember(name: name)
+                } else if let name = entry["name"]?.nonEmptyString {
+                    let character = entry["character"]?.nonEmptyString
+                        ?? entry["role"]?.nonEmptyString
+                    appendMember(name: name, character: character, photo: parsePhotoURL(entry))
+                }
+            }
+        }
+
+        if result.isEmpty {
+            for link in value["links"]?.arrayValue ?? [] {
+                guard let category = link["category"]?.nonEmptyString?.lowercased(),
+                      category == "cast",
+                      let name = link["name"]?.nonEmptyString
+                else {
+                    continue
+                }
+                appendMember(name: name)
+            }
+        }
+
+        return result
+    }
+
+    private func parseTrailers(_ value: JSONValue, mediaName: String) -> [MediaTrailer] {
+        var result: [MediaTrailer] = []
+        var indexByKey: [String: Int] = [:]
+        let normalizedMediaName = mediaName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        func cleanedTitle(_ raw: String?, fallbackType: String) -> String {
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty,
+                  trimmed.lowercased() != normalizedMediaName
+            else {
+                return fallbackType
+            }
+            return trimmed
+        }
+
+        func upsert(url: URL, ytId: String?, type: String, rawTitle: String?) {
+            let key = ytId?.lowercased() ?? url.absoluteString.lowercased()
+            let cleanType = type.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedType = cleanType.isEmpty ? "Trailer" : cleanType
+            let title = cleanedTitle(rawTitle, fallbackType: resolvedType)
+
+            if let existingIdx = indexByKey[key] {
+                let existing = result[existingIdx]
+                let betterTitle = (existing.title.lowercased() == existing.type.lowercased() && title.lowercased() != resolvedType.lowercased())
+                    ? title
+                    : existing.title
+                let betterType = existing.type == "Trailer" && resolvedType != "Trailer" ? resolvedType : existing.type
+                result[existingIdx] = MediaTrailer(
+                    title: betterTitle,
+                    type: betterType,
+                    url: existing.url,
+                    ytId: existing.ytId ?? ytId
+                )
+            } else {
+                indexByKey[key] = result.count
+                result.append(MediaTrailer(title: title, type: resolvedType, url: url, ytId: ytId))
+            }
+        }
+
+        for entry in value["trailers"]?.arrayValue ?? [] {
+            let type = entry["type"]?.nonEmptyString ?? "Trailer"
+            let rawTitle = entry["name"]?.nonEmptyString ?? entry["title"]?.nonEmptyString
+            if let ytId = entry["source"]?.nonEmptyString, let ytURL = entry["source"]?.youtubeURL {
+                upsert(url: ytURL, ytId: ytId, type: type, rawTitle: rawTitle)
+            } else if let directURL = entry["url"]?.httpURL {
+                upsert(
+                    url: directURL,
+                    ytId: MediaTrailer.extractYouTubeId(from: directURL),
+                    type: type,
+                    rawTitle: rawTitle
+                )
+            }
+        }
+
+        for entry in value["trailerStreams"]?.arrayValue ?? [] {
+            let type = entry["type"]?.nonEmptyString ?? "Trailer"
+            let rawTitle = entry["title"]?.nonEmptyString ?? entry["name"]?.nonEmptyString
+            if let ytId = entry["ytId"]?.nonEmptyString, let ytURL = entry["ytId"]?.youtubeURL {
+                upsert(url: ytURL, ytId: ytId, type: type, rawTitle: rawTitle)
+            } else if let directURL = entry["url"]?.httpURL {
+                upsert(
+                    url: directURL,
+                    ytId: MediaTrailer.extractYouTubeId(from: directURL),
+                    type: type,
+                    rawTitle: rawTitle
+                )
+            }
+        }
+
+        return result
     }
 
     private func parseVideo(_ value: JSONValue) -> VideoEpisode? {
