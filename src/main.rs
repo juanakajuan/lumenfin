@@ -4463,9 +4463,8 @@ impl Session {
                             self.save();
                         }
                         if is_movie
-                            && ((self.screen.video.is_empty() && self.screen.sources.is_empty())
-                                || (!self.screen.video.is_empty()
-                                    && default_vid != self.screen.video))
+                            && !self.screen.video.is_empty()
+                            && default_vid != self.screen.video
                         {
                             self.fetch_streams(arc, default_vid);
                         }
@@ -4810,14 +4809,14 @@ impl Session {
                 .map_or(1, |v| v.season);
         }
         if m.local.is_some() {
-            self.screen.video = prefetch_video.unwrap_or_else(|| m.video_id().to_owned());
+            if let Some(video_id) = prefetch_video {
+                self.screen.video = video_id;
+            }
             return;
         }
         self.fetch_details_meta(m.clone());
         if let Some(video_id) = prefetch_video {
             self.fetch_streams(arc, video_id);
-        } else if m.kind == "movie" {
-            self.fetch_streams(arc, m.video_id().to_owned());
         }
     }
 
@@ -4955,7 +4954,7 @@ impl Session {
             })
             .map(|h| h.meta.clone());
         if let Some(meta) = meta {
-            self.details_with_episode(meta, target.video_id.clone());
+            self.details(meta);
         }
     }
 

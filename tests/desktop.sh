@@ -44,6 +44,8 @@ search_matrix_and_open_details() {
   capture details
 }
 play_first_stream_and_pause() {
+  click 200 430
+  sleep 1.2
   click 1020 200
   sleep 0.7
   xdotool key space

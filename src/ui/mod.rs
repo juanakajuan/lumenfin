@@ -461,14 +461,7 @@ impl Session {
                 self.active_input = ActiveInput::None;
             } else if window.is_fullscreen() {
                 window.toggle_fullscreen();
-            } else if self.screen.page == Page::Details
-                && !self.screen.video.is_empty()
-                && self
-                    .screen
-                    .title
-                    .as_ref()
-                    .is_some_and(|m| !m.videos.is_empty())
-            {
+            } else if self.screen.page == Page::Details && !self.screen.video.is_empty() {
                 self.clear_episode_streams();
             } else {
                 self.previous();

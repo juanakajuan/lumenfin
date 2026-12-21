@@ -19,7 +19,120 @@ use std::{
 };
 
 const SEASON_HOVER_ANIM: Duration = Duration::from_millis(180);
-const EPISODE_CAROUSEL_STEP_PX: f32 = 752.0;
+
+struct HorizontalRailSpec {
+    prev_id: &'static str,
+    next_id: &'static str,
+    prev_tip: &'static str,
+    next_tip: &'static str,
+    arrow_top: f32,
+    item_count: usize,
+    estimated_content_width: f32,
+}
+
+fn horizontal_rail_paging_visibility(
+    handle: &ScrollHandle,
+    item_count: usize,
+    estimated_content_width: f32,
+) -> (bool, bool) {
+    if item_count <= 1 {
+        return (false, false);
+    }
+    let offset = handle.offset();
+    let max_offset = handle.max_offset();
+    let bounds_w = handle.bounds().size.width;
+    let show_left = offset.x < px(-2.0);
+    let show_right = if bounds_w > px(0.0) {
+        max_offset.x > px(2.0) && offset.x > -max_offset.x + px(2.0)
+    } else {
+        estimated_content_width > 1100.0
+    };
+    (show_left, show_right)
+}
+
+fn scroll_horizontal_rail(handle: &ScrollHandle, direction: f32, scale: f32) {
+    let cur = handle.offset();
+    let max = handle.max_offset();
+    let viewport_w = f32::from(handle.bounds().size.width);
+    let step_px = if viewport_w > 1.0 {
+        (viewport_w * 0.82).max(320.0 * scale)
+    } else {
+        720.0 * scale
+    };
+    let next_x = (cur.x + px(direction * step_px)).clamp(-max.x, px(0.0));
+    handle.set_offset(point(next_x, cur.y));
+}
+
+fn wrap_horizontal_rail(
+    track: Stateful<Div>,
+    handle: ScrollHandle,
+    spec: HorizontalRailSpec,
+    cx: &Context<Session>,
+) -> Div {
+    let (show_left, show_right) =
+        horizontal_rail_paging_visibility(&handle, spec.item_count, spec.estimated_content_width);
+    let left_handle = handle.clone();
+    let right_handle = handle;
+
+    let left_arrow = show_left.then(|| {
+        div()
+            .id(spec.prev_id)
+            .absolute()
+            .left(sp(10.))
+            .top(sp(spec.arrow_top))
+            .size(sp(40.))
+            .rounded_full()
+            .bg(ca(0x0b0d12cc))
+            .border_1()
+            .border_color(ca(0xffffff26))
+            .shadow(glass_shadow())
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(ca(0x1b1e28eb)).border_color(ca(0xffffff55)))
+            .child(icons::icon(icons::CHEVRON_BACK, 18., cha(FG_PRIMARY)))
+            .on_click(cx.listener(move |s, _, _, cx| {
+                cx.stop_propagation();
+                scroll_horizontal_rail(&left_handle, 1.0, s.ui_scale_factor());
+                cx.notify();
+            }))
+            .tip(spec.prev_tip)
+    });
+
+    let right_arrow = show_right.then(|| {
+        div()
+            .id(spec.next_id)
+            .absolute()
+            .right(sp(10.))
+            .top(sp(spec.arrow_top))
+            .size(sp(40.))
+            .rounded_full()
+            .bg(ca(0x0b0d12cc))
+            .border_1()
+            .border_color(ca(0xffffff26))
+            .shadow(glass_shadow())
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(ca(0x1b1e28eb)).border_color(ca(0xffffff55)))
+            .child(icons::icon(icons::CHEVRON_FORWARD, 18., cha(FG_PRIMARY)))
+            .on_click(cx.listener(move |s, _, _, cx| {
+                cx.stop_propagation();
+                scroll_horizontal_rail(&right_handle, -1.0, s.ui_scale_factor());
+                cx.notify();
+            }))
+            .tip(spec.next_tip)
+    });
+
+    div()
+        .relative()
+        .w_full()
+        .child(track)
+        .children(left_arrow)
+        .children(right_arrow)
+}
 
 fn season_label(season: u32) -> String {
     if season == 0 {
@@ -318,7 +431,7 @@ impl Session {
         };
 
         let is_series = meta.kind == "series" || !meta.videos.is_empty();
-        let show_streams = !is_series || !self.screen.video.is_empty();
+        let show_streams = !self.screen.video.is_empty();
         let active_episode = if !meta.videos.is_empty() && !self.screen.video.is_empty() {
             meta.videos
                 .iter()
@@ -346,7 +459,6 @@ impl Session {
 
         let hero_section = self.render_details_hero(
             meta.clone(),
-            active_episode.as_ref(),
             &seasons,
             current_season,
             &watch_states,
@@ -431,14 +543,9 @@ impl Session {
             )
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Hero section combines active episode, season state, watch map, and layout mode"
-    )]
     fn render_details_hero(
         &mut self,
         meta: Arc<Meta>,
-        active_episode: Option<&Video>,
         seasons: &[u32],
         current_season: u32,
         watch_states: &HashMap<String, EpisodeWatchState>,
@@ -594,52 +701,6 @@ impl Session {
                 } else {
                     "Expand description"
                 })
-        });
-
-        let active_ep_banner = active_episode.filter(|_| show_streams).map(|ep| {
-            div()
-                .max_w(sp(520.))
-                .px(sp(12.))
-                .py(sp(7.))
-                .rounded(sp(10.))
-                .bg(ca(0xffffff14))
-                .border_1()
-                .border_color(ca(0xffffff24))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(sp(10.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(ca(FG_PRIMARY))
-                        .child(format!(
-                            "Selecting stream for S{} E{} · {}",
-                            ep.season, ep.episode, ep.title
-                        )),
-                )
-                .child(
-                    div()
-                        .id("details-close-streams-pill")
-                        .px(sp(8.))
-                        .py(sp(3.))
-                        .rounded_full()
-                        .bg(ca(SURFACE_HOVER))
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(ca(FG_PRIMARY))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(ca(SURFACE_STRONG)))
-                        .child("Close")
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.clear_episode_streams();
-                            cx.notify();
-                        })),
-                )
         });
 
         let meta_cta = meta.clone();
@@ -801,6 +862,19 @@ impl Session {
                         s.active_input = ActiveInput::EpisodeSearch;
                     },
                 ));
+            } else if meta.local.is_none() {
+                let meta_streams = meta.clone();
+                let vid_streams = meta.video_id().to_owned();
+                list = list.child(details_dropdown_item(
+                    "details-act-choose-stream",
+                    icons::PLAY,
+                    "Choose Stream",
+                    false,
+                    cx,
+                    move |s, _| {
+                        s.fetch_streams(meta_streams.clone(), vid_streams.clone());
+                    },
+                ));
             }
 
             if meta.local.is_none() {
@@ -878,7 +952,6 @@ impl Session {
             .child(facts_row)
             .children(genres_node)
             .children(synopsis_node)
-            .children(active_ep_banner)
             .child(cta_row)
     }
 
@@ -949,6 +1022,7 @@ impl Session {
                         .id("details-seasons-scroll")
                         .w_full()
                         .overflow_x_scroll()
+                        .restrict_scroll_to_axis()
                         .track_scroll(&self.screen.details_seasons_scroll)
                         .flex()
                         .flex_row()
@@ -1109,7 +1183,21 @@ impl Session {
                         );
                     }
 
-                    section = section.child(posters_row);
+                    let seasons_rail = wrap_horizontal_rail(
+                        posters_row,
+                        self.screen.details_seasons_scroll.clone(),
+                        HorizontalRailSpec {
+                            prev_id: "details-seasons-prev",
+                            next_id: "details-seasons-next",
+                            prev_tip: "Scroll seasons left",
+                            next_tip: "Scroll seasons right",
+                            arrow_top: 80.,
+                            item_count: seasons.len(),
+                            estimated_content_width: (seasons.len() as f32) * 138.0,
+                        },
+                        cx,
+                    );
+                    section = section.child(seasons_rail);
                 }
                 SeasonDisplayMode::Chips => {
                     let mut chips_row = div().flex().flex_wrap().items_center().gap(sp(8.));
@@ -1373,6 +1461,7 @@ impl Session {
             .id(("details-ep-carousel", current_season))
             .w_full()
             .overflow_x_scroll()
+            .restrict_scroll_to_axis()
             .track_scroll(&self.screen.details_episodes_scroll)
             .flex()
             .flex_row()
@@ -1615,79 +1704,20 @@ impl Session {
             scroll_track = scroll_track.child(card);
         }
 
-        let ep_offset = self.screen.details_episodes_scroll.offset();
-        let ep_max = self.screen.details_episodes_scroll.max_offset();
-        let show_left_arrow = episode_count > 1 && ep_offset.x < px(-2.0);
-        let show_right_arrow =
-            episode_count > 2 && (ep_max.x <= px(0.0) || ep_offset.x > -ep_max.x + px(2.0));
-        let left_arrow = show_left_arrow.then(|| {
-            div()
-                .id("details-ep-prev")
-                .absolute()
-                .left(sp(10.))
-                .top(sp(98.))
-                .size(sp(40.))
-                .rounded_full()
-                .bg(ca(0x0b0d12cc))
-                .border_1()
-                .border_color(ca(0xffffff26))
-                .shadow(glass_shadow())
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(|s| s.bg(ca(0x1b1e28eb)).border_color(ca(0xffffff55)))
-                .child(icons::icon(icons::CHEVRON_BACK, 18., cha(FG_PRIMARY)))
-                .on_click(cx.listener(|s, _, _, cx| {
-                    cx.stop_propagation();
-                    let handle = &s.screen.details_episodes_scroll;
-                    let cur = handle.offset();
-                    let max = handle.max_offset();
-                    let step = px(EPISODE_CAROUSEL_STEP_PX * s.ui_scale_factor());
-                    let next_x = (cur.x + step).clamp(-max.x, px(0.));
-                    handle.set_offset(point(next_x, cur.y));
-                    cx.notify();
-                }))
-                .tip("Scroll episodes left")
-        });
-
-        let right_arrow = show_right_arrow.then(|| {
-            div()
-                .id("details-ep-next")
-                .absolute()
-                .right(sp(10.))
-                .top(sp(98.))
-                .size(sp(40.))
-                .rounded_full()
-                .bg(ca(0x0b0d12cc))
-                .border_1()
-                .border_color(ca(0xffffff26))
-                .shadow(glass_shadow())
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(|s| s.bg(ca(0x1b1e28eb)).border_color(ca(0xffffff55)))
-                .child(icons::icon(icons::CHEVRON_FORWARD, 18., cha(FG_PRIMARY)))
-                .on_click(cx.listener(|s, _, _, cx| {
-                    cx.stop_propagation();
-                    let handle = &s.screen.details_episodes_scroll;
-                    let cur = handle.offset();
-                    let max = handle.max_offset();
-                    let step = px(EPISODE_CAROUSEL_STEP_PX * s.ui_scale_factor());
-                    let next_x = (cur.x - step).clamp(-max.x, px(0.));
-                    handle.set_offset(point(next_x, cur.y));
-                    cx.notify();
-                }))
-                .tip("Scroll episodes right")
-        });
-
-        div()
-            .relative()
-            .w_full()
-            .child(scroll_track)
-            .children(left_arrow)
-            .children(right_arrow)
+        wrap_horizontal_rail(
+            scroll_track,
+            self.screen.details_episodes_scroll.clone(),
+            HorizontalRailSpec {
+                prev_id: "details-ep-prev",
+                next_id: "details-ep-next",
+                prev_tip: "Scroll episodes left",
+                next_tip: "Scroll episodes right",
+                arrow_top: 94.,
+                item_count: episode_count,
+                estimated_content_width: (episode_count as f32) * 376.0,
+            },
+            cx,
+        )
     }
 
     fn render_details_cast_section(
@@ -1701,10 +1731,12 @@ impl Session {
             return None;
         }
 
+        let cast_count = cast.len().min(24);
         let mut row = div()
             .id("details-cast-scroll")
             .w_full()
             .overflow_x_scroll()
+            .restrict_scroll_to_axis()
             .track_scroll(&self.screen.details_cast_scroll)
             .flex()
             .flex_row()
@@ -1811,7 +1843,20 @@ impl Session {
                         .text_color(ca(FG_PRIMARY))
                         .child("Cast"),
                 )
-                .child(row),
+                .child(wrap_horizontal_rail(
+                    row,
+                    self.screen.details_cast_scroll.clone(),
+                    HorizontalRailSpec {
+                        prev_id: "details-cast-prev",
+                        next_id: "details-cast-next",
+                        prev_tip: "Scroll cast left",
+                        next_tip: "Scroll cast right",
+                        arrow_top: 28.,
+                        item_count: cast_count,
+                        estimated_content_width: (cast_count as f32) * 122.0,
+                    },
+                    cx,
+                )),
         )
     }
 
@@ -1940,10 +1985,12 @@ impl Session {
             )
             .children(dd_menu);
 
+        let trailer_count = filtered.len();
         let mut row = div()
             .id("details-trailers-scroll")
             .w_full()
             .overflow_x_scroll()
+            .restrict_scroll_to_axis()
             .track_scroll(&self.screen.details_trailers_scroll)
             .flex()
             .flex_row()
@@ -2053,7 +2100,20 @@ impl Session {
                         )
                         .child(category_pill),
                 )
-                .child(row),
+                .child(wrap_horizontal_rail(
+                    row,
+                    self.screen.details_trailers_scroll.clone(),
+                    HorizontalRailSpec {
+                        prev_id: "details-trailers-prev",
+                        next_id: "details-trailers-next",
+                        prev_tip: "Scroll trailers left",
+                        next_tip: "Scroll trailers right",
+                        arrow_top: 54.,
+                        item_count: trailer_count,
+                        estimated_content_width: (trailer_count as f32) * 276.0,
+                    },
+                    cx,
+                )),
         )
     }
 
@@ -2271,48 +2331,50 @@ impl Session {
 
         let mut header = div().p(sp(18.)).pb(sp(10.)).flex().flex_col().gap(sp(10.));
 
-        if is_series {
-            let ep_heading = active_episode
+        let panel_heading = if is_series {
+            active_episode
                 .map(|ep| format!("S{:02}E{:02} · {}", ep.season, ep.episode, ep.title))
-                .unwrap_or_else(|| meta.name.clone());
-            header = header.child(
-                components::row()
-                    .w_full()
-                    .justify_between()
-                    .gap(sp(10.))
-                    .child(
-                        components::row()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(sp(10.))
-                            .child(components::circle_icon_btn(
-                                "details-back-episodes",
-                                components::CircleIconButton {
-                                    diameter: 34.,
-                                    icon: icons::CHEVRON_BACK,
-                                    icon_size: 16.,
-                                    active: false,
-                                    tooltip: "Close streams".into(),
-                                },
-                                cx,
-                                |s, _| {
-                                    s.clear_episode_streams();
-                                },
-                            ))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_sm()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(ca(FG_PRIMARY))
-                                    .child(ep_heading),
-                            ),
-                    )
-                    .children(watched_btn.take()),
-            );
-        }
+                .unwrap_or_else(|| meta.name.clone())
+        } else {
+            "Streams".into()
+        };
+        header = header.child(
+            components::row()
+                .w_full()
+                .justify_between()
+                .gap(sp(10.))
+                .child(
+                    components::row()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(sp(10.))
+                        .child(components::circle_icon_btn(
+                            "details-back-episodes",
+                            components::CircleIconButton {
+                                diameter: 34.,
+                                icon: icons::CHEVRON_BACK,
+                                icon_size: 16.,
+                                active: false,
+                                tooltip: "Close streams".into(),
+                            },
+                            cx,
+                            |s, _| {
+                                s.clear_episode_streams();
+                            },
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ca(FG_PRIMARY))
+                                .child(panel_heading),
+                        ),
+                )
+                .children(watched_btn.take()),
+        );
 
         if providers.len() > 1 {
             let addon_dd_open = self.dropdown == Dropdown::DetailsAddon;
@@ -2461,23 +2523,7 @@ impl Session {
                     .w_full()
                     .justify_between()
                     .gap(sp(8.))
-                    .child(filter_pills)
-                    .children((!is_series).then(|| watched_btn.take()).flatten()),
-            );
-        } else if !is_series {
-            header = header.child(
-                components::row()
-                    .w_full()
-                    .justify_between()
-                    .gap(sp(8.))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(ca(FG_PRIMARY))
-                            .child("Streams"),
-                    )
-                    .children(watched_btn.take()),
+                    .child(filter_pills),
             );
         }
 
