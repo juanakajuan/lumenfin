@@ -1919,10 +1919,7 @@ impl Session {
             .child(
                 div()
                     .absolute()
-                    .top(sp(12.))
-                    .bottom(sp(60.))
-                    .left_0()
-                    .right_0()
+                    .inset_0()
                     .flex()
                     .items_center()
                     .justify_center()
