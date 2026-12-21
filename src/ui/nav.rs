@@ -36,6 +36,7 @@ impl Session {
                 .border_1()
                 .border_color(ca(BORDER_GLASS))
                 .shadow(glass_shadow())
+                .occlude()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -57,6 +58,7 @@ impl Session {
                 .border_1()
                 .border_color(ca(BORDER_GLASS))
                 .shadow(glass_shadow())
+                .occlude()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -86,7 +88,8 @@ impl Session {
                 .items_center()
                 .gap(sp(2.))
                 .flex_shrink_0()
-                .shadow(glass_shadow());
+                .shadow(glass_shadow())
+                .occlude();
 
             for (idx, (p, label, shortcut, filled_ic, outline_ic)) in [
                 (Page::Board, "Board", "1", icons::HOME, icons::HOME_OUTLINE),
@@ -203,6 +206,7 @@ impl Session {
                     .border_1()
                     .border_color(ca(BORDER_GLASS))
                     .shadow(glass_shadow())
+                    .occlude()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -241,6 +245,7 @@ impl Session {
                         ca(BORDER_GLASS)
                     })
                     .shadow(glass_shadow())
+                    .occlude()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -326,6 +331,7 @@ impl Session {
                     .items_center()
                     .gap(sp(6.))
                     .shadow(glass_shadow())
+                    .occlude()
                     .cursor_text()
                     .hover(|s| s.bg(ca(SURFACE_HOVER)))
                     .on_click(cx.listener(|s, _, _, cx| {
@@ -1085,6 +1091,7 @@ impl Session {
             .border_1()
             .border_color(ca(BORDER_GLASS))
             .shadow(glass_shadow_lg())
+            .occlude()
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(content)
     }

@@ -907,6 +907,7 @@ pub fn toast_banner_pill(
         .border_1()
         .border_color(ca(BORDER_GLASS))
         .shadow(glass_shadow())
+        .occlude()
         .flex()
         .items_center()
         .gap(sp(10.))
@@ -1317,6 +1318,7 @@ pub fn dropdown_panel(width: f32) -> Div {
         .border_1()
         .border_color(ca(BORDER_GLASS))
         .shadow(glass_shadow_lg())
+        .occlude()
 }
 
 pub fn dropdown_scroll_panel(id: impl Into<ElementId>, width: f32) -> Stateful<Div> {
@@ -1334,6 +1336,7 @@ pub fn dropdown_scroll_panel(id: impl Into<ElementId>, width: f32) -> Stateful<D
         .border_1()
         .border_color(ca(BORDER_GLASS))
         .shadow(glass_shadow_lg())
+        .occlude()
         .on_click(|_, _, cx| cx.stop_propagation())
 }
 
@@ -2053,6 +2056,7 @@ impl Session {
                         .border_1()
                         .border_color(ca(BORDER_GLASS))
                         .shadow(glass_shadow_lg())
+                        .occlude()
                         .flex()
                         .flex_col()
                         .gap(sp(2.))

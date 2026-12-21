@@ -453,6 +453,7 @@ impl Session {
             .border_1()
             .border_color(ca(BORDER_GLASS))
             .shadow(glass_shadow_lg())
+            .occlude()
             .flex()
             .flex_col()
             .gap(sp(3.))

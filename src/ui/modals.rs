@@ -149,6 +149,7 @@ impl Session {
             .items_center()
             .justify_center()
             .bg(ca(MODAL_BACKDROP))
+            .occlude()
             .on_click(cx.listener(|s, _, _, cx| {
                 cx.stop_propagation();
                 s.close_modal();
