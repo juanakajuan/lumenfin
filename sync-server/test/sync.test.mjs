@@ -279,6 +279,23 @@ test("LWW conflict resolution rejects stale writes and accepts newer writes", as
   assert.equal(newer.json.applied, true);
   assert.equal(newer.json.cursor, 2);
   assert.equal(newer.json.record.position_ms, 1_234_567);
+
+  const replacement = {
+    ...initial,
+    meta_id: "corrected",
+    updated_at_ms: 3_000,
+    removed: true,
+  };
+  const tied = await harness.request("PUT", "/v1/sync/progress", {
+    token,
+    body: replacement,
+  });
+  assert.equal(tied.json.applied, true);
+  assert.equal(tied.json.cursor, 3);
+  const delta = await harness.request("GET", "/v1/sync/pull?since=2", { token });
+  assert.deepEqual(delta.json.progress, [replacement]);
+  const full = await harness.request("GET", "/v1/sync/pull", { token });
+  assert.deepEqual(full.json.progress, [replacement]);
 });
 
 test("delta pull across two simulated devices (Desktop + iPhone) and account isolation", async (t) => {

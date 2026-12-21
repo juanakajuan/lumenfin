@@ -1043,10 +1043,24 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
     return 0
 
 
+PROFILE_CHECKS: dict[str, str] = {
+    "addon-installed": 'any(a.get("name") == "Fixture Nightly" for a in data.get("addons", []))',
+    "addon-removed": 'not any(a.get("name") == "Fixture Nightly" for a in data.get("addons", []))',
+    "series-saved": 'any(m.get("id") == "tt0903747" for m in data.get("library", []))',
+    "series-watched": 'any(e.get("meta", {}).get("id") == "tt0903747" and e.get("watched") for e in data.get("history", []))',
+    "movie-watched": 'any(h.get("video_id") == "tt0133093" and h.get("watched") and h.get("times_watched", 0) >= 1 for h in data.get("history", []))',
+    "search-saved": '"matrix" in data.get("search_history", [])',
+    "standard-nav": 'data.get("nav_style") == "Standard"',
+    "zoom-120": 'data.get("ui_scale") == 120',
+    "zoom-reset": 'data.get("ui_scale") == 100',
+}
+
+
 def cmd_wait_profile(args: argparse.Namespace) -> int:
     state = load_state(resolve_run_id(args.run_id))
-    wait_for_profile_condition(Path(state["profile_path"]), args.expr, timeout=args.timeout)
-    print(json.dumps({"matched": True, "expr": args.expr}))
+    expr = PROFILE_CHECKS[args.check] if args.check else args.expr
+    wait_for_profile_condition(Path(state["profile_path"]), expr, timeout=args.timeout)
+    print(json.dumps({"matched": True, "expr": expr}))
     return 0
 
 
@@ -1275,7 +1289,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_wp = sub.add_parser("wait-profile", help="Wait for a Python expression on profile.json")
     p_wp.add_argument("--run-id")
     p_wp.add_argument("--timeout", type=float, default=10.0)
-    p_wp.add_argument("--expr", required=True)
+    condition = p_wp.add_mutually_exclusive_group(required=True)
+    condition.add_argument("--expr")
+    condition.add_argument("--check", choices=PROFILE_CHECKS)
     p_wp.set_defaults(func=cmd_wait_profile)
 
     p_wr = sub.add_parser("wait-request", help="Wait for a logged fixture HTTP request")

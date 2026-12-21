@@ -13,6 +13,7 @@
   },
   "devDependencies": {
     "cf": "^1.1.0",
+    "typescript": "^5.9.3",
     "wrangler": "^4.175.0"
   }
 }
