@@ -453,7 +453,9 @@ impl Session {
         }
 
         if k.key.as_str() == "escape" {
-            if self.dropdown != Dropdown::None {
+            if self.cw_context_menu.is_some() {
+                self.cw_context_menu = None;
+            } else if self.dropdown != Dropdown::None {
                 self.dropdown = Dropdown::None;
             } else if self.active_input != ActiveInput::None && self.screen.page != Page::Search {
                 self.active_input = ActiveInput::None;
@@ -952,9 +954,22 @@ impl Render for Session {
             .text_color(ca(FG_PRIMARY))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|s, _, _, cx| {
+                    if s.cw_context_menu.is_some() {
+                        s.cw_context_menu = None;
+                        cx.notify();
+                    }
+                }),
+            )
             .on_click(cx.listener(|s, _, _, cx| {
                 s.record_profile_activity();
                 let mut changed = false;
+                if s.cw_context_menu.is_some() {
+                    s.cw_context_menu = None;
+                    changed = true;
+                }
                 if s.dropdown != Dropdown::None {
                     s.dropdown = Dropdown::None;
                     changed = true;
@@ -998,6 +1013,7 @@ impl Render for Session {
                 )
             })
             .children(toast)
+            .children(self.render_cw_context_menu(window, cx))
             .children(modal)
     }
 }

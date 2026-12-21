@@ -1,5 +1,5 @@
 use crate::{
-    ActiveInput, Dropdown, Session,
+    ActiveInput, ContinueWatchingDismissScope, ContinueWatchingTarget, Dropdown, Session,
     addon::{Meta, Video},
     profiles::ProfileAvatarColor,
     store::{Data, Entry},
@@ -1221,6 +1221,7 @@ pub fn dropdown_trigger(
         .on_click(cx.listener(move |s, _, _, cx| {
             cx.stop_propagation();
             s.active_input = ActiveInput::None;
+            s.cw_context_menu = None;
             if s.dropdown == target {
                 s.dropdown = Dropdown::None;
             } else {
@@ -1803,14 +1804,24 @@ impl Session {
         id: impl Into<ElementId>,
         entry: &Entry,
         width: f32,
+        dismiss_scope: ContinueWatchingDismissScope,
         cx: &Context<Self>,
-        on_click: impl Fn(&mut Session, &mut Context<Self>) + 'static,
-        on_dismiss: impl Fn(&mut Session, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
         let card_id: ElementId = id.into();
         let dismiss_id = ElementId::Name(SharedString::from(format!("cw-dismiss-{card_id:?}")));
+        let details_id = ElementId::Name(SharedString::from(format!("cw-details-{card_id:?}")));
         let group_name = SharedString::from(format!("cw-group-{card_id:?}"));
         let height = width * 0.5625;
+
+        let target = ContinueWatchingTarget {
+            kind: entry.meta.kind.clone(),
+            id: entry.meta.id.clone(),
+            video_id: entry.video_id.clone(),
+        };
+        let target_click = target.clone();
+        let target_ctx = target.clone();
+        let target_dismiss = target.clone();
+        let target_details = target;
 
         let (ep_label, ep_title, ep_thumb) =
             continue_watching_episode_info(&entry.meta, &entry.video_id);
@@ -1914,6 +1925,31 @@ impl Session {
                     .rounded(sp(12.))
                     .bg(cw_card_scrim()),
             )
+            .child(
+                div()
+                    .absolute()
+                    .top(sp(12.))
+                    .bottom(sp(60.))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(0.0)
+                    .group_hover(group_name.clone(), |s| s.opacity(1.0))
+                    .child(
+                        div()
+                            .size(sp(38.))
+                            .rounded_full()
+                            .bg(ca(OVERLAY_BADGE))
+                            .border_1()
+                            .border_color(ca(BORDER_GLASS))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icons::icon(icons::PLAY, 16., cha(FG_PRIMARY))),
+                    ),
+            )
             .child(bottom);
 
         if let Some(label) = time_left {
@@ -1934,35 +1970,152 @@ impl Session {
         }
 
         card = card.child(
-            div()
-                .id(dismiss_id)
+            row()
+                .gap(sp(6.))
                 .absolute()
                 .top(sp(10.))
                 .left(sp(10.))
-                .size(sp(24.))
-                .rounded_full()
-                .bg(ca(OVERLAY_BADGE))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
                 .opacity(0.0)
                 .group_hover(group_name, |s| s.opacity(1.0))
-                .hover(|s| s.bg(c(DANGER)))
-                .child(icons::icon(icons::CLOSE, 12., cha(FG_PRIMARY)))
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    cx.stop_propagation();
-                    on_dismiss(s, cx);
-                    cx.notify();
-                }))
-                .tip("Dismiss from Continue Watching"),
+                .child(
+                    div()
+                        .id(dismiss_id)
+                        .size(sp(24.))
+                        .rounded_full()
+                        .bg(ca(OVERLAY_BADGE))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c(DANGER)))
+                        .child(icons::icon(icons::CLOSE, 12., cha(FG_PRIMARY)))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.dismiss_continue_watching(&target_dismiss, dismiss_scope);
+                            cx.notify();
+                        }))
+                        .tip("Dismiss from Continue Watching"),
+                )
+                .child(
+                    div()
+                        .id(details_id)
+                        .size(sp(24.))
+                        .rounded_full()
+                        .bg(ca(OVERLAY_BADGE))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c(ACCENT)))
+                        .child(icons::icon(icons::INFO, 13., cha(FG_PRIMARY)))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.open_continue_watching_details(&target_details);
+                            cx.notify();
+                        }))
+                        .tip("Open Details"),
+                ),
         );
 
-        card.on_click(cx.listener(move |s, _, _, cx| {
-            on_click(s, cx);
+        card.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                s.open_cw_context_menu(target_ctx.clone(), e.position, dismiss_scope);
+                cx.notify();
+            }),
+        )
+        .on_click(cx.listener(move |s, _, _, cx| {
+            s.resume_continue_watching(target_click.clone());
             cx.notify();
         }))
         .tip(cw_tip)
+    }
+
+    pub fn render_cw_context_menu(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
+        let menu = self.cw_context_menu.as_ref()?;
+        let scale = self.ui_scale_factor();
+        let vp = window.viewport_size();
+        let menu_w = 272.0 * scale;
+        let menu_h = 92.0 * scale;
+        let margin = 12.0 * scale;
+        let max_x = (f32::from(vp.width) - menu_w - margin).max(margin);
+        let max_y = (f32::from(vp.height) - menu_h - margin).max(margin);
+        let left = f32::from(menu.position.x).clamp(margin, max_x);
+        let top = f32::from(menu.position.y).clamp(margin, max_y);
+
+        let target_details = menu.target.clone();
+        let target_dismiss = menu.target.clone();
+        let dismiss_scope = menu.dismiss_scope;
+
+        Some(
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .id("cw-context-menu")
+                        .w(sp(272.))
+                        .p(sp(6.))
+                        .rounded(sp(10.))
+                        .bg(glass_modal_bg())
+                        .border_1()
+                        .border_color(ca(BORDER_GLASS))
+                        .shadow(glass_shadow_lg())
+                        .flex()
+                        .flex_col()
+                        .gap(sp(2.))
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .id("cw-ctx-details")
+                                .h(sp(38.))
+                                .px(sp(10.))
+                                .rounded(sp(7.))
+                                .flex()
+                                .items_center()
+                                .gap(sp(8.))
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ca(FG_PRIMARY))
+                                .whitespace_nowrap()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                                .child(icons::icon(icons::INFO, 15., cha(FG_PRIMARY)))
+                                .child("Details")
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    cx.stop_propagation();
+                                    s.open_continue_watching_details(&target_details);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id("cw-ctx-remove")
+                                .h(sp(38.))
+                                .px(sp(10.))
+                                .rounded(sp(7.))
+                                .flex()
+                                .items_center()
+                                .gap(sp(8.))
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(c(DANGER))
+                                .whitespace_nowrap()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(ca(DANGER_SOFT)))
+                                .child(icons::icon(icons::CLOSE, 15., ch(DANGER)))
+                                .child("Remove from Continue Watching")
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    cx.stop_propagation();
+                                    s.dismiss_continue_watching(&target_dismiss, dismiss_scope);
+                                    cx.notify();
+                                })),
+                        ),
+                ),
+        )
     }
 }
 

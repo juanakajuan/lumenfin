@@ -1,5 +1,5 @@
 use crate::{
-    Dropdown, LibrarySort, Page, Session, SettingsSection,
+    ContinueWatchingDismissScope, Dropdown, LibrarySort, Page, Session, SettingsSection,
     addon::{Catalog, Meta},
     calendar::{self, CalendarEpisode},
     profiles::{LockReason, ProfileLockState},
@@ -1032,38 +1032,12 @@ impl Session {
                 let mut grid = div().w_full().flex().flex_wrap().gap(sp(14.));
                 for (idx, hist_idx) in entry_indices.into_iter().enumerate() {
                     let entry = &self.data.history[hist_idx];
-                    let click_kind = entry.meta.kind.clone();
-                    let click_id = entry.meta.id.clone();
-                    let click_vid = entry.video_id.clone();
-                    let dismiss_vid = click_vid.clone();
-                    let dismiss_kind = click_kind.clone();
                     let card = self.continue_watching_card(
                         ("cw-card", idx),
                         entry,
                         288.,
+                        ContinueWatchingDismissScope::Episode,
                         cx,
-                        move |s, _| {
-                            if let Some(meta) = s
-                                .data
-                                .history
-                                .iter()
-                                .find(|h| {
-                                    h.meta.kind == click_kind
-                                        && h.meta.id == click_id
-                                        && h.video_id == click_vid
-                                })
-                                .map(|h| h.meta.clone())
-                            {
-                                s.details_with_episode(meta, click_vid.clone());
-                            }
-                        },
-                        move |s, _| {
-                            s.data.history.retain(|h| {
-                                !(h.video_id == dismiss_vid && h.meta.kind == dismiss_kind)
-                            });
-                            s.save();
-                            s.show_toast("Removed from Continue Watching.");
-                        },
                     );
                     grid = grid.child(card);
                 }

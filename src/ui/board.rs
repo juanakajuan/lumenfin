@@ -1,5 +1,5 @@
 use crate::{
-    CINEMA, Page, Session, SettingsSection,
+    CINEMA, ContinueWatchingDismissScope, Page, Session, SettingsSection,
     addon::Meta,
     ui::{components::*, icons, spotlight::SPOTLIGHT_MAX_ITEMS, theme::*},
 };
@@ -439,38 +439,12 @@ impl Session {
 
         for (idx, hist_idx) in entry_indices.into_iter().enumerate() {
             let entry = &self.data.history[hist_idx];
-            let click_kind = entry.meta.kind.clone();
-            let click_id = entry.meta.id.clone();
-            let click_video = entry.video_id.clone();
-            let dismiss_kind = click_kind.clone();
-            let dismiss_id = click_id.clone();
             strip = strip.child(self.continue_watching_card(
                 ("board-cw-card", idx),
                 entry,
                 cw_width,
+                ContinueWatchingDismissScope::Title,
                 cx,
-                move |s, _| {
-                    if let Some(meta) = s
-                        .data
-                        .history
-                        .iter()
-                        .find(|h| {
-                            h.meta.kind == click_kind
-                                && h.meta.id == click_id
-                                && h.video_id == click_video
-                        })
-                        .map(|h| h.meta.clone())
-                    {
-                        s.details_with_episode(meta, click_video.clone());
-                    }
-                },
-                move |s, _| {
-                    s.data.history.retain(|h| {
-                        h.watched || h.meta.kind != dismiss_kind || h.meta.id != dismiss_id
-                    });
-                    s.save();
-                    s.show_toast("Removed from Continue Watching.");
-                },
             ));
         }
 

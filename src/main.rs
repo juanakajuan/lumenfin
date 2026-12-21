@@ -137,6 +137,185 @@ impl SettingsSection {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContinueWatchingTarget {
+    pub kind: String,
+    pub id: String,
+    pub video_id: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContinueWatchingDismissScope {
+    Title,
+    Episode,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContinueWatchingContextMenu {
+    pub target: ContinueWatchingTarget,
+    pub position: Point<Pixels>,
+    pub dismiss_scope: ContinueWatchingDismissScope,
+}
+
+pub(crate) enum ContinueWatchingResumePlan {
+    StartSavedStream {
+        meta: Meta,
+        video_id: String,
+        stream: Stream,
+        provider_url: Option<url::Url>,
+        autoplay_group: Option<(usize, String)>,
+    },
+    StartLocalFile {
+        meta: Meta,
+        video_id: String,
+        stream: Stream,
+    },
+    MissingLocalFile,
+    FallbackToDetails {
+        meta: Meta,
+        video_id: String,
+    },
+    MissingEntry,
+}
+
+impl std::fmt::Debug for ContinueWatchingResumePlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::StartSavedStream {
+                meta,
+                video_id,
+                stream,
+                provider_url,
+                autoplay_group,
+            } => f
+                .debug_struct("StartSavedStream")
+                .field("meta_id", &meta.id)
+                .field("video_id", video_id)
+                .field("stream_url", &stream.url)
+                .field("provider_url", provider_url)
+                .field("autoplay_group", autoplay_group)
+                .finish(),
+            Self::StartLocalFile {
+                meta,
+                video_id,
+                stream,
+            } => f
+                .debug_struct("StartLocalFile")
+                .field("meta_id", &meta.id)
+                .field("video_id", video_id)
+                .field("stream_url", &stream.url)
+                .finish(),
+            Self::MissingLocalFile => f.write_str("MissingLocalFile"),
+            Self::FallbackToDetails { meta, video_id } => f
+                .debug_struct("FallbackToDetails")
+                .field("meta_id", &meta.id)
+                .field("video_id", video_id)
+                .finish(),
+            Self::MissingEntry => f.write_str("MissingEntry"),
+        }
+    }
+}
+
+pub(crate) fn resolve_continue_watching_resume(
+    history: &[Entry],
+    addons: &[Addon],
+    target: &ContinueWatchingTarget,
+) -> ContinueWatchingResumePlan {
+    let entry = history
+        .iter()
+        .find(|e| {
+            e.meta.kind == target.kind
+                && e.meta.id == target.id
+                && e.video_id == target.video_id
+                && !e.watched
+        })
+        .or_else(|| {
+            history.iter().find(|e| {
+                e.meta.kind == target.kind
+                    && e.meta.id == target.id
+                    && e.video_id == target.video_id
+            })
+        });
+
+    let Some(entry) = entry else {
+        return ContinueWatchingResumePlan::MissingEntry;
+    };
+
+    if let Some(path) = &entry.meta.local {
+        if !path.is_file() {
+            return ContinueWatchingResumePlan::MissingLocalFile;
+        }
+        if let Some(saved) = &entry.last_stream {
+            return ContinueWatchingResumePlan::StartSavedStream {
+                meta: entry.meta.clone(),
+                video_id: entry.video_id.clone(),
+                stream: saved.to_stream(),
+                provider_url: saved.provider_url.clone(),
+                autoplay_group: None,
+            };
+        }
+        if let Ok(url) = url::Url::from_file_path(path) {
+            return ContinueWatchingResumePlan::StartLocalFile {
+                meta: entry.meta.clone(),
+                video_id: entry.video_id.clone(),
+                stream: Stream {
+                    binge_group: None,
+                    name: "Local file".into(),
+                    description: path.display().to_string(),
+                    label: entry.meta.name.clone(),
+                    url,
+                    external: false,
+                    headers: Default::default(),
+                    subtitles: vec![],
+                },
+            };
+        }
+        return ContinueWatchingResumePlan::FallbackToDetails {
+            meta: entry.meta.clone(),
+            video_id: entry.video_id.clone(),
+        };
+    }
+
+    if let Some(saved) = &entry.last_stream {
+        let autoplay_group = saved.binge_group.clone().and_then(|group| {
+            let provider = saved
+                .provider_url
+                .as_ref()
+                .and_then(|pu| addons.iter().position(|a| &a.url == pu))?;
+            Some((provider, group))
+        });
+        return ContinueWatchingResumePlan::StartSavedStream {
+            meta: entry.meta.clone(),
+            video_id: entry.video_id.clone(),
+            stream: saved.to_stream(),
+            provider_url: saved.provider_url.clone(),
+            autoplay_group,
+        };
+    }
+
+    ContinueWatchingResumePlan::FallbackToDetails {
+        meta: entry.meta.clone(),
+        video_id: entry.video_id.clone(),
+    }
+}
+
+pub(crate) fn should_hydrate_playing_meta(meta: &Meta, video_id: &str) -> bool {
+    meta.local.is_none()
+        && meta.videos.is_empty()
+        && (meta.kind == "series" || meta.kind == "anime" || video_id != meta.id)
+}
+
+fn fetch_meta_from_addons(addons: &[Addon], kind: &str, id: &str) -> Result<Meta, String> {
+    let mut result = Err("No metadata provider for this title.".into());
+    for a in addons.iter().filter(|a| a.supports("meta", kind, id)) {
+        result = a.meta(kind, id);
+        if result.is_ok() {
+            break;
+        }
+    }
+    result
+}
+
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub enum Dropdown {
     #[default]
@@ -804,6 +983,7 @@ pub enum Message {
     Suggestions(u64, Vec<Meta>),
     Shelf(u64, usize, Result<Vec<Meta>, String>),
     Details(u64, Result<Box<Meta>, String>),
+    PlayingMeta(u64, Result<Box<Meta>, String>),
     Sources(u64, usize, Result<Vec<Stream>, String>),
     Subs(u64, Result<Vec<Subtitle>, String>),
     Playback(u64, player::Event),
@@ -971,6 +1151,7 @@ pub struct Session {
     pub addon_url_input: String,
     pub active_input: ActiveInput,
     pub dropdown: Dropdown,
+    pub cw_context_menu: Option<ContinueWatchingContextMenu>,
     pub modal: Modal,
     pub profile_lock: profiles::ProfileLockState,
     pub lock_pin_input: String,
@@ -1218,6 +1399,7 @@ impl Session {
             addon_url_input: String::new(),
             active_input: ActiveInput::None,
             dropdown: Dropdown::None,
+            cw_context_menu: None,
             modal: Modal::None,
             profile_lock: initial_profile_lock,
             lock_pin_input: String::new(),
@@ -1674,6 +1856,7 @@ impl Session {
 
     pub fn open_modal(&mut self, modal: Modal) {
         self.dropdown = Dropdown::None;
+        self.cw_context_menu = None;
         self.profile_form.error = None;
         self.pin_form.error = None;
         self.clone_addons_form.error = None;
@@ -2773,6 +2956,7 @@ impl Session {
         self.toast_seq = self.toast_seq.wrapping_add(1);
         self.toast = None;
         self.toast_timer = None;
+        self.cw_context_menu = None;
         self.sync_discord_presence();
     }
 
@@ -3965,6 +4149,38 @@ impl Session {
                     Err(e) => self.screen.errors.push(e),
                 }
             }
+            Message::PlayingMeta(g, result) if g == self.playback_generation => {
+                if let Ok(loaded) = result
+                    && !loaded.videos.is_empty()
+                {
+                    let loaded = *loaded;
+                    if let Some(playing) = self.playing.as_mut()
+                        && playing.meta.kind == loaded.kind
+                        && playing.meta.id == loaded.id
+                    {
+                        if self.player_menu != PlayerMenu::SideDrawer
+                            && let Some(ep_season) = loaded
+                                .videos
+                                .iter()
+                                .find(|v| v.id == playing.video_id)
+                                .map(|v| v.season)
+                        {
+                            self.screen.season = ep_season;
+                        }
+                        playing.meta = loaded.clone();
+                    }
+                    let mut library_changed = false;
+                    for saved in &mut self.data.library {
+                        if saved.id == loaded.id && saved.kind == loaded.kind && *saved != loaded {
+                            *saved = loaded.clone();
+                            library_changed = true;
+                        }
+                    }
+                    if library_changed {
+                        self.save();
+                    }
+                }
+            }
             Message::Sources(g, provider, res) if g == self.streams_generation => {
                 self.screen.streams_pending = self.screen.streams_pending.saturating_sub(1);
                 match res {
@@ -4034,6 +4250,7 @@ impl Session {
         self.input.clear();
         self.search_state.reset(0);
         self.dropdown = Dropdown::None;
+        self.cw_context_menu = None;
         self.close_modal();
         self.active_input = ActiveInput::None;
     }
@@ -4207,14 +4424,10 @@ impl Session {
         let addons = self.data.addons.clone();
         self.screen.pending = 1;
         self.task(move || {
-            let mut result = Err("No metadata provider for this title.".into());
-            for a in addons.iter().filter(|a| a.supports("meta", &m.kind, &m.id)) {
-                result = a.meta(&m.kind, &m.id);
-                if result.is_ok() {
-                    break;
-                }
-            }
-            Message::Details(g, result.map(Box::new))
+            Message::Details(
+                g,
+                fetch_meta_from_addons(&addons, &m.kind, &m.id).map(Box::new),
+            )
         });
     }
 
@@ -4324,6 +4537,110 @@ impl Session {
         }
     }
 
+    pub fn resume_continue_watching(&mut self, target: ContinueWatchingTarget) {
+        self.cw_context_menu = None;
+        if self.playing.is_some() {
+            self.show_toast("Close the current player first.");
+            return;
+        }
+        match resolve_continue_watching_resume(&self.data.history, &self.data.addons, &target) {
+            ContinueWatchingResumePlan::StartSavedStream {
+                meta,
+                video_id,
+                stream,
+                provider_url,
+                autoplay_group,
+            } => {
+                if self.screen.video != video_id {
+                    self.screen.subtitles.clear();
+                }
+                self.screen.autoplay_group = autoplay_group;
+                self.start_playback(Arc::new(meta), video_id, stream, provider_url);
+            }
+            ContinueWatchingResumePlan::StartLocalFile {
+                meta,
+                video_id,
+                stream,
+            } => {
+                if self.screen.video != video_id {
+                    self.screen.subtitles.clear();
+                }
+                self.screen.autoplay_group = None;
+                self.start_playback(Arc::new(meta), video_id, stream, None);
+            }
+            ContinueWatchingResumePlan::MissingLocalFile => {
+                self.show_toast("The local file is no longer available.");
+            }
+            ContinueWatchingResumePlan::FallbackToDetails { meta, video_id } => {
+                self.details_with_episode(meta, video_id);
+            }
+            ContinueWatchingResumePlan::MissingEntry => {}
+        }
+    }
+
+    pub fn open_continue_watching_details(&mut self, target: &ContinueWatchingTarget) {
+        self.cw_context_menu = None;
+        let meta = self
+            .data
+            .history
+            .iter()
+            .find(|h| {
+                h.meta.kind == target.kind
+                    && h.meta.id == target.id
+                    && h.video_id == target.video_id
+                    && !h.watched
+            })
+            .or_else(|| {
+                self.data.history.iter().find(|h| {
+                    h.meta.kind == target.kind
+                        && h.meta.id == target.id
+                        && h.video_id == target.video_id
+                })
+            })
+            .map(|h| h.meta.clone());
+        if let Some(meta) = meta {
+            self.details_with_episode(meta, target.video_id.clone());
+        }
+    }
+
+    pub fn dismiss_continue_watching(
+        &mut self,
+        target: &ContinueWatchingTarget,
+        scope: ContinueWatchingDismissScope,
+    ) {
+        self.cw_context_menu = None;
+        match scope {
+            ContinueWatchingDismissScope::Title => {
+                self.data
+                    .history
+                    .retain(|h| h.watched || h.meta.kind != target.kind || h.meta.id != target.id);
+            }
+            ContinueWatchingDismissScope::Episode => {
+                self.data.history.retain(|h| {
+                    !(h.meta.kind == target.kind
+                        && h.meta.id == target.id
+                        && h.video_id == target.video_id)
+                });
+            }
+        }
+        self.save();
+        self.show_toast("Removed from Continue Watching.");
+    }
+
+    pub fn open_cw_context_menu(
+        &mut self,
+        target: ContinueWatchingTarget,
+        position: Point<Pixels>,
+        dismiss_scope: ContinueWatchingDismissScope,
+    ) {
+        self.dropdown = Dropdown::None;
+        self.cw_context_menu = Some(ContinueWatchingContextMenu {
+            target,
+            position,
+            dismiss_scope,
+        });
+    }
+
     pub fn resume(&mut self, meta: Arc<Meta>, video_id: String) {
         if self.playing.is_some() {
             self.show_toast("Close the current player first.");
@@ -4413,7 +4730,9 @@ impl Session {
             self.show_toast("Close the current player first.");
             return;
         }
+        self.cw_context_menu = None;
         self.pending_episode = None;
+        let hydrate_meta = should_hydrate_playing_meta(&meta, &id);
         let saved_stream = store::SavedStream::from_stream(&stream, provider_url);
         if engine::is_local_torrent_url(&stream.url) {
             if let Some(eng) = &self.engine {
@@ -4433,6 +4752,9 @@ impl Session {
             .filter(|e| !e.watched)
             .map_or((0., 0.), |e| (e.position, e.duration));
         let prev_times = existing.map_or(0, |e| e.times_watched);
+        if let Some(ep_season) = meta.videos.iter().find(|v| v.id == id).map(|v| v.season) {
+            self.screen.season = ep_season;
+        }
         let entry = Entry {
             meta: (*meta).clone(),
             video_id: id,
@@ -4461,6 +4783,17 @@ impl Session {
         self.skip_segments.reset();
         if let Some(active_entry) = self.playing.as_ref() {
             self.request_skip_segments_for_entry(active_entry, playback_gen);
+        }
+        if hydrate_meta {
+            let addons = self.data.addons.clone();
+            let kind = meta.kind.clone();
+            let meta_id = meta.id.clone();
+            self.task(move || {
+                Message::PlayingMeta(
+                    playback_gen,
+                    fetch_meta_from_addons(&addons, &kind, &meta_id).map(Box::new),
+                )
+            });
         }
         self.playback_state = player::PlaybackState {
             volume: prefs.volume,
@@ -4562,7 +4895,9 @@ impl Session {
         if self.playing.is_some() {
             self.stop_playback();
         }
-        self.screen.page = Page::Details;
+        if self.screen.page != Page::Details {
+            self.push(Page::Details);
+        }
         self.screen.season = season;
         self.fetch_streams(meta.clone(), video_id.clone());
         self.screen.autoplay_group = group;
@@ -5675,5 +6010,283 @@ mod tests {
         let only_external = vec![(0, make_stream("ext-only", true))];
         assert!(pick_fallback_stream(&only_external, Some(0)).is_none());
         assert!(pick_fallback_stream(&[], None).is_none());
+    }
+
+    #[test]
+    fn resolve_continue_watching_resume_handles_saved_local_fallback_and_unwatched_priority() {
+        use super::{
+            Addon, ContinueWatchingResumePlan, ContinueWatchingTarget, Entry, Meta,
+            resolve_continue_watching_resume,
+        };
+        use crate::store::SavedStream;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let provider_url = url::Url::parse("https://addon.example/manifest.json").unwrap();
+        let addon = Addon {
+            name: "Provider".into(),
+            version: None,
+            description: None,
+            logo: None,
+            url: provider_url.clone(),
+            catalogs: vec![],
+            resources: vec![],
+            types: vec![],
+            configurable: false,
+        };
+        let stream_url = url::Url::parse("https://cdn.example/video.mkv").unwrap();
+        let saved_with_binge = SavedStream {
+            url: stream_url.clone(),
+            name: "1080p".into(),
+            description: "WEB-DL".into(),
+            label: "1080p WEB-DL".into(),
+            binge_group: Some("binge-1".into()),
+            headers: Default::default(),
+            provider_url: Some(provider_url.clone()),
+        };
+
+        let series_meta = Meta {
+            id: "tt100".into(),
+            kind: "series".into(),
+            name: "Show".into(),
+            ..Default::default()
+        };
+        let target = ContinueWatchingTarget {
+            kind: "series".into(),
+            id: "tt100".into(),
+            video_id: "tt100:1:2".into(),
+        };
+
+        assert!(matches!(
+            resolve_continue_watching_resume(&[], std::slice::from_ref(&addon), &target),
+            ContinueWatchingResumePlan::MissingEntry
+        ));
+
+        let watched_entry = Entry {
+            meta: series_meta.clone(),
+            video_id: "tt100:1:2".into(),
+            position: 2400.0,
+            duration: 2400.0,
+            watched: true,
+            times_watched: 1,
+            last_stream: None,
+            updated_at: 100,
+        };
+        let unwatched_entry = Entry {
+            meta: series_meta.clone(),
+            video_id: "tt100:1:2".into(),
+            position: 420.0,
+            duration: 2400.0,
+            watched: false,
+            times_watched: 0,
+            last_stream: Some(saved_with_binge.clone()),
+            updated_at: 200,
+        };
+        match resolve_continue_watching_resume(
+            &[watched_entry, unwatched_entry],
+            std::slice::from_ref(&addon),
+            &target,
+        ) {
+            ContinueWatchingResumePlan::StartSavedStream {
+                video_id,
+                stream,
+                provider_url: got_provider,
+                autoplay_group,
+                ..
+            } => {
+                assert_eq!(video_id, "tt100:1:2");
+                assert_eq!(stream.url, stream_url);
+                assert_eq!(got_provider, Some(provider_url.clone()));
+                assert_eq!(autoplay_group, Some((0, "binge-1".into())));
+            }
+            other => panic!("expected StartSavedStream, got {other:?}"),
+        }
+
+        let entry_unmatched_addon = Entry {
+            meta: series_meta.clone(),
+            video_id: "tt100:1:2".into(),
+            position: 100.0,
+            duration: 2400.0,
+            watched: false,
+            times_watched: 0,
+            last_stream: Some(saved_with_binge.clone()),
+            updated_at: 200,
+        };
+        match resolve_continue_watching_resume(&[entry_unmatched_addon], &[], &target) {
+            ContinueWatchingResumePlan::StartSavedStream { autoplay_group, .. } => {
+                assert_eq!(autoplay_group, None);
+            }
+            other => panic!("expected StartSavedStream, got {other:?}"),
+        }
+
+        let no_stream_entry = Entry {
+            meta: series_meta.clone(),
+            video_id: "tt100:1:2".into(),
+            position: 100.0,
+            duration: 2400.0,
+            watched: false,
+            times_watched: 0,
+            last_stream: None,
+            updated_at: 200,
+        };
+        match resolve_continue_watching_resume(&[no_stream_entry], &[addon], &target) {
+            ContinueWatchingResumePlan::FallbackToDetails { meta, video_id } => {
+                assert_eq!(meta.id, "tt100");
+                assert_eq!(video_id, "tt100:1:2");
+            }
+            other => panic!("expected FallbackToDetails, got {other:?}"),
+        }
+
+        let missing_path = std::env::temp_dir().join(format!(
+            "lumenfin_missing_cw_test_{}.mkv",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let local_target = ContinueWatchingTarget {
+            kind: "local".into(),
+            id: "local-1".into(),
+            video_id: "local-1".into(),
+        };
+        let missing_local = Entry {
+            meta: Meta {
+                id: "local-1".into(),
+                kind: "local".into(),
+                name: "Local Clip".into(),
+                local: Some(missing_path.clone()),
+                ..Default::default()
+            },
+            video_id: "local-1".into(),
+            position: 30.0,
+            duration: 300.0,
+            watched: false,
+            times_watched: 0,
+            last_stream: None,
+            updated_at: 300,
+        };
+        assert!(matches!(
+            resolve_continue_watching_resume(&[missing_local], &[], &local_target),
+            ContinueWatchingResumePlan::MissingLocalFile
+        ));
+
+        let existing_path = std::env::temp_dir().join(format!(
+            "lumenfin_existing_cw_test_{}_{}.mkv",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&existing_path, b"test").unwrap();
+
+        let existing_local_no_saved = Entry {
+            meta: Meta {
+                id: "local-1".into(),
+                kind: "local".into(),
+                name: "Local Clip".into(),
+                local: Some(existing_path.clone()),
+                ..Default::default()
+            },
+            video_id: "local-1".into(),
+            position: 30.0,
+            duration: 300.0,
+            watched: false,
+            times_watched: 0,
+            last_stream: None,
+            updated_at: 300,
+        };
+        match resolve_continue_watching_resume(&[existing_local_no_saved], &[], &local_target) {
+            ContinueWatchingResumePlan::StartLocalFile {
+                video_id, stream, ..
+            } => {
+                assert_eq!(video_id, "local-1");
+                assert_eq!(stream.name, "Local file");
+                assert_eq!(stream.label, "Local Clip");
+                assert_eq!(
+                    stream.url,
+                    url::Url::from_file_path(&existing_path).unwrap()
+                );
+            }
+            other => panic!("expected StartLocalFile, got {other:?}"),
+        }
+
+        let existing_local_with_saved = Entry {
+            meta: Meta {
+                id: "local-1".into(),
+                kind: "local".into(),
+                name: "Local Clip".into(),
+                local: Some(existing_path.clone()),
+                ..Default::default()
+            },
+            video_id: "local-1".into(),
+            position: 30.0,
+            duration: 300.0,
+            watched: false,
+            times_watched: 0,
+            last_stream: Some(saved_with_binge),
+            updated_at: 300,
+        };
+        match resolve_continue_watching_resume(&[existing_local_with_saved], &[], &local_target) {
+            ContinueWatchingResumePlan::StartSavedStream {
+                stream,
+                autoplay_group,
+                ..
+            } => {
+                assert_eq!(stream.url, stream_url);
+                assert_eq!(autoplay_group, None);
+            }
+            other => panic!("expected StartSavedStream for local file, got {other:?}"),
+        }
+
+        let _ = std::fs::remove_file(&existing_path);
+    }
+
+    #[test]
+    fn should_hydrate_playing_meta_checks_slim_episodic_and_local_metadata() {
+        use super::{Meta, should_hydrate_playing_meta};
+        use crate::addon::Video;
+        use std::path::PathBuf;
+
+        let slim_series = Meta {
+            id: "tt123".into(),
+            kind: "series".into(),
+            name: "Series".into(),
+            ..Default::default()
+        };
+        assert!(should_hydrate_playing_meta(&slim_series, "tt123:1:1"));
+
+        let slim_anime = Meta {
+            id: "kitsu:1".into(),
+            kind: "anime".into(),
+            name: "Anime".into(),
+            ..Default::default()
+        };
+        assert!(should_hydrate_playing_meta(&slim_anime, "kitsu:1"));
+
+        let populated_series = Meta {
+            videos: vec![Video {
+                id: "tt123:1:1".into(),
+                season: 1,
+                episode: 1,
+                ..Default::default()
+            }],
+            ..slim_series.clone()
+        };
+        assert!(!should_hydrate_playing_meta(&populated_series, "tt123:1:1"));
+
+        let movie = Meta {
+            id: "tt999".into(),
+            kind: "movie".into(),
+            name: "Movie".into(),
+            ..Default::default()
+        };
+        assert!(!should_hydrate_playing_meta(&movie, "tt999"));
+        assert!(should_hydrate_playing_meta(&movie, "tt999:1:2"));
+
+        let local_series = Meta {
+            local: Some(PathBuf::from("/tmp/show.mkv")),
+            ..slim_series
+        };
+        assert!(!should_hydrate_playing_meta(&local_series, "tt123:1:1"));
     }
 }
