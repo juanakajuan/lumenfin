@@ -158,8 +158,10 @@ fn fetch_json(client: &Client, url: &Url, max_bytes: u64) -> Option<Value> {
 pub fn fetch_tvmaze_enrichment(imdb_id: &str) -> Option<DetailsEnrichment> {
     let normalized = normalize_imdb_candidate(imdb_id)?;
     let client = tvmaze_client()?;
-    let lookup_url =
-        Url::parse(&format!("https://api.tvmaze.com/lookup/shows?imdb={normalized}")).ok()?;
+    let lookup_url = Url::parse(&format!(
+        "https://api.tvmaze.com/lookup/shows?imdb={normalized}"
+    ))
+    .ok()?;
     let lookup_json = fetch_json(client, &lookup_url, 2 * 1024 * 1024)?;
     let show_id = lookup_json["id"].as_u64()?;
     let show_url = Url::parse(&format!(
@@ -182,7 +184,10 @@ mod tests {
             imdb_id: Some("tt0137523".into()),
             ..Default::default()
         };
-        assert_eq!(resolve_imdb_id(&with_explicit).as_deref(), Some("tt0137523"));
+        assert_eq!(
+            resolve_imdb_id(&with_explicit).as_deref(),
+            Some("tt0137523")
+        );
 
         let from_series_id = Meta {
             id: "tt0903747:2:5".into(),

@@ -4756,11 +4756,10 @@ impl Session {
         let Some(imdb_id) = details_enrichment::resolve_imdb_id(meta) else {
             return;
         };
-        let has_remote_meta_addon = self
-            .data
-            .addons
-            .iter()
-            .any(|a| a.supports("meta", &meta.kind, &meta.id) && !addon::is_loopback_url(&a.url));
+        let has_remote_meta_addon =
+            self.data.addons.iter().any(|a| {
+                a.supports("meta", &meta.kind, &meta.id) && !addon::is_loopback_url(&a.url)
+            });
         if !has_remote_meta_addon {
             return;
         }

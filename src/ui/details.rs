@@ -61,11 +61,7 @@ pub(crate) fn actor_initials(name: &str) -> String {
         .next_back()
         .and_then(|part| part.chars().find(|c| c.is_alphanumeric()));
     match last_char {
-        Some(second) => format!(
-            "{}{}",
-            first_char.to_uppercase(),
-            second.to_uppercase()
-        ),
+        Some(second) => format!("{}{}", first_char.to_uppercase(), second.to_uppercase()),
         None => first_char.to_uppercase().to_string(),
     }
 }
@@ -164,7 +160,10 @@ pub(crate) fn build_hero_cta(
 }
 
 fn nuvio_imdb_badge(rating: &str, compact: bool) -> Div {
-    let mut row = div().flex().items_center().gap(sp(if compact { 5. } else { 7. }));
+    let mut row = div()
+        .flex()
+        .items_center()
+        .gap(sp(if compact { 5. } else { 7. }));
     let pill = div()
         .px(sp(if compact { 4.5 } else { 6. }))
         .py(sp(if compact { 1. } else { 2. }))
@@ -223,9 +222,10 @@ fn resolved_trailers(meta: &Meta) -> Vec<TrailerItem> {
         return meta.trailers.clone();
     }
     if let Some(url) = &meta.trailer {
-        let thumb = url.query_pairs().find(|(k, _)| k == "v").map(|(_, id)| {
-            format!("https://img.youtube.com/vi/{id}/hqdefault.jpg")
-        });
+        let thumb = url
+            .query_pairs()
+            .find(|(k, _)| k == "v")
+            .map(|(_, id)| format!("https://img.youtube.com/vi/{id}/hqdefault.jpg"));
         return vec![TrailerItem {
             title: "Trailer".into(),
             kind: "Trailer".into(),
@@ -283,11 +283,7 @@ fn details_dropdown_item(
         .gap(sp(10.))
         .text_sm()
         .font_weight(FontWeight::MEDIUM)
-        .text_color(if active {
-            c(ACTION)
-        } else {
-            ca(FG_PRIMARY)
-        })
+        .text_color(if active { c(ACTION) } else { ca(FG_PRIMARY) })
         .whitespace_nowrap()
         .cursor_pointer()
         .hover(|s| s.bg(ca(SURFACE_HOVER)))
@@ -435,7 +431,10 @@ impl Session {
             )
     }
 
-    #[expect(clippy::too_many_arguments, reason = "Hero section combines active episode, season state, watch map, and layout mode")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Hero section combines active episode, season state, watch map, and layout mode"
+    )]
     fn render_details_hero(
         &mut self,
         meta: Arc<Meta>,
@@ -553,12 +552,7 @@ impl Session {
             let kind = meta.kind.clone();
             for (idx, genre) in meta.genres.iter().take(6).enumerate() {
                 if idx > 0 {
-                    row = row.child(
-                        div()
-                            .text_sm()
-                            .text_color(ca(0xffffff66))
-                            .child("•"),
-                    );
+                    row = row.child(div().text_sm().text_color(ca(0xffffff66)).child("•"));
                 }
                 let g_owned = genre.clone();
                 let kind_owned = kind.clone();
@@ -687,8 +681,12 @@ impl Session {
                     HeroCtaAction::PlayMovie { video_id } => {
                         if meta_cta.local.is_none()
                             && s.screen.video == *video_id
-                            && let Some((prov, stream)) =
-                                s.screen.sources.iter().find(|(_, st)| !st.external).cloned()
+                            && let Some((prov, stream)) = s
+                                .screen
+                                .sources
+                                .iter()
+                                .find(|(_, st)| !st.external)
+                                .cloned()
                         {
                             s.select_stream(prov, stream);
                         } else {
@@ -703,7 +701,10 @@ impl Session {
         let actions_open = self.dropdown == Dropdown::DetailsActions;
         let utc_today = chrono::Utc::now().date_naive();
         let season_summary = if is_series && !seasons.is_empty() {
-            Some(self.data.season_watch_summary(&meta, current_season, utc_today))
+            Some(
+                self.data
+                    .season_watch_summary(&meta, current_season, utc_today),
+            )
         } else {
             None
         };
@@ -1010,8 +1011,7 @@ impl Session {
                                 .child(card_inner)
                                 .with_animation(
                                     ("season-poster-hover", sec),
-                                    Animation::new(SEASON_HOVER_ANIM)
-                                        .with_easing(ease_out_quint()),
+                                    Animation::new(SEASON_HOVER_ANIM).with_easing(ease_out_quint()),
                                     move |el, delta| {
                                         let w = 118.0 + 4.0 * delta;
                                         let h = 176.0 + 6.0 * delta;
@@ -1029,9 +1029,7 @@ impl Session {
                                 .when(is_selected, |d| {
                                     d.p(sp(2.)).border_2().border_color(c(0xffffff))
                                 })
-                                .when(!is_selected, |d| {
-                                    d.border_1().border_color(ca(0xffffff24))
-                                })
+                                .when(!is_selected, |d| d.border_1().border_color(ca(0xffffff24)))
                                 .child(card_inner)
                                 .into_any_element()
                         };
@@ -1699,7 +1697,12 @@ impl Session {
             return None;
         }
 
-        let mut row = div().flex().flex_row().items_start().gap(sp(20.)).py(sp(4.));
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(sp(20.))
+            .py(sp(4.));
 
         for (idx, member) in cast.into_iter().take(24).enumerate() {
             let loaded_photo = member.photo.as_ref().and_then(|url| {
@@ -1811,11 +1814,7 @@ impl Session {
         )
     }
 
-    fn render_details_trailers_section(
-        &mut self,
-        meta: &Meta,
-        cx: &Context<Self>,
-    ) -> Option<Div> {
+    fn render_details_trailers_section(&mut self, meta: &Meta, cx: &Context<Self>) -> Option<Div> {
         let all_trailers = resolved_trailers(meta);
         if all_trailers.is_empty() {
             return None;
@@ -1842,15 +1841,13 @@ impl Session {
             })
             .cloned();
 
-        let pill_label = active_category
-            .clone()
-            .unwrap_or_else(|| {
-                if categories.len() == 1 {
-                    categories[0].clone()
-                } else {
-                    "All".into()
-                }
-            });
+        let pill_label = active_category.clone().unwrap_or_else(|| {
+            if categories.len() == 1 {
+                categories[0].clone()
+            } else {
+                "All".into()
+            }
+        });
 
         let filtered: Vec<TrailerItem> = if let Some(ref wanted) = active_category {
             all_trailers
@@ -1942,7 +1939,12 @@ impl Session {
             )
             .children(dd_menu);
 
-        let mut row = div().flex().flex_row().items_start().gap(sp(16.)).py(sp(2.));
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(sp(16.))
+            .py(sp(2.));
         for (idx, item) in filtered.into_iter().enumerate() {
             let group_name = SharedString::from(format!("details-trailer-group-{idx}"));
             let thumb = art_cover_rounded_chain(

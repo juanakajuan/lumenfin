@@ -1272,10 +1272,7 @@ mod tests {
         assert_eq!(meta.country.as_deref(), Some("US"));
         assert_eq!(meta.language.as_deref(), Some("EN"));
         assert_eq!(meta.imdb_id.as_deref(), Some("tt0903747"));
-        assert_eq!(
-            meta.cast,
-            vec!["Bryan Cranston", "Anna Gunn", "Aaron Paul"]
-        );
+        assert_eq!(meta.cast, vec!["Bryan Cranston", "Anna Gunn", "Aaron Paul"]);
         assert_eq!(meta.cast_members.len(), 3);
         assert_eq!(meta.cast_members[0].name, "Bryan Cranston");
         assert_eq!(meta.cast_members[0].role.as_deref(), Some("Walter White"));
