@@ -1226,7 +1226,7 @@ private struct AutocompleteMetaRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            CachedAsyncImage(url: meta.poster, maxPixelSize: 160) { image in
+            CachedAsyncImage(urls: meta.posterArtworkURLs, maxPixelSize: 160) { image in
                 image
                     .resizable()
                     .scaledToFill()

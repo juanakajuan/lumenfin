@@ -304,7 +304,7 @@ public struct CalendarView: View {
 
     @ViewBuilder
     private func miniPoster(for meta: MediaMeta) -> some View {
-        CachedAsyncImage(url: meta.poster, maxPixelSize: 96) { image in
+        CachedAsyncImage(urls: meta.posterArtworkURLs, maxPixelSize: 96) { image in
             image
                 .resizable()
                 .scaledToFill()
@@ -642,7 +642,7 @@ private struct CalendarEpisodeRow: View {
 
     @ViewBuilder
     private var thumbnailImage: some View {
-        CachedAsyncImage(url: episode.thumbnail, maxPixelSize: 320, blur: shouldBlur) { image in
+        CachedAsyncImage(urls: episode.artworkURLs, maxPixelSize: 320, blur: shouldBlur) { image in
             image
                 .resizable()
                 .scaledToFill()

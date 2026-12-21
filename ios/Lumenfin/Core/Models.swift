@@ -229,6 +229,29 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
         kind == "series" || videos.contains { $0.season > 0 || $0.episode > 0 }
     }
 
+    public static func deduplicatedArtworkURLs(_ candidates: [URL?]) -> [URL] {
+        var urls: [URL] = []
+        urls.reserveCapacity(candidates.count)
+        for candidate in candidates {
+            if let candidate, !urls.contains(candidate) {
+                urls.append(candidate)
+            }
+        }
+        return urls
+    }
+
+    public var posterArtworkURLs: [URL] {
+        Self.deduplicatedArtworkURLs([poster, background])
+    }
+
+    public var backdropArtworkURLs: [URL] {
+        Self.deduplicatedArtworkURLs([background, poster])
+    }
+
+    public func episodeArtworkURLs(for episode: VideoEpisode) -> [URL] {
+        Self.deduplicatedArtworkURLs([episode.thumbnail, background, poster])
+    }
+
     public var resolvedCastMembers: [CastMember] {
         if !castMembers.isEmpty {
             return castMembers
@@ -739,13 +762,7 @@ public struct WatchHistoryEntry: Codable, Hashable, Identifiable, Sendable {
     }
 
     public var continueWatchingArtworkURLs: [URL] {
-        var urls: [URL] = []
-        for candidate in [resolvedEpisodeThumbnail, meta.background, meta.poster] {
-            if let candidate, !urls.contains(candidate) {
-                urls.append(candidate)
-            }
-        }
-        return urls
+        MediaMeta.deduplicatedArtworkURLs([resolvedEpisodeThumbnail, meta.background, meta.poster])
     }
 
     public var continueWatchingArtworkURL: URL? {

@@ -1635,12 +1635,12 @@ public struct PlayerEpisodesSheet: View {
         progress: Double,
         isLoading: Bool
     ) -> some View {
-        let thumbURL = episode.thumbnail ?? fullMeta.background ?? fullMeta.poster
+        let thumbURLs = fullMeta.episodeArtworkURLs(for: episode)
         let clampedProgress = min(max(progress, 0), 1)
         return Color.clear
             .frame(width: 84, height: 48)
             .overlay {
-                CachedAsyncImage(url: thumbURL, maxPixelSize: 264) { image in
+                CachedAsyncImage(urls: thumbURLs, maxPixelSize: 264) { image in
                     image
                         .resizable()
                         .scaledToFill()

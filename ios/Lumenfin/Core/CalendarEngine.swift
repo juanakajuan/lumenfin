@@ -173,6 +173,10 @@ public struct CalendarEpisode: Identifiable, Sendable, Equatable {
     public let watched: Bool
     public let thumbnail: URL?
 
+    public var artworkURLs: [URL] {
+        MediaMeta.deduplicatedArtworkURLs([thumbnail, meta.background, meta.poster])
+    }
+
     public init(
         meta: MediaMeta,
         videoId: String,
@@ -191,12 +195,7 @@ public struct CalendarEpisode: Identifiable, Sendable, Equatable {
         self.title = title
         self.released = released
         self.watched = watched
-        if let thumbnail {
-            self.thumbnail = thumbnail
-        } else {
-            let episodeThumb = meta.videos.first(where: { $0.id == videoId })?.thumbnail
-            self.thumbnail = episodeThumb ?? meta.background ?? meta.poster
-        }
+        self.thumbnail = thumbnail ?? meta.videos.first(where: { $0.id == videoId })?.thumbnail
     }
 }
 
@@ -282,7 +281,7 @@ public enum CalendarEngine {
                     title: video.title,
                     released: date,
                     watched: watched.contains(PairKey(first: meta.kind, second: video.id)),
-                    thumbnail: video.thumbnail ?? meta.background ?? meta.poster
+                    thumbnail: video.thumbnail
                 )
                 byDay[date.day, default: []].append(ep)
             }
@@ -332,7 +331,7 @@ public enum CalendarEngine {
                     title: video.title,
                     released: date,
                     watched: watched.contains(PairKey(first: meta.kind, second: video.id)),
-                    thumbnail: video.thumbnail ?? meta.background ?? meta.poster
+                    thumbnail: video.thumbnail
                 )
                 if inUpcoming {
                     upcoming.append(ep)

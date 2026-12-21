@@ -24,8 +24,8 @@ public struct PosterCard: View {
         self.onDismiss = onDismiss
     }
 
-    private var posterArtworkURL: URL? {
-        meta.poster ?? meta.background
+    private var posterArtworkURLs: [URL] {
+        meta.posterArtworkURLs
     }
 
     private var visibleProgress: Double? {
@@ -85,7 +85,7 @@ public struct PosterCard: View {
     @ViewBuilder
     private var posterImage: some View {
         let maxPixels = max(360, (width ?? 160) * 3.0)
-        CachedAsyncImage(url: posterArtworkURL, maxPixelSize: maxPixels) { image in
+        CachedAsyncImage(urls: posterArtworkURLs, maxPixelSize: maxPixels) { image in
             image
                 .resizable()
                 .scaledToFill()

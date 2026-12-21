@@ -483,7 +483,7 @@ public struct DetailView: View {
 
     @ViewBuilder
     private var heroBackdropImage: some View {
-        CachedAsyncImage(url: fullMeta.background ?? fullMeta.poster, maxPixelSize: 1280) { image in
+        CachedAsyncImage(urls: fullMeta.backdropArtworkURLs, maxPixelSize: 1280) { image in
             image
                 .resizable()
                 .scaledToFill()
@@ -1443,14 +1443,14 @@ public struct DetailView: View {
         progress: Double,
         blurSpoiler: Bool
     ) -> some View {
-        let thumbURL = episode.thumbnail ?? fullMeta.background ?? fullMeta.poster
+        let thumbURLs = fullMeta.episodeArtworkURLs(for: episode)
         let clampedProgress = min(max(progress, 0), 1)
 
         return Color.clear
             .frame(width: 112, height: 63)
             .overlay {
                 CachedAsyncImage(
-                    url: thumbURL,
+                    urls: thumbURLs,
                     maxPixelSize: 340,
                     blur: blurSpoiler
                 ) { image in
