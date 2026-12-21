@@ -163,7 +163,8 @@ public struct AddonsSettingsView: View {
             "infuse", "vlc", "seek", "interval", "hdr", "aspect", "fill",
             "channels", "stereo", "surround", "5.1", "7.1", "speed", "clock", "debug",
             "stats", "telemetry", "next episode", "countdown", "language",
-            "skip", "intro", "recap", "segments"
+            "skip", "intro", "recap", "segments",
+            "background", "background play", "lock screen"
         )
     }
 
@@ -699,6 +700,23 @@ public struct AddonsSettingsView: View {
                 Text("Show Debug Overlay by Default")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(LumenfinTheme.fgPrimary)
+            }
+            .tint(LumenfinTheme.accent)
+
+            Toggle(
+                isOn: Binding(
+                    get: { store.backgroundPlayEnabled },
+                    set: { store.backgroundPlayEnabled = $0 }
+                )
+            ) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Background Play")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(LumenfinTheme.fgPrimary)
+                    Text("Continue playing audio when the app is in the background or the screen is locked.")
+                        .font(.caption)
+                        .foregroundStyle(LumenfinTheme.fgTertiary)
+                }
             }
             .tint(LumenfinTheme.accent)
 

@@ -367,6 +367,9 @@ public struct PlayerView: View {
         .onChange(of: isTelemetryVisible, initial: true) { _, visible in
             controller.isLiveTelemetryEnabled = visible
         }
+        .onChange(of: store.backgroundPlayEnabled) { _, enabled in
+            controller.setBackgroundPlayEnabled(enabled)
+        }
         .onChange(of: canAutoHide) { _, _ in
             scheduleControlsHide()
         }
@@ -1164,7 +1167,8 @@ public struct PlayerView: View {
             playbackRate: Float(appStore.defaultPlaybackSpeed),
             preferredAudioLanguages: [appStore.primaryAudioLanguage, appStore.secondaryAudioLanguage],
             preferredSubtitleLanguages: [appStore.primarySubLanguage, appStore.secondarySubLanguage],
-            assStyling: appStore.assStyling
+            assStyling: appStore.assStyling,
+            backgroundPlayEnabled: appStore.backgroundPlayEnabled
         )
 
         let isSeriesSession = isSeriesPlayback

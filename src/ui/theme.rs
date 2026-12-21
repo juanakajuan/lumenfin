@@ -108,8 +108,8 @@ pub fn glass_modal_bg() -> Background {
 pub fn glass_tooltip_bg() -> Background {
     linear_gradient(
         180.0,
-        linear_color_stop(cha(0x24242ac9), 0.0),
-        linear_color_stop(cha(0x121216bf), 1.0),
+        linear_color_stop(cha(0x24242af7), 0.0),
+        linear_color_stop(cha(0x121216f5), 1.0),
     )
 }
 
