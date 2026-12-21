@@ -37,6 +37,22 @@ pub struct Catalog {
     pub required: Vec<String>,
     pub paginate: bool,
 }
+#[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct CastMember {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo: Option<String>,
+}
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct TrailerItem {
+    pub title: String,
+    pub kind: String,
+    pub url: Url,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail: Option<String>,
+}
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Meta {
     pub id: String,
@@ -66,6 +82,22 @@ pub struct Meta {
     #[serde(default)]
     pub awards: Option<String>,
     pub trailer: Option<Url>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certification: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imdb_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cast_members: Vec<CastMember>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trailers: Vec<TrailerItem>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub season_posters: BTreeMap<u32, String>,
 }
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Video {
@@ -76,6 +108,12 @@ pub struct Video {
     pub released: Option<String>,
     pub description: Option<String>,
     pub thumbnail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season_poster: Option<String>,
 }
 #[derive(Clone)]
 pub struct Stream {
@@ -113,8 +151,8 @@ fn http(v: &Value) -> Option<Url> {
     let url = Url::parse(v.as_str()?).ok()?;
     matches!(url.scheme(), "http" | "https").then_some(url)
 }
-fn youtube(v: &Value) -> Option<Url> {
-    let id = v.as_str()?;
+fn youtube_id(v: &Value) -> Option<&str> {
+    let id = v.as_str()?.trim();
     if id.is_empty()
         || !id
             .bytes()
@@ -122,9 +160,63 @@ fn youtube(v: &Value) -> Option<Url> {
     {
         return None;
     }
+    Some(id)
+}
+fn youtube_thumbnail(id: &str) -> String {
+    format!("https://img.youtube.com/vi/{id}/hqdefault.jpg")
+}
+fn youtube(v: &Value) -> Option<Url> {
+    let id = youtube_id(v)?;
     Url::parse(&format!("https://www.youtube.com/watch?v={id}")).ok()
 }
-fn is_loopback_url(url: &Url) -> bool {
+fn positive_rating(v: &Value) -> Option<String> {
+    let raw = number_text(v)?;
+    let parsed = raw.parse::<f64>().ok()?;
+    (parsed.is_finite() && parsed > 0.0).then_some(raw)
+}
+fn format_runtime(v: &Value) -> Option<String> {
+    if let Some(mins) = v.as_u64() {
+        return (mins > 0).then(|| format!("{mins}m"));
+    }
+    let raw = text(v)?;
+    if let Ok(mins) = raw.parse::<u64>() {
+        return (mins > 0).then(|| format!("{mins}m"));
+    }
+    Some(raw)
+}
+fn parse_cast_member(v: &Value) -> Option<CastMember> {
+    if !v.is_object() {
+        return None;
+    }
+    let name = text(&v["name"])?;
+    let role = text(&v["character"]).or_else(|| text(&v["role"]));
+    let photo = http(&v["photo"])
+        .or_else(|| http(&v["profile_path"]))
+        .or_else(|| http(&v["image"]))
+        .map(Into::into);
+    Some(CastMember { name, role, photo })
+}
+fn push_cast_member(out: &mut Vec<CastMember>, member: CastMember) {
+    if let Some(existing) = out
+        .iter_mut()
+        .find(|m| m.name.eq_ignore_ascii_case(&member.name))
+    {
+        if existing.role.is_none() {
+            existing.role = member.role;
+        }
+        if existing.photo.is_none() {
+            existing.photo = member.photo;
+        }
+    } else {
+        out.push(member);
+    }
+}
+fn push_trailer_item(out: &mut Vec<TrailerItem>, item: TrailerItem) {
+    if !out.iter().any(|existing| existing.url == item.url) {
+        out.push(item);
+    }
+}
+pub(crate) fn is_loopback_url(url: &Url) -> bool {
     match url.host() {
         Some(Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
         Some(Host::Ipv6(ip)) => {
@@ -142,7 +234,7 @@ fn is_loopback_url(url: &Url) -> bool {
     }
 }
 
-fn redirect_allowed(previous: &[Url], next: &Url) -> Result<(), &'static str> {
+pub(crate) fn redirect_allowed(previous: &[Url], next: &Url) -> Result<(), &'static str> {
     const MAX_REDIRECTS: usize = 5;
     if previous.len() > MAX_REDIRECTS {
         return Err("Too many redirects");
@@ -419,6 +511,95 @@ impl Meta {
                 .collect();
         }
         let writers = strings(&v["writer"]);
+        let mut cast = strings(&v["cast"]);
+        let mut cast_members = Vec::new();
+        for entry in items(&v["app_extras"]["cast"])
+            .chain(items(&v["credits_cast"]))
+            .chain(items(&v["cast"]))
+        {
+            if let Some(member) = parse_cast_member(entry) {
+                if !cast.iter().any(|c| c.eq_ignore_ascii_case(&member.name)) {
+                    cast.push(member.name.clone());
+                }
+                push_cast_member(&mut cast_members, member);
+            }
+        }
+
+        let mut trailers = Vec::new();
+        for t in items(&v["trailerStreams"]) {
+            let (url, default_thumb) = if let Some(id) = youtube_id(&t["ytId"])
+                && let Some(u) = youtube(&t["ytId"])
+            {
+                (u, Some(youtube_thumbnail(id)))
+            } else if let Some(u) = http(&t["url"]) {
+                (u, None)
+            } else {
+                continue;
+            };
+            let kind = text(&t["type"])
+                .or_else(|| text(&t["kind"]))
+                .unwrap_or_else(|| "Trailer".into());
+            let title = text(&t["title"])
+                .or_else(|| text(&t["name"]))
+                .unwrap_or_else(|| kind.clone());
+            let thumbnail = http(&t["thumbnail"]).map(Into::into).or(default_thumb);
+            push_trailer_item(
+                &mut trailers,
+                TrailerItem {
+                    title,
+                    kind,
+                    url,
+                    thumbnail,
+                },
+            );
+        }
+        for t in items(&v["trailers"]) {
+            let Some(id) = youtube_id(&t["source"]) else {
+                continue;
+            };
+            let Some(url) = youtube(&t["source"]) else {
+                continue;
+            };
+            let kind = text(&t["type"])
+                .or_else(|| text(&t["kind"]))
+                .unwrap_or_else(|| "Trailer".into());
+            let title = text(&t["title"])
+                .or_else(|| text(&t["name"]))
+                .unwrap_or_else(|| kind.clone());
+            let thumbnail = http(&t["thumbnail"])
+                .map(Into::into)
+                .or_else(|| Some(youtube_thumbnail(id)));
+            push_trailer_item(
+                &mut trailers,
+                TrailerItem {
+                    title,
+                    kind,
+                    url,
+                    thumbnail,
+                },
+            );
+        }
+
+        let mut season_posters = BTreeMap::new();
+        if let Some(map) = v["seasonPosters"].as_object() {
+            for (k, val) in map {
+                if let Ok(season_num) = k.trim().parse::<u32>()
+                    && let Some(url) = http(val)
+                {
+                    season_posters.insert(season_num, url.into());
+                }
+            }
+        }
+        for video in &videos {
+            if let Some(poster) = &video.season_poster {
+                season_posters
+                    .entry(video.season)
+                    .or_insert_with(|| poster.clone());
+            }
+        }
+
+        let trailer = trailers.first().map(|t| t.url.clone());
+
         Some(Self {
             id: text(&v["id"])?,
             kind: resolved_kind,
@@ -435,13 +616,21 @@ impl Meta {
             videos,
             default_video: text(&v["behaviorHints"]["defaultVideoId"]),
             runtime: text(&v["runtime"]),
-            cast: strings(&v["cast"]),
+            cast,
             directors,
             writers,
             awards: text(&v["awards"]),
-            trailer: items(&v["trailerStreams"])
-                .find_map(|t| youtube(&t["ytId"]).or_else(|| http(&t["url"])))
-                .or_else(|| items(&v["trailers"]).find_map(|t| youtube(&t["source"]))),
+            trailer,
+            status: text(&v["status"]),
+            certification: text(&v["certification"])
+                .or_else(|| text(&v["ageRating"]))
+                .or_else(|| text(&v["contentRating"])),
+            country: text(&v["country"]),
+            language: text(&v["language"]).or_else(|| text(&v["originalLanguage"])),
+            imdb_id: text(&v["imdb_id"]).or_else(|| text(&v["imdbId"])),
+            cast_members,
+            trailers,
+            season_posters,
         })
     }
 }
@@ -463,6 +652,9 @@ impl Video {
             released: text(&v["released"]).or_else(|| text(&v["firstAired"])),
             description: text(&v["description"]).or_else(|| text(&v["overview"])),
             thumbnail: http(&v["thumbnail"]).map(Into::into),
+            rating: positive_rating(&v["rating"]).or_else(|| positive_rating(&v["imdbRating"])),
+            runtime: format_runtime(&v["runtime"]),
+            season_poster: http(&v["seasonPoster"]).map(Into::into),
         })
     }
 }
@@ -1010,5 +1202,128 @@ mod tests {
         let start_url = Url::parse(&format!("http://{addr}/hop/0")).unwrap();
         assert!(fetch(&start_url).is_err());
         task.join().unwrap();
+    }
+
+    #[test]
+    fn parses_extended_meta_and_video_details_fields() {
+        let meta = Meta::parse(
+            &json!({
+                "id": "tmdb:12345",
+                "imdb_id": "tt0903747",
+                "type": "series",
+                "name": "Example Show",
+                "status": "Continuing",
+                "contentRating": "TV-MA",
+                "country": "US",
+                "originalLanguage": "EN",
+                "cast": ["Bryan Cranston", {"name": "Aaron Paul", "character": "Jesse Pinkman"}],
+                "app_extras": {
+                    "cast": [
+                        {
+                            "name": "Bryan Cranston",
+                            "character": "Walter White",
+                            "photo": "https://img.example/bryan.jpg"
+                        },
+                        {
+                            "name": "Anna Gunn",
+                            "role": "Skyler White",
+                            "image": "https://img.example/anna.jpg"
+                        }
+                    ]
+                },
+                "trailerStreams": [
+                    {"title": "Official Trailer", "ytId": "abc123_XY"},
+                    {"title": "Duplicate Trailer", "ytId": "abc123_XY"}
+                ],
+                "trailers": [
+                    {"source": "abc123_XY", "type": "Trailer"},
+                    {"source": "teaser_99", "type": "Teaser", "title": "Season 2 Teaser"}
+                ],
+                "seasonPosters": {
+                    "1": "https://img.example/s1.jpg"
+                },
+                "videos": [
+                    {
+                        "id": "tt0903747:1:1",
+                        "title": "Pilot",
+                        "season": 1,
+                        "episode": 1,
+                        "rating": "9.1",
+                        "runtime": 58,
+                        "seasonPoster": "https://img.example/s1-fallback.jpg"
+                    },
+                    {
+                        "id": "tt0903747:2:1",
+                        "title": "Seven Thirty-Seven",
+                        "season": 2,
+                        "episode": 1,
+                        "imdbRating": 0,
+                        "runtime": "47",
+                        "seasonPoster": "https://img.example/s2.jpg"
+                    }
+                ]
+            }),
+            "series",
+        )
+        .unwrap();
+
+        assert_eq!(meta.status.as_deref(), Some("Continuing"));
+        assert_eq!(meta.certification.as_deref(), Some("TV-MA"));
+        assert_eq!(meta.country.as_deref(), Some("US"));
+        assert_eq!(meta.language.as_deref(), Some("EN"));
+        assert_eq!(meta.imdb_id.as_deref(), Some("tt0903747"));
+        assert_eq!(
+            meta.cast,
+            vec!["Bryan Cranston", "Anna Gunn", "Aaron Paul"]
+        );
+        assert_eq!(meta.cast_members.len(), 3);
+        assert_eq!(meta.cast_members[0].name, "Bryan Cranston");
+        assert_eq!(meta.cast_members[0].role.as_deref(), Some("Walter White"));
+        assert_eq!(
+            meta.cast_members[0].photo.as_deref(),
+            Some("https://img.example/bryan.jpg")
+        );
+        assert_eq!(meta.cast_members[1].name, "Anna Gunn");
+        assert_eq!(meta.cast_members[1].role.as_deref(), Some("Skyler White"));
+        assert_eq!(meta.cast_members[2].name, "Aaron Paul");
+        assert_eq!(meta.cast_members[2].role.as_deref(), Some("Jesse Pinkman"));
+
+        assert_eq!(meta.trailers.len(), 2);
+        assert_eq!(meta.trailers[0].title, "Official Trailer");
+        assert_eq!(meta.trailers[0].kind, "Trailer");
+        assert_eq!(
+            meta.trailers[0].url.as_str(),
+            "https://www.youtube.com/watch?v=abc123_XY"
+        );
+        assert_eq!(
+            meta.trailers[0].thumbnail.as_deref(),
+            Some("https://img.youtube.com/vi/abc123_XY/hqdefault.jpg")
+        );
+        assert_eq!(meta.trailers[1].kind, "Teaser");
+        assert_eq!(meta.trailers[1].title, "Season 2 Teaser");
+        assert_eq!(
+            meta.trailer.as_ref().map(Url::as_str),
+            Some("https://www.youtube.com/watch?v=abc123_XY")
+        );
+
+        assert_eq!(
+            meta.season_posters.get(&1).map(String::as_str),
+            Some("https://img.example/s1.jpg")
+        );
+        assert_eq!(
+            meta.season_posters.get(&2).map(String::as_str),
+            Some("https://img.example/s2.jpg")
+        );
+
+        assert_eq!(meta.videos[0].rating.as_deref(), Some("9.1"));
+        assert_eq!(meta.videos[0].runtime.as_deref(), Some("58m"));
+        assert_eq!(meta.videos[1].rating, None);
+        assert_eq!(meta.videos[1].runtime.as_deref(), Some("47m"));
+
+        let serialized = serde_json::to_value(Meta::default()).unwrap();
+        assert!(serialized.get("status").is_none());
+        assert!(serialized.get("cast_members").is_none());
+        assert!(serialized.get("trailers").is_none());
+        assert!(serialized.get("season_posters").is_none());
     }
 }

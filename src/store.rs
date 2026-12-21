@@ -3121,6 +3121,7 @@ mod tests {
             released: released.map(str::to_owned),
             thumbnail: None,
             description: None,
+            ..Default::default()
         };
         let meta = Meta {
             id: "tt700".into(),

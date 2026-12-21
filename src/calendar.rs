@@ -298,6 +298,7 @@ mod tests {
             released: released.map(str::to_owned),
             description: None,
             thumbnail: None,
+            ..Default::default()
         }
     }
 

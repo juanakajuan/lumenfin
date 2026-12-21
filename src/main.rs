@@ -1,6 +1,7 @@
 mod account;
 mod addon;
 mod calendar;
+mod details_enrichment;
 mod discord;
 mod engine;
 mod player;
