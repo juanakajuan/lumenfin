@@ -39,6 +39,7 @@ public struct PlayerScrubBar: View {
     private let onScrubCancel: @MainActor () -> Void
     private let onScrubEnd: @MainActor (Double) -> Void
 
+    @GestureState private var isGestureActive = false
     @State private var dragOrigin: Double?
     @State private var dragTarget: Double = 0
     @State private var trackWidth: CGFloat = 0
@@ -81,27 +82,33 @@ public struct PlayerScrubBar: View {
         return max(currentTime, 0)
     }
 
+    private var displayedTime: Double {
+        dragOrigin != nil ? dragTarget : clampedCurrentTime
+    }
+
     private var playedFraction: CGFloat {
         guard safeDuration > 0 else { return 0 }
-        return CGFloat(min(max(clampedCurrentTime / safeDuration, 0), 1))
+        return CGFloat(min(max(displayedTime / safeDuration, 0), 1))
     }
 
     private var bufferedFraction: CGFloat {
-        guard safeDuration > 0, bufferedTime.isFinite, bufferedTime > clampedCurrentTime else { return 0 }
+        guard safeDuration > 0, bufferedTime.isFinite, bufferedTime > displayedTime else { return 0 }
         return CGFloat(min(max(bufferedTime / safeDuration, 0), 1))
     }
 
     private var activeSegmentAtPlayhead: SkipSegment? {
-        skipSegments.first { $0.contains(clampedCurrentTime, edgeMargin: 0) }
+        skipSegments.first { $0.contains(displayedTime, edgeMargin: 0) }
     }
 
     public var body: some View {
-        let position = Binding<Double>(
-            get: { clampedCurrentTime },
+        let accessibilityPosition = Binding<Double>(
+            get: { displayedTime },
             set: { value in
-                beginScrub()
-                dragTarget = value
-                onScrubChange(value)
+                guard canScrub else { return }
+                let clamped = min(max(value, 0), safeDuration)
+                dragOrigin = nil
+                dragTarget = clamped
+                onScrubEnd(clamped)
             }
         )
 
@@ -110,44 +117,53 @@ public struct PlayerScrubBar: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
 
-            Slider(value: position, in: 0...max(safeDuration, 1)) { editing in
-                if editing {
-                    beginScrub()
-                } else if dragOrigin != nil {
-                    dragOrigin = nil
-                    onScrubEnd(dragTarget)
+            Slider(value: accessibilityPosition, in: 0...max(safeDuration, 1))
+                .opacity(0.02)
+                .allowsHitTesting(false)
+                .disabled(!canScrub)
+                .frame(height: 44)
+                .accessibilityLabel("Playback timeline")
+                .accessibilityValue("\(PlayerTimeFormatter.clock(displayedTime)) of \(PlayerTimeFormatter.clock(safeDuration))")
+                .accessibilityAdjustableAction { direction in
+                    guard canScrub else { return }
+                    let delta = Double(seekInterval)
+                    switch direction {
+                    case .increment: onScrubEnd(min(displayedTime + delta, safeDuration))
+                    case .decrement: onScrubEnd(max(displayedTime - delta, 0))
+                    @unknown default: break
+                    }
                 }
-            }
-            .opacity(0.02)
-            .disabled(!canScrub)
-            .frame(height: 44)
-            .accessibilityLabel("Playback timeline")
-            .accessibilityValue("\(PlayerTimeFormatter.clock(clampedCurrentTime)) of \(PlayerTimeFormatter.clock(safeDuration))")
-            .accessibilityAdjustableAction { direction in
-                guard canScrub else { return }
-                let delta = Double(seekInterval)
-                switch direction {
-                case .increment: onScrubEnd(min(clampedCurrentTime + delta, safeDuration))
-                case .decrement: onScrubEnd(max(clampedCurrentTime - delta, 0))
-                @unknown default: break
-                }
-            }
         }
         .frame(height: 44)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { trackWidth = $0 }
         .contentShape(Rectangle())
         .highPriorityGesture(
-            SpatialTapGesture().onEnded { tap in
-                guard canScrub, trackWidth > 0 else { return }
-                dragOrigin = nil
-                let fraction = min(max(tap.location.x / trackWidth, 0), 1)
-                onScrubEnd(safeDuration * fraction)
-            }
+            DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                .updating($isGestureActive) { _, active, _ in
+                    active = true
+                }
+                .onChanged { value in
+                    guard canScrub, trackWidth > 0 else { return }
+                    let target = time(for: value.location.x)
+                    beginScrub()
+                    dragTarget = target
+                    onScrubChange(target)
+                }
+                .onEnded { value in
+                    guard canScrub, trackWidth > 0 else {
+                        cancelScrub()
+                        return
+                    }
+                    let finalTime = time(for: value.location.x)
+                    dragOrigin = nil
+                    dragTarget = finalTime
+                    onScrubEnd(finalTime)
+                }
         )
         .overlay {
             if let dragOrigin {
                 HStack(spacing: 6) {
-                    Text("\(PlayerTimeFormatter.clock(clampedCurrentTime))  \(PlayerTimeFormatter.signedDelta(clampedCurrentTime - dragOrigin))")
+                    Text("\(PlayerTimeFormatter.clock(displayedTime))  \(PlayerTimeFormatter.signedDelta(displayedTime - dragOrigin))")
                         .font(.subheadline.monospacedDigit())
                         .foregroundStyle(LumenfinTheme.fgPrimary)
 
@@ -169,9 +185,18 @@ public struct PlayerScrubBar: View {
         }
         .environment(\.layoutDirection, .leftToRight)
         .onDisappear { cancelScrub() }
+        .onChange(of: isGestureActive) { _, active in
+            if !active { cancelScrub() }
+        }
         .onChange(of: canScrub) { _, enabled in
             if !enabled { cancelScrub() }
         }
+    }
+
+    private func time(for locationX: CGFloat) -> Double {
+        guard trackWidth > 0, safeDuration > 0 else { return 0 }
+        let fraction = min(max(Double(locationX / trackWidth), 0), 1)
+        return fraction * safeDuration
     }
 
     @ViewBuilder
@@ -205,7 +230,7 @@ public struct PlayerScrubBar: View {
                         let endFrac = CGFloat(min(max(segment.endTime / safeDuration, startFrac), 1))
                         let segWidth = max(4, (endFrac - startFrac) * usableWidth)
                         let segX = min(startFrac * usableWidth, max(0, usableWidth - segWidth))
-                        let isActive = segment.contains(clampedCurrentTime, edgeMargin: 0)
+                        let isActive = segment.contains(displayedTime, edgeMargin: 0)
 
                         RoundedRectangle(cornerRadius: trackHeight / 2, style: .continuous)
                             .fill(LumenfinTheme.notice)

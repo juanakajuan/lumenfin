@@ -94,6 +94,61 @@ final class PlayerTests: XCTestCase {
     }
 
     @MainActor
+    func testScrubBarDrag() throws {
+        let url = try fixtureURL()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--verify-play-url", url, "--verify-play-title", "Drag Scrub Test"]
+        app.launch()
+
+        let pause = app.buttons["Pause"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 10))
+        pause.tap()
+        let play = app.buttons["Play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 3))
+
+        let timeline = app.sliders["Playback timeline"]
+        XCTAssertTrue(timeline.waitForExistence(timeout: 3))
+
+        timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5)).tap()
+        XCTAssertTrue(waitForTimestamp("00:03", on: timeline))
+
+        let thumbStart = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
+        let dragEnd = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
+        thumbStart.press(forDuration: 0.02, thenDragTo: dragEnd)
+        XCTAssertTrue(waitForTimestamp("00:09", on: timeline) || waitForTimestamp("00:08", on: timeline))
+        let bubbleTexts = app.staticTexts.allElementsBoundByIndex.map(\.label)
+        XCTAssertFalse(
+            bubbleTexts.contains(where: { $0.contains("+00:") || $0.contains("-00:") }),
+            "Scrub bubble should dismiss after release, texts=\(bubbleTexts)"
+        )
+
+        let dragUpStart = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
+        let dragUpEnd = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: -1.5))
+        dragUpStart.press(forDuration: 0.15, thenDragTo: dragUpEnd)
+        XCTAssertTrue(waitForTimestamp("00:04", on: timeline) || waitForTimestamp("00:03", on: timeline))
+
+        let trackStart = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.5))
+        let backEnd = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.17, dy: 0.5))
+        trackStart.press(forDuration: 0.15, thenDragTo: backEnd)
+        XCTAssertTrue(waitForTimestamp("00:02", on: timeline) || waitForTimestamp("00:01", on: timeline))
+
+        play.tap()
+        XCTAssertTrue(pause.waitForExistence(timeout: 3))
+        let playDragStart = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.20, dy: 0.5))
+        let playDragEnd = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5))
+        playDragStart.press(forDuration: 0.05, thenDragTo: playDragEnd)
+        let advancedAfterDrag = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == '00:08 of 00:12' OR value == '00:09 of 00:12' OR value == '00:10 of 00:12'"),
+            object: timeline
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [advancedAfterDrag], timeout: 4), .completed)
+
+        app.buttons["Close Player"].tap()
+        XCTAssertTrue(timeline.waitForNonExistence(timeout: 3))
+    }
+
+    @MainActor
     private func waitQuickly(timeout: TimeInterval = 1.5, condition: () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
