@@ -184,16 +184,31 @@ fn format_runtime(v: &Value) -> Option<String> {
     }
     Some(raw)
 }
+fn parse_cast_photo(v: &Value) -> Option<String> {
+    if let Some(url) = http(&v["photo"])
+        .or_else(|| http(&v["image"]))
+        .or_else(|| http(&v["avatar"]))
+        .or_else(|| http(&v["profile"]))
+        .or_else(|| http(&v["profile_path"]))
+        .or_else(|| http(&v["profilePath"]))
+    {
+        return Some(url.into());
+    }
+    let path = text(&v["profile_path"]).or_else(|| text(&v["profilePath"]))?;
+    if path.starts_with('/') && path.len() > 1 && !path.chars().any(char::is_whitespace) {
+        return Url::parse(&format!("https://image.tmdb.org/t/p/w300{path}"))
+            .ok()
+            .map(Into::into);
+    }
+    None
+}
 fn parse_cast_member(v: &Value) -> Option<CastMember> {
     if !v.is_object() {
         return None;
     }
     let name = text(&v["name"])?;
     let role = text(&v["character"]).or_else(|| text(&v["role"]));
-    let photo = http(&v["photo"])
-        .or_else(|| http(&v["profile_path"]))
-        .or_else(|| http(&v["image"]))
-        .map(Into::into);
+    let photo = parse_cast_photo(v);
     Some(CastMember { name, role, photo })
 }
 fn push_cast_member(out: &mut Vec<CastMember>, member: CastMember) {
@@ -1322,5 +1337,48 @@ mod tests {
         assert!(serialized.get("cast_members").is_none());
         assert!(serialized.get("trailers").is_none());
         assert!(serialized.get("season_posters").is_none());
+    }
+
+    #[test]
+    fn parse_cast_member_resolves_relative_tmdb_profile_paths_and_aliases() {
+        let meta = Meta::parse(
+            &json!({
+                "id": "tt0372784",
+                "type": "movie",
+                "name": "Batman Begins",
+                "credits_cast": [
+                    {
+                        "name": "Christian Bale",
+                        "character": "Bruce Wayne",
+                        "profile_path": "/b7fTC9WFkgqGOv77mLQtmD4Htuy.jpg"
+                    },
+                    {
+                        "name": "Michael Caine",
+                        "role": "Alfred",
+                        "profilePath": "/bVZRMlpjTAO2pJK6v90buFgVbSW.jpg"
+                    },
+                    {
+                        "name": "Ken Watanabe",
+                        "avatar": "https://img.example/ken.jpg"
+                    }
+                ]
+            }),
+            "movie",
+        )
+        .unwrap();
+
+        assert_eq!(meta.cast_members.len(), 3);
+        assert_eq!(
+            meta.cast_members[0].photo.as_deref(),
+            Some("https://image.tmdb.org/t/p/w300/b7fTC9WFkgqGOv77mLQtmD4Htuy.jpg")
+        );
+        assert_eq!(
+            meta.cast_members[1].photo.as_deref(),
+            Some("https://image.tmdb.org/t/p/w300/bVZRMlpjTAO2pJK6v90buFgVbSW.jpg")
+        );
+        assert_eq!(
+            meta.cast_members[2].photo.as_deref(),
+            Some("https://img.example/ken.jpg")
+        );
     }
 }

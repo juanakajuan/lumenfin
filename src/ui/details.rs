@@ -1905,6 +1905,7 @@ impl Session {
                     .child(
                         img(image)
                             .size_full()
+                            .aspect_square()
                             .rounded_full()
                             .object_fit(ObjectFit::Cover),
                     )
@@ -3367,10 +3368,11 @@ impl Session {
 mod tests {
     use super::{
         HeroCta, HeroCtaAction, actor_initials, auto_scroll_target_index, build_hero_cta,
-        focus_episode_index, format_release_date, normalize_status,
+        focus_episode_index, format_release_date, merged_cast, normalize_status,
     };
     use crate::{
-        addon::{Meta, Video},
+        addon::{CastMember, Meta, Video},
+        details_enrichment::DetailsEnrichment,
         store::EpisodeWatchState,
     };
     use chrono::NaiveDate;
@@ -3405,6 +3407,57 @@ mod tests {
         assert_eq!(actor_initials("Uma Thurman"), "UT");
         assert_eq!(actor_initials("Zendaya"), "Z");
         assert_eq!(actor_initials("   "), "?");
+    }
+
+    #[test]
+    fn merged_cast_applies_movie_cast_photos_in_billing_order() {
+        let meta = Meta {
+            id: "tt0372784".into(),
+            kind: "movie".into(),
+            name: "Batman Begins".into(),
+            cast: vec![
+                "Christian Bale".into(),
+                "Michael Caine".into(),
+                "Ken Watanabe".into(),
+            ],
+            ..Default::default()
+        };
+        let enrichment = DetailsEnrichment {
+            cast: vec![
+                CastMember {
+                    name: "Christian Bale".into(),
+                    role: None,
+                    photo: Some("https://m.media-amazon.com/images/M/cb._V1_UX300_.jpg".into()),
+                },
+                CastMember {
+                    name: "Michael Caine".into(),
+                    role: None,
+                    photo: None,
+                },
+                CastMember {
+                    name: "Ken Watanabe".into(),
+                    role: None,
+                    photo: Some("https://m.media-amazon.com/images/M/kw._V1_UX300_.jpg".into()),
+                },
+            ],
+            ..Default::default()
+        };
+
+        let merged = merged_cast(&meta, Some(&enrichment));
+        let names: Vec<&str> = merged.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["Christian Bale", "Michael Caine", "Ken Watanabe"]
+        );
+        assert_eq!(
+            merged[0].photo.as_deref(),
+            Some("https://m.media-amazon.com/images/M/cb._V1_UX300_.jpg")
+        );
+        assert_eq!(merged[1].photo, None);
+        assert_eq!(
+            merged[2].photo.as_deref(),
+            Some("https://m.media-amazon.com/images/M/kw._V1_UX300_.jpg")
+        );
     }
 
     #[test]

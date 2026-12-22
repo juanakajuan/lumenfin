@@ -1041,6 +1041,8 @@ pub struct Screen {
     pub description_expanded: bool,
     pub details_enrichment: Option<details_enrichment::DetailsEnrichment>,
     pub details_enrichment_requested: bool,
+    pub details_enrichment_in_flight: bool,
+    pub details_cast_photos_requested: HashSet<String>,
     pub details_season_mode: SeasonDisplayMode,
     pub details_hovered_season: Option<u32>,
     pub details_trailer_category: Option<String>,
@@ -1096,6 +1098,8 @@ impl Screen {
             description_expanded: false,
             details_enrichment: None,
             details_enrichment_requested: false,
+            details_enrichment_in_flight: false,
+            details_cast_photos_requested: HashSet::new(),
             details_season_mode: SeasonDisplayMode::Posters,
             details_hovered_season: None,
             details_trailer_category: None,
@@ -1349,7 +1353,8 @@ pub enum Message {
     Suggestions(u64, Vec<Meta>),
     Shelf(u64, usize, Result<Vec<Meta>, String>),
     Details(u64, Result<Box<Meta>, String>),
-    DetailsEnriched(u64, String, details_enrichment::DetailsEnrichment),
+    DetailsEnriched(u64, String, Option<details_enrichment::DetailsEnrichment>),
+    CastPhotosEnriched(u64, String, Vec<addon::CastMember>),
     PlayingMeta(u64, Result<Box<Meta>, String>),
     HistoryMeta(Box<Meta>),
     Sources(u64, usize, Result<Vec<Stream>, String>),
@@ -5478,8 +5483,34 @@ impl Session {
                 }
             }
             Message::DetailsEnriched(g, meta_id, enrichment) if g == self.generation => {
-                if self.screen.title.as_ref().is_some_and(|m| m.id == meta_id) {
-                    self.screen.details_enrichment = Some(enrichment);
+                if let Some(current_meta) = self
+                    .screen
+                    .title
+                    .as_ref()
+                    .filter(|m| m.id == meta_id)
+                    .cloned()
+                {
+                    self.screen.details_enrichment_in_flight = false;
+                    if let Some(incoming) = enrichment {
+                        self.screen
+                            .details_enrichment
+                            .get_or_insert_default()
+                            .merge(incoming);
+                    }
+                    self.maybe_fetch_cast_photos(&current_meta);
+                }
+            }
+            Message::CastPhotosEnriched(g, meta_id, members) if g == self.generation => {
+                if self.screen.title.as_ref().is_some_and(|m| m.id == meta_id)
+                    && !members.is_empty()
+                {
+                    self.screen
+                        .details_enrichment
+                        .get_or_insert_default()
+                        .merge(details_enrichment::DetailsEnrichment {
+                            cast: members,
+                            ..Default::default()
+                        });
                 }
             }
             Message::PlayingMeta(g, result) if g == self.playback_generation => {
@@ -5831,32 +5862,64 @@ impl Session {
         self.task(move || Message::Shelf(g, index, addon.catalog(&catalog, &query, &genre, skip)));
     }
 
-    fn maybe_fetch_details_enrichment(&mut self, meta: &Meta) {
-        if self.screen.details_enrichment_requested || meta.local.is_some() {
+    fn has_remote_meta_addon(&self, meta: &Meta) -> bool {
+        self.data
+            .addons
+            .iter()
+            .any(|a| a.supports("meta", &meta.kind, &meta.id) && !addon::is_loopback_url(&a.url))
+    }
+
+    fn maybe_fetch_cast_photos(&mut self, meta: &Meta) {
+        if meta.local.is_some() || !self.has_remote_meta_addon(meta) {
             return;
         }
-        if !(meta.kind == "series" || !meta.videos.is_empty()) {
+        let names = details_enrichment::missing_cast_photo_names(
+            meta,
+            self.screen.details_enrichment.as_ref(),
+            &self.screen.details_cast_photos_requested,
+        );
+        if names.is_empty() {
             return;
         }
-        let Some(imdb_id) = details_enrichment::resolve_imdb_id(meta) else {
-            return;
-        };
-        let has_remote_meta_addon =
-            self.data.addons.iter().any(|a| {
-                a.supports("meta", &meta.kind, &meta.id) && !addon::is_loopback_url(&a.url)
-            });
-        if !has_remote_meta_addon {
-            return;
+        for name in &names {
+            self.screen
+                .details_cast_photos_requested
+                .insert(name.to_ascii_lowercase());
         }
-        self.screen.details_enrichment_requested = true;
         let g = self.generation;
         let meta_id = meta.id.clone();
         let tx = self.tx.clone();
         thread::spawn(move || {
-            if let Some(enrichment) = details_enrichment::fetch_tvmaze_enrichment(&imdb_id) {
-                let _ = tx.send_blocking(Message::DetailsEnriched(g, meta_id, enrichment));
+            let members = details_enrichment::fetch_cast_photos(&names);
+            if !members.is_empty() {
+                let _ = tx.send_blocking(Message::CastPhotosEnriched(g, meta_id, members));
             }
         });
+    }
+
+    fn maybe_fetch_details_enrichment(&mut self, meta: &Meta) {
+        if meta.local.is_some() || !self.has_remote_meta_addon(meta) {
+            return;
+        }
+        let is_series = meta.kind == "series" || !meta.videos.is_empty();
+        if is_series
+            && !self.screen.details_enrichment_requested
+            && let Some(imdb_id) = details_enrichment::resolve_imdb_id(meta)
+        {
+            self.screen.details_enrichment_requested = true;
+            self.screen.details_enrichment_in_flight = true;
+            let g = self.generation;
+            let meta_id = meta.id.clone();
+            let tx = self.tx.clone();
+            thread::spawn(move || {
+                let enrichment = details_enrichment::fetch_tvmaze_enrichment(&imdb_id);
+                let _ = tx.send_blocking(Message::DetailsEnriched(g, meta_id, enrichment));
+            });
+            return;
+        }
+        if !self.screen.details_enrichment_in_flight {
+            self.maybe_fetch_cast_photos(meta);
+        }
     }
 
     fn fetch_details_meta(&mut self, m: Meta) {
