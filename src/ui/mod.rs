@@ -902,11 +902,14 @@ impl Render for Session {
         }
 
         let page = self.screen.page;
-        let vw = window.viewport_size().width;
+        let viewport = window.viewport_size();
+        let vw = viewport.width;
+        let vh = viewport.height;
         let standard = self.data.nav_style == NavStyle::Standard;
         let full_bleed = matches!(page, Page::Details | Page::UserProfiles | Page::Intro);
         let side_offset = if standard && !full_bleed { 84.0 } else { 0.0 };
         let content_width = (f32::from(vw) / scale - side_offset).max(0.0);
+        let content_height = (f32::from(vh) / scale - TOP_NAV_INSET).max(0.0);
         let hero_width = content_width.max(320.0);
         let board_grid = GridLayout::compute(content_width - 64.0, 162.0, 16.0, 2, 24, 110.0);
         let board_cw = GridLayout::compute(content_width - 64.0, 288.0, 14.0, 1, 16, 200.0);
@@ -927,7 +930,7 @@ impl Render for Session {
             Page::Discover => self.render_discover(discover_grid, cx),
             Page::Library => self.render_library(false, library_grid, cx),
             Page::ContinueWatching => self.render_library(true, library_cw, cx),
-            Page::Calendar => self.render_calendar(cx),
+            Page::Calendar => self.render_calendar(content_width, content_height, cx),
             Page::Addons => self.render_addons(cx),
             Page::Settings => self.render_settings(cx),
             Page::Search => self.render_search(board_grid, cx),

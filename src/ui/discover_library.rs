@@ -20,6 +20,116 @@ use chrono::{Datelike, Local, NaiveDate};
 use gpui::{prelude::*, *};
 use std::cmp::Reverse;
 
+const CALENDAR_ROW_MIN_H: f32 = 100.0;
+const CALENDAR_GRID_GAP: f32 = 4.0;
+const CALENDAR_RIGHT_PANEL_W: f32 = 380.0;
+const CALENDAR_PAGE_PAD_X: f32 = 56.0;
+const CALENDAR_COLUMN_GAP: f32 = 20.0;
+const CALENDAR_VERTICAL_CHROME: f32 = 116.0;
+const CALENDAR_POSTER_MIN_H: f32 = 42.0;
+const CALENDAR_POSTER_MAX_H: f32 = 126.0;
+const CALENDAR_OVERFLOW_PILL_W: f32 = 32.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CalendarPosterLayout {
+    shown: usize,
+    width: f32,
+    height: f32,
+    radius: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CalendarCellMetrics {
+    cell_padding: f32,
+    cell_gap: f32,
+    cell_inner_width: f32,
+    max_poster_height: f32,
+    poster_gap: f32,
+}
+
+impl CalendarCellMetrics {
+    fn compute(content_width: f32, content_height: f32, week_rows: usize) -> Self {
+        let rows = week_rows.max(1) as f32;
+        let left_w =
+            (content_width - CALENDAR_PAGE_PAD_X - CALENDAR_COLUMN_GAP - CALENDAR_RIGHT_PANEL_W)
+                .max(0.0);
+        let cell_w = ((left_w - 6.0 * CALENDAR_GRID_GAP) / 7.0).max(64.0);
+        let grid_h = (content_height - CALENDAR_VERTICAL_CHROME).max(0.0);
+        let row_h = ((grid_h - (rows - 1.0) * CALENDAR_GRID_GAP) / rows).max(CALENDAR_ROW_MIN_H);
+
+        let spacious = row_h >= 120.0;
+        let cell_padding = if spacious { 8.0 } else { 6.0 };
+        let cell_gap = if spacious { 6.0 } else { 5.0 };
+        let poster_gap = if spacious { 6.0 } else { 4.0 };
+        let cell_inner_width = (cell_w - 2.0 * cell_padding - 4.0).max(32.0);
+        let chrome_h = 2.0 * cell_padding + 4.0 + 24.0 + 6.0 + 2.0 * cell_gap + 4.0;
+        let max_poster_height =
+            (row_h - chrome_h).clamp(CALENDAR_POSTER_MIN_H, CALENDAR_POSTER_MAX_H);
+
+        Self {
+            cell_padding,
+            cell_gap,
+            cell_inner_width,
+            max_poster_height,
+            poster_gap,
+        }
+    }
+
+    fn poster_dims(self, avail_w_each: f32) -> (f32, f32, f32) {
+        let max_h = self.max_poster_height.floor().max(CALENDAR_POSTER_MIN_H);
+        let width = (max_h * (2.0 / 3.0)).min(avail_w_each).floor().max(28.0);
+        let height = (width * 1.5).round().clamp(CALENDAR_POSTER_MIN_H, max_h);
+        let radius = if height >= 72.0 { 8.0 } else { 6.0 };
+        (width, height, radius)
+    }
+
+    fn multi_poster_layout(self, episode_count: usize) -> CalendarPosterLayout {
+        if episode_count == 0 {
+            return CalendarPosterLayout {
+                shown: 0,
+                width: 28.0,
+                height: CALENDAR_POSTER_MIN_H,
+                radius: 6.0,
+            };
+        }
+        if episode_count <= 3 {
+            let count_f = episode_count as f32;
+            let avail_each = (self.cell_inner_width - (count_f - 1.0) * self.poster_gap) / count_f;
+            if avail_each >= 28.0 {
+                let (width, height, radius) = self.poster_dims(avail_each);
+                return CalendarPosterLayout {
+                    shown: episode_count,
+                    width,
+                    height,
+                    radius,
+                };
+            }
+        }
+        for shown in (1..=episode_count.min(3)).rev() {
+            let shown_f = shown as f32;
+            let avail_each =
+                (self.cell_inner_width - CALENDAR_OVERFLOW_PILL_W - shown_f * self.poster_gap)
+                    / shown_f;
+            if avail_each >= 28.0 {
+                let (width, height, radius) = self.poster_dims(avail_each);
+                return CalendarPosterLayout {
+                    shown,
+                    width,
+                    height,
+                    radius,
+                };
+            }
+        }
+        let (width, height, radius) = self.poster_dims(28.0);
+        CalendarPosterLayout {
+            shown: 1,
+            width,
+            height,
+            radius,
+        }
+    }
+}
+
 fn kind_label(kind: &str) -> String {
     match kind {
         "movie" => "Movie".into(),
@@ -1309,7 +1419,12 @@ impl Session {
             )
     }
 
-    pub fn render_calendar(&mut self, cx: &Context<Self>) -> Div {
+    pub fn render_calendar(
+        &mut self,
+        content_width: f32,
+        content_height: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let year = self.screen.calendar_year;
         let month = self.screen.calendar_month.clamp(1, 12);
         let total_days = days_in_month(year, month);
@@ -1460,7 +1575,11 @@ impl Session {
             .child(month_selector)
             .child(refresh_btn);
 
-        let mut weekday_header = div().w_full().grid().grid_cols(7).gap(sp(2.));
+        let mut weekday_header = div()
+            .w_full()
+            .grid()
+            .grid_cols(7)
+            .gap(sp(CALENDAR_GRID_GAP));
         for label in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] {
             weekday_header = weekday_header.child(
                 div()
@@ -1474,15 +1593,188 @@ impl Session {
             );
         }
 
-        let mut day_grid = div().w_full().grid().grid_cols(7).gap(sp(4.)).flex_1();
+        let used_cells = leading_blanks + total_days as usize;
+        let trailing_blanks = (7 - (used_cells % 7)) % 7;
+        let total_cells = used_cells + trailing_blanks;
+        let week_rows = (total_cells / 7).max(1);
+        let metrics = CalendarCellMetrics::compute(content_width, content_height, week_rows);
+
+        let mut cells: Vec<AnyElement> = Vec::with_capacity(total_cells);
         for _ in 0..leading_blanks {
-            day_grid = day_grid.child(div().min_h(sp(92.)).rounded(sp(10.)).bg(ca(CELL_EMPTY_BG)));
+            cells.push(
+                div()
+                    .h_full()
+                    .rounded(sp(10.))
+                    .bg(ca(CELL_EMPTY_BG))
+                    .into_any_element(),
+            );
         }
 
         for day in 1..=total_days {
             let is_selected = day == selected_day;
             let is_today = year == today.year() && month == today.month() && day == today.day();
             let cell_date = NaiveDate::from_ymd_opt(year, month, day).unwrap_or(today);
+            let day_eps = episodes_by_day.get(&day);
+            let single_ep = day_eps.and_then(|eps| (eps.len() == 1).then(|| &eps[0]));
+            let ep_count = day_eps.map_or(0, Vec::len);
+            let day_tip = if ep_count == 0 {
+                format!("{} {}, {} — No episodes", month_name(month), day, year)
+            } else if ep_count == 1 {
+                format!("{} {}, {} — 1 episode", month_name(month), day, year)
+            } else {
+                format!(
+                    "{} {}, {} — {ep_count} episodes",
+                    month_name(month),
+                    day,
+                    year
+                )
+            };
+
+            if let Some(ep) = single_ep {
+                let is_future = ep.released > today;
+                let (dot_color, pill_bg, pill_fg) = if ep.watched {
+                    (c(ACTION), rgba(0x0b1610cc), c(ACTION))
+                } else if is_future {
+                    (c(NOTICE), rgba(0x1f1908cc), c(NOTICE))
+                } else {
+                    (c(ACCENT), rgba(0x141024cc), c(ACCENT))
+                };
+                let blur_spoiler = self.data.blur_unwatched && !ep.watched;
+                let art_candidates: [&Option<String>; 3] = if blur_spoiler {
+                    [&ep.meta.background, &ep.meta.poster, &None]
+                } else {
+                    [&ep.meta.background, &ep.thumbnail, &ep.meta.poster]
+                };
+
+                let day_badge = if is_today {
+                    div()
+                        .size(sp(24.))
+                        .rounded_full()
+                        .bg(c(ACCENT))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgba(0xffffffff))
+                        .child(day.to_string())
+                } else {
+                    div()
+                        .h(sp(24.))
+                        .px(sp(6.))
+                        .rounded_full()
+                        .bg(rgba(0x00000088))
+                        .flex()
+                        .items_center()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgba(0xffffffff))
+                        .child(day.to_string())
+                };
+
+                let top_row = div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(day_badge)
+                    .child(
+                        div()
+                            .px(sp(6.))
+                            .py(sp(1.))
+                            .rounded_full()
+                            .bg(pill_bg)
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(pill_fg)
+                            .child(format!("S{:02}E{:02}", ep.season, ep.episode)),
+                    );
+
+                let bottom_info = div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(sp(5.))
+                    .child(
+                        div()
+                            .size(sp(6.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(dot_color),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgba(0xffffffff))
+                            .truncate()
+                            .child(ep.meta.name.clone()),
+                    );
+
+                cells.push(
+                    div()
+                        .id(("cal-day", day))
+                        .relative()
+                        .h_full()
+                        .rounded(sp(10.))
+                        .overflow_hidden()
+                        .bg(c(CARD_BG))
+                        .border_2()
+                        .border_color(if is_selected {
+                            ca(BORDER_ACTIVE)
+                        } else {
+                            ca(TRANSPARENT)
+                        })
+                        .cursor_pointer()
+                        .hover(|s| {
+                            s.border_color(if is_selected {
+                                ca(BORDER_ACTIVE)
+                            } else {
+                                ca(BORDER_MEDIUM)
+                            })
+                        })
+                        .child(div().absolute().inset_0().child(art_cover_rounded_chain(
+                            self,
+                            &[
+                                art_candidates[0].as_ref(),
+                                art_candidates[1].as_ref(),
+                                art_candidates[2].as_ref(),
+                            ],
+                            8.,
+                            None,
+                        )))
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .h(sp(42.))
+                                .bg(player_scrim_top()),
+                        )
+                        .child(div().absolute().inset_0().bg(cw_card_scrim()))
+                        .child(
+                            div()
+                                .relative()
+                                .size_full()
+                                .p(sp(metrics.cell_padding))
+                                .flex()
+                                .flex_col()
+                                .justify_between()
+                                .child(top_row)
+                                .child(bottom_info),
+                        )
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.screen.calendar_selected_day = day;
+                            cx.notify();
+                        }))
+                        .tip(day_tip)
+                        .into_any_element(),
+                );
+                continue;
+            }
 
             let day_badge = if is_today {
                 div()
@@ -1519,10 +1811,10 @@ impl Session {
                 .justify_between()
                 .child(day_badge);
 
-            let mut posters_row = row().gap(sp(4.));
+            let mut posters_row = row().gap(sp(metrics.poster_gap));
             let mut dots_row = row().gap(sp(4.));
 
-            if let Some(eps) = episodes_by_day.get(&day) {
+            if let Some(eps) = day_eps {
                 let all_watched = eps.iter().all(|ep| ep.watched);
                 let is_future = cell_date > today;
                 let (pill_bg, pill_fg) = if all_watched {
@@ -1544,23 +1836,25 @@ impl Session {
                         .child(eps.len().to_string()),
                 );
 
-                for ep in eps.iter().take(2) {
+                let layout = metrics.multi_poster_layout(eps.len());
+                for ep in eps.iter().take(layout.shown) {
                     posters_row = posters_row.child(
                         div()
-                            .w(sp(28.))
-                            .h(sp(42.))
-                            .rounded(sp(6.))
+                            .w(sp(layout.width))
+                            .h(sp(layout.height))
+                            .flex_shrink_0()
+                            .rounded(sp(layout.radius))
                             .overflow_hidden()
                             .bg(c(CARD_BG))
                             .child(art_cover_rounded_chain(
                                 self,
                                 &[ep.meta.poster.as_ref(), ep.meta.background.as_ref()],
-                                6.,
+                                layout.radius,
                                 None,
                             )),
                     );
                 }
-                if eps.len() > 2 {
+                if eps.len() > layout.shown {
                     posters_row = posters_row.child(
                         div()
                             .px(sp(5.))
@@ -1570,7 +1864,8 @@ impl Session {
                             .text_xs()
                             .font_weight(FontWeight::BOLD)
                             .text_color(c(ACCENT))
-                            .child(format!("+{}", eps.len() - 2)),
+                            .whitespace_nowrap()
+                            .child(format!("+{}", eps.len() - layout.shown)),
                     );
                 }
 
@@ -1586,25 +1881,11 @@ impl Session {
                 }
             }
 
-            let ep_count = episodes_by_day.get(&day).map_or(0, Vec::len);
-            let day_tip = if ep_count == 0 {
-                format!("{} {}, {} — No episodes", month_name(month), day, year)
-            } else if ep_count == 1 {
-                format!("{} {}, {} — 1 episode", month_name(month), day, year)
-            } else {
-                format!(
-                    "{} {}, {} — {ep_count} episodes",
-                    month_name(month),
-                    day,
-                    year
-                )
-            };
-
-            day_grid = day_grid.child(
+            cells.push(
                 div()
                     .id(("cal-day", day))
-                    .min_h(sp(92.))
-                    .p(sp(6.))
+                    .h_full()
+                    .p(sp(metrics.cell_padding))
                     .rounded(sp(10.))
                     .overflow_hidden()
                     .bg(if is_selected {
@@ -1621,7 +1902,7 @@ impl Session {
                     .flex()
                     .flex_col()
                     .justify_between()
-                    .gap(sp(5.))
+                    .gap(sp(metrics.cell_gap))
                     .cursor_pointer()
                     .hover(|s| s.bg(ca(SURFACE_HOVER)))
                     .child(day_header)
@@ -1631,14 +1912,40 @@ impl Session {
                         s.screen.calendar_selected_day = day;
                         cx.notify();
                     }))
-                    .tip(day_tip),
+                    .tip(day_tip)
+                    .into_any_element(),
             );
         }
 
-        let used_cells = leading_blanks + total_days as usize;
-        let trailing_blanks = (7 - (used_cells % 7)) % 7;
         for _ in 0..trailing_blanks {
-            day_grid = day_grid.child(div().min_h(sp(92.)).rounded(sp(10.)).bg(ca(CELL_EMPTY_BG)));
+            cells.push(
+                div()
+                    .h_full()
+                    .rounded(sp(10.))
+                    .bg(ca(CELL_EMPTY_BG))
+                    .into_any_element(),
+            );
+        }
+
+        let mut day_grid = div()
+            .w_full()
+            .min_h_full()
+            .flex()
+            .flex_col()
+            .gap(sp(CALENDAR_GRID_GAP));
+        let mut cell_iter = cells.into_iter();
+        for _ in 0..week_rows {
+            let mut week_row = div()
+                .w_full()
+                .flex_1()
+                .min_h(sp(CALENDAR_ROW_MIN_H))
+                .grid()
+                .grid_cols(7)
+                .gap(sp(CALENDAR_GRID_GAP));
+            for cell in cell_iter.by_ref().take(7) {
+                week_row = week_row.child(cell);
+            }
+            day_grid = day_grid.child(week_row);
         }
 
         let left_col = div()
@@ -1649,14 +1956,22 @@ impl Session {
             .flex_col()
             .gap(sp(14.))
             .child(top_bar)
-            .child(weekday_header)
             .child(
                 div()
-                    .id(("cal-grid-scroll", self.generation))
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .child(day_grid),
+                    .flex()
+                    .flex_col()
+                    .gap(sp(6.))
+                    .child(weekday_header)
+                    .child(
+                        div()
+                            .id(("cal-grid-scroll", self.generation))
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(day_grid),
+                    ),
             );
 
         let mut side_list = div()
@@ -3500,5 +3815,65 @@ impl Session {
                         ),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CALENDAR_POSTER_MAX_H, CALENDAR_POSTER_MIN_H, CalendarCellMetrics};
+
+    #[test]
+    fn calendar_cell_metrics_scales_posters_down_as_episode_count_grows() {
+        let compact = CalendarCellMetrics::compute(1280.0, 620.0, 6);
+        let compact_two = compact.multi_poster_layout(2);
+        assert_eq!(compact_two.height, CALENDAR_POSTER_MIN_H);
+        assert!(compact_two.width >= 28.0);
+
+        let hd = CalendarCellMetrics::compute(1920.0, 1080.0 - 76.0, 5);
+        let two = hd.multi_poster_layout(2);
+        let three = hd.multi_poster_layout(3);
+        let five = hd.multi_poster_layout(5);
+        assert_eq!(two.shown, 2);
+        assert_eq!(three.shown, 3);
+        assert!(two.width >= three.width);
+        assert!(three.width >= five.width);
+        assert!(two.height > 80.0 && two.height <= CALENDAR_POSTER_MAX_H);
+
+        let qhd = CalendarCellMetrics::compute(2560.0, 1440.0 - 76.0, 5);
+        assert_eq!(qhd.multi_poster_layout(2).height, CALENDAR_POSTER_MAX_H);
+    }
+
+    #[test]
+    fn calendar_multi_poster_layout_never_overflows_cell_inner_width() {
+        for &(w, h, rows) in &[
+            (1024.0, 640.0, 6),
+            (1280.0, 820.0 - 76.0, 5),
+            (1920.0, 1080.0 - 76.0, 5),
+            (2560.0, 1440.0 - 76.0, 5),
+        ] {
+            let m = CalendarCellMetrics::compute(w, h, rows);
+            for count in 2..=6 {
+                let layout = m.multi_poster_layout(count);
+                assert!(layout.shown >= 1 && layout.shown <= count);
+                if layout.shown == count {
+                    let used = layout.shown as f32 * layout.width
+                        + (layout.shown - 1) as f32 * m.poster_gap;
+                    assert!(
+                        used <= m.cell_inner_width + 0.5,
+                        "overflow for ({w}x{h}, rows={rows}, count={count}): used={used} > inner={}",
+                        m.cell_inner_width
+                    );
+                } else if layout.shown > 1 {
+                    let used = layout.shown as f32 * layout.width
+                        + layout.shown as f32 * m.poster_gap
+                        + 32.0;
+                    assert!(
+                        used <= m.cell_inner_width + 0.5,
+                        "overflow+pill for ({w}x{h}, rows={rows}, count={count}): used={used} > inner={}",
+                        m.cell_inner_width
+                    );
+                }
+            }
+        }
     }
 }
