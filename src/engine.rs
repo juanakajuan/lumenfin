@@ -1636,21 +1636,21 @@ mod tests {
     };
 
     #[test]
-    fn rewrites_stremio_local_and_magnet_urls() {
+    fn rewrites_local_torrent_and_magnet_urls() {
         let base = Url::parse("http://127.0.0.1:41234/").unwrap();
         let hash = "0123456789abcdef0123456789abcdef01234567";
-        let stremio_url = Url::parse(&format!(
+        let local_torrent_url = Url::parse(&format!(
             "http://127.0.0.1:11470/{hash}/2?tr=tracker%3Audp%3A%2F%2Fexample.com%3A80&f=S01E02"
         ))
         .unwrap();
-        let rewritten = rewrite_local_torrent_url(&stremio_url, &base).unwrap();
+        let rewritten = rewrite_local_torrent_url(&local_torrent_url, &base).unwrap();
         assert_eq!(
             rewritten.as_str(),
             format!(
                 "http://127.0.0.1:41234/torrent/{hash}/2?tr=tracker%3Audp%3A%2F%2Fexample.com%3A80&f=S01E02"
             )
         );
-        assert!(is_local_torrent_url(&stremio_url));
+        assert!(is_local_torrent_url(&local_torrent_url));
         assert!(is_local_torrent_url(&rewritten));
         assert!(!is_local_torrent_url(
             &Url::parse("https://cdn.example.org/video.mp4").unwrap()
@@ -1800,11 +1800,11 @@ mod tests {
             .unwrap();
         assert_eq!(health.status(), 200);
 
-        let stremio_style = Url::parse(&format!(
+        let local_style = Url::parse(&format!(
             "http://127.0.0.1:11470/{info_hash}/-1?peer={peer_addr}"
         ))
         .unwrap();
-        let stream_url = engine.resolve_playback_url(&stremio_style);
+        let stream_url = engine.resolve_playback_url(&local_style);
 
         let head = client.head(stream_url.clone()).send().unwrap();
         assert_eq!(head.status(), 200);

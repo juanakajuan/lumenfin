@@ -1148,7 +1148,7 @@ mod tests {
     };
 
     #[test]
-    fn parse_stremio_identifiers() {
+    fn parse_media_identifiers() {
         let imdb_ep = SkipLookupQuery::parse(
             "tt0903747",
             "series",

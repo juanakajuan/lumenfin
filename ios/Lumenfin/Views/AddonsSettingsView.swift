@@ -9,7 +9,6 @@ private struct DeferredSettingsCard<Content: View>: View {
 
 public struct AddonsSettingsView: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
 
     private enum SyncAuthMode: String, CaseIterable, Identifiable {
@@ -74,8 +73,6 @@ public struct AddonsSettingsView: View {
     }
 
     private static let openSubtitlesManifestURL = "https://opensubtitles-v3.strem.io/manifest.json"
-    private static let stremioTermsURL = URL(string: "https://www.stremio.com/tos")!
-    private static let stremioPrivacyURL = URL(string: "https://www.stremio.com/privacy")!
 
     private let seekIntervalOptions: [Int] = [5, 10, 15, 20, 30]
     private let playbackSpeedOptions: [Double] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
@@ -116,14 +113,6 @@ public struct AddonsSettingsView: View {
     @State private var exportErrorMessage: String?
     @State private var exportedFile: ExportedFileItem?
 
-    @State private var stremioEmailInput = ""
-    @State private var stremioPasswordInput = ""
-    @State private var isStremioFormExpanded = false
-    @State private var isSigningInStremio = false
-    @State private var isSyncingStremio = false
-    @State private var stremioStatusMessage: String?
-    @State private var stremioErrorMessage: String?
-
     @State private var showCreateProfileSheet = false
     @State private var editingProfile: ProfileMeta?
     @State private var deletingProfile: ProfileMeta?
@@ -133,7 +122,6 @@ public struct AddonsSettingsView: View {
     @State private var showActiveSessionsSheet = false
     @State private var showClearCloudHistorySheet = false
     @State private var showDeleteAccountSheet = false
-    @State private var showStremioDeviceLinkSheet = false
     @State private var showClearHistoryAlert = false
     @State private var diagnosticsCopied = false
 
@@ -172,7 +160,7 @@ public struct AddonsSettingsView: View {
         matchesSearch(
             "subtitles", "captions", "language", "font", "size", "bold", "color", "silver",
             "background", "opacity", "outline", "shadow", "vertical", "position", "offset",
-            "ass", "styling", "preset", "stremio", "cinema", "rounded", "serif", "mono"
+            "ass", "styling", "preset", "classic", "cinema", "rounded", "serif", "mono"
         )
     }
 
@@ -190,24 +178,19 @@ public struct AddonsSettingsView: View {
         )
     }
 
-    private var showStremioCard: Bool {
-        matchesSearch("stremio", "link", "device", "code", "import", "library")
-    }
-
     private var showWatchHistoryCard: Bool {
         matchesSearch("watch history", "clear history", "continue watching", "progress")
     }
 
     private var showHelpAboutCard: Bool {
         matchesSearch(
-            "help", "about", "version", "build", "diagnostic", "copy", "protocol",
-            "terms", "privacy", "legal", "ksplayer"
+            "help", "about", "version", "build", "diagnostic", "copy", "protocol", "ksplayer"
         )
     }
 
     private var anySectionVisible: Bool {
         showProfilesCard || showInterfaceCard || showAudioPlaybackCard || showSubtitlesCard
-            || showAddonsCard || showSyncCard || showStremioCard || showWatchHistoryCard
+            || showAddonsCard || showSyncCard || showWatchHistoryCard
             || showHelpAboutCard
     }
 
@@ -231,9 +214,6 @@ public struct AddonsSettingsView: View {
                 }
                 if showSyncCard {
                     Section { DeferredSettingsCard { lumenfinSyncCard } }
-                }
-                if showStremioCard {
-                    Section { DeferredSettingsCard { stremioAccountCard } }
                 }
                 if showWatchHistoryCard {
                     Section { DeferredSettingsCard { clearWatchHistoryCard } }
@@ -294,9 +274,6 @@ public struct AddonsSettingsView: View {
             }
             .sheet(isPresented: $showDeleteAccountSheet) {
                 DeleteAccountSheet()
-            }
-            .sheet(isPresented: $showStremioDeviceLinkSheet) {
-                StremioDeviceLinkSheet()
             }
             .sheet(item: $selectedAddonDetail) { item in
                 AddonDetailSheet(item: item)
@@ -896,7 +873,7 @@ public struct AddonsSettingsView: View {
                 .font(.headline.weight(.semibold))
                 .foregroundStyle(LumenfinTheme.fgPrimary)
 
-            Text("Paste any Stremio manifest URL (`https://.../manifest.json` or `stremio://.../manifest.json`).")
+            Text("Paste any add-on manifest URL (`https://.../manifest.json` or `stremio://.../manifest.json`).")
                 .font(.caption)
                 .foregroundStyle(LumenfinTheme.fgSecondary)
 
@@ -918,7 +895,7 @@ public struct AddonsSettingsView: View {
                         .foregroundStyle(LumenfinTheme.fgTertiary)
 
                     Button {
-                        manifestInput = StremioClient.defaultCinemetaManifestURL
+                        manifestInput = AddonClient.defaultCinemetaManifestURL
                     } label: {
                         Text("Cinemeta")
                             .lineLimit(1)
@@ -1640,139 +1617,6 @@ public struct AddonsSettingsView: View {
         return false
     }
 
-    private var stremioAccountCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Label("Stremio Account", systemImage: "person.crop.circle.badge.checkmark")
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-
-                Spacer()
-
-                if store.isStremioLinked {
-                    Text("Linked")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(LumenfinTheme.action)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(LumenfinTheme.actionSoft))
-                        .overlay(Capsule().strokeBorder(LumenfinTheme.actionBorder, lineWidth: 1))
-                } else {
-                    Button(isStremioFormExpanded ? "Hide" : "Email Sign In") {
-                        withAnimation(.snappy) {
-                            isStremioFormExpanded.toggle()
-                        }
-                    }
-                    .lumenfinButton(.secondary, size: .small)
-                }
-            }
-
-            if store.isStremioLinked {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(store.stremioEmail ?? "Connected Stremio Account")
-                        .font(.subheadline)
-                        .foregroundStyle(LumenfinTheme.fgSecondary)
-
-                    HStack(spacing: 10) {
-                        Button {
-                            Task { await syncStremio() }
-                        } label: {
-                            HStack(spacing: 6) {
-                                if isSyncingStremio {
-                                    ProgressView()
-                                        .progressViewStyle(.circular)
-                                        .tint(.white)
-                                        .scaleEffect(0.85)
-                                } else {
-                                    Image(systemName: "arrow.triangle.2.circlepath")
-                                }
-                                Text("Sync Now")
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                        .lumenfinButton(.primary)
-                        .disabled(isSyncingStremio)
-
-                        Button("Unlink") {
-                            stremioStatusMessage = nil
-                            stremioErrorMessage = nil
-                            store.unlinkStremio()
-                        }
-                        .lumenfinButton(.destructive)
-                    }
-                }
-            } else {
-                Text("Sign in to import your installed add-ons (AIOStreams, TorBox, etc.) and library in one step.")
-                    .font(.caption)
-                    .foregroundStyle(LumenfinTheme.fgSecondary)
-
-                Button {
-                    showStremioDeviceLinkSheet = true
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "qrcode")
-                        Text("Link via Browser / Device Code")
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .lumenfinButton(.primary)
-
-                if isStremioFormExpanded {
-                    VStack(spacing: 10) {
-                        TextField("Email", text: $stremioEmailInput)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.emailAddress)
-                            .textContentType(.emailAddress)
-                            .foregroundStyle(LumenfinTheme.fgPrimary)
-                            .textFieldStyle(.roundedBorder)
-
-                        SecureField("Password", text: $stremioPasswordInput)
-                            .textContentType(.password)
-                            .foregroundStyle(LumenfinTheme.fgPrimary)
-                            .textFieldStyle(.roundedBorder)
-
-                        Button {
-                            Task { await signInStremio() }
-                        } label: {
-                            HStack(spacing: 6) {
-                                if isSigningInStremio {
-                                    ProgressView()
-                                        .progressViewStyle(.circular)
-                                        .tint(.white)
-                                        .scaleEffect(0.85)
-                                } else {
-                                    Image(systemName: "arrow.down.doc.fill")
-                                }
-                                Text("Sign In & Import Add-ons")
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                        .lumenfinButton(.secondary)
-                        .disabled(
-                            isSigningInStremio
-                                || stremioEmailInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                || stremioPasswordInput.isEmpty
-                        )
-                        .opacity(
-                            (stremioEmailInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                || stremioPasswordInput.isEmpty) ? 0.55 : 1
-                        )
-                    }
-                }
-            }
-
-            if let status = stremioStatusMessage, !status.isEmpty {
-                statusBanner(text: status, isError: false)
-            }
-
-            if let error = stremioErrorMessage, !error.isEmpty {
-                statusBanner(text: error, isError: true)
-            }
-        }
-        .padding(.vertical, 6)
-    }
-
     private var clearWatchHistoryCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
@@ -1811,10 +1655,10 @@ public struct AddonsSettingsView: View {
             VStack(spacing: 8) {
                 infoRow(label: "Version", value: "\(appVersion) (\(appBuild))")
                 infoRow(label: "Active Engine", value: "KSPlayer")
-                infoRow(label: "Protocol", value: "Stremio Protocol v3")
+                infoRow(label: "Protocol", value: "Add-on Protocol v3")
             }
 
-            Text("Lumenfin is an independent Stremio Protocol v3 client and is not affiliated with Stremio. Content is provided by third-party add-ons you install.")
+            Text("Lumenfin is an independent media client supporting Add-on Protocol v3. Content is provided by third-party add-ons you install.")
                 .font(.caption)
                 .foregroundStyle(LumenfinTheme.fgTertiary)
 
@@ -1829,34 +1673,6 @@ public struct AddonsSettingsView: View {
                 .frame(maxWidth: .infinity)
             }
             .lumenfinButton(.secondary)
-
-            HStack(spacing: 10) {
-                Button {
-                    openURL(Self.stremioTermsURL)
-                } label: {
-                    HStack(spacing: 5) {
-                        Text("Stremio Terms")
-                        Image(systemName: "arrow.up.right")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(LumenfinTheme.fgTertiary)
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .lumenfinButton(.secondary, size: .small)
-
-                Button {
-                    openURL(Self.stremioPrivacyURL)
-                } label: {
-                    HStack(spacing: 5) {
-                        Text("Stremio Privacy")
-                        Image(systemName: "arrow.up.right")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(LumenfinTheme.fgTertiary)
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .lumenfinButton(.secondary, size: .small)
-            }
         }
         .padding(.vertical, 6)
     }
@@ -1976,7 +1792,7 @@ public struct AddonsSettingsView: View {
         Player Engine: KSPlayer (Preferred: \(store.preferredPlayer.label))
         Profiles: \(store.profiles.count) (Active: \(store.activeProfile.name))
         Add-ons: \(store.addons.count) · Library: \(store.library.count) · History: \(store.history.count)
-        Cloud Sync: \(store.isSyncSignedIn ? "Connected" : "Signed Out") · Stremio: \(store.isStremioLinked ? "Linked" : "Unlinked")
+        Cloud Sync: \(store.isSyncSignedIn ? "Connected" : "Signed Out")
         """
         UIPasteboard.general.string = info
         withAnimation(.snappy(duration: 0.2)) {
@@ -2036,39 +1852,6 @@ public struct AddonsSettingsView: View {
             if store.addonErrorMessage == nil {
                 manifestInput = ""
             }
-        }
-    }
-
-    private func signInStremio() async {
-        isSigningInStremio = true
-        stremioStatusMessage = nil
-        stremioErrorMessage = nil
-        defer { isSigningInStremio = false }
-
-        do {
-            let imported = try await store.loginStremio(
-                email: stremioEmailInput.trimmingCharacters(in: .whitespacesAndNewlines),
-                password: stremioPasswordInput
-            )
-            stremioPasswordInput = ""
-            isStremioFormExpanded = false
-            stremioStatusMessage = "Signed in and imported \(imported) add-on\(imported == 1 ? "" : "s")."
-        } catch {
-            stremioErrorMessage = error.localizedDescription
-        }
-    }
-
-    private func syncStremio() async {
-        isSyncingStremio = true
-        stremioStatusMessage = nil
-        stremioErrorMessage = nil
-        defer { isSyncingStremio = false }
-
-        do {
-            let result = try await store.syncStremioAccount()
-            stremioStatusMessage = "Synced \(result.addonsAdded) add-on\(result.addonsAdded == 1 ? "" : "s") and \(result.libraryAdded) library item\(result.libraryAdded == 1 ? "" : "s")."
-        } catch {
-            stremioErrorMessage = error.localizedDescription
         }
     }
 }

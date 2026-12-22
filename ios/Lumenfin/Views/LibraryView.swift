@@ -315,7 +315,7 @@ public struct LibraryView: View {
         ContentUnavailableView {
             Label("Your Library is Empty", systemImage: "bookmark.fill")
         } description: {
-            Text("Save movies and series from Discover, or link your Stremio account to import your library.")
+            Text("Save movies and series from Discover, or sign in to Cloud Sync in Settings to sync your library.")
         } actions: {
             VStack(spacing: 10) {
                 Button {
@@ -329,7 +329,7 @@ public struct LibraryView: View {
                 Button {
                     router.openSettings()
                 } label: {
-                    Text("Link Stremio Account")
+                    Text("Cloud Sync Settings")
                         .frame(maxWidth: .infinity)
                 }
                 .lumenfinButton(.secondary)

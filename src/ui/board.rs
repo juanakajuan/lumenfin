@@ -226,7 +226,7 @@ impl Session {
                     .child(icons::icon(icons::ADDONS_OUTLINE, 44., cha(FG_TERTIARY)))
                     .child(heading("No catalogs installed"))
                     .child(caption(
-                        "Install Cinemeta or add a Stremio add-on to populate your Board.",
+                        "Install Cinemeta or add a catalog add-on to populate your Board.",
                     ))
                     .child(
                         row()

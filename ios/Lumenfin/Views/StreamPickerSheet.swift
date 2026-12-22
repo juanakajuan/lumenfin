@@ -286,7 +286,7 @@ public struct StreamPickerSheet: View {
         } description: {
             Text(hasStreamAddons
                  ? "Installed add-ons returned no streams for this title."
-                 : "No stream add-ons installed. Open Settings to install a stream add-on or sign in to Stremio.")
+                 : "No stream add-ons installed. Open Settings to install a stream add-on.")
         } actions: {
             if hasStreamAddons {
                 retryButton

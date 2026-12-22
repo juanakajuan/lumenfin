@@ -1141,7 +1141,7 @@ public enum SubtitleOutlineThickness: String, CaseIterable, Codable, Identifiabl
 }
 
 public enum SubtitleStylePreset: String, CaseIterable, Identifiable, Hashable, Sendable {
-    case stremio
+    case classic
     case cinema
     case boxed
     case minimal
@@ -1150,7 +1150,7 @@ public enum SubtitleStylePreset: String, CaseIterable, Identifiable, Hashable, S
 
     public var label: String {
         switch self {
-        case .stremio: return "Stremio"
+        case .classic: return "Classic"
         case .cinema: return "Cinema"
         case .boxed: return "Boxed"
         case .minimal: return "Minimal"
@@ -1159,7 +1159,7 @@ public enum SubtitleStylePreset: String, CaseIterable, Identifiable, Hashable, S
 
     public var appearance: SubtitleAppearance {
         switch self {
-        case .stremio:
+        case .classic:
             return SubtitleAppearance(
                 fontSize: 24.0,
                 isBold: false,
@@ -1209,14 +1209,14 @@ public enum SubtitleStylePreset: String, CaseIterable, Identifiable, Hashable, S
     public var backgroundColor: SubtitleBackgroundColor {
         switch self {
         case .boxed: return .translucentBlack
-        case .stremio, .cinema, .minimal: return .none
+        case .classic, .cinema, .minimal: return .none
         }
     }
 
     public var outlineColor: SubtitleOutlineColor {
         switch self {
         case .minimal: return .none
-        case .stremio, .cinema, .boxed: return .black
+        case .classic, .cinema, .boxed: return .black
         }
     }
 }
@@ -1599,8 +1599,6 @@ public struct ProfileData: Codable, Equatable, Sendable {
     public var library: [MediaMeta]
     public var history: [WatchHistoryEntry]
     public var preferredPlayer: PreferredPlayer
-    public var stremioAuthKey: String?
-    public var stremioEmail: String?
     public var seekIntervalSeconds: Int
     public var hdrMode: HDRMode
     public var videoFillMode: VideoFillMode
@@ -1642,8 +1640,6 @@ public struct ProfileData: Codable, Equatable, Sendable {
         library: [MediaMeta] = [],
         history: [WatchHistoryEntry] = [],
         preferredPlayer: PreferredPlayer = .inApp,
-        stremioAuthKey: String? = nil,
-        stremioEmail: String? = nil,
         seekIntervalSeconds: Int = 10,
         hdrMode: HDRMode = .auto,
         videoFillMode: VideoFillMode = .fit,
@@ -1684,8 +1680,6 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.library = library
         self.history = history
         self.preferredPlayer = preferredPlayer
-        self.stremioAuthKey = stremioAuthKey
-        self.stremioEmail = stremioEmail
         self.seekIntervalSeconds = seekIntervalSeconds
         self.hdrMode = hdrMode
         self.videoFillMode = videoFillMode
@@ -1724,7 +1718,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case addons, library, history, preferredPlayer, stremioAuthKey, stremioEmail
+        case addons, library, history, preferredPlayer
         case seekIntervalSeconds, hdrMode, videoFillMode, subtitleScale, subtitleOffset
         case subtitleAppearance, rememberedSeasons
         case syncServerURL, syncToken, syncEmail, syncAccountId, syncCursor
@@ -1742,8 +1736,6 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.library = try c.decodeIfPresent([MediaMeta].self, forKey: .library) ?? []
         self.history = try c.decodeIfPresent([WatchHistoryEntry].self, forKey: .history) ?? []
         self.preferredPlayer = try c.decodeIfPresent(PreferredPlayer.self, forKey: .preferredPlayer) ?? .inApp
-        self.stremioAuthKey = try c.decodeIfPresent(String.self, forKey: .stremioAuthKey)
-        self.stremioEmail = try c.decodeIfPresent(String.self, forKey: .stremioEmail)
         self.seekIntervalSeconds = try c.decodeIfPresent(Int.self, forKey: .seekIntervalSeconds) ?? 10
         self.hdrMode = try c.decodeIfPresent(HDRMode.self, forKey: .hdrMode) ?? .auto
         self.videoFillMode = try c.decodeIfPresent(VideoFillMode.self, forKey: .videoFillMode) ?? .fit

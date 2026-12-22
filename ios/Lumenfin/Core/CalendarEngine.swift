@@ -350,7 +350,7 @@ public enum CalendarEngine {
     public static func fetchLibrarySeriesMetas(
         library: [MediaMeta],
         addons: [Addon],
-        client: StremioClient
+        client: AddonClient
     ) async -> CalendarFetchReport {
         var seen = Set<PairKey>()
         var targets: [(kind: String, id: String)] = []
@@ -415,7 +415,7 @@ public enum CalendarEngine {
         kind: String,
         id: String,
         addons: [Addon],
-        client: StremioClient
+        client: AddonClient
     ) async -> (kind: String, id: String, videos: [VideoEpisode])? {
         for addon in addons where addon.supports(resource: "meta", kind: kind, id: id) {
             guard !Task.isCancelled else { return nil }

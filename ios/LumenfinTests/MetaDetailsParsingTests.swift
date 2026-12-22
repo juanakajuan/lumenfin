@@ -47,7 +47,7 @@ final class MetaDetailsParsingTests: XCTestCase {
         """
 
         let value = try JSONValue.parse(from: Data(json.utf8))
-        let client = StremioClient()
+        let client = AddonClient()
         let meta = try XCTUnwrap(client.parseMeta(value, fallbackKind: "movie"))
 
         XCTAssertEqual(meta.formattedRuntime, "2h 32m")
@@ -96,7 +96,7 @@ final class MetaDetailsParsingTests: XCTestCase {
         """
 
         let value = try JSONValue.parse(from: Data(json.utf8))
-        let meta = try XCTUnwrap(StremioClient().parseMeta(value, fallbackKind: "movie"))
+        let meta = try XCTUnwrap(AddonClient().parseMeta(value, fallbackKind: "movie"))
 
         XCTAssertEqual(meta.formattedRuntime, "2h 47m")
         XCTAssertEqual(meta.resolvedStatus, "Released")

@@ -1,7 +1,7 @@
 import XCTest
 
 final class SkipSegmentsTests: XCTestCase {
-    func testParseStremioIdentifiers() {
+    func testParseMediaIdentifiers() {
         let imdbEp = SkipLookupQuery.parse(
             metaId: "tt0903747",
             metaKind: "series",

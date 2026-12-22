@@ -283,7 +283,7 @@ public struct SearchContentView: View {
                     .foregroundStyle(LumenfinTheme.accent)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Stremio Add-on Link Detected")
+                    Text("Add-on Link Detected")
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(LumenfinTheme.fgPrimary)
 
@@ -902,7 +902,7 @@ public struct SearchContentView: View {
             return
         }
 
-        let client = store.stremioClient
+        let client = store.addonClient
         var remoteItems: [MediaMeta] = []
 
         await withTaskGroup(of: [MediaMeta].self) { group in
@@ -956,7 +956,7 @@ public struct SearchContentView: View {
             )
         }
 
-        let client = store.stremioClient
+        let client = store.addonClient
         await withTaskGroup(of: (String, Result<[MediaMeta], any Error>).self) { group in
             for target in targets {
                 group.addTask {
@@ -1010,7 +1010,7 @@ public struct SearchContentView: View {
         shelves[idx].isLoading = true
         shelves[idx].error = nil
 
-        let client = store.stremioClient
+        let client = store.addonClient
         Task {
             do {
                 let page = try await client.fetchCatalog(
@@ -1062,7 +1062,7 @@ public struct SearchContentView: View {
         shelves[idx].isLoadingMore = true
         shelves[idx].error = nil
 
-        let client = store.stremioClient
+        let client = store.addonClient
         Task {
             do {
                 let page = try await client.fetchCatalog(

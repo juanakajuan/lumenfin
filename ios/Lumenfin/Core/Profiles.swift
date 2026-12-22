@@ -491,7 +491,6 @@ public struct ExportProfileSummary: Codable, Sendable, Equatable {
     public let pinLocked: Bool
     public let lockTimeout: ProfileLockTimeout
     public let syncAccount: ExportSyncSummary?
-    public let stremioLinked: Bool
     public let addons: [Addon]
     public let library: [MediaMeta]
     public let history: [WatchHistoryEntry]
@@ -505,7 +504,6 @@ public struct ExportProfileSummary: Codable, Sendable, Equatable {
         pinLocked: Bool,
         lockTimeout: ProfileLockTimeout,
         syncAccount: ExportSyncSummary?,
-        stremioLinked: Bool,
         addons: [Addon],
         library: [MediaMeta],
         history: [WatchHistoryEntry],
@@ -518,7 +516,6 @@ public struct ExportProfileSummary: Codable, Sendable, Equatable {
         self.pinLocked = pinLocked
         self.lockTimeout = lockTimeout
         self.syncAccount = syncAccount
-        self.stremioLinked = stremioLinked
         self.addons = addons
         self.library = library
         self.history = history

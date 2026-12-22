@@ -275,9 +275,6 @@ public final class AppStore {
 
     public var verifyShowTelemetry: Bool = false
 
-    public private(set) var stremioEmail: String?
-    public var isStremioLinked: Bool { stremioAuthKey != nil }
-
     public var syncServerURL: String = AppStore.defaultSyncServerURL {
         didSet {
             if hasLoadedProfile, syncServerURL != oldValue {
@@ -315,13 +312,11 @@ public final class AppStore {
     public var addonStatusMessage: String?
     public var addonErrorMessage: String?
 
-    private var stremioAuthKey: String?
     private var syncToken: String?
     private var syncAccountId: String?
     private var syncCursor: Int64 = 0
 
-    @ObservationIgnored internal let stremioClient: StremioClient
-    @ObservationIgnored private let accountClient: StremioAccountClient
+    @ObservationIgnored internal let addonClient: AddonClient
     @ObservationIgnored private let profileURL: URL
     @ObservationIgnored private var hasLoadedProfile: Bool = false
     @ObservationIgnored private var cachedSyncClient: LumenfinSyncClient?
@@ -351,16 +346,14 @@ public final class AppStore {
     @ObservationIgnored private var attemptedContinueWatchingHydrationKeys: Set<String> = []
 
     public init() {
-        self.stremioClient = StremioClient()
-        self.accountClient = StremioAccountClient()
+        self.addonClient = AddonClient()
         self.profileURL = Self.makeProfileURL()
         loadProfile()
         self.hasLoadedProfile = true
     }
 
     internal init(profileURL: URL) {
-        self.stremioClient = StremioClient()
-        self.accountClient = StremioAccountClient()
+        self.addonClient = AddonClient()
         self.profileURL = profileURL
         loadProfile()
         self.hasLoadedProfile = true
@@ -665,8 +658,8 @@ public final class AppStore {
     public func bootstrap() async {
         if addons.isEmpty {
             do {
-                let cinemeta = try await stremioClient.installAddon(
-                    from: StremioClient.defaultCinemetaManifestURL
+                let cinemeta = try await addonClient.installAddon(
+                    from: AddonClient.defaultCinemetaManifestURL
                 )
                 addons = [cinemeta]
                 saveProfile()
@@ -703,7 +696,7 @@ public final class AppStore {
             return
         }
 
-        let client = stremioClient
+        let client = addonClient
         var fetched: [(index: Int, rail: CatalogRail)] = []
         var firstError: String?
 
@@ -861,7 +854,7 @@ public final class AppStore {
             effectiveGenre = nil
         }
 
-        return try await stremioClient.fetchCatalog(
+        return try await addonClient.fetchCatalog(
             addon: option.addon,
             catalog: option.catalog,
             genre: effectiveGenre,
@@ -912,7 +905,7 @@ public final class AppStore {
             return
         }
 
-        let client = stremioClient
+        let client = addonClient
         var batches: [(index: Int, items: [MediaMeta])] = []
         var firstError: String?
 
@@ -972,7 +965,7 @@ public final class AppStore {
         }
         var primary: MediaMeta?
         for addon in supportingAddons {
-            guard let full = try? await stremioClient.fetchMeta(
+            guard let full = try? await addonClient.fetchMeta(
                 addon: addon,
                 kind: meta.kind,
                 id: meta.id
@@ -1081,7 +1074,7 @@ public final class AppStore {
         }
 
         let addonsSnapshot = addons
-        let client = stremioClient
+        let client = addonClient
         let targets = Array(metasToFetchByKey.values)
         var fetchedMetas: [MediaMeta] = []
 
@@ -1189,7 +1182,7 @@ public final class AppStore {
             return []
         }
 
-        let client = stremioClient
+        let client = addonClient
         var batches: [(index: Int, streams: [StreamSource])] = []
         var firstError: (any Error)?
 
@@ -1235,7 +1228,7 @@ public final class AppStore {
         }
         guard !supportingAddons.isEmpty else { return [] }
 
-        let client = stremioClient
+        let client = addonClient
         var batches: [(index: Int, subs: [SubtitleTrack])] = []
         await withTaskGroup(of: (Int, [SubtitleTrack]).self) { group in
             for (index, addon) in supportingAddons {
@@ -1261,11 +1254,11 @@ public final class AppStore {
 
     public func isCoreAddon(_ addon: Addon) -> Bool {
         addon.manifestId.caseInsensitiveCompare(Self.coreCinemetaManifestId) == .orderedSame
-            || addon.url.absoluteString.caseInsensitiveCompare(StremioClient.defaultCinemetaManifestURL) == .orderedSame
+            || addon.url.absoluteString.caseInsensitiveCompare(AddonClient.defaultCinemetaManifestURL) == .orderedSame
     }
 
     public func fetchAddonDirectory(official: Bool) async throws -> [AddonListing] {
-        try await stremioClient.fetchAddonDirectory(official: official)
+        try await addonClient.fetchAddonDirectory(official: official)
     }
 
     public func refreshAddon(id: String) async throws {
@@ -1273,7 +1266,7 @@ public final class AppStore {
             throw AppStoreProfileError.addonNotFound
         }
         let target = addons[index]
-        let refreshed = try await stremioClient.installAddon(from: target.url.absoluteString)
+        let refreshed = try await addonClient.installAddon(from: target.url.absoluteString)
         if let currentIndex = addons.firstIndex(where: { $0.url == target.url }) {
             addons[currentIndex] = refreshed
         } else {
@@ -1293,7 +1286,7 @@ public final class AppStore {
         defer { isInstallingAddon = false }
 
         do {
-            let addon = try await stremioClient.installAddon(from: rawInput)
+            let addon = try await addonClient.installAddon(from: rawInput)
             if let existingIndex = addons.firstIndex(where: { $0.url == addon.url }) {
                 addons[existingIndex] = addon
                 addonStatusMessage = "Updated \(addon.name)."
@@ -1328,7 +1321,7 @@ public final class AppStore {
         let report = await CalendarEngine.fetchLibrarySeriesMetas(
             library: library,
             addons: addons,
-            client: stremioClient
+            client: addonClient
         )
 
         var updatedLibrary = library
@@ -2074,180 +2067,6 @@ public final class AppStore {
         saveProfile()
     }
 
-    public func createStremioLinkCode() async throws -> StremioLinkCode {
-        try await accountClient.createLinkCode()
-    }
-
-    public func pollStremioLinkCode(_ code: String) async throws -> Bool {
-        guard let session = try await accountClient.readLinkCode(code: code) else {
-            return false
-        }
-        stremioAuthKey = session.authKey
-        if let email = session.email {
-            stremioEmail = email
-        }
-        saveProfile()
-        _ = try await syncStremioAccount()
-        return true
-    }
-
-    public func loginStremio(email: String, password: String) async throws -> Int {
-        let authKey = try await accountClient.login(email: email, password: password)
-        stremioAuthKey = authKey
-        stremioEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
-        saveProfile()
-        let result = try await syncStremioAccount()
-        return result.addonsAdded + result.libraryAdded
-    }
-
-    public func syncStremioAccount() async throws -> (addonsAdded: Int, libraryAdded: Int) {
-        guard let authKey = stremioAuthKey else {
-            throw StremioAccountError.apiError("No Stremio account is linked.")
-        }
-
-        let account = accountClient
-        async let remoteAddonURLsTask = account.fetchAddons(authKey: authKey)
-        async let remoteLibraryItemsTask = account.fetchLibraryItems(authKey: authKey)
-
-        let remoteAddonURLs = try await remoteAddonURLsTask
-        let remoteItems = try await remoteLibraryItemsTask
-
-        var existingURLs = Set(addons.map(\.url))
-        var addonsAdded = 0
-
-        for rawURL in remoteAddonURLs {
-            guard let normalized = try? stremioClient.normalizeManifestURL(rawURL),
-                  !existingURLs.contains(normalized)
-            else {
-                continue
-            }
-            if let installed = try? await stremioClient.installAddon(from: normalized.absoluteString) {
-                addons.append(installed)
-                existingURLs.insert(installed.url)
-                addonsAdded += 1
-            }
-        }
-
-        var existingLibraryKeys = Set(library.map { Self.libraryKey(kind: $0.kind, id: $0.id) })
-        var remoteLiveLibraryKeys = Set<String>()
-        var libraryAdded = 0
-        let nowMs = Self.epochMilliseconds(Date())
-        var newlyAddedLibraryRecords: [SyncLibraryRecord] = []
-        var importedHistoryRecords: [SyncProgressRecord] = []
-
-        for item in remoteItems {
-            let key = Self.libraryKey(kind: item.meta.kind, id: item.meta.id)
-            if !item.removed && !item.temp {
-                remoteLiveLibraryKeys.insert(key)
-                if existingLibraryKeys.insert(key).inserted {
-                    library.append(item.meta)
-                    let updatedMs = item.state.mtimeMs ?? nowMs
-                    libraryUpdatedAtMs[key] = updatedMs
-                    libraryRemovedAtMs.removeValue(forKey: key)
-                    libraryAdded += 1
-                    newlyAddedLibraryRecords.append(
-                        SyncLibraryRecord(
-                            kind: item.meta.kind,
-                            metaId: item.meta.id,
-                            title: item.meta.name,
-                            poster: item.meta.poster?.absoluteString,
-                            removed: false,
-                            updatedAtMs: updatedMs
-                        )
-                    )
-                }
-            }
-
-            let hasState = item.state.timeOffset > 0
-                || item.state.flaggedWatched
-                || item.state.timesWatched > 0
-            if !item.removed && hasState {
-                let videoId = item.state.videoId ?? item.meta.primaryVideoId
-                let remoteUpdatedAt = item.state.mtimeMs.map {
-                    Date(timeIntervalSince1970: Double($0) / 1000.0)
-                } ?? Date()
-                let existing = historyEntry(for: item.meta, videoId: videoId)
-                if existing == nil || remoteUpdatedAt > (existing?.updatedAt ?? .distantPast) {
-                    let parsedEpisode = Self.parseSeasonEpisode(from: videoId, metaId: item.meta.id)
-                    let matchedVideo = (existing?.meta ?? item.meta).videos.first(where: { $0.id == videoId })
-                    let entry = WatchHistoryEntry(
-                        meta: existing?.meta ?? item.meta,
-                        videoId: videoId,
-                        episodeTitle: existing?.episodeTitle ?? matchedVideo?.title,
-                        episodeThumbnail: existing?.resolvedEpisodeThumbnail ?? matchedVideo?.thumbnail,
-                        season: existing?.season ?? matchedVideo?.season ?? parsedEpisode?.season,
-                        episode: existing?.episode ?? matchedVideo?.episode ?? parsedEpisode?.episode,
-                        positionSeconds: item.state.timeOffset.isFinite ? max(0, item.state.timeOffset) : 0,
-                        durationSeconds: item.state.duration.isFinite && item.state.duration > 0
-                            ? item.state.duration
-                            : (existing?.durationSeconds ?? 0),
-                        watched: item.state.flaggedWatched,
-                        timesWatched: max(item.state.timesWatched, existing?.timesWatched ?? 0),
-                        updatedAt: remoteUpdatedAt,
-                        bingeGroup: existing?.bingeGroup,
-                        lastStream: existing?.lastStream
-                    )
-                    history.removeAll {
-                        $0.meta.kind == item.meta.kind && $0.meta.id == item.meta.id && $0.videoId == videoId
-                    }
-                    history.insert(entry, at: 0)
-                    importedHistoryRecords.append(makeSyncProgressRecord(from: entry, removed: false))
-                }
-            }
-        }
-
-        if !importedHistoryRecords.isEmpty {
-            history.sort { $0.updatedAt > $1.updatedAt }
-        }
-
-        let localUploadItems: [StremioLibraryUploadItem] = library.compactMap { meta in
-            guard meta.id.hasPrefix("tt") else { return nil }
-            let key = Self.libraryKey(kind: meta.kind, id: meta.id)
-            guard !remoteLiveLibraryKeys.contains(key) else { return nil }
-            let latestHistory = historyEntry(for: meta)
-            let state: StremioLibraryItemState? = latestHistory.map { entry in
-                StremioLibraryItemState(
-                    mtimeMs: Self.epochMilliseconds(entry.updatedAt),
-                    timeOffset: entry.positionSeconds,
-                    duration: entry.durationSeconds,
-                    flaggedWatched: entry.watched,
-                    videoId: entry.videoId,
-                    timesWatched: entry.timesWatched
-                )
-            }
-            return StremioLibraryUploadItem(
-                id: meta.id,
-                kind: meta.kind,
-                name: meta.name,
-                removed: false,
-                temp: false,
-                state: state
-            )
-        }
-
-        if !localUploadItems.isEmpty {
-            try? await account.putLibraryItems(authKey: authKey, items: localUploadItems)
-        }
-
-        saveProfile()
-        if !newlyAddedLibraryRecords.isEmpty && isSyncSignedIn {
-            pushLibraryRecordsInBackground(newlyAddedLibraryRecords)
-        }
-        if !importedHistoryRecords.isEmpty && isSyncSignedIn {
-            pushProgressBatchInBackground(importedHistoryRecords)
-        }
-        if addonsAdded > 0 {
-            await refreshBoard()
-        }
-        return (addonsAdded, libraryAdded)
-    }
-
-    public func unlinkStremio() {
-        stremioAuthKey = nil
-        stremioEmail = nil
-        saveProfile()
-    }
-
     public func registerLumenfinSync(
         serverURL: String,
         email: String,
@@ -2502,7 +2321,6 @@ public final class AppStore {
                 pinLocked: stored.meta.hasPin,
                 lockTimeout: stored.meta.lockTimeout,
                 syncAccount: syncSummary,
-                stremioLinked: stored.data.stremioAuthKey != nil,
                 addons: stored.data.addons,
                 library: stored.data.library,
                 history: stored.data.history,
@@ -3307,8 +3125,6 @@ public final class AppStore {
             library: library,
             history: Self.sanitizeHistory(history),
             preferredPlayer: preferredPlayer,
-            stremioAuthKey: stremioAuthKey,
-            stremioEmail: stremioEmail,
             seekIntervalSeconds: seekIntervalSeconds,
             hdrMode: hdrMode,
             videoFillMode: videoFillMode,
@@ -3382,8 +3198,6 @@ public final class AppStore {
         }
         history = sanitizedHistory
         preferredPlayer = profile.preferredPlayer
-        stremioAuthKey = profile.stremioAuthKey
-        stremioEmail = profile.stremioEmail
         seekIntervalSeconds = profile.seekIntervalSeconds
         hdrMode = profile.hdrMode
         videoFillMode = profile.videoFillMode

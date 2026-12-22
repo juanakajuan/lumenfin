@@ -26,13 +26,6 @@ pub enum NavStyle {
     Standard,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum TitleRating {
-    Liked,
-    Loved,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AudioLeveler {
@@ -562,8 +555,6 @@ fn default_profiles() -> Vec<StoredProfile> {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ProfilePayload {
     #[serde(default)]
-    pub account: Option<crate::account::Account>,
-    #[serde(default)]
     pub sync_account: Option<crate::sync::SyncAccount>,
     #[serde(default)]
     pub addons: Vec<Addon>,
@@ -594,8 +585,6 @@ pub struct ProfilePayload {
     #[serde(default)]
     pub search_history: Vec<String>,
     #[serde(default)]
-    pub title_ratings: BTreeMap<String, TitleRating>,
-    #[serde(default)]
     pub episode_notifications: BTreeSet<String>,
     #[serde(default)]
     pub notified_episodes: BTreeSet<String>,
@@ -606,7 +595,6 @@ pub struct ProfilePayload {
 impl Default for ProfilePayload {
     fn default() -> Self {
         Self {
-            account: None,
             sync_account: None,
             addons: vec![],
             library: vec![],
@@ -622,7 +610,6 @@ impl Default for ProfilePayload {
             skip_segments_enabled: true,
             seek_seconds: default_seek(),
             search_history: vec![],
-            title_ratings: BTreeMap::new(),
             episode_notifications: BTreeSet::new(),
             notified_episodes: BTreeSet::new(),
             player_prefs: PlayerPrefs::default(),
@@ -644,8 +631,6 @@ pub struct Data {
     pub active_profile_id: ProfileId,
     #[serde(default = "default_profiles")]
     pub profiles: Vec<StoredProfile>,
-    #[serde(default)]
-    pub account: Option<crate::account::Account>,
     #[serde(default)]
     pub sync_account: Option<crate::sync::SyncAccount>,
     pub addons: Vec<Addon>,
@@ -677,8 +662,6 @@ pub struct Data {
     pub seek_seconds: i64,
     #[serde(default)]
     pub search_history: Vec<String>,
-    #[serde(default)]
-    pub title_ratings: BTreeMap<String, TitleRating>,
     #[serde(default)]
     pub episode_notifications: BTreeSet<String>,
     #[serde(default)]
@@ -712,7 +695,6 @@ impl Default for Data {
         let mut data = Self {
             active_profile_id: default_active_profile_id(),
             profiles: default_profiles(),
-            account: None,
             sync_account: None,
             addons: vec![],
             library: vec![],
@@ -731,7 +713,6 @@ impl Default for Data {
             skip_segments_enabled: true,
             seek_seconds: 10,
             search_history: vec![],
-            title_ratings: BTreeMap::new(),
             episode_notifications: BTreeSet::new(),
             notified_episodes: BTreeSet::new(),
             dismissed_server_warning: false,
@@ -1109,8 +1090,7 @@ impl Data {
                 .position(|p| p.meta.id.as_str() == MAIN_PROFILE_ID)
                 .unwrap_or(0);
             self.active_profile_id = normalized[fallback_idx].meta.id.clone();
-            let top_level_empty = self.account.is_none()
-                && self.sync_account.is_none()
+            let top_level_empty = self.sync_account.is_none()
                 && self.addons.is_empty()
                 && self.library.is_empty()
                 && self.history.is_empty();
@@ -1151,7 +1131,6 @@ impl Data {
     }
 
     fn apply_active_payload(&mut self, payload: ProfilePayload) {
-        self.account = payload.account;
         self.sync_account = payload.sync_account;
         self.addons = payload.addons;
         self.library = payload.library;
@@ -1171,26 +1150,9 @@ impl Data {
             default_seek()
         };
         self.search_history = payload.search_history;
-        self.title_ratings = payload.title_ratings;
         self.episode_notifications = payload.episode_notifications;
         self.notified_episodes = payload.notified_episodes;
         self.player_prefs = payload.player_prefs.sanitized();
-    }
-
-    pub fn title_rating(&self, kind: &str, id: &str) -> Option<TitleRating> {
-        self.title_ratings.get(&library_key(kind, id)).copied()
-    }
-
-    pub fn set_title_rating(&mut self, kind: &str, id: &str, rating: Option<TitleRating>) {
-        let key = library_key(kind, id);
-        match rating {
-            Some(r) => {
-                self.title_ratings.insert(key, r);
-            }
-            None => {
-                self.title_ratings.remove(&key);
-            }
-        }
     }
 
     pub fn episode_notifications_enabled(&self, kind: &str, id: &str) -> bool {
@@ -1617,7 +1579,6 @@ impl Drop for ProfileSaver {
 impl Data {
     fn take_active_payload(&mut self) -> ProfilePayload {
         ProfilePayload {
-            account: self.account.take(),
             sync_account: self.sync_account.take(),
             addons: std::mem::take(&mut self.addons),
             library: std::mem::take(&mut self.library),
@@ -1633,7 +1594,6 @@ impl Data {
             skip_segments_enabled: std::mem::replace(&mut self.skip_segments_enabled, true),
             seek_seconds: std::mem::replace(&mut self.seek_seconds, default_seek()),
             search_history: std::mem::take(&mut self.search_history),
-            title_ratings: std::mem::take(&mut self.title_ratings),
             episode_notifications: std::mem::take(&mut self.episode_notifications),
             notified_episodes: std::mem::take(&mut self.notified_episodes),
             player_prefs: std::mem::take(&mut self.player_prefs),
@@ -3323,5 +3283,25 @@ mod tests {
         assert_eq!(ep1.position, 0.0);
         assert_eq!(ep1.updated_at, 3_000);
         assert!(data.history_entry("series", "tt800:1:2").is_none());
+    }
+
+    #[test]
+    fn legacy_profile_with_removed_fields_loads_and_drops_them() {
+        let mut raw = serde_json::to_value(Data::default()).unwrap();
+        let obj = raw.as_object_mut().unwrap();
+        obj.insert(
+            "account".into(),
+            serde_json::json!({ "authKey": "legacy-secret-token" }),
+        );
+        obj.insert(
+            "title_ratings".into(),
+            serde_json::json!({ "movie::tt0133093": "liked" }),
+        );
+
+        let parsed: Data = serde_json::from_value(raw).unwrap();
+        let reserialized = serde_json::to_string(&parsed).unwrap();
+        assert!(!reserialized.contains("legacy-secret-token"));
+        assert!(!reserialized.contains("title_ratings"));
+        assert!(!reserialized.contains("\"account\""));
     }
 }

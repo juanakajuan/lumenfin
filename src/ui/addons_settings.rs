@@ -1560,19 +1560,13 @@ impl Session {
         let search_raw = self.screen.settings_search.clone();
         let search_trimmed = search_raw.trim().to_owned();
         let search_focused = self.active_input == ActiveInput::SettingsSearch;
-        let is_linked = self.data.account.is_some();
         let sync_email = self.data.sync_account.as_ref().map(|a| a.email.clone());
         let active_profile = self.data.active_profile();
         let sidebar_account_title = active_profile.name.clone();
         let sidebar_account_color = active_profile.avatar_color;
         let sidebar_account_has_pin = active_profile.has_pin();
-        let sidebar_account_sub = if let Some(email) = sync_email {
-            email
-        } else if is_linked {
-            "Stremio linked".to_owned()
-        } else {
-            "Local profile · Sign in".to_owned()
-        };
+        let sidebar_account_sub =
+            sync_email.unwrap_or_else(|| "Local profile · Sign in".to_owned());
 
         let account_selected = section == SettingsSection::Account && search_trimmed.is_empty();
         let account_row = div()
@@ -3580,9 +3574,7 @@ impl Session {
         let mut server_rows: Vec<AnyElement> = vec![
             settings_row(
                 &endpoint_label,
-                Some(
-                    "Standalone Rust BitTorrent + HTTP range server (no Stremio Desktop required)",
-                ),
+                Some("Standalone Rust BitTorrent + HTTP range server"),
                 row().flex_wrap().gap(sp(10.)).child(status_pill).child(
                     surface_pill_btn(
                         "streaming-reload",
@@ -3705,7 +3697,7 @@ impl Session {
                     .gap(sp(4.))
                     .child(heading("Streaming"))
                     .child(caption(
-                        "Lumenfin runs its own built-in Rust BitTorrent + HTTP range server so P2P streams play independently without Stremio Desktop.",
+                        "Lumenfin runs its own built-in Rust BitTorrent + HTTP range server for direct P2P playback.",
                     )),
             )
             .child(server_group)
@@ -4474,42 +4466,6 @@ impl Session {
             server_state,
         );
 
-        let link_row =
-            |id: &'static str, title: &'static str, subtitle: &'static str, url: &'static str| {
-                div()
-                    .id(id)
-                    .w_full()
-                    .min_h(sp(58.))
-                    .px(sp(18.))
-                    .py(sp(12.))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(sp(16.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                    .child(
-                        column()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(sp(2.))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(ca(FG_PRIMARY))
-                                    .child(title),
-                            )
-                            .child(muted(subtitle)),
-                    )
-                    .child(icons::icon(icons::EXTERNAL_LINK, 16., cha(FG_SECONDARY)))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.open_url(url);
-                    }))
-                    .tip(format!("Open {title} in browser"))
-                    .into_any_element()
-            };
-
         let help_group = settings_group(
             "Help & Troubleshooting",
             vec![
@@ -4562,28 +4518,10 @@ impl Session {
                 .into_any_element(),
                 settings_row(
                     "Add-on Compatibility",
-                    Some("Lumenfin is an independent desktop client compatible with the Stremio Add-on Protocol v3"),
+                    Some("Lumenfin is an independent desktop media client supporting Add-on Protocol v3"),
                     caption("Protocol v3"),
                 )
                 .into_any_element(),
-            ],
-        );
-
-        let legal_group = settings_group(
-            "Third-Party Legal (Optional Stremio Account)",
-            vec![
-                link_row(
-                    "legal-tos",
-                    "Stremio Terms of Service",
-                    "Applies only if you link an optional Stremio account (stremio.com)",
-                    "https://www.stremio.com/tos",
-                ),
-                link_row(
-                    "legal-privacy",
-                    "Stremio Privacy Policy",
-                    "Applies only if you link an optional Stremio account (stremio.com)",
-                    "https://www.stremio.com/privacy",
-                ),
             ],
         );
 
@@ -4594,13 +4532,10 @@ impl Session {
                 column()
                     .gap(sp(4.))
                     .child(heading("Help & About"))
-                    .child(caption(
-                        "Diagnostics, application metadata, and third-party account legal notices.",
-                    )),
+                    .child(caption("Diagnostics and application metadata.")),
             )
             .child(help_group)
             .child(about_group)
-            .child(legal_group)
     }
 }
 

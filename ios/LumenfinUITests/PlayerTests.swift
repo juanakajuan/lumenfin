@@ -490,7 +490,7 @@ final class PlayerTests: XCTestCase {
         window.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.45)).tap()
         XCTAssertTrue(app.buttons["Play"].waitForNonExistence(timeout: 3))
         RunLoop.current.run(until: Date().addingTimeInterval(0.35))
-        saveShot("01-live-subtitles-stremio-default")
+        saveShot("01-live-subtitles-classic-default")
 
         window.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.45)).tap()
         let subtitlesBtn = app.buttons["Subtitles"]
@@ -520,9 +520,9 @@ final class PlayerTests: XCTestCase {
         saveShot("05-player-subtitles-sync-drawer")
 
         styleTab.tap()
-        let stremioPreset = app.buttons["Stremio"]
-        if stremioPreset.waitForExistence(timeout: 2) {
-            stremioPreset.tap()
+        let classicPreset = app.buttons["Classic"]
+        if classicPreset.waitForExistence(timeout: 2) {
+            classicPreset.tap()
         }
 
         app.buttons["Close"].tap()

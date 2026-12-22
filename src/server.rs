@@ -1,5 +1,4 @@
 use reqwest::blocking::Client;
-use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashSet, hash_map::RandomState},
     hash::{BuildHasher, Hasher},
@@ -18,7 +17,6 @@ use url::{Host, Url};
 
 pub const LOCAL: &str = "http://127.0.0.1:11470/";
 
-const UNAVAILABLE: &str = "Start Stremio Service on port 11470 and try again.";
 const SSDP_MULTICAST: &str = "239.255.255.250:1900";
 const SSDP_TARGETS: [&str; 2] = [
     "urn:schemas-upnp-org:device:MediaRenderer:1",
@@ -28,8 +26,6 @@ const SSDP_MX_SECS: u64 = 1;
 const SSDP_LISTEN_WINDOW: Duration = Duration::from_millis(1800);
 const SSDP_READ_TIMEOUT: Duration = Duration::from_millis(200);
 const DESCRIPTOR_TIMEOUT: Duration = Duration::from_secs(2);
-const STREMIO_PROBE_TIMEOUT: Duration = Duration::from_millis(300);
-const SOAP_TIMEOUT: Duration = Duration::from_secs(10);
 const RELAY_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const RELAY_UPSTREAM_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_DESCRIPTOR_BYTES: usize = 256 * 1024;
@@ -43,7 +39,6 @@ pub enum DeviceKind {
         control_url: Url,
         service_type: String,
     },
-    StremioService,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,21 +52,8 @@ impl Device {
     pub fn protocol_label(&self) -> &'static str {
         match self.kind {
             DeviceKind::Dlna { .. } => "DLNA",
-            DeviceKind::StremioService => "Service",
         }
     }
-}
-
-#[derive(Deserialize)]
-struct StremioDevice {
-    id: String,
-    name: String,
-}
-
-#[derive(Serialize)]
-struct Cast<'a> {
-    source: &'a Url,
-    time: u64,
 }
 
 fn shared_http_client() -> Result<Client, String> {
@@ -110,20 +92,7 @@ fn relay_http_client() -> Result<Client, String> {
 }
 
 pub fn devices() -> Result<Vec<Device>, String> {
-    let (dlna, stremio) = thread::scope(|scope| {
-        let dlna_handle = scope.spawn(discover_dlna);
-        let stremio = discover_stremio_service(LOCAL);
-        let dlna = dlna_handle
-            .join()
-            .unwrap_or_else(|_| Err("LAN discovery failed.".to_owned()));
-        (dlna, stremio)
-    });
-    match (dlna, stremio) {
-        (Ok(dlna_devices), Ok(stremio_devices)) => Ok(merge_devices(dlna_devices, stremio_devices)),
-        (Ok(dlna_devices), Err(_)) => Ok(dlna_devices),
-        (Err(_), Ok(stremio_devices)) => Ok(stremio_devices),
-        (Err(err), Err(_)) => Err(err),
-    }
+    discover_dlna()
 }
 
 pub fn cast(device: &Device, url: &Url) -> Result<(), String> {
@@ -135,7 +104,6 @@ pub fn cast(device: &Device, url: &Url) -> Result<(), String> {
             control_url,
             service_type,
         } => cast_dlna_with_relay(None, control_url, service_type, url),
-        DeviceKind::StremioService => send(LOCAL, device, url),
     }
 }
 
@@ -159,38 +127,6 @@ fn cast_dlna_with_relay(
     } else {
         cast_dlna(control_url, service_type, url)
     }
-}
-
-fn merge_devices(mut dlna: Vec<Device>, stremio: Vec<Device>) -> Vec<Device> {
-    for candidate in stremio {
-        let duplicate = dlna
-            .iter()
-            .any(|d| d.id == candidate.id || d.name.eq_ignore_ascii_case(&candidate.name));
-        if !duplicate {
-            dlna.push(candidate);
-        }
-    }
-    dlna
-}
-
-fn discover_stremio_service(base: &str) -> Result<Vec<Device>, String> {
-    let response = shared_http_client()?
-        .get(format!("{base}casting"))
-        .timeout(STREMIO_PROBE_TIMEOUT)
-        .send()
-        .and_then(|r| r.error_for_status())
-        .map_err(|_| UNAVAILABLE.to_owned())?;
-    let raw: Vec<StremioDevice> =
-        serde_json::from_reader(response.take(MAX_DESCRIPTOR_BYTES as u64))
-            .map_err(|_| "Invalid casting device list.".to_owned())?;
-    Ok(raw
-        .into_iter()
-        .map(|d| Device {
-            id: d.id,
-            name: d.name,
-            kind: DeviceKind::StremioService,
-        })
-        .collect())
 }
 
 fn build_ssdp_search_packet(target: &str) -> String {
@@ -540,33 +476,6 @@ fn build_play_soap(service_type: &str) -> String {
          </s:Body>\
          </s:Envelope>"
     )
-}
-
-fn send(server: &str, device: &Device, url: &Url) -> Result<(), String> {
-    if matches!(device.id.as_str(), "" | "." | "..") || !matches!(url.scheme(), "http" | "https") {
-        return Err("Invalid casting device or URL.".into());
-    }
-    let mut endpoint = Url::parse(server).map_err(|_| UNAVAILABLE)?;
-    endpoint
-        .path_segments_mut()
-        .map_err(|_| UNAVAILABLE)?
-        .extend(["casting", &device.id, "player"]);
-    let body = serde_json::to_vec(&Cast {
-        source: url,
-        time: 0,
-    })
-    .map_err(|_| "Cannot prepare cast.")?;
-    let response = shared_http_client()?
-        .post(endpoint)
-        .timeout(SOAP_TIMEOUT)
-        .header("Content-Type", "application/json")
-        .body(body)
-        .send()
-        .map_err(|_| UNAVAILABLE)?;
-    if !response.status().is_success() {
-        return Err("Device rejected the stream.".into());
-    }
-    Ok(())
 }
 
 fn xml_escape(input: &str) -> String {
@@ -1546,78 +1455,6 @@ mod tests {
             }
         );
 
-        task.join().unwrap();
-    }
-
-    #[test]
-    fn merges_dlna_and_stremio_devices_without_duplicates() {
-        let dlna = vec![Device {
-            id: "uuid:tv-1".into(),
-            name: "Living Room TV".into(),
-            kind: DeviceKind::Dlna {
-                control_url: Url::parse("http://192.168.1.20:8200/ctl").unwrap(),
-                service_type: "urn:schemas-upnp-org:service:AVTransport:1".into(),
-            },
-        }];
-        let stremio = vec![
-            Device {
-                id: "svc-dup-name".into(),
-                name: "living room tv".into(),
-                kind: DeviceKind::StremioService,
-            },
-            Device {
-                id: "chromecast-1".into(),
-                name: "Bedroom Chromecast".into(),
-                kind: DeviceKind::StremioService,
-            },
-        ];
-
-        let merged = merge_devices(dlna, stremio);
-        assert_eq!(merged.len(), 2);
-        assert_eq!(merged[0].name, "Living Room TV");
-        assert_eq!(merged[0].protocol_label(), "DLNA");
-        assert_eq!(merged[1].name, "Bedroom Chromecast");
-        assert_eq!(merged[1].protocol_label(), "Service");
-    }
-
-    #[test]
-    fn sends_to_the_selected_device() {
-        let server = TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}/", server.local_addr().unwrap());
-        let task = std::thread::spawn(move || {
-            let (mut stream, _) = server.accept().unwrap();
-            let mut reader = BufReader::new(&stream);
-            let mut path = String::new();
-            reader.read_line(&mut path).unwrap();
-            assert_eq!(path, "POST /casting/living%20room/player HTTP/1.1\r\n");
-            let mut len = 0;
-            for header in reader.by_ref().lines() {
-                let header = header.unwrap().to_lowercase();
-                if header.is_empty() {
-                    break;
-                }
-                if let Some(value) = header.strip_prefix("content-length: ") {
-                    len = value.parse().unwrap()
-                }
-            }
-            let mut body = vec![0; len];
-            reader.read_exact(&mut body).unwrap();
-            assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-                serde_json::json!({"source":"https://example.org/demo.mp4","time":0})
-            );
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
-        });
-        send(
-            &base,
-            &Device {
-                id: "living room".into(),
-                name: "TV".into(),
-                kind: DeviceKind::StremioService,
-            },
-            &Url::parse("https://example.org/demo.mp4").unwrap(),
-        )
-        .unwrap();
         task.join().unwrap();
     }
 

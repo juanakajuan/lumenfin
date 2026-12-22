@@ -104,7 +104,7 @@ public struct DiscoverView: View {
                                     DiscoverEmptyCard(
                                         icon: "safari.fill",
                                         title: "No Catalogs Available",
-                                        subtitle: "Install a Stremio catalog add-on or refresh to browse movies and series.",
+                                        subtitle: "Install a catalog add-on or refresh to browse movies and series.",
                                         actionTitle: "Refresh Catalogs"
                                     ) {
                                         Task {

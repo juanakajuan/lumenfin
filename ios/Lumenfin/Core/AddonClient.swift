@@ -1,6 +1,6 @@
 import Foundation
 
-public enum StremioClientError: LocalizedError, Sendable {
+public enum AddonClientError: LocalizedError, Sendable {
     case invalidManifestURL
     case configurationRequired
     case invalidManifest
@@ -44,7 +44,7 @@ public enum StremioClientError: LocalizedError, Sendable {
     }
 }
 
-private final class StremioRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+private final class AddonRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private static let maxRedirects = 5
 
     private let lock = NSLock()
@@ -298,7 +298,7 @@ public enum JSONValue: Decodable, Hashable, Sendable {
     }
 }
 
-private actor StremioResponseCache {
+private actor AddonResponseCache {
     struct Entry {
         let value: JSONValue
         let expiresAt: ContinuousClock.Instant
@@ -361,7 +361,7 @@ private actor StremioResponseCache {
     }
 }
 
-public final class StremioClient: Sendable {
+public final class AddonClient: Sendable {
     public static let defaultCinemetaManifestURL = "https://v3-cinemeta.strem.io/manifest.json"
     private static let maxResponseBytes = 16 * 1024 * 1024
 
@@ -389,7 +389,7 @@ public final class StremioClient: Sendable {
     }()
 
     private let session: URLSession
-    private let responseCache = StremioResponseCache()
+    private let responseCache = AddonResponseCache()
 
     public init(session: URLSession? = nil) {
         self.session = session ?? Self.defaultSession
@@ -406,7 +406,7 @@ public final class StremioClient: Sendable {
     public static func normalizeManifestURL(_ input: String) throws -> URL {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            throw StremioClientError.invalidManifestURL
+            throw AddonClientError.invalidManifestURL
         }
 
         let candidate: String
@@ -422,18 +422,18 @@ public final class StremioClient: Sendable {
               let host = components.host?.lowercased(),
               !host.isEmpty
         else {
-            throw StremioClientError.invalidManifestURL
+            throw AddonClientError.invalidManifestURL
         }
 
         let isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
         let schemeAllowed = scheme == "https" || (isLoopback && scheme == "http")
         guard schemeAllowed, components.path.hasSuffix("/manifest.json") else {
-            throw StremioClientError.invalidManifestURL
+            throw AddonClientError.invalidManifestURL
         }
 
         components.fragment = nil
         guard let normalized = components.url else {
-            throw StremioClientError.invalidManifestURL
+            throw AddonClientError.invalidManifestURL
         }
         return normalized
     }
@@ -471,7 +471,7 @@ public final class StremioClient: Sendable {
         )
         let root = try await fetchJSON(from: url)
         guard let entries = root["metas"]?.arrayValue ?? root["metasDetailed"]?.arrayValue else {
-            throw StremioClientError.missingPayload("catalog metas")
+            throw AddonClientError.missingPayload("catalog metas")
         }
         return entries.compactMap { parseMeta($0, fallbackKind: catalog.kind) }
     }
@@ -488,7 +488,7 @@ public final class StremioClient: Sendable {
         guard let metaValue = root["meta"],
               let parsed = parseMeta(metaValue, fallbackKind: kind)
         else {
-            throw StremioClientError.missingPayload("meta")
+            throw AddonClientError.missingPayload("meta")
         }
         return parsed
     }
@@ -503,11 +503,11 @@ public final class StremioClient: Sendable {
         )
         let root = try await fetchJSON(from: url)
         guard let entries = root["streams"]?.arrayValue else {
-            throw StremioClientError.missingPayload("streams")
+            throw AddonClientError.missingPayload("streams")
         }
         let streams = entries.compactMap { parseStream($0, addonName: addon.name, providerURL: addon.url) }
         if !entries.isEmpty && streams.isEmpty {
-            throw StremioClientError.noDirectStreams
+            throw AddonClientError.noDirectStreams
         }
         return streams
     }
@@ -515,11 +515,11 @@ public final class StremioClient: Sendable {
     public func fetchAddonDirectory(official: Bool) async throws -> [AddonListing] {
         let group = official ? "official" : "community"
         guard let url = URL(string: "https://v3-cinemeta.strem.io/addon_catalog/all/\(group).json") else {
-            throw StremioClientError.invalidEndpointURL
+            throw AddonClientError.invalidEndpointURL
         }
         let root = try await fetchJSON(from: url, cacheTTL: .seconds(600))
         guard let entries = root["addons"]?.arrayValue else {
-            throw StremioClientError.missingPayload("addons")
+            throw AddonClientError.missingPayload("addons")
         }
         return entries.compactMap { entry in
             guard let transport = entry["transportUrl"]?.nonEmptyString,
@@ -587,7 +587,7 @@ public final class StremioClient: Sendable {
             request.httpMethod = "GET"
             request.setValue("application/json", forHTTPHeaderField: "Accept")
 
-            let redirectGuard = StremioRedirectGuard(initialURL: url)
+            let redirectGuard = AddonRedirectGuard(initialURL: url)
             let data: Data
             let response: URLResponse
             do {
@@ -597,32 +597,32 @@ public final class StremioClient: Sendable {
             } catch let error as URLError where error.code == .cancelled {
                 throw CancellationError()
             } catch let error as URLError where error.code == .timedOut {
-                throw StremioClientError.networkFailure("Add-on timed out.")
+                throw AddonClientError.networkFailure("Add-on timed out.")
             } catch {
                 if let blocked = redirectGuard.blockedReason {
-                    throw StremioClientError.networkFailure(blocked)
+                    throw AddonClientError.networkFailure(blocked)
                 }
-                throw StremioClientError.networkFailure("Cannot reach add-on: \(error.localizedDescription)")
+                throw AddonClientError.networkFailure("Cannot reach add-on: \(error.localizedDescription)")
             }
 
             if let blocked = redirectGuard.blockedReason {
-                throw StremioClientError.networkFailure(blocked)
+                throw AddonClientError.networkFailure(blocked)
             }
 
             guard let http = response as? HTTPURLResponse else {
-                throw StremioClientError.invalidResponse
+                throw AddonClientError.invalidResponse
             }
             guard (200...299).contains(http.statusCode) else {
-                throw StremioClientError.httpStatus(http.statusCode)
+                throw AddonClientError.httpStatus(http.statusCode)
             }
             if http.expectedContentLength > Int64(Self.maxResponseBytes) || data.count > Self.maxResponseBytes {
-                throw StremioClientError.responseTooLarge
+                throw AddonClientError.responseTooLarge
             }
 
             do {
                 return try JSONValue.parse(from: data)
             } catch {
-                throw StremioClientError.invalidResponse
+                throw AddonClientError.invalidResponse
             }
         }
     }
@@ -635,17 +635,17 @@ public final class StremioClient: Sendable {
         extras: [(String, String)]
     ) throws -> URL {
         if kind.isEmpty || kind == "." || kind == ".." || id.isEmpty || id == "." || id == ".." {
-            throw StremioClientError.invalidIdentifier
+            throw AddonClientError.invalidIdentifier
         }
 
         guard var components = URLComponents(url: addon.url, resolvingAgainstBaseURL: false) else {
-            throw StremioClientError.invalidEndpointURL
+            throw AddonClientError.invalidEndpointURL
         }
 
         let manifestSuffix = "/manifest.json"
         var basePath = components.percentEncodedPath
         guard basePath.hasSuffix(manifestSuffix) else {
-            throw StremioClientError.invalidEndpointURL
+            throw AddonClientError.invalidEndpointURL
         }
         basePath.removeLast(manifestSuffix.count)
 
@@ -653,7 +653,7 @@ public final class StremioClient: Sendable {
               let encodedKind = kind.addingPercentEncoding(withAllowedCharacters: Self.pathSegmentAllowed),
               let encodedId = id.addingPercentEncoding(withAllowedCharacters: Self.pathSegmentAllowed)
         else {
-            throw StremioClientError.invalidEndpointURL
+            throw AddonClientError.invalidEndpointURL
         }
 
         var fullPath = "\(basePath)/\(encodedResource)/\(encodedKind)/\(encodedId)"
@@ -662,7 +662,7 @@ public final class StremioClient: Sendable {
                 guard let k = key.addingPercentEncoding(withAllowedCharacters: Self.extraValueAllowed),
                       let v = value.addingPercentEncoding(withAllowedCharacters: Self.extraValueAllowed)
                 else {
-                    throw StremioClientError.invalidEndpointURL
+                    throw AddonClientError.invalidEndpointURL
                 }
                 return "\(k)=\(v)"
             }
@@ -673,21 +673,21 @@ public final class StremioClient: Sendable {
         components.percentEncodedPath = fullPath
         components.fragment = nil
         guard let url = components.url else {
-            throw StremioClientError.invalidEndpointURL
+            throw AddonClientError.invalidEndpointURL
         }
         return url
     }
 
     private func parseManifest(url: URL, value: JSONValue) throws -> Addon {
         if value["behaviorHints"]?["configurationRequired"]?.boolValue == true {
-            throw StremioClientError.configurationRequired
+            throw AddonClientError.configurationRequired
         }
 
         guard let manifestId = value["id"]?.nonEmptyString else {
-            throw StremioClientError.invalidManifest
+            throw AddonClientError.invalidManifest
         }
         guard let name = value["name"]?.nonEmptyString else {
-            throw StremioClientError.missingAddonName
+            throw AddonClientError.missingAddonName
         }
 
         let topTypes = value["types"]?.stringArray ?? []
@@ -705,7 +705,7 @@ public final class StremioClient: Sendable {
         }
 
         guard !resources.isEmpty else {
-            throw StremioClientError.invalidManifest
+            throw AddonClientError.invalidManifest
         }
 
         let catalogs = (value["catalogs"]?.arrayValue ?? []).compactMap(parseCatalog)

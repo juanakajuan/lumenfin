@@ -196,20 +196,6 @@ impl Session {
                     max_chars: None,
                 },
             )),
-            ActiveInput::IntroEmail => Some((
-                &mut self.intro_email_input,
-                InputKind::Text {
-                    allow_space: false,
-                    max_chars: None,
-                },
-            )),
-            ActiveInput::IntroPassword => Some((
-                &mut self.intro_password_input,
-                InputKind::Text {
-                    allow_space: true,
-                    max_chars: Some(128),
-                },
-            )),
             ActiveInput::SyncServerUrl => Some((
                 &mut self.sync_server_input,
                 InputKind::Text {
@@ -306,7 +292,6 @@ impl Session {
             | ActiveInput::AccountNewPassword
             | ActiveInput::AccountConfirmPassword
             | ActiveInput::AccountDeletePassword => self.account_security_form.error = None,
-            ActiveInput::IntroEmail | ActiveInput::IntroPassword => self.intro_auth_error = None,
             _ => {}
         }
     }
@@ -612,9 +597,6 @@ impl Session {
                         | ActiveInput::SyncEmail
                         | ActiveInput::SyncPassword
                         | ActiveInput::SyncConfirmPassword => self.submit_sync_auth(),
-                        ActiveInput::IntroEmail | ActiveInput::IntroPassword => {
-                            self.submit_stremio_email_auth();
-                        }
                         ActiveInput::DiscordClientId => self.save_discord_client_id(),
                         _ => {}
                     }
@@ -632,8 +614,6 @@ impl Session {
                             }
                         }
                         ActiveInput::SyncConfirmPassword => ActiveInput::SyncServerUrl,
-                        ActiveInput::IntroEmail => ActiveInput::IntroPassword,
-                        ActiveInput::IntroPassword => ActiveInput::IntroEmail,
                         other => other,
                     };
                     cx.notify();
@@ -829,9 +809,6 @@ impl Render for Session {
         self.sync_spotlight_autoplay(cx);
         self.sync_window_background(window);
         self.sync_video_geometry(window);
-        if let Some(url) = self.pending_open_url.take() {
-            cx.open_url(&url);
-        }
         let scale = self.ui_scale_factor();
         window.set_rem_size(px(BASE_REM_PX * scale));
 
@@ -906,7 +883,7 @@ impl Render for Session {
         let vw = viewport.width;
         let vh = viewport.height;
         let standard = self.data.nav_style == NavStyle::Standard;
-        let full_bleed = matches!(page, Page::Details | Page::UserProfiles | Page::Intro);
+        let full_bleed = matches!(page, Page::Details | Page::UserProfiles);
         let side_offset = if standard && !full_bleed { 84.0 } else { 0.0 };
         let content_width = (f32::from(vw) / scale - side_offset).max(0.0);
         let content_height = (f32::from(vh) / scale - TOP_NAV_INSET).max(0.0);
@@ -937,7 +914,6 @@ impl Render for Session {
             Page::Details => self.render_details(cx),
             Page::Downloads => self.render_downloads(cx),
             Page::UserProfiles => self.render_user_profiles(cx),
-            Page::Intro => self.render_intro(cx),
         };
 
         let top_pad = if bleeds_under_top_nav(page, self.data.show_spotlight) {

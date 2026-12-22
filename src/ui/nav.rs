@@ -22,7 +22,7 @@ impl Session {
 
     fn render_floating_nav(&self, window: &Window, cx: &Context<Self>) -> Div {
         let page = self.screen.page;
-        let simplified = matches!(page, Page::Details | Page::UserProfiles | Page::Intro);
+        let simplified = matches!(page, Page::Details | Page::UserProfiles);
         let is_search = page == Page::Search;
         let fullscreen = window.is_fullscreen();
         let profile_max_h = self.profile_menu_max_height(window);
@@ -194,7 +194,7 @@ impl Session {
         let active_profile = self.data.active_profile();
         let active_color = active_profile.avatar_color;
         let active_name = active_profile.name.clone();
-        let has_account = self.data.sync_account.is_some() || self.data.account.is_some();
+        let has_account = self.data.sync_account.is_some();
         let profile_active =
             menu_open || has_account || matches!(page, Page::Addons | Page::Settings);
         let right_slot = div()
@@ -496,10 +496,7 @@ impl Session {
                 )
         };
 
-        let center = if matches!(
-            page,
-            Page::Addons | Page::Details | Page::UserProfiles | Page::Intro
-        ) {
+        let center = if matches!(page, Page::Addons | Page::Details | Page::UserProfiles) {
             div()
         } else {
             let focused = self.active_input == ActiveInput::Search;
@@ -673,9 +670,7 @@ impl Session {
                         32.,
                         17.,
                         active_has_pin,
-                        menu_open
-                            || self.data.sync_account.is_some()
-                            || self.data.account.is_some(),
+                        menu_open || self.data.sync_account.is_some(),
                     ))
                     .child(icons::icon(icons::CARET_DOWN, 14., cha(FG_SECONDARY)))
                     .on_click(cx.listener(|s, _, _, cx| {
@@ -814,16 +809,12 @@ impl Session {
         let active_color = active_profile.avatar_color;
         let active_has_pin = active_profile.has_pin();
         let sync_email = self.data.sync_account.as_ref().map(|a| a.email.clone());
-        let stremio_linked = self.data.account.is_some();
-        let signed_in = sync_email.is_some() || stremio_linked;
+        let signed_in = sync_email.is_some();
         let profile_title = active_profile.name.clone();
-        let profile_subtitle = if let Some(email) = sync_email.as_ref() {
-            email.clone()
-        } else if stremio_linked {
-            "Stremio linked".to_owned()
-        } else {
-            "Local profile".to_owned()
-        };
+        let profile_subtitle = sync_email
+            .as_ref()
+            .cloned()
+            .unwrap_or_else(|| "Local profile".to_owned());
         let has_sync = sync_email.is_some();
         let menu_row = |id: &'static str,
                         ic: &'static [u8],
@@ -988,8 +979,6 @@ impl Session {
                                         s.dropdown = Dropdown::None;
                                         if has_sync {
                                             s.sign_out_sync();
-                                        } else if stremio_linked {
-                                            s.unlink_account();
                                         } else {
                                             s.navigate(Page::Settings);
                                             s.screen.settings_section = SettingsSection::Account;
@@ -998,8 +987,6 @@ impl Session {
                                     }))
                                     .tip(if has_sync {
                                         "Sign out of Lumenfin Cloud Sync"
-                                    } else if stremio_linked {
-                                        "Unlink Stremio account"
                                     } else {
                                         "Sign in or create a Lumenfin Sync account"
                                     }),

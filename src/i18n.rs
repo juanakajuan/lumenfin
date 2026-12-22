@@ -115,15 +115,10 @@ pub enum TextKey {
     DownloadsSearchPlaceholder,
     DownloadsAddLocal,
     DownloadsOpenLibrary,
-    DetailsLike,
-    DetailsLove,
     DetailsEpisodeNotifications,
     PlayerPip,
     PlayerDownloadVideo,
     PlayerDownloadSubtitles,
-    AuthLogIn,
-    AuthSignUp,
-    AuthContinueGuest,
 }
 
 pub fn tr(key: TextKey) -> &'static str {
@@ -375,20 +370,6 @@ pub fn tr_for(lang: InterfaceLanguage, key: TextKey) -> &'static str {
         (InterfaceLanguage::Pt, TextKey::DownloadsOpenLibrary) => "Abrir biblioteca",
         (InterfaceLanguage::Ja, TextKey::DownloadsOpenLibrary) => "ライブラリを開く",
 
-        (InterfaceLanguage::En, TextKey::DetailsLike) => "Like this title",
-        (InterfaceLanguage::Es, TextKey::DetailsLike) => "Me gusta este título",
-        (InterfaceLanguage::Fr, TextKey::DetailsLike) => "J'aime ce titre",
-        (InterfaceLanguage::De, TextKey::DetailsLike) => "Gefällt mir",
-        (InterfaceLanguage::Pt, TextKey::DetailsLike) => "Curtir este título",
-        (InterfaceLanguage::Ja, TextKey::DetailsLike) => "いいね",
-
-        (InterfaceLanguage::En, TextKey::DetailsLove) => "Love this title",
-        (InterfaceLanguage::Es, TextKey::DetailsLove) => "Me encanta este título",
-        (InterfaceLanguage::Fr, TextKey::DetailsLove) => "J'adore ce titre",
-        (InterfaceLanguage::De, TextKey::DetailsLove) => "Favorit",
-        (InterfaceLanguage::Pt, TextKey::DetailsLove) => "Amei este título",
-        (InterfaceLanguage::Ja, TextKey::DetailsLove) => "お気に入り",
-
         (InterfaceLanguage::En, TextKey::DetailsEpisodeNotifications) => "Episode Notifications",
         (InterfaceLanguage::Es, TextKey::DetailsEpisodeNotifications) => "Avisos de episodios",
         (InterfaceLanguage::Fr, TextKey::DetailsEpisodeNotifications) => "Notifications d'épisodes",
@@ -420,27 +401,6 @@ pub fn tr_for(lang: InterfaceLanguage, key: TextKey) -> &'static str {
         (InterfaceLanguage::De, TextKey::PlayerDownloadSubtitles) => "Untertitel herunterladen",
         (InterfaceLanguage::Pt, TextKey::PlayerDownloadSubtitles) => "Baixar legendas",
         (InterfaceLanguage::Ja, TextKey::PlayerDownloadSubtitles) => "字幕をダウンロード",
-
-        (InterfaceLanguage::En, TextKey::AuthLogIn) => "Log in",
-        (InterfaceLanguage::Es, TextKey::AuthLogIn) => "Iniciar sesión",
-        (InterfaceLanguage::Fr, TextKey::AuthLogIn) => "Se connecter",
-        (InterfaceLanguage::De, TextKey::AuthLogIn) => "Anmelden",
-        (InterfaceLanguage::Pt, TextKey::AuthLogIn) => "Entrar",
-        (InterfaceLanguage::Ja, TextKey::AuthLogIn) => "ログイン",
-
-        (InterfaceLanguage::En, TextKey::AuthSignUp) => "Sign up",
-        (InterfaceLanguage::Es, TextKey::AuthSignUp) => "Registrarse",
-        (InterfaceLanguage::Fr, TextKey::AuthSignUp) => "Créer un compte",
-        (InterfaceLanguage::De, TextKey::AuthSignUp) => "Registrieren",
-        (InterfaceLanguage::Pt, TextKey::AuthSignUp) => "Criar conta",
-        (InterfaceLanguage::Ja, TextKey::AuthSignUp) => "新規登録",
-
-        (InterfaceLanguage::En, TextKey::AuthContinueGuest) => "Continue as Guest",
-        (InterfaceLanguage::Es, TextKey::AuthContinueGuest) => "Continuar como invitado",
-        (InterfaceLanguage::Fr, TextKey::AuthContinueGuest) => "Continuer en invité",
-        (InterfaceLanguage::De, TextKey::AuthContinueGuest) => "Als Gast fortfahren",
-        (InterfaceLanguage::Pt, TextKey::AuthContinueGuest) => "Continuar como visitante",
-        (InterfaceLanguage::Ja, TextKey::AuthContinueGuest) => "ゲストとして続行",
     }
 }
 

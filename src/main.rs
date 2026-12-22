@@ -1,4 +1,3 @@
-mod account;
 mod addon;
 mod calendar;
 mod details_enrichment;
@@ -61,7 +60,6 @@ pub enum Page {
     Details,
     Downloads,
     UserProfiles,
-    Intro,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -416,16 +414,6 @@ pub enum Dropdown {
     DetailsTrailerCategory,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SyncOp {
-    #[default]
-    None,
-    Link,
-    Login,
-    Download,
-    Upload,
-}
-
 pub enum ArtEntry {
     Pending,
     Loaded(Arc<RenderImage>),
@@ -684,8 +672,6 @@ pub enum ActiveInput {
     AddonsSearch,
     SettingsSearch,
     DownloadsSearch,
-    IntroEmail,
-    IntroPassword,
     SyncServerUrl,
     SyncEmail,
     SyncPassword,
@@ -1067,7 +1053,6 @@ pub struct Screen {
     pub settings_search: String,
     pub downloads_filter: downloads::DownloadsFilter,
     pub downloads_search: String,
-    pub intro_login_mode: bool,
     pub torbox_only: bool,
     pub limit: usize,
     pub autoplay_group: Option<(usize, String)>,
@@ -1124,7 +1109,6 @@ impl Screen {
             settings_search: String::new(),
             downloads_filter: downloads::DownloadsFilter::All,
             downloads_search: String::new(),
-            intro_login_mode: true,
             torbox_only: false,
             limit: 40,
             autoplay_group: None,
@@ -1314,17 +1298,6 @@ fn spawn_restarted_app(exe: &std::path::Path) -> std::io::Result<()> {
 
 pub enum Message {
     CalendarLoaded(u64, calendar::CalendarFetchReport),
-    TitleRatingLoaded(
-        u64,
-        String,
-        String,
-        Result<Option<store::TitleRating>, String>,
-    ),
-    TitleRatingSaved(String, String, Result<(), String>),
-    Link(u64, Result<account::Link, String>),
-    Login(u64, Result<account::Account, String>),
-    Download(u64, Result<Vec<account::Record>, String>),
-    Upload(u64, Result<usize, String>),
     SyncAuth(u64, Result<sync::SyncAccount, String>),
     SyncFull(
         u64,
@@ -1531,15 +1504,6 @@ fn pick_fallback_stream(
 
 pub struct Session {
     pub data: Data,
-    pub link: Option<account::Link>,
-    pub syncing: bool,
-    pub sync_op: SyncOp,
-    pub intro_email_input: String,
-    pub intro_password_input: String,
-    pub intro_auth_error: Option<String>,
-    pub pending_oauth_provider: Option<account::OAuthProvider>,
-    oauth_poll_cancel: Option<Arc<AtomicBool>>,
-    pub pending_open_url: Option<String>,
     pub sync_server_input: String,
     pub sync_email_input: String,
     pub sync_password_input: String,
@@ -1562,7 +1526,6 @@ pub struct Session {
     pub generation: u64,
     pub streams_generation: u64,
     pub playback_generation: u64,
-    pub account_generation: u64,
     pub devices_generation: u64,
     pub cast_generation: u64,
     pub focus: FocusHandle,
@@ -1833,15 +1796,6 @@ impl Session {
             profiles::ProfileLockState::initial_for(data.active_profile(), Instant::now());
         let mut s = Self {
             data,
-            link: None,
-            syncing: false,
-            sync_op: SyncOp::None,
-            intro_email_input: String::new(),
-            intro_password_input: String::new(),
-            intro_auth_error: None,
-            pending_oauth_provider: None,
-            oauth_poll_cancel: None,
-            pending_open_url: None,
             sync_server_input: initial_sync_url,
             sync_email_input: String::new(),
             sync_password_input: String::new(),
@@ -1864,7 +1818,6 @@ impl Session {
             generation: 0,
             streams_generation: 0,
             playback_generation: 0,
-            account_generation: 0,
             devices_generation: 0,
             cast_generation: 0,
             focus,
@@ -2718,32 +2671,6 @@ impl Session {
         }
     }
 
-    pub fn toggle_title_rating(&mut self, kind: String, id: String, target: store::TitleRating) {
-        let current = self.data.title_rating(&kind, &id);
-        let next = if current == Some(target) {
-            None
-        } else {
-            Some(target)
-        };
-        self.data.set_title_rating(&kind, &id, next);
-        self.save();
-        let label = match next {
-            Some(store::TitleRating::Liked) => "Liked title.",
-            Some(store::TitleRating::Loved) => "Loved title.",
-            None => "Rating removed.",
-        };
-        self.show_toast(label);
-        if let Some(acc) = self.data.account.clone()
-            && account::supports_community_ratings(&kind, &id)
-        {
-            let k = kind.clone();
-            let i = id.clone();
-            self.task(move || {
-                Message::TitleRatingSaved(k.clone(), i.clone(), acc.set_rating(&k, &i, next))
-            });
-        }
-    }
-
     pub fn toggle_episode_notifications(&mut self, meta: Meta) {
         let enabled = self.data.toggle_episode_notifications(&meta.kind, &meta.id);
         if enabled && !self.is_in_library(&meta) {
@@ -2934,14 +2861,10 @@ impl Session {
     fn sync_runtime_from_active_profile(&mut self) {
         self.stop_playback();
         self.sync_generation = self.sync_generation.wrapping_add(1);
-        self.account_generation = self.account_generation.wrapping_add(1);
         self.calendar_generation = self.calendar_generation.wrapping_add(1);
         self.generation = self.generation.wrapping_add(1);
         self.streams_generation = self.streams_generation.wrapping_add(1);
         self.sync_busy = false;
-        self.syncing = false;
-        self.sync_op = SyncOp::None;
-        self.link = None;
         self.sync_status_text = None;
         self.calendar_loading = false;
         self.calendar_fetched = false;
@@ -3778,159 +3701,6 @@ impl Session {
             self.art.insert(owned.clone(), ArtEntry::Pending);
             self.art_order.push_back(owned);
         }
-    }
-
-    pub fn begin_account_link(&mut self) {
-        if self.syncing {
-            return;
-        }
-        self.stop_oauth_poll();
-        self.pending_oauth_provider = None;
-        self.intro_auth_error = None;
-        self.account_generation = self.account_generation.wrapping_add(1);
-        let g = self.account_generation;
-        self.syncing = true;
-        self.sync_op = SyncOp::Link;
-        self.task(move || Message::Link(g, account::begin()));
-    }
-
-    pub fn begin_oauth_sign_in(&mut self, provider: account::OAuthProvider) {
-        if self.syncing {
-            return;
-        }
-        self.stop_oauth_poll();
-        self.pending_oauth_provider = Some(provider);
-        self.intro_auth_error = None;
-        self.account_generation = self.account_generation.wrapping_add(1);
-        let g = self.account_generation;
-        self.syncing = true;
-        self.sync_op = SyncOp::Link;
-        self.show_toast(format!(
-            "Opening Stremio sign-in for {} in your browser…",
-            provider.label()
-        ));
-        self.task(move || Message::Link(g, account::begin()));
-    }
-
-    pub fn submit_stremio_email_auth(&mut self) {
-        if self.syncing {
-            return;
-        }
-        let email = self.intro_email_input.trim().to_owned();
-        let password = self.intro_password_input.clone();
-        if email.is_empty() || !email.contains('@') {
-            let msg = "Enter a valid email address.".to_owned();
-            self.intro_auth_error = Some(msg.clone());
-            self.show_toast(msg);
-            return;
-        }
-        if password.is_empty() {
-            let msg = "Enter your password.".to_owned();
-            self.intro_auth_error = Some(msg.clone());
-            self.show_toast(msg);
-            return;
-        }
-        let login_mode = self.screen.intro_login_mode;
-        if !login_mode && password.chars().count() < 8 {
-            let msg = "Password must be at least 8 characters.".to_owned();
-            self.intro_auth_error = Some(msg.clone());
-            self.show_toast(msg);
-            return;
-        }
-        self.stop_oauth_poll();
-        self.pending_oauth_provider = None;
-        self.intro_auth_error = None;
-        self.account_generation = self.account_generation.wrapping_add(1);
-        let g = self.account_generation;
-        self.syncing = true;
-        self.sync_op = SyncOp::Login;
-        self.task(move || {
-            let result = if login_mode {
-                account::login(&email, &password)
-            } else {
-                account::register(&email, &password)
-            };
-            Message::Login(g, result)
-        });
-    }
-
-    fn stop_oauth_poll(&mut self) {
-        if let Some(flag) = self.oauth_poll_cancel.take() {
-            flag.store(true, Ordering::Relaxed);
-        }
-    }
-
-    fn start_oauth_poll(&mut self, code: String, generation: u64) {
-        self.stop_oauth_poll();
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.oauth_poll_cancel = Some(cancel.clone());
-        let tx = self.tx.clone();
-        thread::spawn(move || {
-            if let Some(res) = account::poll_link(&code, &cancel) {
-                let _ = tx.send_blocking(Message::Login(generation, res));
-            }
-        });
-    }
-
-    pub fn finish_account_link(&mut self, code: String) {
-        if self.syncing {
-            return;
-        }
-        self.stop_oauth_poll();
-        self.account_generation = self.account_generation.wrapping_add(1);
-        let g = self.account_generation;
-        self.syncing = true;
-        self.sync_op = SyncOp::Login;
-        self.task(move || Message::Login(g, account::finish(&code)));
-    }
-
-    pub fn cancel_account_link(&mut self) {
-        self.stop_oauth_poll();
-        self.pending_oauth_provider = None;
-        self.intro_auth_error = None;
-        self.account_generation = self.account_generation.wrapping_add(1);
-        self.link = None;
-        self.syncing = false;
-        self.sync_op = SyncOp::None;
-    }
-
-    pub fn download_account_library(&mut self) {
-        if self.syncing {
-            return;
-        }
-        let Some(acc) = self.data.account.clone() else {
-            return;
-        };
-        self.account_generation = self.account_generation.wrapping_add(1);
-        let g = self.account_generation;
-        self.syncing = true;
-        self.sync_op = SyncOp::Download;
-        self.task(move || Message::Download(g, acc.download()));
-    }
-
-    pub fn upload_account_library(&mut self) {
-        if self.syncing {
-            return;
-        }
-        let Some(acc) = self.data.account.clone() else {
-            return;
-        };
-        let library = self.data.library.clone();
-        self.account_generation = self.account_generation.wrapping_add(1);
-        let g = self.account_generation;
-        self.syncing = true;
-        self.sync_op = SyncOp::Upload;
-        self.task(move || Message::Upload(g, acc.upload_new(library)));
-    }
-
-    pub fn unlink_account(&mut self) {
-        self.account_generation = self.account_generation.wrapping_add(1);
-        self.data.account = None;
-        self.link = None;
-        self.syncing = false;
-        self.sync_op = SyncOp::None;
-        self.save();
-        self.show_toast("Stremio account unlinked.");
     }
 
     pub fn submit_sync_auth(&mut self) {
@@ -5036,92 +4806,6 @@ impl Session {
                     self.check_episode_notifications();
                 }
             }
-            Message::TitleRatingLoaded(g, kind, id, Ok(Some(remote))) if g == self.generation => {
-                if self.data.title_rating(&kind, &id) != Some(remote) {
-                    self.data.set_title_rating(&kind, &id, Some(remote));
-                    self.save();
-                }
-            }
-            Message::TitleRatingLoaded(..) => {}
-            Message::TitleRatingSaved(_, _, Err(err)) => {
-                self.show_toast(format!("Rating saved locally; Stremio sync failed: {err}"));
-            }
-            Message::TitleRatingSaved(_, _, Ok(())) => {}
-            Message::Link(g, result) if g == self.account_generation => {
-                self.syncing = false;
-                self.sync_op = SyncOp::None;
-                match result {
-                    Ok(link) => {
-                        if let Some(provider) = self.pending_oauth_provider {
-                            self.pending_open_url = Some(link.link.to_string());
-                            let code = link.code.clone();
-                            self.link = Some(link);
-                            self.start_oauth_poll(code, g);
-                            self.show_toast(format!(
-                                "Finish {} sign-in in your browser — Lumenfin will connect automatically.",
-                                provider.label()
-                            ));
-                        } else {
-                            self.link = Some(link);
-                        }
-                        self.status.clear()
-                    }
-                    Err(e) => {
-                        self.pending_oauth_provider = None;
-                        self.intro_auth_error = Some(e.clone());
-                        self.show_toast(e);
-                    }
-                }
-            }
-            Message::Login(g, result) if g == self.account_generation => {
-                self.syncing = false;
-                self.sync_op = SyncOp::None;
-                self.stop_oauth_poll();
-                match result {
-                    Ok(account) => {
-                        self.link = None;
-                        self.pending_oauth_provider = None;
-                        self.intro_password_input.clear();
-                        self.intro_auth_error = None;
-                        self.data.account = Some(account);
-                        self.show_toast("Stremio account linked.");
-                        self.save();
-                        if self.screen.page == Page::Intro {
-                            self.navigate(Page::Board);
-                        }
-                    }
-                    Err(e) => {
-                        self.intro_auth_error = Some(e.clone());
-                        self.show_toast(e);
-                    }
-                }
-            }
-            Message::Download(g, result) if g == self.account_generation => {
-                self.syncing = false;
-                self.sync_op = SyncOp::None;
-                match result {
-                    Ok(records) => {
-                        let (titles, history) = account::merge(&mut self.data, records);
-                        self.calendar_fetched = false;
-                        self.hydrated_cw_meta.clear();
-                        self.show_toast(format!(
-                            "Imported {titles} titles and {history} history entries."
-                        ));
-                        self.save();
-                        self.hydrate_continue_watching_meta_if_needed();
-                    }
-                    Err(e) => self.show_toast(e),
-                }
-            }
-            Message::Upload(g, result) if g == self.account_generation => {
-                self.syncing = false;
-                self.sync_op = SyncOp::None;
-                let msg = match result {
-                    Ok(count) => format!("Sent {count} new titles to Stremio."),
-                    Err(e) => e,
-                };
-                self.show_toast(msg);
-            }
             Message::SyncAuth(g, result) if g == self.sync_generation => {
                 self.sync_busy = false;
                 match result {
@@ -5964,17 +5648,6 @@ impl Session {
             return;
         }
         self.fetch_details_meta(m.clone());
-        if let Some(acc) = self.data.account.clone()
-            && account::supports_community_ratings(&m.kind, &m.id)
-        {
-            let g = self.generation;
-            let k = m.kind.clone();
-            let i = m.id.clone();
-            self.task(move || {
-                let res = acc.get_rating(&k, &i);
-                Message::TitleRatingLoaded(g, k, i, res)
-            });
-        }
         if let Some(video_id) = prefetch_video {
             self.fetch_streams(arc, video_id);
         }
@@ -6761,7 +6434,7 @@ fn install_desktop_integration() {
         })
         .unwrap_or_else(|| "lumenfin".into());
     let desktop_entry = format!(
-        "[Desktop Entry]\nType=Application\nName=Lumenfin\nComment=Native Stremio-compatible media player with built-in Rust streaming engine\nExec={exec_cmd}\nIcon={APP_ID}\nTerminal=false\nCategories=AudioVideo;Video;Player;\nStartupNotify=true\nStartupWMClass={APP_ID}\n"
+        "[Desktop Entry]\nType=Application\nName=Lumenfin\nComment=Native media player with built-in Rust streaming engine\nExec={exec_cmd}\nIcon={APP_ID}\nTerminal=false\nCategories=AudioVideo;Video;Player;\nStartupNotify=true\nStartupWMClass={APP_ID}\n"
     );
     let apps_dir = data_dir.join("applications");
     changed |= write_if_changed(&apps_dir.join("lumenfin.desktop"), desktop_entry.as_bytes());

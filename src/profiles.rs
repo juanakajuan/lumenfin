@@ -797,7 +797,6 @@ pub struct ExportProfileSummary {
     pub pin_locked: bool,
     pub lock_timeout: ProfileLockTimeout,
     pub sync_account: Option<ExportSyncSummary>,
-    pub stremio_linked: bool,
     pub addons: Vec<Addon>,
     pub library: Vec<Meta>,
     pub history: Vec<Entry>,
@@ -831,7 +830,6 @@ fn export_active_profile(meta: &ProfileMeta, data: &Data) -> ExportProfileSummar
         pin_locked: meta.has_pin(),
         lock_timeout: meta.lock_timeout,
         sync_account: data.sync_account.as_ref().map(ExportSyncSummary::from),
-        stremio_linked: data.account.is_some(),
         addons: data.addons.clone(),
         library: data.library.clone(),
         history: data.history.clone(),
@@ -868,7 +866,6 @@ fn export_inactive_profile(
         pin_locked: meta.has_pin(),
         lock_timeout: meta.lock_timeout,
         sync_account: payload.sync_account.as_ref().map(ExportSyncSummary::from),
-        stremio_linked: payload.account.is_some(),
         addons: payload.addons.clone(),
         library: payload.library.clone(),
         history: payload.history.clone(),
@@ -944,7 +941,6 @@ pub fn write_account_export(dir: &Path, export: &AccountExport) -> Result<PathBu
 mod tests {
     use super::*;
     use crate::{
-        account::Account,
         addon::Addon,
         store::Entry,
         sync::{AccountPublic, CloudAccountExport, SyncAccount},
@@ -1203,14 +1199,9 @@ mod tests {
     #[test]
     fn account_export_omits_all_secrets_and_writes_0600_file() {
         let mut data = Data::default();
-        let stremio_secret = "stremio_super_secret_auth_key_999";
         let sync_token_main = "sync_bearer_token_secret_main_888";
         let sync_token_kids = "sync_bearer_token_secret_kids_777";
 
-        data.account = Some(
-            serde_json::from_value::<Account>(serde_json::json!({ "authKey": stremio_secret }))
-                .unwrap(),
-        );
         data.sync_account = Some(SyncAccount {
             server_url: "https://sync.example".into(),
             account_id: "acc_main".into(),
@@ -1302,13 +1293,11 @@ mod tests {
         assert_eq!(export.active_profile_id, main_id);
         assert_eq!(export.profiles.len(), 2);
         assert!(export.profiles[0].pin_locked);
-        assert!(export.profiles[0].stremio_linked);
         assert_eq!(
             export.profiles[0].sync_account.as_ref().unwrap().email,
             "main@example.com"
         );
         assert!(export.profiles[1].pin_locked);
-        assert!(!export.profiles[1].stremio_linked);
         assert_eq!(export.profiles[1].language, "spa");
         assert_eq!(
             export.profiles[1].sync_account.as_ref().unwrap().email,
@@ -1322,13 +1311,11 @@ mod tests {
         assert_eq!(meta.mode() & 0o777, 0o600);
 
         let raw = fs::read_to_string(&path).unwrap();
-        assert!(!raw.contains(stremio_secret));
         assert!(!raw.contains(sync_token_main));
         assert!(!raw.contains(sync_token_kids));
         assert!(!raw.contains(&main_pin_hash));
         assert!(!raw.contains(&kids_pin_hash));
         assert!(!raw.contains("pin_hash"));
-        assert!(!raw.contains("authKey"));
         assert!(!raw.contains("\"token\""));
     }
 }

@@ -453,7 +453,7 @@ public struct HomeView: View {
                     isInstallingCinemeta = true
                     Task {
                         defer { isInstallingCinemeta = false }
-                        await store.installAddon(from: StremioClient.defaultCinemetaManifestURL)
+                        await store.installAddon(from: AddonClient.defaultCinemetaManifestURL)
                     }
                 } label: {
                     HStack(spacing: 7) {

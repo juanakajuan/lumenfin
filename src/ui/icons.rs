@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 pub struct IconAssets;
 
-const ICON_ENTRIES: [(&str, &[u8]); 45] = [
+const ICON_ENTRIES: [(&str, &[u8]); 43] = [
     ("icons/brand.svg", BRAND),
     ("icons/home.svg", HOME),
     ("icons/home_outline.svg", HOME_OUTLINE),
@@ -39,8 +39,6 @@ const ICON_ENTRIES: [(&str, &[u8]); 45] = [
     ("icons/more_horizontal.svg", MORE_HORIZONTAL),
     ("icons/trailer.svg", TRAILER),
     ("icons/eye.svg", EYE),
-    ("icons/thumbs_up.svg", THUMBS_UP),
-    ("icons/heart.svg", HEART),
     ("icons/share.svg", SHARE),
     ("icons/download.svg", DOWNLOAD),
     ("icons/add.svg", ADD),
@@ -162,8 +160,6 @@ pub const MORE_HORIZONTAL: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" v
 
 pub const TRAILER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="8" y1="5" x2="10" y2="10"/><line x1="14" y1="5" x2="16" y2="10"/></svg>"#;
 pub const EYE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>"#;
-pub const THUMBS_UP: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10v11H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1h3zm0 0l4-7a2 2 0 0 1 3 1.7V9h5.2a2 2 0 0 1 1.9 2.5l-1.5 6.5A2 2 0 0 1 17.7 20H7"/></svg>"#;
-pub const HEART: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20.8 5.6a5.2 5.2 0 0 0-7.4 0L12 7l-1.4-1.4a5.2 5.2 0 0 0-7.4 7.4L12 21.5l8.8-8.5a5.2 5.2 0 0 0 0-7.4z"/></svg>"#;
 pub const SHARE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.6" y1="13.5" x2="15.4" y2="17.5"/><line x1="15.4" y1="6.5" x2="8.6" y2="10.5"/></svg>"#;
 pub const DOWNLOAD: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>"#;
 
