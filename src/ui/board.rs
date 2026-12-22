@@ -1,7 +1,7 @@
 use crate::{
     CINEMA, ContinueWatchingDismissScope, Page, Session, SettingsSection,
     addon::Meta,
-    ui::{components::*, icons, spotlight::SPOTLIGHT_MAX_ITEMS, theme::*},
+    ui::{GridLayout, components::*, icons, spotlight::SPOTLIGHT_MAX_ITEMS, theme::*},
 };
 use gpui::{prelude::*, *};
 use std::collections::HashSet;
@@ -128,6 +128,7 @@ fn see_all_btn(
 }
 
 struct CatalogRowLayout {
+    cols: usize,
     skel_count: usize,
     item_cap: Option<usize>,
     card_width: f32,
@@ -263,7 +264,8 @@ impl Session {
                     .id(("board-init-skel", row_idx))
                     .w_full()
                     .overflow_hidden()
-                    .flex()
+                    .grid()
+                    .grid_cols(cols as u16)
                     .gap(sp(16.))
                     .pb(sp(8.));
                 for _ in 0..skel_count {
@@ -286,6 +288,7 @@ impl Session {
                     i,
                     &history_index,
                     CatalogRowLayout {
+                        cols,
                         skel_count,
                         item_cap: Some(cols),
                         card_width,
@@ -413,7 +416,8 @@ impl Session {
             .id("cw-row")
             .w_full()
             .overflow_hidden()
-            .flex()
+            .grid()
+            .grid_cols(cw_cols as u16)
             .gap(sp(14.))
             .pb(sp(6.));
 
@@ -441,6 +445,7 @@ impl Session {
     ) -> Div {
         let shelf = &self.screen.shelves[shelf_idx];
         let CatalogRowLayout {
+            cols,
             skel_count,
             item_cap,
             card_width,
@@ -512,7 +517,8 @@ impl Session {
                 .id(SharedString::from(format!("{prefix}-skel-{shelf_idx}")))
                 .w_full()
                 .overflow_hidden()
-                .flex()
+                .grid()
+                .grid_cols(cols as u16)
                 .gap(sp(16.))
                 .pb(sp(8.));
             for _ in 0..skel_count {
@@ -566,8 +572,8 @@ impl Session {
                 .id(SharedString::from(format!("{prefix}-shelf-{shelf_idx}")))
                 .w_full()
                 .overflow_hidden()
-                .flex()
-                .when(prefix == "search", |d| d.flex_wrap())
+                .grid()
+                .grid_cols(cols as u16)
                 .gap(sp(16.))
                 .pb(sp(8.));
             let limit = item_cap.unwrap_or(shelf.items.len());
@@ -645,7 +651,7 @@ impl Session {
         column().w_full().gap(sp(14.)).child(header).child(body)
     }
 
-    pub fn render_search(&mut self, cols: usize, cx: &Context<Self>) -> Div {
+    pub fn render_search(&mut self, layout: GridLayout, cx: &Context<Self>) -> Div {
         let mut scroll = div()
             .id(("search-scroll", self.generation))
             .size_full()
@@ -656,7 +662,7 @@ impl Session {
         if self.screen.query.is_empty() {
             scroll = scroll.child(self.render_search_empty());
         } else {
-            scroll = scroll.child(self.render_search_results(cols, cx));
+            scroll = scroll.child(self.render_search_results(layout, cx));
         }
 
         div().size_full().child(scroll)
@@ -733,7 +739,7 @@ impl Session {
             .child(grid)
     }
 
-    fn render_search_results(&mut self, cols: usize, cx: &Context<Self>) -> Div {
+    fn render_search_results(&mut self, layout: GridLayout, cx: &Context<Self>) -> Div {
         let mut results = div()
             .w_full()
             .pt(sp(16.))
@@ -807,7 +813,7 @@ impl Session {
                     ),
             );
         } else {
-            let skel_count = cols.max(6);
+            let skel_count = layout.cols.max(6);
             let history_index = HistoryIndex::build(&self.data);
             for i in 0..shelf_count {
                 results = results.child(self.render_catalog_row(
@@ -815,9 +821,10 @@ impl Session {
                     i,
                     &history_index,
                     CatalogRowLayout {
+                        cols: layout.cols,
                         skel_count,
                         item_cap: None,
-                        card_width: 162.,
+                        card_width: layout.card_width,
                     },
                     cx,
                 ));

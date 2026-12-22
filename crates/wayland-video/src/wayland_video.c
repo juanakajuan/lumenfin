@@ -26,6 +26,7 @@ typedef struct {
     uint32_t physical_width;
     uint32_t physical_height;
     int32_t buffer_scale;
+    bool above;
 } LumenfinWaylandGeometry;
 
 typedef struct {
@@ -302,6 +303,11 @@ static void apply_wayland_surface_geometry(
     LumenfinWaylandGeometry geom,
     bool commit_surface
 ) {
+    if (geom.above) {
+        wl_subsurface_place_above(p->subsurface, p->parent_surface);
+    } else {
+        wl_subsurface_place_below(p->subsurface, p->parent_surface);
+    }
     wl_subsurface_set_position(p->subsurface, geom.x, geom.y);
     if (p->viewport != NULL) {
         lumenfin_wp_viewport_set_destination(
@@ -337,6 +343,7 @@ static void apply_wayland_surface_geometry(
     }
     if (commit_surface) {
         wl_surface_commit(p->video_surface);
+        wl_surface_commit(p->parent_surface);
     }
     wl_display_flush(p->parent_display);
 }

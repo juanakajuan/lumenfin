@@ -247,7 +247,8 @@ pub const SHORTCUTS_GENERAL: &[(&str, &[&str])] = &[
     ("Calendar", &["4"]),
     ("Add-ons", &["5"]),
     ("Settings", &["6"]),
-    ("Navigate Back", &["Esc", "Backspace"]),
+    ("Navigate Back", &["Esc", "Backspace", "Mouse 4"]),
+    ("Navigate Forward", &["Alt+→", "Mouse 5"]),
     ("Toggle Fullscreen", &["F"]),
     ("Paste URL / Text", &["Ctrl", "V"]),
     ("Zoom In / Out / Reset", &["Ctrl", "+ / - / 0"]),
@@ -261,6 +262,7 @@ pub const SHORTCUTS_PLAYER: &[(&str, &[&str])] = &[
     ("Skip Intro / Recap", &["Enter"]),
     ("Volume Up / Down", &["↑", "↓"]),
     ("Mute / Unmute", &["M"]),
+    ("Picture-in-Picture", &["P"]),
     ("Toggle Fullscreen", &["F"]),
     ("Audio Menu", &["A"]),
     ("Subtitles Menu", &["S"]),
@@ -315,7 +317,12 @@ pub fn clock(seconds: f64) -> String {
     }
 }
 
-pub fn status_badge(label: impl Into<SharedString>, bg: u32, border: u32, fg: Hsla) -> Div {
+pub fn status_badge(
+    label: impl Into<SharedString>,
+    bg: impl IntoRgba,
+    border: impl IntoRgba,
+    fg: Hsla,
+) -> Div {
     div()
         .px(sp(8.))
         .py(sp(3.))
@@ -351,54 +358,6 @@ pub fn watched_badge() -> Div {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(c(ACTION))
                 .child("Watched"),
-        )
-}
-
-pub fn not_implemented_badge() -> Div {
-    status_badge(
-        "Not yet implemented",
-        WARNING_SOFT,
-        WARNING_BORDER,
-        ch(WARNING),
-    )
-}
-
-pub fn not_implemented_banner(
-    title: impl Into<SharedString>,
-    detail: impl Into<SharedString>,
-) -> Div {
-    row()
-        .w_full()
-        .p(sp(16.))
-        .gap(sp(14.))
-        .rounded(sp(12.))
-        .bg(ca(SURFACE))
-        .border_1()
-        .border_color(ca(BORDER_SUBTLE))
-        .child(icons::icon(icons::WARNING, 20., ch(WARNING)))
-        .child(
-            column()
-                .flex_1()
-                .min_w_0()
-                .gap(sp(4.))
-                .child(
-                    row()
-                        .gap(sp(10.))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(ca(FG_PRIMARY))
-                                .child(title.into()),
-                        )
-                        .child(not_implemented_badge()),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(ca(FG_SECONDARY))
-                        .child(detail.into()),
-                ),
         )
 }
 
@@ -849,14 +808,14 @@ pub fn pin_keypad(
 pub fn skeleton_card(width: f32) -> Div {
     let height = width * 1.464;
     div()
-        .w(sp(width))
-        .flex_shrink_0()
+        .w_full()
+        .min_w_0()
         .flex()
         .flex_col()
         .gap(sp(8.))
         .child(
             div()
-                .w(sp(width))
+                .w_full()
                 .h(sp(height))
                 .rounded(sp(12.))
                 .bg(ca(SURFACE))
@@ -906,6 +865,7 @@ pub fn toast_banner_pill(
         .border_1()
         .border_color(ca(BORDER_GLASS))
         .shadow(glass_shadow())
+        .occlude()
         .flex()
         .items_center()
         .gap(sp(10.))
@@ -1316,6 +1276,7 @@ pub fn dropdown_panel(width: f32) -> Div {
         .border_1()
         .border_color(ca(BORDER_GLASS))
         .shadow(glass_shadow_lg())
+        .occlude()
 }
 
 pub fn dropdown_scroll_panel(id: impl Into<ElementId>, width: f32) -> Stateful<Div> {
@@ -1333,6 +1294,7 @@ pub fn dropdown_scroll_panel(id: impl Into<ElementId>, width: f32) -> Stateful<D
         .border_1()
         .border_color(ca(BORDER_GLASS))
         .shadow(glass_shadow_lg())
+        .occlude()
         .on_click(|_, _, cx| cx.stop_propagation())
 }
 
@@ -1587,7 +1549,7 @@ impl Session {
         };
         let mut poster = div()
             .relative()
-            .w(sp(opts.width))
+            .w_full()
             .h(sp(height))
             .rounded(sp(12.))
             .overflow_hidden()
@@ -1762,8 +1724,8 @@ impl Session {
 
         div()
             .id(card_id)
-            .w(sp(opts.width))
-            .flex_shrink_0()
+            .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap(sp(8.))
@@ -1889,9 +1851,9 @@ impl Session {
             .id(card_id)
             .group(group_name.clone())
             .relative()
-            .w(sp(width))
+            .w_full()
+            .min_w_0()
             .h(sp(height))
-            .flex_shrink_0()
             .rounded(sp(12.))
             .overflow_hidden()
             .bg(c(CARD_BG))
@@ -1919,10 +1881,7 @@ impl Session {
             .child(
                 div()
                     .absolute()
-                    .top(sp(12.))
-                    .bottom(sp(60.))
-                    .left_0()
-                    .right_0()
+                    .inset_0()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -2055,6 +2014,7 @@ impl Session {
                         .border_1()
                         .border_color(ca(BORDER_GLASS))
                         .shadow(glass_shadow_lg())
+                        .occlude()
                         .flex()
                         .flex_col()
                         .gap(sp(2.))

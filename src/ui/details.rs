@@ -2,7 +2,8 @@ use crate::{
     ActiveInput, Dropdown, Modal, Page, SeasonDisplayMode, Session,
     addon::{CastMember, Meta, Stream, TrailerItem, Video},
     details_enrichment::DetailsEnrichment,
-    store::EpisodeWatchState,
+    i18n::{TextKey, tr},
+    store::{EpisodeWatchState, TitleRating},
     ui::{
         board::{art_cover_rounded_chain, open_genre_in_discover},
         components::{self, TooltipExt},
@@ -809,6 +810,13 @@ impl Session {
             let meta_lib = meta.clone();
             let meta_watch = meta.clone();
             let active_vid_watch = active_vid.clone();
+            let title_rating = self.data.title_rating(&meta.kind, &meta.id);
+            let is_liked = title_rating == Some(TitleRating::Liked);
+            let is_loved = title_rating == Some(TitleRating::Loved);
+            let like_kind = meta.kind.clone();
+            let like_id = meta.id.clone();
+            let love_kind = meta.kind.clone();
+            let love_id = meta.id.clone();
             let mut list = div()
                 .id("details-actions-menu")
                 .w(sp(248.))
@@ -818,6 +826,7 @@ impl Session {
                 .border_1()
                 .border_color(ca(BORDER_GLASS))
                 .shadow(glass_shadow_lg())
+                .occlude()
                 .flex()
                 .flex_col()
                 .gap(sp(2.))
@@ -863,6 +872,42 @@ impl Session {
                             s.toggle_watched((*meta_watch).clone(), active_vid_watch.clone());
                         }
                     },
+                ))
+                .child(details_dropdown_item(
+                    "details-act-like",
+                    icons::THUMBS_UP,
+                    if is_liked {
+                        "Remove Like"
+                    } else {
+                        tr(TextKey::DetailsLike)
+                    },
+                    is_liked,
+                    cx,
+                    move |s, _| {
+                        s.toggle_title_rating(
+                            like_kind.clone(),
+                            like_id.clone(),
+                            TitleRating::Liked,
+                        );
+                    },
+                ))
+                .child(details_dropdown_item(
+                    "details-act-love",
+                    icons::HEART,
+                    if is_loved {
+                        "Remove Love"
+                    } else {
+                        tr(TextKey::DetailsLove)
+                    },
+                    is_loved,
+                    cx,
+                    move |s, _| {
+                        s.toggle_title_rating(
+                            love_kind.clone(),
+                            love_id.clone(),
+                            TitleRating::Loved,
+                        );
+                    },
                 ));
 
             if let Some(summary) = season_summary
@@ -886,17 +931,34 @@ impl Session {
             }
 
             if is_series {
-                list = list.child(details_dropdown_item(
-                    "details-act-search-episodes",
-                    icons::SEARCH,
-                    "Search Episodes",
-                    false,
-                    cx,
-                    |s, _| {
-                        s.screen.details_episode_search_open = true;
-                        s.active_input = ActiveInput::EpisodeSearch;
-                    },
-                ));
+                let notif_enabled = self
+                    .data
+                    .episode_notifications_enabled(&meta.kind, &meta.id);
+                let notif_meta = meta.clone();
+                list = list
+                    .child(details_dropdown_item(
+                        "details-act-episode-notifs",
+                        icons::CALENDAR,
+                        if notif_enabled {
+                            format!("{}: On", tr(TextKey::DetailsEpisodeNotifications))
+                        } else {
+                            format!("{}: Off", tr(TextKey::DetailsEpisodeNotifications))
+                        },
+                        notif_enabled,
+                        cx,
+                        move |s, _| s.toggle_episode_notifications((*notif_meta).clone()),
+                    ))
+                    .child(details_dropdown_item(
+                        "details-act-search-episodes",
+                        icons::SEARCH,
+                        "Search Episodes",
+                        false,
+                        cx,
+                        |s, _| {
+                            s.screen.details_episode_search_open = true;
+                            s.active_input = ActiveInput::EpisodeSearch;
+                        },
+                    ));
             } else if meta.local.is_none() {
                 let meta_streams = meta.clone();
                 let vid_streams = meta.video_id().to_owned();
@@ -1998,6 +2060,7 @@ impl Session {
                 .border_1()
                 .border_color(ca(BORDER_GLASS))
                 .shadow(glass_shadow_lg())
+                .occlude()
                 .flex()
                 .flex_col()
                 .gap(sp(2.))

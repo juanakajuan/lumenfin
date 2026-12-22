@@ -1,5 +1,6 @@
 use crate::{
     ActiveInput, Dropdown, Modal, Page, Session, SettingsSection,
+    i18n::{TextKey, tr},
     store::NavStyle,
     ui::{components::*, icons, theme::*},
 };
@@ -21,13 +22,12 @@ impl Session {
 
     fn render_floating_nav(&self, window: &Window, cx: &Context<Self>) -> Div {
         let page = self.screen.page;
-        let is_details = page == Page::Details;
         let simplified = matches!(page, Page::Details | Page::UserProfiles | Page::Intro);
         let is_search = page == Page::Search;
         let fullscreen = window.is_fullscreen();
         let profile_max_h = self.profile_menu_max_height(window);
 
-        let left_pill = if is_details || !self.back.is_empty() {
+        let left_pill = if matches!(page, Page::Details | Page::Search) {
             div()
                 .id("float-back-btn")
                 .size(sp(46.))
@@ -37,6 +37,7 @@ impl Session {
                 .border_1()
                 .border_color(ca(BORDER_GLASS))
                 .shadow(glass_shadow())
+                .occlude()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -47,7 +48,7 @@ impl Session {
                     s.previous();
                     cx.notify();
                 }))
-                .tip_with_shortcut("Go Back", "Esc")
+                .tip_with_shortcut(tr(TextKey::NavGoBack), "Esc")
         } else {
             div()
                 .id("float-logo-btn")
@@ -58,6 +59,7 @@ impl Session {
                 .border_1()
                 .border_color(ca(BORDER_GLASS))
                 .shadow(glass_shadow())
+                .occlude()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -87,27 +89,34 @@ impl Session {
                 .items_center()
                 .gap(sp(2.))
                 .flex_shrink_0()
-                .shadow(glass_shadow());
+                .shadow(glass_shadow())
+                .occlude();
 
             for (idx, (p, label, shortcut, filled_ic, outline_ic)) in [
-                (Page::Board, "Board", "1", icons::HOME, icons::HOME_OUTLINE),
+                (
+                    Page::Board,
+                    tr(TextKey::NavBoard),
+                    "1",
+                    icons::HOME,
+                    icons::HOME_OUTLINE,
+                ),
                 (
                     Page::Discover,
-                    "Discover",
+                    tr(TextKey::NavDiscover),
                     "2",
                     icons::DISCOVER,
                     icons::DISCOVER_OUTLINE,
                 ),
                 (
                     Page::Library,
-                    "Library",
+                    tr(TextKey::NavLibrary),
                     "3",
                     icons::LIBRARY,
                     icons::LIBRARY_OUTLINE,
                 ),
                 (
                     Page::Calendar,
-                    "Calendar",
+                    tr(TextKey::NavCalendar),
                     "4",
                     icons::CALENDAR,
                     icons::CALENDAR_OUTLINE,
@@ -176,7 +185,7 @@ impl Session {
                             s.open_search();
                             cx.notify();
                         }))
-                        .tip_with_shortcut("Search", "Ctrl+K"),
+                        .tip_with_shortcut(tr(TextKey::NavSearch), "Ctrl+K"),
                 );
             pill
         };
@@ -204,6 +213,7 @@ impl Session {
                     .border_1()
                     .border_color(ca(BORDER_GLASS))
                     .shadow(glass_shadow())
+                    .occlude()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -221,9 +231,9 @@ impl Session {
                     .on_click(|_, w, _| w.toggle_fullscreen())
                     .tip_with_shortcut(
                         if fullscreen {
-                            "Exit Fullscreen"
+                            tr(TextKey::NavFullscreenExit)
                         } else {
-                            "Enter Fullscreen"
+                            tr(TextKey::NavFullscreenEnter)
                         },
                         "F",
                     ),
@@ -242,6 +252,7 @@ impl Session {
                         ca(BORDER_GLASS)
                     })
                     .shadow(glass_shadow())
+                    .occlude()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -327,6 +338,7 @@ impl Session {
                     .items_center()
                     .gap(sp(6.))
                     .shadow(glass_shadow())
+                    .occlude()
                     .cursor_text()
                     .hover(|s| s.bg(ca(SURFACE_HOVER)))
                     .on_click(cx.listener(|s, _, _, cx| {
@@ -352,7 +364,7 @@ impl Session {
                                 s.previous();
                                 cx.notify();
                             }))
-                            .tip_with_shortcut("Go Back", "Esc"),
+                            .tip_with_shortcut(tr(TextKey::NavGoBack), "Esc"),
                     )
                     .child(self.render_search_text(cx))
                     .when(has_query, |d| {
@@ -428,12 +440,11 @@ impl Session {
 
     fn render_standard_top_bar(&self, window: &Window, cx: &Context<Self>) -> Div {
         let page = self.screen.page;
-        let is_details = page == Page::Details;
         let fullscreen = window.is_fullscreen();
         let menu_open = self.dropdown == Dropdown::ProfileMenu;
         let profile_max_h = self.profile_menu_max_height(window);
 
-        let left = if is_details || !self.back.is_empty() {
+        let left = if matches!(page, Page::Details | Page::Search) {
             div()
                 .w(sp(84.))
                 .flex_shrink_0()
@@ -456,7 +467,7 @@ impl Session {
                             s.previous();
                             cx.notify();
                         }))
-                        .tip_with_shortcut("Go Back", "Esc"),
+                        .tip_with_shortcut(tr(TextKey::NavGoBack), "Esc"),
                 )
         } else {
             div()
@@ -634,9 +645,9 @@ impl Session {
                     .on_click(|_, w, _| w.toggle_fullscreen())
                     .tip_with_shortcut(
                         if fullscreen {
-                            "Exit Fullscreen"
+                            tr(TextKey::NavFullscreenExit)
                         } else {
-                            "Enter Fullscreen"
+                            tr(TextKey::NavFullscreenEnter)
                         },
                         "F",
                     ),
@@ -714,38 +725,44 @@ impl Session {
             .gap(sp(10.));
 
         for (idx, (p, label, shortcut, filled_ic, outline_ic)) in [
-            (Page::Board, "Board", "1", icons::HOME, icons::HOME_OUTLINE),
+            (
+                Page::Board,
+                tr(TextKey::NavBoard),
+                "1",
+                icons::HOME,
+                icons::HOME_OUTLINE,
+            ),
             (
                 Page::Discover,
-                "Discover",
+                tr(TextKey::NavDiscover),
                 "2",
                 icons::DISCOVER,
                 icons::DISCOVER_OUTLINE,
             ),
             (
                 Page::Library,
-                "Library",
+                tr(TextKey::NavLibrary),
                 "3",
                 icons::LIBRARY,
                 icons::LIBRARY_OUTLINE,
             ),
             (
                 Page::Calendar,
-                "Calendar",
+                tr(TextKey::NavCalendar),
                 "4",
                 icons::CALENDAR,
                 icons::CALENDAR_OUTLINE,
             ),
             (
                 Page::Addons,
-                "Add-ons",
+                tr(TextKey::NavAddons),
                 "5",
                 icons::ADDONS,
                 icons::ADDONS_OUTLINE,
             ),
             (
                 Page::Settings,
-                "Settings",
+                tr(TextKey::NavSettings),
                 "6",
                 icons::SETTINGS,
                 icons::SETTINGS_OUTLINE,
@@ -1030,8 +1047,8 @@ impl Session {
             .child(menu_row(
                 "menu-downloads",
                 icons::DOWNLOAD,
-                "Downloads",
-                Some("Soon"),
+                tr(TextKey::NavDownloads),
+                None,
                 "View offline downloads",
                 None,
                 Box::new(|s, _| s.navigate(Page::Downloads)),
@@ -1087,6 +1104,7 @@ impl Session {
             .border_1()
             .border_color(ca(BORDER_GLASS))
             .shadow(glass_shadow_lg())
+            .occlude()
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(content)
     }

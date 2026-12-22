@@ -1,15 +1,25 @@
 use crate::{
     addon::Meta,
-    store::{Data, Entry},
+    store::{Data, Entry, TitleRating},
 };
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{collections::HashSet, io::Read, sync::OnceLock, time::Duration};
+use std::{
+    collections::HashSet,
+    io::Read,
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::Duration,
+};
 use url::Url;
 
 const LINK: &str = "https://link.stremio.com/api/v2";
 const API: &str = "https://api.strem.io/api";
+const LIKES_API: &str = "https://likes.stremio.com/api";
 const FAILURE: &str = "Stremio did not accept the request. Check your account link and connection.";
 
 #[derive(Deserialize, Clone)]
@@ -290,6 +300,21 @@ fn request<T: DeserializeOwned>(req: RequestBuilder) -> Result<T, String> {
     parse_api_response(&buf, status_ok)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OAuthProvider {
+    Facebook,
+    Apple,
+}
+
+impl OAuthProvider {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Facebook => "Facebook",
+            Self::Apple => "Apple",
+        }
+    }
+}
+
 pub fn begin() -> Result<Link, String> {
     let link: Link = request(client()?.get(format!("{LINK}/create?type=Create")))?;
     let trusted = link.link.host_str().is_some_and(|h| {
@@ -316,6 +341,113 @@ pub fn finish(code: &str) -> Result<Account, String> {
     Ok(account)
 }
 
+pub fn login(email: &str, password: &str) -> Result<Account, String> {
+    login_at(API, email, password)
+}
+
+fn login_at(base: &str, email: &str, password: &str) -> Result<Account, String> {
+    let body = serde_json::to_vec(&json!({
+        "type": "Login",
+        "email": email.trim(),
+        "password": password,
+        "facebook": false,
+    }))
+    .map_err(|_| FAILURE.to_owned())?;
+    let account: Account = request(
+        client()?
+            .post(format!("{base}/login"))
+            .header("Content-Type", "application/json")
+            .body(body),
+    )?;
+    if account.auth_key.is_empty() {
+        return Err(FAILURE.into());
+    }
+    Ok(account)
+}
+
+pub fn register(email: &str, password: &str) -> Result<Account, String> {
+    register_at(API, email, password)
+}
+
+fn register_at(base: &str, email: &str, password: &str) -> Result<Account, String> {
+    let body = serde_json::to_vec(&json!({
+        "type": "Register",
+        "email": email.trim(),
+        "password": password,
+        "gdpr_consent": {
+            "tos": true,
+            "privacy": true,
+            "marketing": false,
+            "from": "desktop",
+        },
+    }))
+    .map_err(|_| FAILURE.to_owned())?;
+    let account: Account = request(
+        client()?
+            .post(format!("{base}/register"))
+            .header("Content-Type", "application/json")
+            .body(body),
+    )?;
+    if account.auth_key.is_empty() {
+        return Err(FAILURE.into());
+    }
+    Ok(account)
+}
+
+pub fn poll_link(code: &str, cancel: &AtomicBool) -> Option<Result<Account, String>> {
+    const MAX_ATTEMPTS: usize = 60;
+    const POLL_STEP: Duration = Duration::from_millis(250);
+    const POLL_STEPS_PER_CHECK: usize = 12;
+
+    for _ in 0..MAX_ATTEMPTS {
+        for _ in 0..POLL_STEPS_PER_CHECK {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            thread::sleep(POLL_STEP);
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        if let Ok(account) = finish(code) {
+            return Some(Ok(account));
+        }
+    }
+    if cancel.load(Ordering::Relaxed) {
+        None
+    } else {
+        Some(Err(
+            "Browser sign-in timed out. Click Finish or start sign-in again.".to_owned(),
+        ))
+    }
+}
+
+pub fn supports_community_ratings(kind: &str, id: &str) -> bool {
+    matches!(kind, "movie" | "series")
+        && (id.starts_with("tt") || id.starts_with("tmdb") || id.starts_with("kitsu"))
+}
+
+#[derive(Deserialize)]
+struct LikesStatusResponse {
+    status: Option<String>,
+}
+
+fn parse_likes_status(raw: Option<&str>) -> Option<TitleRating> {
+    match raw?.trim().to_ascii_lowercase().as_str() {
+        "liked" => Some(TitleRating::Liked),
+        "loved" => Some(TitleRating::Loved),
+        _ => None,
+    }
+}
+
+fn likes_status_str(rating: Option<TitleRating>) -> Option<&'static str> {
+    match rating {
+        Some(TitleRating::Liked) => Some("liked"),
+        Some(TitleRating::Loved) => Some("loved"),
+        None => None,
+    }
+}
+
 impl Account {
     fn get<T: DeserializeOwned>(&self) -> Result<T, String> {
         self.post("datastoreGet", json!({"ids":[],"all":true}))
@@ -339,6 +471,69 @@ impl Account {
         let changes = additions(&known, &library);
         self.put(&changes)?;
         Ok(changes.len())
+    }
+    pub fn get_rating(&self, kind: &str, id: &str) -> Result<Option<TitleRating>, String> {
+        if !supports_community_ratings(kind, id) {
+            return Ok(None);
+        }
+        self.get_rating_at(LIKES_API, kind, id)
+    }
+    fn get_rating_at(
+        &self,
+        base: &str,
+        kind: &str,
+        id: &str,
+    ) -> Result<Option<TitleRating>, String> {
+        let res = client()?
+            .get(format!("{base}/get_status"))
+            .query(&[
+                ("authToken", self.auth_key.as_str()),
+                ("mediaId", id),
+                ("mediaType", kind),
+            ])
+            .send()
+            .map_err(|_| FAILURE.to_owned())?;
+        if !res.status().is_success() {
+            return Err(FAILURE.to_owned());
+        }
+        let parsed: LikesStatusResponse = res.json().map_err(|_| FAILURE.to_owned())?;
+        Ok(parse_likes_status(parsed.status.as_deref()))
+    }
+    pub fn set_rating(
+        &self,
+        kind: &str,
+        id: &str,
+        rating: Option<TitleRating>,
+    ) -> Result<(), String> {
+        if !supports_community_ratings(kind, id) {
+            return Ok(());
+        }
+        self.set_rating_at(LIKES_API, kind, id, rating)
+    }
+    fn set_rating_at(
+        &self,
+        base: &str,
+        kind: &str,
+        id: &str,
+        rating: Option<TitleRating>,
+    ) -> Result<(), String> {
+        let body = serde_json::to_vec(&json!({
+            "authToken": self.auth_key,
+            "mediaId": id,
+            "mediaType": kind,
+            "status": likes_status_str(rating),
+        }))
+        .map_err(|_| FAILURE.to_owned())?;
+        let res = client()?
+            .post(format!("{base}/send"))
+            .header("Content-Type", "application/json")
+            .body(body)
+            .send()
+            .map_err(|_| FAILURE.to_owned())?;
+        if !res.status().is_success() {
+            return Err(FAILURE.to_owned());
+        }
+        Ok(())
     }
     fn put(&self, changes: &[Value]) -> Result<(), String> {
         if !changes.is_empty() {
@@ -605,5 +800,131 @@ mod tests {
         let series_hist = data.history_entry("series", "tt777").unwrap();
         assert!(!series_hist.watched);
         assert_eq!(series_hist.position, 12.0);
+    }
+
+    #[test]
+    fn ratings_api_gets_and_sends_like_love_status() {
+        use std::io::{BufRead, BufReader, Read as _, Write};
+        assert!(supports_community_ratings("movie", "tt0133093"));
+        assert!(supports_community_ratings("series", "tmdb:123"));
+        assert!(!supports_community_ratings("local", "file:///a.mp4"));
+
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            let (mut conn1, _) = server.accept().unwrap();
+            let mut r1 = BufReader::new(&conn1);
+            let mut req_line = String::new();
+            r1.read_line(&mut req_line).unwrap();
+            assert!(req_line.contains("GET /get_status?"));
+            assert!(req_line.contains("authToken=secret-key"));
+            assert!(req_line.contains("mediaId=tt0133093"));
+            assert!(req_line.contains("mediaType=movie"));
+            for line in r1.lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            let body1 = r#"{"status":"loved"}"#;
+            write!(
+                conn1,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body1}",
+                body1.len()
+            )
+            .unwrap();
+
+            let (mut conn2, _) = server.accept().unwrap();
+            let mut r2 = BufReader::new(&conn2);
+            let mut req_line2 = String::new();
+            r2.read_line(&mut req_line2).unwrap();
+            assert!(req_line2.starts_with("POST /send "));
+            let mut content_len = 0usize;
+            for line in r2.by_ref().lines() {
+                let l = line.unwrap();
+                if l.is_empty() {
+                    break;
+                }
+                if let Some(rest) = l.to_ascii_lowercase().strip_prefix("content-length:") {
+                    content_len = rest.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut payload = vec![0u8; content_len];
+            r2.read_exact(&mut payload).unwrap();
+            let parsed: Value = serde_json::from_slice(&payload).unwrap();
+            assert_eq!(parsed["authToken"], "secret-key");
+            assert_eq!(parsed["mediaId"], "tt0133093");
+            assert_eq!(parsed["mediaType"], "movie");
+            assert_eq!(parsed["status"], "liked");
+            let body2 = r#"{"message":"ok"}"#;
+            write!(
+                conn2,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body2}",
+                body2.len()
+            )
+            .unwrap();
+        });
+
+        let account = Account {
+            auth_key: "secret-key".into(),
+        };
+        let base = format!("http://{addr}");
+        let fetched = account.get_rating_at(&base, "movie", "tt0133093").unwrap();
+        assert_eq!(fetched, Some(TitleRating::Loved));
+        account
+            .set_rating_at(&base, "movie", "tt0133093", Some(TitleRating::Liked))
+            .unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn email_login_and_register_send_stremio_payloads_and_parse_auth_key() {
+        use std::io::{BufRead, BufReader, Read as _, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            for expected_path in ["/login", "/register"] {
+                let (mut conn, _) = server.accept().unwrap();
+                let mut reader = BufReader::new(&conn);
+                let mut req_line = String::new();
+                reader.read_line(&mut req_line).unwrap();
+                assert!(req_line.contains(&format!("POST {expected_path} ")));
+                let mut content_len = 0usize;
+                for line in reader.by_ref().lines() {
+                    let l = line.unwrap();
+                    if l.is_empty() {
+                        break;
+                    }
+                    if let Some(rest) = l.to_ascii_lowercase().strip_prefix("content-length:") {
+                        content_len = rest.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut payload = vec![0u8; content_len];
+                reader.read_exact(&mut payload).unwrap();
+                let parsed: Value = serde_json::from_slice(&payload).unwrap();
+                assert_eq!(parsed["email"], "user@example.com");
+                assert_eq!(parsed["password"], "hunter22");
+                if expected_path == "/login" {
+                    assert_eq!(parsed["type"], "Login");
+                    assert_eq!(parsed["facebook"], false);
+                } else {
+                    assert_eq!(parsed["type"], "Register");
+                    assert_eq!(parsed["gdpr_consent"]["tos"], true);
+                }
+                let body = r#"{"result":{"authKey":"stremio-auth-token-123"}}"#;
+                write!(
+                    conn,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+
+        let base = format!("http://{addr}");
+        let logged_in = login_at(&base, " user@example.com ", "hunter22").unwrap();
+        assert_eq!(logged_in.auth_key, "stremio-auth-token-123");
+        let registered = register_at(&base, "user@example.com", "hunter22").unwrap();
+        assert_eq!(registered.auth_key, "stremio-auth-token-123");
+        worker.join().unwrap();
     }
 }

@@ -2,6 +2,7 @@ use crate::{
     ActiveInput, AddonDetailInfo, AddonsCatalog, CINEMA, Dropdown, Modal, PinSetupMode, Session,
     SettingsSection,
     discord::{self, ClientIdSource, Status as DiscordStatus},
+    i18n::{InterfaceLanguage, TextKey, tr},
     profiles::ProfileLockTimeout,
     store::{
         AudioChannels, AudioLeveler, HwdecMode, NEXT_VIDEO_COUNTDOWN_OPTIONS, NavStyle,
@@ -34,16 +35,6 @@ const LANGUAGES: [(&str, &str); 7] = [
 ];
 
 const SEEK_OPTIONS: [i64; 5] = [5, 10, 15, 20, 30];
-
-const THEME_PREVIEWS: [(&str, &str, u32); 7] = [
-    ("monochrome", "Monochrome", 0x1a1a1a),
-    ("blueberry", "Blueberry", 0x261d4a),
-    ("night", "Night", 0x111827),
-    ("ocean", "Ocean", 0x0e2f44),
-    ("lime", "Lime", 0x1c311e),
-    ("vulcano", "Vulcano", 0x3b1818),
-    ("paper", "Paper", 0xd4d4d8),
-];
 
 const UI_SCALES: [u16; 5] = [75, 100, 125, 150, 175];
 
@@ -752,8 +743,8 @@ fn disabled_tinted_pill(
     id: impl Into<ElementId>,
     icon_bytes: Option<&'static [u8]>,
     label: impl Into<SharedString>,
-    bg: u32,
-    border: u32,
+    bg: impl IntoRgba,
+    border: impl IntoRgba,
 ) -> Stateful<Div> {
     let mut d = div()
         .id(id)
@@ -2015,11 +2006,13 @@ impl Session {
     }
 
     fn render_settings_interface(&self, cx: &Context<Self>) -> Div {
+        let current_theme = ThemeId::from_id(&self.data.theme_id);
         let mut theme_pills = div().w_full().flex().flex_wrap().gap(sp(8.));
-        for (id, label, swatch) in THEME_PREVIEWS {
-            let active = id == "monochrome";
+        for (idx, theme) in ThemeId::ALL.into_iter().enumerate() {
+            let active = theme == current_theme;
             theme_pills = theme_pills.child(
                 div()
+                    .id(("set-theme", idx))
                     .h(sp(32.))
                     .px(sp(12.))
                     .rounded_full()
@@ -2039,37 +2032,70 @@ impl Session {
                     } else {
                         FontWeight::MEDIUM
                     })
-                    .text_color(if active { ca(FG_PRIMARY) } else { ca(FG_MUTED) })
+                    .text_color(if active {
+                        ca(FG_PRIMARY)
+                    } else {
+                        ca(FG_SECONDARY)
+                    })
                     .whitespace_nowrap()
                     .flex_shrink_0()
-                    .cursor_default()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
                     .child(
                         div()
                             .size(sp(12.))
                             .flex_shrink_0()
                             .rounded_full()
-                            .bg(c(swatch))
+                            .bg(c(theme.swatch()))
                             .border_1()
                             .border_color(if active {
                                 ca(BORDER_MEDIUM)
                             } else {
                                 ca(BORDER_SUBTLE)
-                            })
-                            .when(!active, |d| d.opacity(0.45)),
+                            }),
                     )
-                    .child(label)
+                    .child(theme.label())
                     .when(active, |d| {
                         d.child(icons::icon(icons::CHECK, 12., ch(ACTION)))
-                    }),
+                    })
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.set_theme(theme);
+                        cx.notify();
+                    }))
+                    .tip(format!("Switch theme to {}", theme.label())),
             );
         }
 
         let theme_block = settings_stacked_row(
-            "Theme",
-            Some("Monochrome dark theme is active; additional themes are not yet available"),
+            tr(TextKey::SettingsTheme),
+            Some(tr(TextKey::SettingsThemeSubtitle)),
             false,
-            Some(not_implemented_badge().into_any_element()),
+            None,
             theme_pills,
+        );
+
+        let current_lang = self.data.interface_language;
+        let mut lang_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
+        for (idx, lang) in InterfaceLanguage::ALL.into_iter().enumerate() {
+            lang_pills = lang_pills.child(
+                settings_option_pill(
+                    ("set-interface-lang", idx),
+                    lang.label(),
+                    current_lang == lang,
+                    false,
+                    cx,
+                    move |s, _| s.set_interface_language(lang),
+                )
+                .tip(format!("Set interface language to {}", lang.label())),
+            );
+        }
+
+        let lang_block = settings_stacked_row(
+            tr(TextKey::SettingsInterfaceLanguage),
+            Some(tr(TextKey::SettingsInterfaceLanguageSubtitle)),
+            false,
+            None,
+            lang_pills,
         );
 
         let current_scale = self.data.ui_scale;
@@ -2104,7 +2130,7 @@ impl Session {
         );
 
         let scale_block = settings_stacked_row(
-            "UI Scale",
+            tr(TextKey::SettingsUiScale),
             Some("Adjust interface zoom (Ctrl++ / Ctrl+- / Ctrl+0). Saved across restarts."),
             false,
             Some(scale_stepper.into_any_element()),
@@ -2112,17 +2138,9 @@ impl Session {
         );
 
         let lang_display_group = settings_group(
-            "Language & Display",
+            tr(TextKey::SettingsLanguageAndDisplay),
             vec![
-                settings_row(
-                    "Interface Language",
-                    Some("Display language for menus and labels"),
-                    row()
-                        .gap(sp(10.))
-                        .child(caption("English").whitespace_nowrap())
-                        .child(not_implemented_badge()),
-                )
-                .into_any_element(),
+                lang_block.into_any_element(),
                 theme_block.into_any_element(),
                 scale_block.into_any_element(),
             ],
@@ -2673,7 +2691,7 @@ impl Session {
             let mut swatches = div().w_full().flex().flex_wrap().gap(sp(8.));
             for (idx, &(hex, label)) in presets.iter().enumerate() {
                 let active = selected.eq_ignore_ascii_case(hex);
-                let fill = parse_css_hex_rgba(hex).unwrap_or(TRANSPARENT);
+                let fill = parse_css_hex_rgba(hex).unwrap_or(0x00000000);
                 let transparent = (fill & 0xFF) == 0;
                 swatches = swatches.child(
                     div()

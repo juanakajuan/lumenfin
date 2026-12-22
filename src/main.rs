@@ -3,7 +3,9 @@ mod addon;
 mod calendar;
 mod details_enrichment;
 mod discord;
+mod downloads;
 mod engine;
+mod i18n;
 mod player;
 mod profiles;
 mod server;
@@ -17,10 +19,13 @@ use async_channel::Sender;
 use chrono::Datelike;
 use gpui::{prelude::*, *};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     io::Read,
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -36,6 +41,8 @@ const ART_NOT_FOUND_RETRY_COOLDOWN: Duration = Duration::from_secs(10 * 60);
 const METAHUB_STALE_404_MIN_AGE_SECS: u64 = 1800;
 const METAHUB_CACHE_BUST_BUCKET_SECS: u64 = 6 * 3600;
 const VOLUME_SAVE_DEBOUNCE: Duration = Duration::from_millis(350);
+const MAX_NAV_HISTORY: usize = 64;
+const UPDATE_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 const ICON_SVG: &[u8] = include_bytes!("../assets/lumenfin.svg");
 const ICON_PNG_256: &[u8] = include_bytes!("../assets/lumenfin-256.png");
@@ -128,15 +135,16 @@ pub enum SettingsSection {
 
 impl SettingsSection {
     pub fn label(self) -> &'static str {
+        use crate::i18n::{TextKey, tr};
         match self {
-            Self::Account => "Account",
-            Self::Interface => "Interface",
-            Self::Player => "Player",
-            Self::Device => "Playback & App",
-            Self::Streaming => "Streaming",
-            Self::ManageProfiles => "Manage Profiles",
-            Self::Shortcuts => "Shortcuts",
-            Self::Help => "Help & About",
+            Self::Account => tr(TextKey::SettingsAccount),
+            Self::Interface => tr(TextKey::SettingsInterface),
+            Self::Player => tr(TextKey::SettingsPlayer),
+            Self::Device => tr(TextKey::SettingsDevice),
+            Self::Streaming => tr(TextKey::SettingsStreaming),
+            Self::ManageProfiles => tr(TextKey::SettingsManageProfiles),
+            Self::Shortcuts => tr(TextKey::SettingsShortcuts),
+            Self::Help => tr(TextKey::SettingsHelp),
         }
     }
 }
@@ -644,10 +652,6 @@ pub enum Modal {
         url: String,
     },
     Shortcuts,
-    NotImplemented {
-        feature: String,
-        detail: String,
-    },
     CreateProfile,
     EditProfile {
         profile_id: profiles::ProfileId,
@@ -679,6 +683,9 @@ pub enum ActiveInput {
     EpisodeSearch,
     AddonsSearch,
     SettingsSearch,
+    DownloadsSearch,
+    IntroEmail,
+    IntroPassword,
     SyncServerUrl,
     SyncEmail,
     SyncPassword,
@@ -1056,7 +1063,8 @@ pub struct Screen {
     pub addons_filter: String,
     pub settings_section: SettingsSection,
     pub settings_search: String,
-    pub downloads_filter: u8,
+    pub downloads_filter: downloads::DownloadsFilter,
+    pub downloads_search: String,
     pub intro_login_mode: bool,
     pub torbox_only: bool,
     pub limit: usize,
@@ -1110,7 +1118,8 @@ impl Screen {
             addons_filter: String::new(),
             settings_section: SettingsSection::Interface,
             settings_search: String::new(),
-            downloads_filter: 0,
+            downloads_filter: downloads::DownloadsFilter::All,
+            downloads_search: String::new(),
             intro_login_mode: true,
             torbox_only: false,
             limit: 40,
@@ -1125,8 +1134,189 @@ impl Screen {
     }
 }
 
+#[derive(Default)]
+pub struct NavigationHistory {
+    back: Vec<Screen>,
+    forward: Vec<Screen>,
+}
+
+impl NavigationHistory {
+    pub fn record(&mut self, current: Screen) {
+        self.back.push(current);
+        if self.back.len() > MAX_NAV_HISTORY {
+            let excess = self.back.len() - MAX_NAV_HISTORY;
+            self.back.drain(..excess);
+        }
+        self.forward.clear();
+    }
+
+    pub fn go_back(&mut self, current: Screen) -> Option<Screen> {
+        let prev = self.back.pop()?;
+        self.forward.push(current);
+        Some(prev)
+    }
+
+    pub fn go_forward(&mut self, current: Screen) -> Option<Screen> {
+        let next = self.forward.pop()?;
+        self.back.push(current);
+        Some(next)
+    }
+
+    pub fn clear(&mut self) {
+        self.back.clear();
+        self.forward.clear();
+    }
+
+    pub fn back_screens(&self) -> &[Screen] {
+        &self.back
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NavButtonAction {
+    Ignore,
+    CancelPendingEpisode,
+    StopPlayback,
+    CloseModal,
+    GoBack,
+    GoForward,
+}
+
+fn resolve_nav_button_action(
+    direction: NavigationDirection,
+    profile_locked: bool,
+    external_player: bool,
+    has_pending_episode: bool,
+    is_playing: bool,
+    has_modal: bool,
+) -> NavButtonAction {
+    if profile_locked {
+        return NavButtonAction::Ignore;
+    }
+    if has_pending_episode && !external_player {
+        return match direction {
+            NavigationDirection::Back => NavButtonAction::CancelPendingEpisode,
+            NavigationDirection::Forward => NavButtonAction::Ignore,
+        };
+    }
+    if is_playing && !external_player {
+        return match direction {
+            NavigationDirection::Back => NavButtonAction::StopPlayback,
+            NavigationDirection::Forward => NavButtonAction::Ignore,
+        };
+    }
+    if has_modal {
+        return match direction {
+            NavigationDirection::Back => NavButtonAction::CloseModal,
+            NavigationDirection::Forward => NavButtonAction::Ignore,
+        };
+    }
+    match direction {
+        NavigationDirection::Back => NavButtonAction::GoBack,
+        NavigationDirection::Forward => NavButtonAction::GoForward,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BinaryIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl BinaryIdentity {
+    fn from_path(path: &std::path::Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Some(Self {
+                dev: meta.dev(),
+                ino: meta.ino(),
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Some(Self {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            })
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpdateWatchState {
+    exe_path: Option<std::path::PathBuf>,
+    initial: Option<BinaryIdentity>,
+    detected: Option<BinaryIdentity>,
+    dismissed: Option<BinaryIdentity>,
+}
+
+impl UpdateWatchState {
+    fn capture_current_exe() -> Self {
+        let exe_path = std::env::current_exe().ok();
+        let initial = exe_path.as_deref().and_then(BinaryIdentity::from_path);
+        Self {
+            exe_path,
+            initial,
+            detected: None,
+            dismissed: None,
+        }
+    }
+
+    fn observe(&mut self, current: Option<BinaryIdentity>) -> bool {
+        let (Some(initial), Some(current)) = (&self.initial, current) else {
+            return false;
+        };
+        let next = (current != *initial).then_some(current);
+        if next == self.detected {
+            return false;
+        }
+        self.detected = next;
+        true
+    }
+
+    pub fn banner_visible(&self) -> bool {
+        self.detected.is_some() && self.detected != self.dismissed
+    }
+
+    pub fn dismiss(&mut self) -> bool {
+        if !self.banner_visible() {
+            return false;
+        }
+        self.dismissed = self.detected.clone();
+        true
+    }
+
+    pub fn exe_path(&self) -> Option<&std::path::Path> {
+        self.exe_path.as_deref()
+    }
+}
+
+fn spawn_restarted_app(exe: &std::path::Path) -> std::io::Result<()> {
+    std::process::Command::new(exe)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+}
+
 pub enum Message {
     CalendarLoaded(u64, calendar::CalendarFetchReport),
+    TitleRatingLoaded(
+        u64,
+        String,
+        String,
+        Result<Option<store::TitleRating>, String>,
+    ),
+    TitleRatingSaved(String, String, Result<(), String>),
     Link(u64, Result<account::Link, String>),
     Login(u64, Result<account::Account, String>),
     Download(u64, Result<Vec<account::Record>, String>),
@@ -1151,6 +1341,8 @@ pub enum Message {
     EngineReady(Result<Arc<engine::StreamingEngine>, String>),
     EngineStats(engine::EngineStats),
     CacheCleared(Result<(), String>),
+    DownloadEvent(downloads::DownloadEvent),
+    SubtitleDownloadFetched(String, String, String, Option<String>, Vec<Subtitle>),
     Cast(u64, Result<(), String>),
     Directory(u64, Result<Vec<addon::Listing>, String>),
     Installed(Result<Addon, String>, bool),
@@ -1199,6 +1391,83 @@ fn classify_message_for_notify(msg: &Message) -> PlaybackMsgNotifyKind {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PipCorner {
+    #[default]
+    BottomRight,
+    BottomLeft,
+    TopRight,
+    TopLeft,
+}
+
+impl PipCorner {
+    pub fn next(self) -> Self {
+        match self {
+            Self::BottomRight => Self::BottomLeft,
+            Self::BottomLeft => Self::TopLeft,
+            Self::TopLeft => Self::TopRight,
+            Self::TopRight => Self::BottomRight,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::BottomRight => "Bottom Right",
+            Self::BottomLeft => "Bottom Left",
+            Self::TopRight => "Top Right",
+            Self::TopLeft => "Top Left",
+        }
+    }
+}
+
+pub const PIP_VIDEO_WIDTH_PX: f32 = 384.0;
+pub const PIP_VIDEO_HEIGHT_PX: f32 = 216.0;
+pub const PIP_CONTROL_BAR_HEIGHT_PX: f32 = 44.0;
+pub const PIP_MARGIN_PX: f32 = 20.0;
+pub const PIP_TOP_MARGIN_PX: f32 = 76.0;
+
+pub fn compute_pip_video_geometry_from_dims(
+    viewport_w: f32,
+    viewport_h: f32,
+    window_scale: f32,
+    client_inset: f32,
+    ui_scale: f32,
+    corner: PipCorner,
+) -> wayland_video::SurfaceGeometry {
+    let inset = client_inset.max(0.0);
+    let inner_w = (viewport_w - 2.0 * inset).max(1.0);
+    let inner_h = (viewport_h - 2.0 * inset).max(1.0);
+    let margin = (PIP_MARGIN_PX * ui_scale).round();
+    let top_margin = (PIP_TOP_MARGIN_PX * ui_scale).round();
+    let bar_h = (PIP_CONTROL_BAR_HEIGHT_PX * ui_scale).round();
+    let max_w = (inner_w - 2.0 * margin).max(120.0);
+    let max_h = (inner_h - margin - top_margin - bar_h).max(68.0);
+    let logical_w = (PIP_VIDEO_WIDTH_PX * ui_scale).min(max_w).round().max(1.0);
+    let logical_h = (PIP_VIDEO_HEIGHT_PX * ui_scale).min(max_h).round().max(1.0);
+    let card_h = logical_h + bar_h;
+    let x = match corner {
+        PipCorner::BottomRight | PipCorner::TopRight => inset + inner_w - margin - logical_w,
+        PipCorner::BottomLeft | PipCorner::TopLeft => inset + margin,
+    };
+    let y = match corner {
+        PipCorner::BottomRight | PipCorner::BottomLeft => inset + inner_h - margin - card_h,
+        PipCorner::TopRight | PipCorner::TopLeft => inset + top_margin,
+    };
+    let physical_w = (logical_w * window_scale).round().max(1.0);
+    let physical_h = (logical_h * window_scale).round().max(1.0);
+    wayland_video::SurfaceGeometry {
+        x: x.round() as i32,
+        y: y.round() as i32,
+        logical_width: logical_w as u32,
+        logical_height: logical_h as u32,
+        physical_width: physical_w as u32,
+        physical_height: physical_h as u32,
+        buffer_scale: window_scale.ceil().max(1.0) as i32,
+        above: true,
+    }
+    .sanitized()
+}
+
 pub fn compute_video_geometry(window: &Window) -> wayland_video::SurfaceGeometry {
     let vp = window.viewport_size();
     let scale = window.scale_factor();
@@ -1221,6 +1490,7 @@ pub fn compute_video_geometry(window: &Window) -> wayland_video::SurfaceGeometry
         physical_width: physical_w as u32,
         physical_height: physical_h as u32,
         buffer_scale: scale.ceil().max(1.0) as i32,
+        above: false,
     }
     .sanitized()
 }
@@ -1259,6 +1529,12 @@ pub struct Session {
     pub link: Option<account::Link>,
     pub syncing: bool,
     pub sync_op: SyncOp,
+    pub intro_email_input: String,
+    pub intro_password_input: String,
+    pub intro_auth_error: Option<String>,
+    pub pending_oauth_provider: Option<account::OAuthProvider>,
+    oauth_poll_cancel: Option<Arc<AtomicBool>>,
+    pub pending_open_url: Option<String>,
     pub sync_server_input: String,
     pub sync_email_input: String,
     pub sync_password_input: String,
@@ -1276,7 +1552,8 @@ pub struct Session {
     calendar_generation: u64,
     calendar_fetched_series: Vec<(String, String)>,
     pub screen: Screen,
-    pub back: Vec<Screen>,
+    pub nav_history: NavigationHistory,
+    pub update_watch: UpdateWatchState,
     pub generation: u64,
     pub streams_generation: u64,
     pub playback_generation: u64,
@@ -1299,6 +1576,10 @@ pub struct Session {
     pub pending_episode: Option<PendingEpisodeTransition>,
     pub playing_stream_url: Option<String>,
     pub playing_stream_label: Option<String>,
+    pub playing_stream_headers: BTreeMap<String, String>,
+    pub playing_subtitles: Vec<Subtitle>,
+    download_cancels: HashMap<String, Arc<AtomicBool>>,
+    download_seq: u64,
     pub frame: Option<Arc<RenderImage>>,
     stale_frames: Vec<Arc<RenderImage>>,
     video_rx: Option<async_channel::Receiver<image::RgbaImage>>,
@@ -1319,6 +1600,8 @@ pub struct Session {
     player_overlay_timer: Option<Task<()>>,
     pub player_stats_open: bool,
     pub player_time_remaining: bool,
+    pub player_pip: bool,
+    pub player_pip_corner: PipCorner,
     pub next_episode_dismissed_for: Option<String>,
     pub skip_segments: skip_segments::SkipSessionState,
     pub platform: Rc<dyn Platform>,
@@ -1504,9 +1787,18 @@ impl Session {
             Err(e) => (Data::default(), e, true),
         };
         data.ui_scale = store::clamp_ui_scale(data.ui_scale);
+        let active_theme = ui::theme::set_active_theme_id(&data.theme_id);
+        data.theme_id = active_theme.id().to_owned();
+        i18n::set_active_language(data.interface_language);
         data.window = data.window.sanitized();
         data.player_prefs = data.player_prefs.sanitized();
         data.discord_client_id = data.discord_client_id.trim().to_owned();
+        for item in &mut data.downloads {
+            if matches!(item.status, downloads::DownloadStatus::InProgress) {
+                item.status =
+                    downloads::DownloadStatus::Failed("Interrupted when Lumenfin closed.".into());
+            }
+        }
         if data.seek_seconds <= 0 {
             data.seek_seconds = 10;
         }
@@ -1539,6 +1831,12 @@ impl Session {
             link: None,
             syncing: false,
             sync_op: SyncOp::None,
+            intro_email_input: String::new(),
+            intro_password_input: String::new(),
+            intro_auth_error: None,
+            pending_oauth_provider: None,
+            oauth_poll_cancel: None,
+            pending_open_url: None,
             sync_server_input: initial_sync_url,
             sync_email_input: String::new(),
             sync_password_input: String::new(),
@@ -1556,7 +1854,8 @@ impl Session {
             calendar_generation: 0,
             calendar_fetched_series: vec![],
             screen: Screen::new(Page::Board),
-            back: vec![],
+            nav_history: NavigationHistory::default(),
+            update_watch: UpdateWatchState::capture_current_exe(),
             generation: 0,
             streams_generation: 0,
             playback_generation: 0,
@@ -1579,6 +1878,10 @@ impl Session {
             pending_episode: None,
             playing_stream_url: None,
             playing_stream_label: None,
+            playing_stream_headers: BTreeMap::new(),
+            playing_subtitles: vec![],
+            download_cancels: HashMap::new(),
+            download_seq: 0,
             frame: None,
             stale_frames: vec![],
             video_rx: None,
@@ -1602,6 +1905,8 @@ impl Session {
             player_overlay_timer: None,
             player_stats_open: show_stats_default,
             player_time_remaining: false,
+            player_pip: false,
+            player_pip_corner: PipCorner::default(),
             next_episode_dismissed_for: None,
             skip_segments: skip_segments::SkipSessionState::default(),
             platform,
@@ -1639,6 +1944,29 @@ impl Session {
         };
         if has_sync_account {
             s.sync_now(true);
+        }
+        if let Some(exe_path) = s.update_watch.exe_path().map(std::path::Path::to_path_buf) {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(UPDATE_POLL_INTERVAL).await;
+                    let exe = exe_path.clone();
+                    let current = cx
+                        .background_executor()
+                        .spawn(async move { BinaryIdentity::from_path(&exe) })
+                        .await;
+                    if this
+                        .update(cx, |s, cx| {
+                            if s.update_watch.observe(current) {
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
         }
         cx.spawn(async move |this, cx| {
             loop {
@@ -1762,7 +2090,7 @@ impl Session {
         if !s.read_only && s.data.addons.is_empty() {
             s.install(CINEMA.into(), true)
         } else if !s.read_only {
-            s.navigate(Page::Board)
+            s.navigate_root(Page::Board)
         }
         s
     }
@@ -1824,6 +2152,41 @@ impl Session {
             return;
         };
         self.task(move || Message::CacheCleared(eng.clear_cache()));
+    }
+
+    pub fn dismiss_update_banner(&mut self) -> bool {
+        self.update_watch.dismiss()
+    }
+
+    pub fn restart_for_update(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(exe) = self
+            .update_watch
+            .exe_path()
+            .map(std::path::Path::to_path_buf)
+        else {
+            self.show_toast("Could not determine Lumenfin executable path.");
+            cx.notify();
+            return;
+        };
+        if !exe.is_file() {
+            self.show_toast("Updated Lumenfin executable not found.");
+            cx.notify();
+            return;
+        }
+        self.shutdown_player();
+        self.shutdown_discord();
+        self.flush_window_state(window);
+        self.shutdown_engine();
+        let _ = self.profile_saver.flush();
+        match spawn_restarted_app(&exe) {
+            Ok(()) => cx.quit(),
+            Err(err) => {
+                self.start_engine();
+                self.reconfigure_discord();
+                self.show_toast(format!("Failed to restart Lumenfin: {err}"));
+                cx.notify();
+            }
+        }
     }
 
     pub fn shutdown_engine(&mut self) {
@@ -2018,6 +2381,424 @@ impl Session {
         self.show_toast(format!("Zoom: {clamped}%"));
     }
 
+    pub fn set_theme(&mut self, theme: ui::theme::ThemeId) {
+        if self.data.theme_id == theme.id() && ui::theme::active_theme() == theme {
+            return;
+        }
+        self.data.theme_id = theme.id().to_owned();
+        ui::theme::set_active_theme(theme);
+        self.save();
+        self.show_toast(format!("Theme: {}", theme.label()));
+    }
+
+    pub fn set_interface_language(&mut self, language: i18n::InterfaceLanguage) {
+        if self.data.interface_language == language && i18n::active_language() == language {
+            return;
+        }
+        self.data.interface_language = language;
+        i18n::set_active_language(language);
+        self.save();
+        self.show_toast(format!("Interface language: {}", language.label()));
+    }
+
+    fn next_download_id(&mut self) -> String {
+        self.download_seq = self.download_seq.wrapping_add(1);
+        format!(
+            "dl-{}-{}",
+            chrono::Utc::now().timestamp_millis(),
+            self.download_seq
+        )
+    }
+
+    fn spawn_download_worker(&mut self, item: &downloads::DownloadItem) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.download_cancels
+            .insert(item.id.clone(), cancel.clone());
+        let id = item.id.clone();
+        let url = item.source_url.clone();
+        let headers = item.headers.clone();
+        let dest = item.file_path.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let progress_tx = tx.clone();
+            let progress_id = id.clone();
+            let outcome = downloads::download_http_to_file(
+                &url,
+                &headers,
+                &dest,
+                &cancel,
+                move |bytes_downloaded, total_bytes| {
+                    let _ = progress_tx.send_blocking(Message::DownloadEvent(
+                        downloads::DownloadEvent::Progress {
+                            id: progress_id.clone(),
+                            bytes_downloaded,
+                            total_bytes,
+                        },
+                    ));
+                },
+            );
+            let final_event = match outcome {
+                Ok((bytes_downloaded, file_path)) => downloads::DownloadEvent::Completed {
+                    id,
+                    bytes_downloaded,
+                    file_path,
+                },
+                Err(downloads::DownloadError::Cancelled) => {
+                    downloads::DownloadEvent::Cancelled { id }
+                }
+                Err(downloads::DownloadError::Message(error)) => {
+                    downloads::DownloadEvent::Failed { id, error }
+                }
+            };
+            let _ = tx.send_blocking(Message::DownloadEvent(final_event));
+        });
+    }
+
+    pub fn download_current_video(&mut self) {
+        let Some(entry) = self.playing.clone() else {
+            self.show_toast("No active playback to download.");
+            return;
+        };
+        let Some(url) = self.playing_stream_url.clone() else {
+            self.show_toast("No downloadable stream URL available.");
+            return;
+        };
+        if url.starts_with("file://") {
+            self.show_toast("This video is already a local file on disk.");
+            return;
+        }
+        let dir = match downloads::downloads_dir() {
+            Ok(d) => d,
+            Err(err) => {
+                self.show_toast(err);
+                return;
+            }
+        };
+        let title = Self::format_player_title(&entry.meta, &entry.video_id);
+        let ext = downloads::infer_extension(&url, None, downloads::DownloadKind::Video);
+        let dest = downloads::unique_destination(&dir, &title, ext);
+        let item = downloads::DownloadItem {
+            id: self.next_download_id(),
+            kind: downloads::DownloadKind::Video,
+            title: title.clone(),
+            meta_id: entry.meta.id.clone(),
+            meta_kind: entry.meta.kind.clone(),
+            video_id: entry.video_id.clone(),
+            poster: entry.meta.poster.clone(),
+            source_url: url,
+            headers: self.playing_stream_headers.clone(),
+            file_path: dest,
+            bytes_downloaded: 0,
+            total_bytes: None,
+            status: downloads::DownloadStatus::InProgress,
+            created_at_ms: chrono::Utc::now().timestamp_millis(),
+        };
+        self.spawn_download_worker(&item);
+        self.data.downloads.insert(0, item);
+        self.save();
+        self.show_toast(format!("Downloading \"{title}\" to Downloads/Lumenfin…"));
+    }
+
+    fn pick_preferred_subtitle(&self, subs: &[Subtitle]) -> Option<Subtitle> {
+        if subs.is_empty() {
+            return None;
+        }
+        let selected_lang = self
+            .playback_state
+            .tracks
+            .iter()
+            .find(|t| t.kind == "sub" && t.selected && !t.lang.trim().is_empty())
+            .map(|t| t.lang.trim().to_ascii_lowercase());
+        if let Some(lang) = selected_lang
+            && let Some(found) = subs.iter().find(|s| {
+                let sl = s.lang.trim().to_ascii_lowercase();
+                sl == lang || sl.starts_with(&lang) || lang.starts_with(&sl)
+            })
+        {
+            return Some(found.clone());
+        }
+        let pref = self.data.language.trim().to_ascii_lowercase();
+        if !pref.is_empty()
+            && let Some(found) = subs.iter().find(|s| {
+                let sl = s.lang.trim().to_ascii_lowercase();
+                sl == pref || sl.starts_with(&pref) || pref.starts_with(&sl)
+            })
+        {
+            return Some(found.clone());
+        }
+        subs.first().cloned()
+    }
+
+    fn enqueue_subtitle_download(
+        &mut self,
+        title: String,
+        meta_id: String,
+        meta_kind: String,
+        poster: Option<String>,
+        sub: Subtitle,
+    ) {
+        let dir = match downloads::downloads_dir() {
+            Ok(d) => d,
+            Err(err) => {
+                self.show_toast(err);
+                return;
+            }
+        };
+        let lang_suffix = if sub.lang.trim().is_empty() {
+            "sub".to_owned()
+        } else {
+            sub.lang.trim().to_ascii_lowercase()
+        };
+        let stem = format!("{title} ({lang_suffix})");
+        let ext =
+            downloads::infer_extension(sub.url.as_str(), None, downloads::DownloadKind::Subtitle);
+        let dest = downloads::unique_destination(&dir, &stem, ext);
+        let item = downloads::DownloadItem {
+            id: self.next_download_id(),
+            kind: downloads::DownloadKind::Subtitle,
+            title: stem.clone(),
+            meta_id,
+            meta_kind,
+            video_id: self
+                .playing
+                .as_ref()
+                .map(|e| e.video_id.clone())
+                .unwrap_or_default(),
+            poster,
+            source_url: sub.url.to_string(),
+            headers: BTreeMap::new(),
+            file_path: dest,
+            bytes_downloaded: 0,
+            total_bytes: None,
+            status: downloads::DownloadStatus::InProgress,
+            created_at_ms: chrono::Utc::now().timestamp_millis(),
+        };
+        self.spawn_download_worker(&item);
+        self.data.downloads.insert(0, item);
+        self.save();
+        self.show_toast(format!("Downloading subtitle \"{stem}\"…"));
+    }
+
+    pub fn download_current_subtitles(&mut self) {
+        let Some(entry) = self.playing.clone() else {
+            self.show_toast("No active playback to download subtitles for.");
+            return;
+        };
+        let title = Self::format_player_title(&entry.meta, &entry.video_id);
+        let mut candidates = self.playing_subtitles.clone();
+        for sub in &self.screen.subtitles {
+            if !candidates.iter().any(|s| s.url == sub.url) {
+                candidates.push(sub.clone());
+            }
+        }
+        if let Some(sub) = self.pick_preferred_subtitle(&candidates) {
+            self.enqueue_subtitle_download(
+                title,
+                entry.meta.id.clone(),
+                entry.meta.kind.clone(),
+                entry.meta.poster.clone(),
+                sub,
+            );
+            return;
+        }
+        let addons: Vec<Addon> = self
+            .data
+            .addons
+            .iter()
+            .filter(|a| a.supports("subtitles", &entry.meta.kind, &entry.video_id))
+            .cloned()
+            .collect();
+        if addons.is_empty() {
+            self.show_toast("No external subtitles available for this stream.");
+            return;
+        }
+        self.show_toast("Fetching subtitles from add-ons…");
+        let kind = entry.meta.kind.clone();
+        let vid = entry.video_id.clone();
+        let meta_id = entry.meta.id.clone();
+        let poster = entry.meta.poster.clone();
+        self.task(move || {
+            let mut found = Vec::new();
+            for addon in addons {
+                if let Ok(subs) = addon.subtitles(&kind, &vid) {
+                    found.extend(subs);
+                }
+            }
+            Message::SubtitleDownloadFetched(title, meta_id, kind, poster, found)
+        });
+    }
+
+    pub fn cancel_download(&mut self, id: &str) {
+        if let Some(flag) = self.download_cancels.get(id) {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub fn retry_download(&mut self, id: &str) {
+        let Some(idx) = self.data.downloads.iter().position(|d| d.id == id) else {
+            return;
+        };
+        if matches!(
+            self.data.downloads[idx].status,
+            downloads::DownloadStatus::InProgress
+        ) {
+            return;
+        }
+        self.data.downloads[idx].bytes_downloaded = 0;
+        self.data.downloads[idx].status = downloads::DownloadStatus::InProgress;
+        let item = self.data.downloads[idx].clone();
+        self.spawn_download_worker(&item);
+        self.save();
+        self.show_toast(format!("Retrying \"{}\"…", item.title));
+    }
+
+    pub fn remove_download(&mut self, id: &str, delete_file: bool) {
+        self.cancel_download(id);
+        self.download_cancels.remove(id);
+        if let Some(pos) = self.data.downloads.iter().position(|d| d.id == id) {
+            let removed = self.data.downloads.remove(pos);
+            if delete_file && removed.file_path.exists() {
+                let _ = std::fs::remove_file(&removed.file_path);
+            }
+            self.save();
+            self.show_toast(if delete_file {
+                "Deleted downloaded file."
+            } else {
+                "Removed from Downloads."
+            });
+        }
+    }
+
+    pub fn play_downloaded_item(&mut self, id: &str) {
+        let Some(item) = self.data.downloads.iter().find(|d| d.id == id).cloned() else {
+            return;
+        };
+        if !item.file_path.is_file() {
+            self.show_toast("Downloaded file is no longer on disk.");
+            return;
+        }
+        let Ok(url) = url::Url::from_file_path(&item.file_path) else {
+            self.show_toast("Could not build local playback URL.");
+            return;
+        };
+        let meta = Meta {
+            id: url.to_string(),
+            kind: "local".into(),
+            name: item.title.clone(),
+            poster: item.poster.clone(),
+            local: Some(item.file_path.clone()),
+            ..Default::default()
+        };
+        self.screen.title = Some(Arc::new(meta));
+        self.screen.video = url.to_string();
+        self.screen.subtitles.clear();
+        self.play(Stream {
+            binge_group: None,
+            name: "Downloaded".into(),
+            description: item.file_path.display().to_string(),
+            label: item.title,
+            url,
+            external: false,
+            headers: BTreeMap::new(),
+            subtitles: vec![],
+        });
+    }
+
+    pub fn reveal_download(&mut self, id: &str) {
+        let Some(item) = self.data.downloads.iter().find(|d| d.id == id) else {
+            return;
+        };
+        if let Err(err) = downloads::reveal_in_file_manager(&item.file_path) {
+            self.show_toast(err);
+        }
+    }
+
+    pub fn toggle_title_rating(&mut self, kind: String, id: String, target: store::TitleRating) {
+        let current = self.data.title_rating(&kind, &id);
+        let next = if current == Some(target) {
+            None
+        } else {
+            Some(target)
+        };
+        self.data.set_title_rating(&kind, &id, next);
+        self.save();
+        let label = match next {
+            Some(store::TitleRating::Liked) => "Liked title.",
+            Some(store::TitleRating::Loved) => "Loved title.",
+            None => "Rating removed.",
+        };
+        self.show_toast(label);
+        if let Some(acc) = self.data.account.clone()
+            && account::supports_community_ratings(&kind, &id)
+        {
+            let k = kind.clone();
+            let i = id.clone();
+            self.task(move || {
+                Message::TitleRatingSaved(k.clone(), i.clone(), acc.set_rating(&k, &i, next))
+            });
+        }
+    }
+
+    pub fn toggle_episode_notifications(&mut self, meta: Meta) {
+        let enabled = self.data.toggle_episode_notifications(&meta.kind, &meta.id);
+        if enabled && !self.is_in_library(&meta) {
+            self.toggle_library(meta.clone());
+        }
+        self.save();
+        if enabled {
+            self.show_toast(format!("Episode notifications enabled for {}.", meta.name));
+            self.check_episode_notifications();
+            if !self.calendar_loading {
+                self.refresh_calendar();
+            }
+        } else {
+            self.show_toast(format!("Episode notifications muted for {}.", meta.name));
+        }
+    }
+
+    fn check_episode_notifications(&mut self) {
+        if self.data.episode_notifications.is_empty() {
+            return;
+        }
+        let today = chrono::Local::now().date_naive();
+        let alerts = calendar::collect_new_episode_alerts(
+            &self.data.library,
+            &self.data.history,
+            &self.data.episode_notifications,
+            &self.data.notified_episodes,
+            today,
+            14,
+        );
+        if alerts.is_empty() {
+            return;
+        }
+        for ep in &alerts {
+            self.data.notified_episodes.insert(ep.video_id.clone());
+        }
+        self.save();
+        let (summary, body) = if alerts.len() == 1 {
+            let ep = &alerts[0];
+            (
+                format!("New episode: {}", ep.meta.name),
+                format!("S{:02}E{:02} · {}", ep.season, ep.episode, ep.title),
+            )
+        } else {
+            let first = &alerts[0];
+            (
+                format!("{} new episodes available", alerts.len()),
+                format!(
+                    "{} S{:02}E{:02} and {} more",
+                    first.meta.name,
+                    first.season,
+                    first.episode,
+                    alerts.len() - 1
+                ),
+            )
+        };
+        self.show_toast(format!("{summary} — {body}"));
+        calendar::send_desktop_notification(&summary, &body);
+    }
+
     pub fn zoom_in(&mut self) {
         let next = store::clamp_ui_scale(self.data.ui_scale.saturating_add(store::UI_SCALE_STEP));
         self.set_ui_scale(next);
@@ -2100,13 +2881,6 @@ impl Session {
         self.modal = modal;
     }
 
-    pub fn show_not_implemented(&mut self, feature: impl Into<String>, detail: impl Into<String>) {
-        self.open_modal(Modal::NotImplemented {
-            feature: feature.into(),
-            detail: detail.into(),
-        });
-    }
-
     pub fn close_modal(&mut self) {
         self.modal = Modal::None;
         self.pin_form.clear();
@@ -2168,7 +2942,7 @@ impl Session {
         self.calendar_fetched = false;
         self.calendar_fetched_series.clear();
         self.hydrated_cw_meta.clear();
-        self.back.clear();
+        self.nav_history.clear();
         self.account_security_form = AccountSecurityFormState::default();
         self.sync_server_input = self
             .data
@@ -2191,7 +2965,7 @@ impl Session {
     ) {
         if target_id == self.data.active_profile_id {
             if !self.profile_lock.is_locked() && self.screen.page == Page::UserProfiles {
-                self.navigate(Page::Board);
+                self.navigate_root(Page::Board);
             }
             return;
         }
@@ -2227,10 +3001,10 @@ impl Session {
         self.close_modal();
         self.save();
         if stay_in_settings {
-            self.navigate(Page::Settings);
+            self.navigate_root(Page::Settings);
             self.screen.settings_section = SettingsSection::ManageProfiles;
         } else {
-            self.navigate(Page::Board);
+            self.navigate_root(Page::Board);
         }
         if self.data.addons.is_empty() && !self.read_only {
             self.install(CINEMA.into(), true);
@@ -3005,6 +3779,9 @@ impl Session {
         if self.syncing {
             return;
         }
+        self.stop_oauth_poll();
+        self.pending_oauth_provider = None;
+        self.intro_auth_error = None;
         self.account_generation = self.account_generation.wrapping_add(1);
         let g = self.account_generation;
         self.syncing = true;
@@ -3012,10 +3789,89 @@ impl Session {
         self.task(move || Message::Link(g, account::begin()));
     }
 
+    pub fn begin_oauth_sign_in(&mut self, provider: account::OAuthProvider) {
+        if self.syncing {
+            return;
+        }
+        self.stop_oauth_poll();
+        self.pending_oauth_provider = Some(provider);
+        self.intro_auth_error = None;
+        self.account_generation = self.account_generation.wrapping_add(1);
+        let g = self.account_generation;
+        self.syncing = true;
+        self.sync_op = SyncOp::Link;
+        self.show_toast(format!(
+            "Opening Stremio sign-in for {} in your browser…",
+            provider.label()
+        ));
+        self.task(move || Message::Link(g, account::begin()));
+    }
+
+    pub fn submit_stremio_email_auth(&mut self) {
+        if self.syncing {
+            return;
+        }
+        let email = self.intro_email_input.trim().to_owned();
+        let password = self.intro_password_input.clone();
+        if email.is_empty() || !email.contains('@') {
+            let msg = "Enter a valid email address.".to_owned();
+            self.intro_auth_error = Some(msg.clone());
+            self.show_toast(msg);
+            return;
+        }
+        if password.is_empty() {
+            let msg = "Enter your password.".to_owned();
+            self.intro_auth_error = Some(msg.clone());
+            self.show_toast(msg);
+            return;
+        }
+        let login_mode = self.screen.intro_login_mode;
+        if !login_mode && password.chars().count() < 8 {
+            let msg = "Password must be at least 8 characters.".to_owned();
+            self.intro_auth_error = Some(msg.clone());
+            self.show_toast(msg);
+            return;
+        }
+        self.stop_oauth_poll();
+        self.pending_oauth_provider = None;
+        self.intro_auth_error = None;
+        self.account_generation = self.account_generation.wrapping_add(1);
+        let g = self.account_generation;
+        self.syncing = true;
+        self.sync_op = SyncOp::Login;
+        self.task(move || {
+            let result = if login_mode {
+                account::login(&email, &password)
+            } else {
+                account::register(&email, &password)
+            };
+            Message::Login(g, result)
+        });
+    }
+
+    fn stop_oauth_poll(&mut self) {
+        if let Some(flag) = self.oauth_poll_cancel.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn start_oauth_poll(&mut self, code: String, generation: u64) {
+        self.stop_oauth_poll();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.oauth_poll_cancel = Some(cancel.clone());
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            if let Some(res) = account::poll_link(&code, &cancel) {
+                let _ = tx.send_blocking(Message::Login(generation, res));
+            }
+        });
+    }
+
     pub fn finish_account_link(&mut self, code: String) {
         if self.syncing {
             return;
         }
+        self.stop_oauth_poll();
         self.account_generation = self.account_generation.wrapping_add(1);
         let g = self.account_generation;
         self.syncing = true;
@@ -3024,6 +3880,9 @@ impl Session {
     }
 
     pub fn cancel_account_link(&mut self) {
+        self.stop_oauth_poll();
+        self.pending_oauth_provider = None;
+        self.intro_auth_error = None;
         self.account_generation = self.account_generation.wrapping_add(1);
         self.link = None;
         self.syncing = false;
@@ -3257,7 +4116,10 @@ impl Session {
         self.playback_generation = self.playback_generation.wrapping_add(1);
         self.playing_stream_url = None;
         self.playing_stream_label = None;
+        self.playing_stream_headers.clear();
+        self.playing_subtitles.clear();
         self.pending_episode = None;
+        self.player_pip = false;
         self.clear_frame();
         self.native_video_ready = false;
         self.shutdown_native_video();
@@ -3294,7 +4156,26 @@ impl Session {
     }
 
     pub fn sync_video_geometry(&mut self, window: &Window) {
-        let geom = compute_video_geometry(window);
+        let geom = if self.is_in_pip() && !self.profile_lock.is_locked() {
+            let vp = window.viewport_size();
+            let inset = if matches!(window.window_decorations(), Decorations::Client { .. })
+                && !window.is_fullscreen()
+            {
+                window.client_inset().map_or(0.0, f32::from).max(0.0)
+            } else {
+                0.0
+            };
+            compute_pip_video_geometry_from_dims(
+                f32::from(vp.width),
+                f32::from(vp.height),
+                window.scale_factor(),
+                inset,
+                self.ui_scale_factor(),
+                self.player_pip_corner,
+            )
+        } else {
+            compute_video_geometry(window)
+        };
         if geom != self.window_video_geometry {
             self.window_video_geometry = geom;
             let handle = self
@@ -3308,12 +4189,33 @@ impl Session {
         }
     }
 
+    pub fn is_in_pip(&self) -> bool {
+        !self.data.external_player && self.player_pip && self.playing.is_some()
+    }
+
+    pub fn toggle_pip(&mut self) {
+        if self.data.external_player || self.playing.is_none() {
+            return;
+        }
+        self.player_pip = !self.player_pip;
+        self.player_menu = PlayerMenu::None;
+        if !self.player_pip {
+            self.wake_player_overlay();
+        }
+    }
+
+    pub fn cycle_pip_corner(&mut self) {
+        self.player_pip_corner = self.player_pip_corner.next();
+        self.show_toast(format!("PiP corner: {}", self.player_pip_corner.label()));
+    }
+
     pub fn is_in_player(&self) -> bool {
-        is_in_player_view(
-            self.data.external_player,
-            self.playing.is_some(),
-            self.pending_episode.is_some(),
-        )
+        !self.is_in_pip()
+            && is_in_player_view(
+                self.data.external_player,
+                self.playing.is_some(),
+                self.pending_episode.is_some(),
+            )
     }
 
     pub fn cancel_pending_episode(&mut self) {
@@ -3856,7 +4758,7 @@ impl Session {
         self.generation = self.generation.wrapping_add(1);
         self.streams_generation = self.streams_generation.wrapping_add(1);
         self.calendar_fetched = false;
-        self.back.clear();
+        self.nav_history.clear();
         self.save();
         self.show_toast("Add-on uninstalled.");
     }
@@ -4041,6 +4943,62 @@ impl Session {
                 }
                 Err(e) => self.show_toast(e),
             },
+            Message::DownloadEvent(event) => match event {
+                downloads::DownloadEvent::Progress {
+                    id,
+                    bytes_downloaded,
+                    total_bytes,
+                } => {
+                    if let Some(item) = self.data.downloads.iter_mut().find(|d| d.id == id) {
+                        item.bytes_downloaded = bytes_downloaded;
+                        if total_bytes.is_some() {
+                            item.total_bytes = total_bytes;
+                        }
+                    }
+                }
+                downloads::DownloadEvent::Completed {
+                    id,
+                    bytes_downloaded,
+                    file_path,
+                } => {
+                    self.download_cancels.remove(&id);
+                    let mut toast_title = None;
+                    if let Some(item) = self.data.downloads.iter_mut().find(|d| d.id == id) {
+                        item.status = downloads::DownloadStatus::Completed;
+                        item.bytes_downloaded = bytes_downloaded;
+                        item.total_bytes = item.total_bytes.or(Some(bytes_downloaded));
+                        item.file_path = file_path;
+                        toast_title = Some(item.title.clone());
+                    }
+                    self.save();
+                    if let Some(title) = toast_title {
+                        self.show_toast(format!("Downloaded \"{title}\"."));
+                    }
+                }
+                downloads::DownloadEvent::Failed { id, error } => {
+                    self.download_cancels.remove(&id);
+                    if let Some(item) = self.data.downloads.iter_mut().find(|d| d.id == id) {
+                        item.status = downloads::DownloadStatus::Failed(error.clone());
+                    }
+                    self.save();
+                    self.show_toast(format!("Download failed: {error}"));
+                }
+                downloads::DownloadEvent::Cancelled { id } => {
+                    self.download_cancels.remove(&id);
+                    if let Some(item) = self.data.downloads.iter_mut().find(|d| d.id == id) {
+                        item.status = downloads::DownloadStatus::Cancelled;
+                    }
+                    self.save();
+                    self.show_toast("Download cancelled.");
+                }
+            },
+            Message::SubtitleDownloadFetched(title, meta_id, meta_kind, poster, subs) => {
+                if let Some(sub) = self.pick_preferred_subtitle(&subs) {
+                    self.enqueue_subtitle_download(title, meta_id, meta_kind, poster, sub);
+                } else {
+                    self.show_toast("No downloadable external subtitles found for this video.");
+                }
+            }
             Message::CalendarLoaded(g, report) if g == self.calendar_generation => {
                 self.calendar_loading = false;
                 self.calendar_fetched = report.attempted == 0 || report.failed < report.attempted;
@@ -4065,34 +5023,72 @@ impl Session {
                         "Updated calendar for {count} show{}.",
                         if count == 1 { "" } else { "s" }
                     ));
+                    self.check_episode_notifications();
                 } else if report.attempted > 0 && report.failed == report.attempted {
                     self.show_toast("Could not update series schedules.");
                 } else {
                     self.show_toast("No series schedule updates found.");
+                    self.check_episode_notifications();
                 }
             }
+            Message::TitleRatingLoaded(g, kind, id, Ok(Some(remote))) if g == self.generation => {
+                if self.data.title_rating(&kind, &id) != Some(remote) {
+                    self.data.set_title_rating(&kind, &id, Some(remote));
+                    self.save();
+                }
+            }
+            Message::TitleRatingLoaded(..) => {}
+            Message::TitleRatingSaved(_, _, Err(err)) => {
+                self.show_toast(format!("Rating saved locally; Stremio sync failed: {err}"));
+            }
+            Message::TitleRatingSaved(_, _, Ok(())) => {}
             Message::Link(g, result) if g == self.account_generation => {
                 self.syncing = false;
                 self.sync_op = SyncOp::None;
                 match result {
                     Ok(link) => {
-                        self.link = Some(link);
+                        if let Some(provider) = self.pending_oauth_provider {
+                            self.pending_open_url = Some(link.link.to_string());
+                            let code = link.code.clone();
+                            self.link = Some(link);
+                            self.start_oauth_poll(code, g);
+                            self.show_toast(format!(
+                                "Finish {} sign-in in your browser — Lumenfin will connect automatically.",
+                                provider.label()
+                            ));
+                        } else {
+                            self.link = Some(link);
+                        }
                         self.status.clear()
                     }
-                    Err(e) => self.show_toast(e),
+                    Err(e) => {
+                        self.pending_oauth_provider = None;
+                        self.intro_auth_error = Some(e.clone());
+                        self.show_toast(e);
+                    }
                 }
             }
             Message::Login(g, result) if g == self.account_generation => {
                 self.syncing = false;
                 self.sync_op = SyncOp::None;
+                self.stop_oauth_poll();
                 match result {
                     Ok(account) => {
                         self.link = None;
+                        self.pending_oauth_provider = None;
+                        self.intro_password_input.clear();
+                        self.intro_auth_error = None;
                         self.data.account = Some(account);
                         self.show_toast("Stremio account linked.");
-                        self.save()
+                        self.save();
+                        if self.screen.page == Page::Intro {
+                            self.navigate(Page::Board);
+                        }
                     }
-                    Err(e) => self.show_toast(e),
+                    Err(e) => {
+                        self.intro_auth_error = Some(e.clone());
+                        self.show_toast(e);
+                    }
                 }
             }
             Message::Download(g, result) if g == self.account_generation => {
@@ -4378,9 +5374,9 @@ impl Session {
                         self.data.install(addon);
                         self.calendar_fetched = false;
                         self.hydrated_cw_meta.clear();
-                        self.back.clear();
+                        self.nav_history.clear();
                         if initial && self.screen.page == Page::Board {
-                            self.navigate(Page::Board)
+                            self.navigate_root(Page::Board)
                         }
                         if !initial {
                             self.show_toast(if was_installed {
@@ -4591,35 +5587,96 @@ impl Session {
     }
 
     pub fn push(&mut self, page: Page) {
-        self.back.push(self.screen.clone());
+        self.nav_history.record(self.screen.clone());
         self.reset(page);
     }
 
-    pub fn previous(&mut self) {
-        if let Some(screen) = self.back.pop() {
-            self.reset(screen.page);
-            self.screen = screen;
-            self.screen.pending = 0;
-            self.screen.streams_pending = 0;
-            self.screen.waiting_subs = 0;
-            self.screen.selected = None;
-            self.input = self.screen.query.clone();
-            self.search_state.reset(self.input.len());
-            for i in 0..self.screen.shelves.len() {
-                if self.screen.shelves[i].loading {
-                    self.load(i)
-                }
+    fn restore_screen(&mut self, screen: Screen) {
+        let needs_details_meta = screen.page == Page::Details
+            && (screen.pending > 0
+                || screen.title.as_ref().is_some_and(|meta| {
+                    meta.local.is_none() && meta.videos.is_empty() && meta.kind == "series"
+                }));
+        let needs_streams =
+            screen.page == Page::Details && screen.streams_pending > 0 && !screen.video.is_empty();
+        self.reset(screen.page);
+        self.screen = screen;
+        self.screen.pending = 0;
+        self.screen.streams_pending = 0;
+        self.screen.waiting_subs = 0;
+        self.screen.selected = None;
+        self.input = self.screen.query.clone();
+        self.search_state.reset(self.input.len());
+        for i in 0..self.screen.shelves.len() {
+            if self.screen.shelves[i].loading {
+                self.load(i)
             }
-            if self.screen.page == Page::Details
-                && let Some(meta) = self.screen.title.clone()
-                && meta.local.is_none()
-                && meta.videos.is_empty()
-                && meta.kind == "series"
-            {
-                self.fetch_details_meta((*meta).clone());
-            }
+        }
+        if needs_details_meta
+            && let Some(meta) = self.screen.title.clone()
+            && meta.local.is_none()
+        {
+            self.fetch_details_meta((*meta).clone());
+        }
+        if needs_streams && let Some(meta) = self.screen.title.clone() {
+            let video_id = self.screen.video.clone();
+            self.fetch_streams(meta, video_id);
+        }
+        if self.screen.page == Page::Calendar && !self.calendar_fetched {
+            self.fetch_calendar(false);
+        }
+    }
+
+    pub fn previous(&mut self) -> bool {
+        if let Some(screen) = self.nav_history.go_back(self.screen.clone()) {
+            self.restore_screen(screen);
+            true
         } else if self.screen.page != Page::Board {
-            self.navigate(Page::Board)
+            self.navigate_root(Page::Board);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn forward(&mut self) -> bool {
+        if let Some(screen) = self.nav_history.go_forward(self.screen.clone()) {
+            self.restore_screen(screen);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn handle_nav_direction(&mut self, direction: NavigationDirection) -> bool {
+        let action = resolve_nav_button_action(
+            direction,
+            self.profile_lock.is_locked(),
+            self.data.external_player,
+            self.pending_episode.is_some(),
+            self.playing.is_some(),
+            self.modal != Modal::None,
+        );
+        if action == NavButtonAction::Ignore {
+            return false;
+        }
+        self.record_profile_activity();
+        match action {
+            NavButtonAction::Ignore => false,
+            NavButtonAction::CancelPendingEpisode => {
+                self.cancel_pending_episode();
+                true
+            }
+            NavButtonAction::StopPlayback => {
+                self.stop_playback();
+                true
+            }
+            NavButtonAction::CloseModal => {
+                self.close_modal();
+                true
+            }
+            NavButtonAction::GoBack => self.previous(),
+            NavButtonAction::GoForward => self.forward(),
         }
     }
 
@@ -4649,8 +5706,7 @@ impl Session {
         }
     }
 
-    pub fn navigate(&mut self, page: Page) {
-        self.back.clear();
+    fn load_page(&mut self, page: Page) {
         self.reset(page);
         match page {
             Page::Board => {
@@ -4678,9 +5734,28 @@ impl Session {
             Page::Calendar => {
                 self.fetch_calendar(false);
             }
-            Page::Search => self.open_search(),
             _ => {}
         }
+    }
+
+    pub fn navigate_root(&mut self, page: Page) {
+        self.nav_history.clear();
+        if page == Page::Search {
+            self.open_search();
+            return;
+        }
+        self.load_page(page);
+    }
+
+    pub fn navigate(&mut self, page: Page) {
+        if page == Page::Search {
+            self.open_search();
+            return;
+        }
+        if self.screen.page != page {
+            self.nav_history.record(self.screen.clone());
+        }
+        self.load_page(page);
     }
 
     pub fn search(&mut self) {
@@ -4690,7 +5765,9 @@ impl Session {
         }
         self.remember_search(&query);
 
-        if self.screen.page == Page::Search {
+        if self.screen.page == Page::Search
+            && (self.screen.query.is_empty() || self.screen.query == query)
+        {
             self.reset(Page::Search);
         } else {
             self.push(Page::Search);
@@ -4824,6 +5901,17 @@ impl Session {
             return;
         }
         self.fetch_details_meta(m.clone());
+        if let Some(acc) = self.data.account.clone()
+            && account::supports_community_ratings(&m.kind, &m.id)
+        {
+            let g = self.generation;
+            let k = m.kind.clone();
+            let i = m.id.clone();
+            self.task(move || {
+                let res = acc.get_rating(&k, &i);
+                Message::TitleRatingLoaded(g, k, i, res)
+            });
+        }
         if let Some(video_id) = prefetch_video {
             self.fetch_streams(arc, video_id);
         }
@@ -5141,8 +6229,16 @@ impl Session {
             let _ = handle.join();
         }
         self.playing = Some(entry);
+        self.player_pip = false;
         self.playing_stream_url = Some(stream.url.to_string());
         self.playing_stream_label = Some(stream.label.clone());
+        self.playing_stream_headers = stream.headers.clone();
+        self.playing_subtitles = stream.subtitles.clone();
+        for sub in &self.screen.subtitles {
+            if !self.playing_subtitles.iter().any(|s| s.url == sub.url) {
+                self.playing_subtitles.push(sub.clone());
+            }
+        }
         self.next_episode_dismissed_for = None;
         self.skip_segments.reset();
         if let Some(active_entry) = self.playing.as_ref() {
@@ -5705,10 +6801,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        Data, DropCounts, FrameMetrics, PLAYER_OVERLAY_IDLE_TIMEOUT, PlayerOverlayIdle,
-        SearchAction, WindowVisibility, apply_playback_state, classify_search_input, player,
+        BinaryIdentity, Data, DropCounts, FrameMetrics, MAX_NAV_HISTORY, NavButtonAction,
+        NavigationHistory, PLAYER_OVERLAY_IDLE_TIMEOUT, Page, PlayerOverlayIdle, Screen,
+        SearchAction, UpdateWatchState, WindowVisibility, apply_playback_state,
+        classify_search_input, player, resolve_nav_button_action,
         should_pause_for_window_visibility, store,
     };
+    use gpui::NavigationDirection;
     use std::time::{Duration, Instant};
 
     #[test]
@@ -7111,5 +8210,242 @@ mod tests {
             &series_missing_video.meta,
             &series_video_without_thumb
         ));
+    }
+
+    #[test]
+    fn navigation_history_roundtrips_back_and_forward_and_clears_forward_on_record() {
+        let mut history = NavigationHistory::default();
+        let mut current = Screen::new(Page::Board);
+
+        assert!(history.go_back(current.clone()).is_none());
+        assert!(history.go_forward(current.clone()).is_none());
+
+        history.record(current);
+        current = Screen::new(Page::Discover);
+
+        history.record(current);
+        current = Screen::new(Page::Search);
+        current.query = "matrix".to_owned();
+
+        history.record(current);
+        current = Screen::new(Page::Details);
+
+        current = history.go_back(current).unwrap();
+        assert_eq!(current.page, Page::Search);
+        assert_eq!(current.query, "matrix");
+
+        current = history.go_back(current).unwrap();
+        assert_eq!(current.page, Page::Discover);
+
+        current = history.go_forward(current).unwrap();
+        assert_eq!(current.page, Page::Search);
+        assert_eq!(current.query, "matrix");
+
+        current = history.go_forward(current).unwrap();
+        assert_eq!(current.page, Page::Details);
+        assert!(history.go_forward(current.clone()).is_none());
+
+        current = history.go_back(current).unwrap();
+        assert_eq!(current.page, Page::Search);
+
+        history.record(current);
+        current = Screen::new(Page::Library);
+        assert!(history.go_forward(current.clone()).is_none());
+
+        current = history.go_back(current).unwrap();
+        assert_eq!(current.page, Page::Search);
+
+        history.clear();
+        assert!(history.go_back(current.clone()).is_none());
+        assert!(history.go_forward(current).is_none());
+    }
+
+    #[test]
+    fn navigation_history_enforces_max_depth() {
+        let mut history = NavigationHistory::default();
+        for i in 0..(MAX_NAV_HISTORY + 10) {
+            let mut screen = Screen::new(Page::Search);
+            screen.query = format!("q{i}");
+            history.record(screen);
+        }
+        assert_eq!(history.back_screens().len(), MAX_NAV_HISTORY);
+        assert_eq!(history.back_screens()[0].query, "q10");
+        assert_eq!(
+            history.back_screens().last().unwrap().query,
+            format!("q{}", MAX_NAV_HISTORY + 9)
+        );
+    }
+
+    #[test]
+    fn resolve_nav_button_action_handles_lock_player_modal_and_pages() {
+        assert_eq!(
+            resolve_nav_button_action(NavigationDirection::Back, true, false, false, false, false),
+            NavButtonAction::Ignore
+        );
+        assert_eq!(
+            resolve_nav_button_action(
+                NavigationDirection::Forward,
+                true,
+                false,
+                false,
+                false,
+                false
+            ),
+            NavButtonAction::Ignore
+        );
+
+        assert_eq!(
+            resolve_nav_button_action(NavigationDirection::Back, false, false, true, false, false),
+            NavButtonAction::CancelPendingEpisode
+        );
+        assert_eq!(
+            resolve_nav_button_action(
+                NavigationDirection::Forward,
+                false,
+                false,
+                true,
+                false,
+                false
+            ),
+            NavButtonAction::Ignore
+        );
+
+        assert_eq!(
+            resolve_nav_button_action(NavigationDirection::Back, false, false, false, true, false),
+            NavButtonAction::StopPlayback
+        );
+        assert_eq!(
+            resolve_nav_button_action(
+                NavigationDirection::Forward,
+                false,
+                false,
+                false,
+                true,
+                false
+            ),
+            NavButtonAction::Ignore
+        );
+
+        assert_eq!(
+            resolve_nav_button_action(NavigationDirection::Back, false, true, false, true, false),
+            NavButtonAction::GoBack
+        );
+        assert_eq!(
+            resolve_nav_button_action(
+                NavigationDirection::Forward,
+                false,
+                true,
+                false,
+                true,
+                false
+            ),
+            NavButtonAction::GoForward
+        );
+
+        assert_eq!(
+            resolve_nav_button_action(NavigationDirection::Back, false, false, false, false, true),
+            NavButtonAction::CloseModal
+        );
+        assert_eq!(
+            resolve_nav_button_action(
+                NavigationDirection::Forward,
+                false,
+                false,
+                false,
+                false,
+                true
+            ),
+            NavButtonAction::Ignore
+        );
+
+        assert_eq!(
+            resolve_nav_button_action(NavigationDirection::Back, false, false, false, false, false),
+            NavButtonAction::GoBack
+        );
+        assert_eq!(
+            resolve_nav_button_action(
+                NavigationDirection::Forward,
+                false,
+                false,
+                false,
+                false,
+                false
+            ),
+            NavButtonAction::GoForward
+        );
+    }
+
+    #[test]
+    fn update_watch_state_detects_replacement_respects_dismiss_and_retriggers_on_newer_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("lumenfin");
+        std::fs::write(&exe, b"v1").unwrap();
+        let id1 = BinaryIdentity::from_path(&exe).unwrap();
+
+        let mut watch = UpdateWatchState {
+            exe_path: Some(exe.clone()),
+            initial: Some(id1.clone()),
+            detected: None,
+            dismissed: None,
+        };
+        assert!(!watch.banner_visible());
+        assert!(!watch.observe(Some(id1)));
+        assert!(!watch.banner_visible());
+
+        let staged2 = dir.path().join("lumenfin.v2");
+        std::fs::write(&staged2, b"v2-longer").unwrap();
+        std::fs::rename(&staged2, &exe).unwrap();
+        let id2 = BinaryIdentity::from_path(&exe).unwrap();
+
+        assert!(watch.observe(Some(id2.clone())));
+        assert!(watch.banner_visible());
+        assert!(!watch.observe(Some(id2)));
+
+        assert!(watch.dismiss());
+        assert!(!watch.banner_visible());
+        assert!(!watch.dismiss());
+
+        assert!(!watch.observe(None));
+        assert!(!watch.banner_visible());
+
+        let staged3 = dir.path().join("lumenfin.v3");
+        std::fs::write(&staged3, b"v3-even-longer").unwrap();
+        std::fs::rename(&staged3, &exe).unwrap();
+        let id3 = BinaryIdentity::from_path(&exe).unwrap();
+
+        assert!(watch.observe(Some(id3)));
+        assert!(watch.banner_visible());
+    }
+
+    #[test]
+    fn pip_geometry_positions_all_corners_above_parent() {
+        use super::{PipCorner, compute_pip_video_geometry_from_dims};
+        let br = compute_pip_video_geometry_from_dims(
+            1280.0,
+            820.0,
+            2.0,
+            0.0,
+            1.0,
+            PipCorner::BottomRight,
+        );
+        assert!(br.above);
+        assert_eq!(br.logical_width, 384);
+        assert_eq!(br.logical_height, 216);
+        assert_eq!(br.physical_width, 768);
+        assert_eq!(br.physical_height, 432);
+        assert_eq!(br.x, 1280 - 20 - 384);
+        assert_eq!(br.y, 820 - 20 - (216 + 44));
+
+        let tl =
+            compute_pip_video_geometry_from_dims(1280.0, 820.0, 1.0, 0.0, 1.0, PipCorner::TopLeft);
+        assert!(tl.above);
+        assert_eq!(tl.x, 20);
+        assert_eq!(tl.y, 76);
+
+        let mut corner = PipCorner::BottomRight;
+        for _ in 0..4 {
+            corner = corner.next();
+        }
+        assert_eq!(corner, PipCorner::BottomRight);
     }
 }

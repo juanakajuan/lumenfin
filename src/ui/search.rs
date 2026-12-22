@@ -172,7 +172,7 @@ impl Session {
         self.dropdown = Dropdown::SearchDropdown;
         let candidates = self.data.library.iter().chain(
             std::iter::once(&self.screen)
-                .chain(self.back.iter().rev())
+                .chain(self.nav_history.back_screens().iter().rev())
                 .flat_map(|screen| &screen.shelves)
                 .flat_map(|s| &s.items),
         );
@@ -453,6 +453,7 @@ impl Session {
             .border_1()
             .border_color(ca(BORDER_GLASS))
             .shadow(glass_shadow_lg())
+            .occlude()
             .flex()
             .flex_col()
             .gap(sp(3.))

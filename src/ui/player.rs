@@ -1,6 +1,8 @@
 use crate::{
-    FrameMetrics, PendingEpisodeTransition, PlayerMenu, Session,
+    FrameMetrics, PIP_CONTROL_BAR_HEIGHT_PX, PIP_MARGIN_PX, PIP_TOP_MARGIN_PX, PIP_VIDEO_HEIGHT_PX,
+    PIP_VIDEO_WIDTH_PX, PendingEpisodeTransition, PipCorner, PlayerMenu, Session,
     addon::Meta,
+    i18n::{TextKey, tr},
     player::{Control, PlaybackState, PlayerStats, Track},
     server,
     store::{
@@ -19,31 +21,31 @@ fn telemetry_status(
     stats: &PlayerStats,
     metrics: &FrameMetrics,
     state: &PlaybackState,
-) -> (&'static str, u32, u32) {
+) -> (&'static str, Rgba, Rgba) {
     if state.paused {
-        return ("PAUSED", FG_SECONDARY, SURFACE_HOVER);
+        return ("PAUSED", ca(FG_SECONDARY), ca(SURFACE_HOVER));
     }
     if metrics.measuring() {
-        return ("MEASURING", FG_SECONDARY, SURFACE_HOVER);
+        return ("MEASURING", ca(FG_SECONDARY), ca(SURFACE_HOVER));
     }
     let target = stats.container_fps * state.speed;
     if metrics.recent_drops.total() >= 15
         || metrics.recent_late_frames >= 3
         || (target > 1. && metrics.presented_fps < target * 0.7)
     {
-        ("STUTTERING", DANGER, DANGER_SOFT)
+        ("STUTTERING", c(DANGER), ca(DANGER_SOFT))
     } else if metrics.recent_drops.total() > 0
         || (target > 1. && metrics.presented_fps < target * 0.9)
     {
-        ("DROPPING", WARNING, WARNING_SOFT)
+        ("DROPPING", c(WARNING), ca(WARNING_SOFT))
     } else if metrics.recent_late_frames > 0 {
-        ("JITTERY", WARNING, WARNING_SOFT)
+        ("JITTERY", c(WARNING), ca(WARNING_SOFT))
     } else {
-        ("SMOOTH", ACTION, ACTION_SOFT)
+        ("SMOOTH", c(ACTION), ca(ACTION_SOFT))
     }
 }
 
-fn fps_color(presented_fps: f64, container_fps: f64, measuring: bool) -> u32 {
+fn fps_color(presented_fps: f64, container_fps: f64, measuring: bool) -> RgbToken {
     if container_fps <= 1.0 || measuring || presented_fps >= container_fps * 0.9 {
         ACTION
     } else if presented_fps >= container_fps * 0.7 {
@@ -53,7 +55,7 @@ fn fps_color(presented_fps: f64, container_fps: f64, measuring: bool) -> u32 {
     }
 }
 
-fn drop_color(drops: u64) -> u32 {
+fn drop_color(drops: u64) -> RgbToken {
     match drops {
         0 => ACTION,
         1..=14 => WARNING,
@@ -61,7 +63,7 @@ fn drop_color(drops: u64) -> u32 {
     }
 }
 
-fn drop_alert_bg(drops: u64) -> Option<u32> {
+fn drop_alert_bg(drops: u64) -> Option<RgbaToken> {
     match drops {
         0 => None,
         1..=14 => Some(WARNING_SOFT),
@@ -321,7 +323,7 @@ fn stat_tile(
     label: &'static str,
     value: impl Into<SharedString>,
     value_color: impl Into<Hsla>,
-    alert_bg: Option<u32>,
+    alert_bg: Option<RgbaToken>,
 ) -> Div {
     div()
         .flex_1()
@@ -864,7 +866,7 @@ impl Session {
         )
     }
 
-    fn format_player_title(meta: &Meta, video_id: &str) -> String {
+    pub(crate) fn format_player_title(meta: &Meta, video_id: &str) -> String {
         meta.videos
             .iter()
             .find(|v| v.id == video_id)
@@ -1059,13 +1061,13 @@ impl Session {
                 .rounded_full()
                 .bg(ca(OVERLAY_PANEL))
                 .border_1()
-                .border_color(c(status_color))
+                .border_color(status_color)
                 .flex()
                 .items_center()
                 .gap(sp(6.))
                 .cursor_pointer()
                 .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                .child(div().size(sp(7.)).rounded_full().bg(c(status_color)))
+                .child(div().size(sp(7.)).rounded_full().bg(status_color))
                 .child(
                     div()
                         .text_xs()
@@ -1335,15 +1337,13 @@ impl Session {
                                         .px(sp(8.))
                                         .py(sp(2.))
                                         .rounded_full()
-                                        .bg(ca(status_bg))
-                                        .child(
-                                            div().size(sp(7.)).rounded_full().bg(c(status_color)),
-                                        )
+                                        .bg(status_bg)
+                                        .child(div().size(sp(7.)).rounded_full().bg(status_color))
                                         .child(
                                             div()
                                                 .text_xs()
                                                 .font_weight(FontWeight::BOLD)
-                                                .text_color(c(status_color))
+                                                .text_color(status_color)
                                                 .child(status_label),
                                         ),
                                 ),
@@ -1963,6 +1963,7 @@ impl Session {
             .border_1()
             .border_color(ca(BORDER_MEDIUM))
             .shadow_lg()
+            .occlude()
             .p(sp(18.))
             .flex()
             .flex_col()
@@ -2350,10 +2351,10 @@ impl Session {
         let right_controls = row()
             .gap(sp(4.))
             .child(
-                control_icon_btn("ctrl-pip", icons::PIP, 20., false, cx, |s| {
-                    s.show_toast("Picture-in-Picture is not yet implemented.")
+                control_icon_btn("ctrl-pip", icons::PIP, 20., self.player_pip, cx, |s| {
+                    s.toggle_pip();
                 })
-                .tip("Picture-in-Picture (not yet implemented)"),
+                .tip_with_shortcut(tr(TextKey::PlayerPip), "P"),
             )
             .child(
                 control_icon_btn(
@@ -2525,6 +2526,7 @@ impl Session {
             .border_1()
             .border_color(ca(BORDER_GLASS))
             .shadow(glass_shadow_lg())
+            .occlude()
             .flex()
             .flex_col()
             .gap(sp(10.))
@@ -3354,70 +3356,52 @@ impl Session {
                     .child(
                         div()
                             .id("opt-dl-video")
+                            .h(sp(38.))
                             .px(sp(12.))
-                            .py(sp(9.))
                             .rounded(sp(8.))
                             .bg(ca(SURFACE))
                             .flex()
-                            .flex_col()
-                            .items_start()
-                            .gap(sp(5.))
+                            .items_center()
+                            .gap(sp(8.))
+                            .text_sm()
+                            .text_color(ca(FG_PRIMARY))
                             .cursor_pointer()
                             .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                            .child(
-                                row()
-                                    .gap(sp(8.))
-                                    .child(icons::icon(icons::DOWNLOAD, 16., cha(FG_SECONDARY)))
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(ca(FG_PRIMARY))
-                                            .child("Download Video"),
-                                    ),
-                            )
-                            .child(not_implemented_badge())
+                            .child(icons::icon(icons::DOWNLOAD, 16., cha(FG_SECONDARY)))
+                            .child(tr(TextKey::PlayerDownloadVideo))
                             .on_click(cx.listener(|s, _, _, cx| {
                                 cx.stop_propagation();
-                                s.show_toast("Download Video is not yet implemented.");
+                                s.download_current_video();
                                 s.player_menu = PlayerMenu::None;
                                 s.wake_player_overlay();
                                 cx.notify();
                             }))
-                            .tip("Download Video (not yet implemented)"),
+                            .tip("Save current video stream to Downloads/Lumenfin"),
                     )
                     .child(
                         div()
                             .id("opt-dl-subs")
+                            .h(sp(38.))
                             .px(sp(12.))
-                            .py(sp(9.))
                             .rounded(sp(8.))
                             .bg(ca(SURFACE))
                             .flex()
-                            .flex_col()
-                            .items_start()
-                            .gap(sp(5.))
+                            .items_center()
+                            .gap(sp(8.))
+                            .text_sm()
+                            .text_color(ca(FG_PRIMARY))
                             .cursor_pointer()
                             .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                            .child(
-                                row()
-                                    .gap(sp(8.))
-                                    .child(icons::icon(icons::SUBTITLES, 16., cha(FG_SECONDARY)))
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(ca(FG_PRIMARY))
-                                            .child("Download Subtitles"),
-                                    ),
-                            )
-                            .child(not_implemented_badge())
+                            .child(icons::icon(icons::SUBTITLES, 16., cha(FG_SECONDARY)))
+                            .child(tr(TextKey::PlayerDownloadSubtitles))
                             .on_click(cx.listener(|s, _, _, cx| {
                                 cx.stop_propagation();
-                                s.show_toast("Download Subtitles is not yet implemented.");
+                                s.download_current_subtitles();
                                 s.player_menu = PlayerMenu::None;
                                 s.wake_player_overlay();
                                 cx.notify();
                             }))
-                            .tip("Download Subtitles (not yet implemented)"),
+                            .tip("Save active subtitles to Downloads/Lumenfin"),
                     )
                     .child(
                         div()
@@ -3448,6 +3432,171 @@ impl Session {
                             .tip("Stop embedded player and switch to standalone mpv"),
                     ),
             )
+    }
+
+    pub fn render_pip_overlay(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        if !self.is_in_pip() {
+            return None;
+        }
+        let entry = self.playing.as_ref()?;
+        let title = Self::format_player_title(&entry.meta, &entry.video_id);
+        let paused = self.playback_state.paused;
+        let muted = self.playback_state.muted || self.playback_state.volume <= 0.01;
+        let pct = if entry.duration > 0.0 {
+            (entry.position / entry.duration).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+
+        let video_area = div()
+            .id("pip-video-surface")
+            .w(sp(PIP_VIDEO_WIDTH_PX))
+            .h(sp(PIP_VIDEO_HEIGHT_PX))
+            .relative()
+            .overflow_hidden()
+            .bg(if self.native_video_ready {
+                ca(TRANSPARENT)
+            } else {
+                c(PURE_BLACK)
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .on_click(cx.listener(|s, _, _, cx| {
+                cx.stop_propagation();
+                s.send_control(Control::Pause);
+                cx.notify();
+            }))
+            .tip("Click to play/pause")
+            .child(if self.native_video_ready {
+                div().size_full().into_any_element()
+            } else if let Some(frame) = &self.frame {
+                img(frame.clone())
+                    .size_full()
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element()
+            } else {
+                div()
+                    .text_xs()
+                    .text_color(ca(FG_SECONDARY))
+                    .child("Loading video…")
+                    .into_any_element()
+            });
+
+        let progress_bar = div()
+            .w_full()
+            .h(sp(3.))
+            .bg(ca(PROGRESS_TRACK))
+            .child(div().h_full().w(relative(pct)).bg(c(ACCENT)));
+
+        let pip_btn =
+            |id: &'static str, ic: &'static [u8], tip: &'static str, action: fn(&mut Session)| {
+                div()
+                    .id(id)
+                    .size(sp(28.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                    .child(icons::icon(ic, 15., cha(FG_PRIMARY)))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        action(s);
+                        cx.notify();
+                    }))
+                    .tip(tip)
+            };
+
+        let controls = div()
+            .w_full()
+            .h(sp(PIP_CONTROL_BAR_HEIGHT_PX))
+            .px(sp(10.))
+            .bg(glass_modal_bg())
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(sp(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ca(FG_PRIMARY))
+                            .truncate()
+                            .child(title),
+                    )
+                    .child(div().text_xs().text_color(ca(FG_TERTIARY)).child(format!(
+                        "{} / {}",
+                        clock(entry.position),
+                        clock(entry.duration)
+                    ))),
+            )
+            .child(
+                row()
+                    .flex_shrink_0()
+                    .gap(sp(2.))
+                    .child(pip_btn(
+                        "pip-play-pause",
+                        if paused { icons::PLAY } else { icons::PAUSE },
+                        if paused { "Resume" } else { "Pause" },
+                        |s| s.send_control(Control::Pause),
+                    ))
+                    .child(pip_btn(
+                        "pip-mute",
+                        if muted {
+                            icons::VOLUME_MUTE
+                        } else {
+                            icons::VOLUME_HIGH
+                        },
+                        if muted { "Unmute" } else { "Mute" },
+                        |s| s.send_control(Control::ToggleMute),
+                    ))
+                    .child(pip_btn("pip-corner", icons::PIP, "Move PiP corner", |s| {
+                        s.cycle_pip_corner()
+                    }))
+                    .child(pip_btn(
+                        "pip-expand",
+                        icons::MAXIMIZE,
+                        "Return to full player (P)",
+                        |s| s.toggle_pip(),
+                    ))
+                    .child(pip_btn("pip-close", icons::CLOSE, "Stop playback", |s| {
+                        s.stop_playback()
+                    })),
+            );
+
+        let mut card = div()
+            .id("pip-mini-player")
+            .absolute()
+            .w(sp(PIP_VIDEO_WIDTH_PX))
+            .rounded(sp(14.))
+            .overflow_hidden()
+            .border_1()
+            .border_color(ca(BORDER_GLASS))
+            .shadow(glass_shadow_lg())
+            .flex()
+            .flex_col()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(video_area)
+            .child(progress_bar)
+            .child(controls);
+
+        card = match self.player_pip_corner {
+            PipCorner::BottomRight => card.bottom(sp(PIP_MARGIN_PX)).right(sp(PIP_MARGIN_PX)),
+            PipCorner::BottomLeft => card.bottom(sp(PIP_MARGIN_PX)).left(sp(PIP_MARGIN_PX)),
+            PipCorner::TopRight => card.top(sp(PIP_TOP_MARGIN_PX)).right(sp(PIP_MARGIN_PX)),
+            PipCorner::TopLeft => card.top(sp(PIP_TOP_MARGIN_PX)).left(sp(PIP_MARGIN_PX)),
+        };
+
+        Some(card)
     }
 }
 
