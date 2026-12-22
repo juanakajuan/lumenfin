@@ -1309,7 +1309,6 @@ impl Session {
         &mut self,
         url: &str,
         aspect_bucket: u32,
-        _cx: &Context<Self>,
     ) -> Option<Arc<PreparedBackdrop>> {
         self.request_art(url);
         let key = (url.to_owned(), aspect_bucket);
@@ -1368,7 +1367,7 @@ impl Session {
 
         for meta in items.iter().take(SPOTLIGHT_MAX_ITEMS) {
             if let Some(url) = spotlight_backdrop_url(meta) {
-                let _ = self.ensure_spotlight_backdrop(url, aspect_bucket, cx);
+                let _ = self.ensure_spotlight_backdrop(url, aspect_bucket);
             }
             if let Some(logo) = &meta.logo {
                 self.request_art(logo);
@@ -1418,7 +1417,7 @@ impl Session {
                 return Some(frame.image());
             }
             let url = t.outgoing_backdrop_url.as_deref()?;
-            let prepared = self.ensure_spotlight_backdrop(url, aspect_bucket, cx)?;
+            let prepared = self.ensure_spotlight_backdrop(url, aspect_bucket)?;
             let closer_to_start = (t.outgoing_scale - SPOTLIGHT_ZOOM_START).abs()
                 < (t.outgoing_scale - SPOTLIGHT_ZOOM_END).abs();
             if closer_to_start && !reduce_motion {

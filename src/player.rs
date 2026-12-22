@@ -98,7 +98,6 @@ pub enum Control {
     SelectAudio(i64),
     SelectSub(Option<i64>),
     AddSubDelay(f64),
-    AddSubScale(f64),
     SetSubScale(f64),
     SetSubPos(i64),
     SetSubColor(String),
@@ -112,7 +111,7 @@ pub enum Control {
     Stop,
 }
 impl Control {
-    fn into_command(self, sub_scale: &AtomicU64) -> serde_json::Value {
+    fn command(self) -> serde_json::Value {
         match self {
             Self::VideoViewport(width, height) => json!([
                 "script-message",
@@ -160,28 +159,12 @@ impl Control {
                 let delta = if delta.is_finite() { delta } else { 0. };
                 json!(["add", "sub-delay", delta])
             }
-            Self::AddSubScale(delta) => {
-                let current = f64::from_bits(sub_scale.load(Ordering::Relaxed));
-                let base = if current.is_finite() {
-                    current.clamp(SUB_SCALE_MIN, SUB_SCALE_MAX)
-                } else {
-                    SUB_SCALE_DEFAULT
-                };
-                let next = if delta.is_finite() {
-                    (((base + delta) * 100.0).round() / 100.0).clamp(SUB_SCALE_MIN, SUB_SCALE_MAX)
-                } else {
-                    base
-                };
-                sub_scale.store(next.to_bits(), Ordering::Relaxed);
-                json!(["set_property", "sub-scale", next])
-            }
             Self::SetSubScale(scale) => {
                 let scale = if scale.is_finite() {
                     scale.clamp(SUB_SCALE_MIN, SUB_SCALE_MAX)
                 } else {
                     SUB_SCALE_DEFAULT
                 };
-                sub_scale.store(scale.to_bits(), Ordering::Relaxed);
                 json!(["set_property", "sub-scale", scale])
             }
             Self::SetSubPos(pos) => json!(["set_property", "sub-pos", pos.clamp(0, 100)]),
@@ -217,12 +200,6 @@ impl Control {
             Self::SetStatsTelemetry(_) => json!(["noop"]),
             Self::Stop => json!(["stop"]),
         }
-    }
-
-    #[cfg(test)]
-    fn command(self) -> serde_json::Value {
-        let sub_scale = AtomicU64::new(SUB_SCALE_DEFAULT.to_bits());
-        self.into_command(&sub_scale)
     }
 }
 
@@ -1293,14 +1270,7 @@ fn session(
         sub_scale: prefs.mpv_sub_scale(),
         ..Default::default()
     };
-    let shared_sub_scale = Arc::new(AtomicU64::new(
-        state
-            .sub_scale
-            .clamp(SUB_SCALE_MIN, SUB_SCALE_MAX)
-            .to_bits(),
-    ));
     let control_ipc = Arc::clone(&ipc_writer);
-    let control_sub_scale = Arc::clone(&shared_sub_scale);
     let control_done = Arc::clone(&session_done);
     std::thread::spawn(move || {
         while let Ok(command) = controls.recv() {
@@ -1313,7 +1283,7 @@ fn session(
                 }
                 continue;
             }
-            let payload = command.into_command(&control_sub_scale);
+            let payload = command.command();
             if send(&control_ipc, payload, None).is_err() {
                 break;
             }
@@ -1456,12 +1426,6 @@ fn session(
                     Some("sub-scale") => {
                         if let Some(v) = msg.data.as_ref().and_then(IpcData::as_f64) {
                             state.sub_scale = v;
-                            if v.is_finite() {
-                                shared_sub_scale.store(
-                                    v.clamp(SUB_SCALE_MIN, SUB_SCALE_MAX).to_bits(),
-                                    Ordering::Relaxed,
-                                );
-                            }
                             state_changed = true;
                         }
                     }
@@ -1961,21 +1925,6 @@ mod tests {
         assert_eq!(
             Control::SetSpeed(f64::NAN).command(),
             json!(["set_property", "speed", 1.0])
-        );
-        let tracked_scale = AtomicU64::new(1.0_f64.to_bits());
-        for _ in 0..10 {
-            let _ = Control::AddSubScale(-0.1).into_command(&tracked_scale);
-        }
-        assert_eq!(
-            Control::AddSubScale(-0.1).into_command(&tracked_scale),
-            json!(["set_property", "sub-scale", 0.5])
-        );
-        for _ in 0..30 {
-            let _ = Control::AddSubScale(0.1).into_command(&tracked_scale);
-        }
-        assert_eq!(
-            Control::AddSubScale(0.1).into_command(&tracked_scale),
-            json!(["set_property", "sub-scale", 2.5])
         );
 
         assert_eq!(

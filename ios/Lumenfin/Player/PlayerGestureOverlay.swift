@@ -112,7 +112,6 @@ private struct CenterPulseState: Equatable {
 private struct CenterToastState: Equatable {
     let iconName: String
     let title: String
-    let pulseID: Int
 }
 
 @MainActor
@@ -126,7 +125,6 @@ private final class OverlayFeedbackState {
 
     private var seekPulseCounter = 0
     private var centerPulseCounter = 0
-    private var toastPulseCounter = 0
 
     private var seekHideTask: Task<Void, Never>?
     private var centerPulseHideTask: Task<Void, Never>?
@@ -181,13 +179,11 @@ private final class OverlayFeedbackState {
 
     func showToast(iconName: String, title: String) {
         toastHideTask?.cancel()
-        toastPulseCounter += 1
 
         withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
             centerToast = CenterToastState(
                 iconName: iconName,
-                title: title,
-                pulseID: toastPulseCounter
+                title: title
             )
         }
 

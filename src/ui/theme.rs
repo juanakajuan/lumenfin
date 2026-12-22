@@ -124,7 +124,6 @@ pub struct ThemePalette {
     pub border_active: u32,
     pub overlay_panel: u32,
     pub overlay_badge: u32,
-    pub overlay_play: u32,
     pub overlay_scrim: u32,
     pub cell_empty_bg: u32,
     pub progress_track: u32,
@@ -162,7 +161,6 @@ const PALETTES: [ThemePalette; 7] = [
         border_active: 0xffffffe6,
         overlay_panel: 0x101014bf,
         overlay_badge: 0x0b0b0ba8,
-        overlay_play: 0x0b0b0b80,
         overlay_scrim: 0x0b0b0bd6,
         cell_empty_bg: 0xffffff06,
         progress_track: 0xffffff4d,
@@ -198,7 +196,6 @@ const PALETTES: [ThemePalette; 7] = [
         border_active: 0xf4f0ffe6,
         overlay_panel: 0x15102cc4,
         overlay_badge: 0x100d21b0,
-        overlay_play: 0x100d2188,
         overlay_scrim: 0x100d21d8,
         cell_empty_bg: 0xd9ccff08,
         progress_track: 0xd9ccff4d,
@@ -234,7 +231,6 @@ const PALETTES: [ThemePalette; 7] = [
         border_active: 0xeef5ffe6,
         overlay_panel: 0x0f172ac4,
         overlay_badge: 0x0b1120b0,
-        overlay_play: 0x0b112088,
         overlay_scrim: 0x0b1120d8,
         cell_empty_bg: 0xc8dcff08,
         progress_track: 0xc8dcff4d,
@@ -270,7 +266,6 @@ const PALETTES: [ThemePalette; 7] = [
         border_active: 0xebfcffe6,
         overlay_panel: 0x0a202dc4,
         overlay_badge: 0x071923b0,
-        overlay_play: 0x07192388,
         overlay_scrim: 0x071923d8,
         cell_empty_bg: 0xbaf2ff08,
         progress_track: 0xbaf2ff4d,
@@ -306,7 +301,6 @@ const PALETTES: [ThemePalette; 7] = [
         border_active: 0xf2fff4e6,
         overlay_panel: 0x101f13c4,
         overlay_badge: 0x0b160db0,
-        overlay_play: 0x0b160d88,
         overlay_scrim: 0x0b160dd8,
         cell_empty_bg: 0xcfffd608,
         progress_track: 0xcfffd64d,
@@ -342,7 +336,6 @@ const PALETTES: [ThemePalette; 7] = [
         border_active: 0xfff3f0e6,
         overlay_panel: 0x221010c4,
         overlay_badge: 0x180b0bb0,
-        overlay_play: 0x180b0b88,
         overlay_scrim: 0x180b0bd8,
         cell_empty_bg: 0xffd1c908,
         progress_track: 0xffd1c94d,
@@ -378,7 +371,6 @@ const PALETTES: [ThemePalette; 7] = [
         border_active: 0x141418d9,
         overlay_panel: 0xf6f6f9e8,
         overlay_badge: 0x141418bd,
-        overlay_play: 0x1414188c,
         overlay_scrim: 0xf1f1f4e0,
         cell_empty_bg: 0x14141808,
         progress_track: 0x14141838,
@@ -453,7 +445,6 @@ pub enum RgbaToken {
     BorderActive,
     OverlayPanel,
     OverlayBadge,
-    OverlayPlay,
     OverlayScrim,
     ThumbScrim,
     CellEmptyBg,
@@ -509,7 +500,6 @@ impl RgbaToken {
             Self::BorderActive => p.border_active,
             Self::OverlayPanel => p.overlay_panel,
             Self::OverlayBadge => p.overlay_badge,
-            Self::OverlayPlay => p.overlay_play,
             Self::OverlayScrim => p.overlay_scrim,
             Self::ThumbScrim => 0x00000066,
             Self::CellEmptyBg => p.cell_empty_bg,
@@ -577,7 +567,6 @@ pub const BORDER_GLASS: RgbaToken = RgbaToken::BorderGlass;
 pub const BORDER_ACTIVE: RgbaToken = RgbaToken::BorderActive;
 pub const OVERLAY_PANEL: RgbaToken = RgbaToken::OverlayPanel;
 pub const OVERLAY_BADGE: RgbaToken = RgbaToken::OverlayBadge;
-pub const OVERLAY_PLAY: RgbaToken = RgbaToken::OverlayPlay;
 pub const OVERLAY_SCRIM: RgbaToken = RgbaToken::OverlayScrim;
 pub const THUMB_SCRIM: RgbaToken = RgbaToken::ThumbScrim;
 pub const CELL_EMPTY_BG: RgbaToken = RgbaToken::CellEmptyBg;

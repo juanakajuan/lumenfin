@@ -819,7 +819,6 @@ impl Session {
         let menu_row = |id: &'static str,
                         ic: &'static [u8],
                         label: &'static str,
-                        badge: Option<&'static str>,
                         tooltip: &'static str,
                         shortcut: Option<&'static str>,
                         action: SessionAction| {
@@ -852,9 +851,6 @@ impl Session {
                                 .child(label),
                         ),
                 )
-                .when_some(badge, |d, b| {
-                    d.child(status_badge(b, WARNING_SOFT, WARNING_BORDER, ch(WARNING)))
-                })
                 .on_click(cx.listener(move |s, _, _, cx| {
                     cx.stop_propagation();
                     s.dropdown = Dropdown::None;
@@ -998,7 +994,6 @@ impl Session {
                     "menu-lock-profile",
                     icons::LOCK,
                     "Lock Profile",
-                    None,
                     "Lock this profile and require PIN",
                     None,
                     Box::new(|s, _| s.lock_active_profile_now()),
@@ -1008,7 +1003,6 @@ impl Session {
                 "menu-addons",
                 icons::ADDONS_OUTLINE,
                 "Add-ons",
-                None,
                 "Manage installed and community add-ons",
                 Some("5"),
                 Box::new(|s, _| s.navigate(Page::Addons)),
@@ -1017,7 +1011,6 @@ impl Session {
                 "menu-settings",
                 icons::SETTINGS_OUTLINE,
                 "Settings",
-                None,
                 "Open application settings",
                 Some("6"),
                 Box::new(|s, _| s.navigate(Page::Settings)),
@@ -1026,7 +1019,6 @@ impl Session {
                 "menu-continue",
                 icons::PLAY,
                 "Continue Watching",
-                None,
                 "View in-progress titles",
                 None,
                 Box::new(|s, _| s.navigate(Page::ContinueWatching)),
@@ -1035,7 +1027,6 @@ impl Session {
                 "menu-downloads",
                 icons::DOWNLOAD,
                 tr(TextKey::NavDownloads),
-                None,
                 "View offline downloads",
                 None,
                 Box::new(|s, _| s.navigate(Page::Downloads)),
@@ -1044,7 +1035,6 @@ impl Session {
                 "menu-play-url",
                 icons::LINK,
                 "Play URL / Magnet link",
-                None,
                 "Play a stream or magnet URL from clipboard",
                 None,
                 Box::new(|s, cx| {
@@ -1059,7 +1049,6 @@ impl Session {
                 "menu-shortcuts",
                 icons::KEYBOARD,
                 "Keyboard Shortcuts",
-                None,
                 "View keyboard shortcuts",
                 Some("Ctrl+/"),
                 Box::new(|s, _| s.open_modal(Modal::Shortcuts)),
@@ -1068,7 +1057,6 @@ impl Session {
                 "menu-help",
                 icons::HELP,
                 "Help & Feedback",
-                None,
                 "Open help, support, and feedback",
                 None,
                 Box::new(|s, _| {

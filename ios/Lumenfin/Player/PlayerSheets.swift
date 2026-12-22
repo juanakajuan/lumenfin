@@ -13,16 +13,7 @@ public enum PlayerTracksTab: String, CaseIterable, Identifiable, Sendable {
         case .subtitles: return "Subtitles"
         }
     }
-
-    public var systemImage: String {
-        switch self {
-        case .audio: return "speaker.wave.2.fill"
-        case .subtitles: return "captions.bubble.fill"
-        }
-    }
 }
-
-public typealias TracksSheetTab = PlayerTracksTab
 
 public enum PlayerEpisodesTab: String, CaseIterable, Identifiable, Hashable, Sendable {
     case episodes
@@ -34,13 +25,6 @@ public enum PlayerEpisodesTab: String, CaseIterable, Identifiable, Hashable, Sen
         switch self {
         case .episodes: return "Episodes"
         case .streams: return "Streams"
-        }
-    }
-
-    public var systemImage: String {
-        switch self {
-        case .episodes: return "list.bullet.rectangle"
-        case .streams: return "play.square.stack.fill"
         }
     }
 }
@@ -166,7 +150,7 @@ public struct PlayerTracksSheet: View {
                 .padding(.bottom, 18)
             }
         }
-        .modifier(PlayerSheetNavigation(title: "Audio & Subtitles", subtitle: session.displayTitle, onClose: closeSheet))
+        .modifier(PlayerSheetNavigation(title: "Audio & Subtitles", onClose: closeSheet))
         .onChange(of: initialTab) { _, newTab in
             selectedTab = newTab
         }
@@ -666,7 +650,7 @@ public struct PlayerSettingsSheet: View {
             .padding(.top, 10)
             .padding(.bottom, 18)
         }
-        .modifier(PlayerSheetNavigation(title: "Playback Settings", subtitle: session.displayTitle, onClose: closeSheet))
+        .modifier(PlayerSheetNavigation(title: "Playback Settings", onClose: closeSheet))
     }
 
     private var playbackSpeedSection: some View {
@@ -1129,7 +1113,7 @@ public struct PlayerEpisodesSheet: View {
                 streamsTabContent
             }
         }
-        .modifier(PlayerSheetNavigation(title: effectiveTab.title, subtitle: session.displayTitle, onClose: closeSheet))
+        .modifier(PlayerSheetNavigation(title: effectiveTab.title, onClose: closeSheet))
         .onChange(of: initialTab) { _, newTab in
             selectedTab = isSeries ? newTab : .streams
         }
@@ -1746,7 +1730,6 @@ public struct PlayerEpisodesSheet: View {
 
 private struct PlayerSheetNavigation: ViewModifier {
     let title: String
-    let subtitle: String
     let onClose: @MainActor () -> Void
 
     func body(content: Content) -> some View {

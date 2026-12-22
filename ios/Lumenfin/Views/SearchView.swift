@@ -1,37 +1,5 @@
 import SwiftUI
 
-public struct SearchView: View {
-    @Environment(AppStore.self) private var store
-    @FocusState private var isSearchFocused: Bool
-    @State private var navigationPath = NavigationPath()
-    @State private var submitTrigger: Int = 0
-
-    public init() {}
-
-    public var body: some View {
-        @Bindable var bindableStore = store
-
-        NavigationStack(path: $navigationPath) {
-            SearchContentView(
-                navigationPath: $navigationPath,
-                isSearchFocused: $isSearchFocused,
-                submitTrigger: submitTrigger
-            )
-            .navigationTitle("Search")
-            .searchable(text: $bindableStore.searchQuery, prompt: "Titles, IMDb IDs, stream or add-on URLs…")
-            .searchFocused($isSearchFocused)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .onSubmit(of: .search) {
-                submitTrigger &+= 1
-            }
-            .navigationDestination(for: MediaMeta.self) { meta in
-                DetailView(meta: meta)
-            }
-        }
-    }
-}
-
 public struct SearchContentView: View {
     private enum SearchInputAction: Equatable, Sendable {
         case empty
@@ -83,7 +51,6 @@ public struct SearchContentView: View {
     @State private var isLoadingSuggestions: Bool = false
     @State private var addonFeedback: (message: String, isError: Bool)?
     @State private var isResolvingIMDb: Bool = false
-    @State private var imdbResolveError: String?
 
     private static let kindFilters: [(id: String, label: String)] = [
         ("all", "All"),
@@ -204,10 +171,6 @@ public struct SearchContentView: View {
                             feedbackBanner(message: feedback.message, isError: feedback.isError)
                         }
 
-                        if let imdbResolveError {
-                            feedbackBanner(message: imdbResolveError, isError: true)
-                        }
-
                         switch inputAction {
                         case .empty:
                             emptyPromptState
@@ -255,7 +218,6 @@ public struct SearchContentView: View {
         }
         .onChange(of: store.searchQuery) { _, newValue in
             addonFeedback = nil
-            imdbResolveError = nil
             if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 submittedQuery = ""
                 shelves = []
@@ -837,7 +799,6 @@ public struct SearchContentView: View {
     private func openIMDbId(_ imdbId: String, preferredKind: String) {
         guard !isResolvingIMDb else { return }
         isResolvingIMDb = true
-        imdbResolveError = nil
 
         Task {
             defer { isResolvingIMDb = false }

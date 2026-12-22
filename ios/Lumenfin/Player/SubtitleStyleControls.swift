@@ -49,9 +49,7 @@ public struct SubtitlePreviewStage: View {
         let range = SubtitleAppearance.verticalMarginRange
         let fraction = (appearance.verticalMargin - range.lowerBound) / (range.upperBound - range.lowerBound)
         let clamped = min(max(fraction, 0.0), 1.0)
-        return compact
-            ? CGFloat(8.0 + clamped * 20.0)
-            : CGFloat(10.0 + clamped * 34.0)
+        return CGFloat(10.0 + clamped * 34.0)
     }
 
     public var body: some View {

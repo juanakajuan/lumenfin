@@ -40,10 +40,6 @@ public struct SkipSegment: Identifiable, Hashable, Sendable {
         "\(kind.rawValue)-\(Int((startTime * 10).rounded()))-\(Int((endTime * 10).rounded()))"
     }
 
-    public var duration: Double {
-        max(0, endTime - startTime)
-    }
-
     public init(
         kind: SkipSegmentKind,
         startTime: Double,

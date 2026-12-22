@@ -35,10 +35,6 @@ public struct CalendarView: View {
         self._selectedDay = State(initialValue: today.day)
     }
 
-    private var today: CalendarYMD {
-        CalendarYMD.today()
-    }
-
     private var hasLibrarySeries: Bool {
         store.library.contains { $0.isSeries || $0.kind == "series" || $0.kind == "anime" }
     }

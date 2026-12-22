@@ -64,7 +64,6 @@ unsafe extern "C" {
         player: *mut OpaqueWaylandPlayer,
         out: *mut RawWaylandTelemetry,
     );
-    fn lumenfin_wayland_player_stop(player: *mut OpaqueWaylandPlayer);
     fn lumenfin_wayland_player_destroy(player: *mut OpaqueWaylandPlayer);
 }
 
@@ -304,19 +303,6 @@ impl WaylandVideoHandle {
             late_frames_recent: raw_out.late_frames_recent,
             late_frames_total: raw_out.late_frames_total,
             first_frame_ready: raw_out.first_frame_ready,
-        }
-    }
-
-    pub fn is_ready(&self) -> bool {
-        self.telemetry().first_frame_ready
-    }
-
-    pub fn stop(&self) {
-        let guard = self.inner.player.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(ptr) = guard.as_ref() {
-            unsafe {
-                lumenfin_wayland_player_stop(ptr.raw.as_ptr());
-            }
         }
     }
 

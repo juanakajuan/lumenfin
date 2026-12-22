@@ -355,10 +355,6 @@ private actor AddonResponseCache {
             throw error
         }
     }
-
-    func clear() {
-        entries.removeAll(keepingCapacity: false)
-    }
 }
 
 public final class AddonClient: Sendable {
@@ -393,10 +389,6 @@ public final class AddonClient: Sendable {
 
     public init(session: URLSession? = nil) {
         self.session = session ?? Self.defaultSession
-    }
-
-    public func clearCache() async {
-        await responseCache.clear()
     }
 
     public func normalizeManifestURL(_ input: String) throws -> URL {
@@ -547,8 +539,7 @@ public final class AddonClient: Sendable {
                 logo: manifest["logo"]?.httpURL,
                 types: manifest["types"]?.stringArray ?? [],
                 manifestURL: manifestURL,
-                configureURL: configureURL,
-                required: required
+                configureURL: configureURL
             )
         }
     }

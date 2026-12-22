@@ -21,7 +21,6 @@ public struct StreamPickerSheet: View {
         let trimmedName: String
         let formattedDescription: String
         let badges: [String]
-        let normalizedAddon: String
         let isLastUsed: Bool
         var id: String { stream.id }
     }
@@ -572,7 +571,6 @@ public struct StreamPickerSheet: View {
                     trimmedName: stream.name.trimmingCharacters(in: .whitespacesAndNewlines),
                     formattedDescription: formattedDescription(stream.description),
                     badges: Array(stream.qualityBadges.prefix(4)),
-                    normalizedAddon: addonKey,
                     isLastUsed: stream.id == matchedId
                 )
                 allRows.append(row)

@@ -97,22 +97,6 @@ public final class AppStore {
         }
     }
 
-    public var subtitleScale: Double = 1.0 {
-        didSet {
-            if hasLoadedProfile, abs(subtitleScale - oldValue) > 0.001 {
-                scheduleSave()
-            }
-        }
-    }
-
-    public var subtitleOffset: Int = 95 {
-        didSet {
-            if hasLoadedProfile, subtitleOffset != oldValue {
-                scheduleSave()
-            }
-        }
-    }
-
     public var subtitleAppearance: SubtitleAppearance = SubtitleAppearance() {
         didSet {
             if hasLoadedProfile, subtitleAppearance != oldValue {
@@ -292,15 +276,11 @@ public final class AppStore {
     public var syncErrorMessage: String?
 
     public private(set) var boardRails: [CatalogRail] = []
-    public private(set) var featuredMeta: MediaMeta?
     public private(set) var isLoadingBoard: Bool = false
     public var boardError: String?
 
     public var searchQuery: String = ""
     public var searchKindFilter: String = "all"
-    public private(set) var searchResults: [MediaMeta] = []
-    public private(set) var isSearching: Bool = false
-    public var searchError: String?
 
     public private(set) var calendarLoading: Bool = false
     public var calendarError: String?
@@ -618,11 +598,6 @@ public final class AppStore {
         return true
     }
 
-    public func recordUserActivity() {
-        guard !lockState.isLocked else { return }
-        lastActivityDate = Date()
-    }
-
     public func checkInactivityLock(activelyPlaying: Bool) {
         guard !lockState.isLocked else { return }
         let active = activeProfile
@@ -692,7 +667,6 @@ public final class AppStore {
 
         guard !targets.isEmpty else {
             boardRails = []
-            featuredMeta = nil
             return
         }
 
@@ -720,8 +694,7 @@ public final class AppStore {
                             kind: target.catalog.kind,
                             items: items,
                             addonURL: target.addon.url,
-                            catalogId: target.catalog.id,
-                            genres: target.catalog.genres
+                            catalogId: target.catalog.id
                         )
                         return (target.index, .success(rail))
                     } catch {
@@ -751,11 +724,6 @@ public final class AppStore {
         if rails.isEmpty, let firstError {
             boardError = firstError
         }
-
-        let allItems = rails.flatMap(\.items)
-        featuredMeta = allItems.first(where: { $0.background != nil })
-            ?? allItems.first(where: { $0.poster != nil })
-            ?? allItems.first
     }
 
     private func ensureDiscoverCache() {
@@ -874,89 +842,6 @@ public final class AppStore {
 
     private static func isDiscoverableCatalog(_ catalog: AddonCatalog) -> Bool {
         !catalog.required.contains { $0.caseInsensitiveCompare("search") == .orderedSame }
-    }
-
-    public func performSearch() async {
-        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else {
-            searchResults = []
-            searchError = nil
-            isSearching = false
-            return
-        }
-
-        isSearching = true
-        searchError = nil
-        defer { isSearching = false }
-
-        let kindFilter = searchKindFilter
-        var targets: [(index: Int, addon: Addon, catalog: AddonCatalog)] = []
-        for addon in addons {
-            for catalog in addon.catalogs where catalog.search {
-                if kindFilter != "all" && catalog.kind != kindFilter {
-                    continue
-                }
-                targets.append((targets.count, addon, catalog))
-            }
-        }
-
-        guard !targets.isEmpty else {
-            searchResults = []
-            return
-        }
-
-        let client = addonClient
-        var batches: [(index: Int, items: [MediaMeta])] = []
-        var firstError: String?
-
-        await withTaskGroup(of: (Int, Result<[MediaMeta], any Error>).self) { group in
-            for target in targets {
-                group.addTask {
-                    do {
-                        let items = try await client.fetchCatalog(
-                            addon: target.addon,
-                            catalog: target.catalog,
-                            search: query
-                        )
-                        return (target.index, .success(items))
-                    } catch {
-                        return (target.index, .failure(error))
-                    }
-                }
-            }
-
-            for await (index, outcome) in group {
-                switch outcome {
-                case .success(let items):
-                    batches.append((index, items))
-                case .failure(let error):
-                    if firstError == nil {
-                        firstError = error.localizedDescription
-                    }
-                }
-            }
-        }
-
-        batches.sort { $0.index < $1.index }
-
-        var seen = Set<String>()
-        var deduped: [MediaMeta] = []
-        for batch in batches {
-            for item in batch.items {
-                if kindFilter != "all" && item.kind != kindFilter {
-                    continue
-                }
-                let key = "\(item.kind)::\(item.id)"
-                if seen.insert(key).inserted {
-                    deduped.append(item)
-                }
-            }
-        }
-
-        searchResults = deduped
-        if deduped.isEmpty, let firstError {
-            searchError = firstError
-        }
     }
 
     public func fetchFullMeta(for meta: MediaMeta) async throws -> MediaMeta {
@@ -1609,14 +1494,6 @@ public final class AppStore {
         return cachedWatchedVideoIdsByMediaKey[mediaKey]?.contains(videoId) == true
     }
 
-    public func isEpisodeWatched(metaId: String, videoId: String) -> Bool {
-        ensureHistoryIndex()
-        if let entry = cachedHistoryByMetaAndVideo["\(metaId)::\(videoId)"] {
-            return entry.watched
-        }
-        return isEpisodeWatched(kind: "series", metaId: metaId, videoId: videoId)
-    }
-
     public func isMediaWatched(_ meta: MediaMeta) -> Bool {
         ensureHistoryIndex()
         let mediaKey = Self.libraryKey(kind: meta.kind, id: meta.id)
@@ -1708,66 +1585,12 @@ public final class AppStore {
         history = updatedHistory
         pendingRemovedProgress.removeValue(forKey: entry.id)
         if immediateSync {
-            saveProfile(inBackground: true)
+            saveProfile()
         } else {
             scheduleSave()
         }
 
         pushProgressIfNeeded(for: entry, immediate: immediateSync)
-    }
-
-    public func recordPlaybackProgress(
-        meta: MediaMeta,
-        episode: VideoEpisode?,
-        stream: StreamSource,
-        positionSeconds: Double,
-        durationSeconds: Double,
-        watched: Bool? = nil,
-        immediateSync: Bool = false,
-        lastStream: SavedStream? = nil
-    ) {
-        recordProgress(
-            meta: meta,
-            episode: episode,
-            stream: stream,
-            positionSeconds: positionSeconds,
-            durationSeconds: durationSeconds,
-            watched: watched,
-            immediateSync: immediateSync,
-            lastStream: lastStream
-        )
-    }
-
-    public func saveLastStream(
-        meta: MediaMeta,
-        episode: VideoEpisode?,
-        lastStream: SavedStream?
-    ) {
-        let videoId = episode?.id ?? meta.primaryVideoId
-        let existing = historyEntry(for: meta, videoId: videoId)
-        let matchedMetaVideo = meta.videos.first(where: { $0.id == videoId })
-        let entry = WatchHistoryEntry(
-            meta: Self.preservingArtwork(meta.slimSummary(), fallback: existing?.meta),
-            videoId: videoId,
-            episodeTitle: episode?.title ?? matchedMetaVideo?.title ?? existing?.episodeTitle,
-            episodeThumbnail: episode?.thumbnail ?? matchedMetaVideo?.thumbnail ?? existing?.resolvedEpisodeThumbnail,
-            season: episode?.season ?? matchedMetaVideo?.season ?? existing?.season,
-            episode: episode?.episode ?? matchedMetaVideo?.episode ?? existing?.episode,
-            positionSeconds: existing?.positionSeconds ?? 0,
-            durationSeconds: existing?.durationSeconds ?? 0,
-            watched: existing?.watched ?? false,
-            timesWatched: existing?.timesWatched ?? 0,
-            updatedAt: existing?.updatedAt ?? Date(),
-            bingeGroup: lastStream?.bingeGroup ?? existing?.bingeGroup,
-            lastStream: lastStream ?? existing?.lastStream
-        )
-        var updatedHistory = history
-        updatedHistory.removeAll {
-            $0.meta.kind == meta.kind && $0.meta.id == meta.id && $0.videoId == videoId
-        }
-        updatedHistory.insert(entry, at: 0)
-        history = updatedHistory
-        scheduleSave()
     }
 
     public func markWatched(meta: MediaMeta, episode: VideoEpisode?, watched: Bool) {
@@ -3087,9 +2910,6 @@ public final class AppStore {
         cachedSyncClientURL = nil
         activePlayback = nil
         searchQuery = ""
-        searchResults = []
-        isSearching = false
-        searchError = nil
         calendarLoading = false
         calendarError = nil
         calendarLastUpdated = nil
@@ -3102,7 +2922,7 @@ public final class AppStore {
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled, let self else { return }
             self.pendingSaveTask = nil
-            self.saveProfile(inBackground: true)
+            self.saveProfile()
         }
     }
 
@@ -3111,7 +2931,7 @@ public final class AppStore {
         pendingSaveTask?.cancel()
         pendingSaveTask = nil
         if hadPending {
-            saveProfile(inBackground: true)
+            saveProfile()
         }
     }
 
@@ -3128,8 +2948,6 @@ public final class AppStore {
             seekIntervalSeconds: seekIntervalSeconds,
             hdrMode: hdrMode,
             videoFillMode: videoFillMode,
-            subtitleScale: subtitleScale,
-            subtitleOffset: subtitleOffset,
             syncServerURL: normalizedServer,
             syncToken: syncToken,
             syncEmail: syncEmail,
@@ -3201,8 +3019,6 @@ public final class AppStore {
         seekIntervalSeconds = profile.seekIntervalSeconds
         hdrMode = profile.hdrMode
         videoFillMode = profile.videoFillMode
-        subtitleScale = profile.subtitleScale
-        subtitleOffset = profile.subtitleOffset
         subtitleAppearance = profile.subtitleAppearance
 
         var sanitizedSeasons: [String: Int] = [:]
@@ -3360,7 +3176,7 @@ public final class AppStore {
 
     private static let profileWriter = DispatchQueue(label: "com.juanix.lumenfin.profile-writer", qos: .utility)
 
-    private func saveProfile(inBackground: Bool = true) {
+    private func saveProfile() {
         pendingSaveTask?.cancel()
         pendingSaveTask = nil
 

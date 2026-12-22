@@ -438,7 +438,7 @@ export function parseProgressRecord(
   });
 }
 
-export function parseLibraryRecord(input: unknown): ParseResult<LibraryRecord> {
+function parseLibraryRecord(input: unknown): ParseResult<LibraryRecord> {
   if (!isRecord(input)) {
     return fail("library record must be a JSON object");
   }

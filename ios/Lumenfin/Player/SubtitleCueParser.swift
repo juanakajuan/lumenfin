@@ -2,13 +2,9 @@ import Foundation
 import UIKit
 
 public enum SubtitleCueParser {
-    public static func isNativeASSTrack(codec: String, isExternal: Bool) -> Bool {
+    public static func isNativeASSTrack(codec: String) -> Bool {
         let normalized = codec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if normalized == "ass" || normalized == "ssa" {
-            return true
-        }
-        _ = isExternal
-        return false
+        return normalized == "ass" || normalized == "ssa"
     }
 
     public static func parse(

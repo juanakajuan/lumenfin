@@ -31,32 +31,6 @@ public struct PlayerSubtitleOverlay: View {
         self.trailingObstruction = trailingObstruction
     }
 
-    public init(
-        lines: [String],
-        image: UIImage? = nil,
-        appearance: SubtitleAppearance,
-        backgroundColor: SubtitleBackgroundColor = .none,
-        outlineColor: SubtitleOutlineColor = .black,
-        assStyling: Bool = true,
-        isHUDVisible: Bool = false,
-        trailingObstruction: CGFloat = 0
-    ) {
-        let mapped = lines
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .map { SubtitleCueLine(plainText: $0) }
-        self.init(
-            cueLines: mapped,
-            image: image,
-            appearance: appearance,
-            backgroundColor: backgroundColor,
-            outlineColor: outlineColor,
-            assStyling: assStyling,
-            isHUDVisible: isHUDVisible,
-            trailingObstruction: trailingObstruction
-        )
-    }
-
     private var nonEmptyCueLines: [SubtitleCueLine] {
         cueLines.filter { !$0.plainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }

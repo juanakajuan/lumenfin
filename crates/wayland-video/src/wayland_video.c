@@ -928,7 +928,7 @@ void lumenfin_wayland_player_telemetry(
     pthread_mutex_unlock(&player->lock);
 }
 
-void lumenfin_wayland_player_stop(LumenfinWaylandPlayer *player) {
+static void lumenfin_wayland_player_stop(LumenfinWaylandPlayer *player) {
     if (player == NULL) return;
     atomic_store_explicit(&player->stop_requested, true, memory_order_release);
     pthread_mutex_lock(&player->lock);

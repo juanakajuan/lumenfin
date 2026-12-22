@@ -47,12 +47,10 @@ const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(400);
 pub struct EngineStats {
     pub online: bool,
     pub endpoint: String,
-    pub cache_dir: String,
     pub cache_bytes_used: u64,
     pub active_torrents: usize,
     pub peers_live: u32,
     pub peers_seeders: u32,
-    pub peers_seen: u32,
     pub download_mbps: f64,
     pub upload_mbps: f64,
     pub active_file: Option<String>,
@@ -331,7 +329,6 @@ impl StreamingEngine {
             active_torrents,
             peers_live,
             peers_seeders,
-            peers_seen,
             download_mbps,
             upload_mbps,
             active_progress_pct,
@@ -339,7 +336,6 @@ impl StreamingEngine {
             let mut active_torrents = 0usize;
             let mut peers_live = 0u32;
             let mut peers_seeders = 0u32;
-            let mut peers_seen = 0u32;
             let mut download_mbps = 0.0f64;
             let mut upload_mbps = 0.0f64;
             let mut active_progress_pct = None;
@@ -350,7 +346,6 @@ impl StreamingEngine {
                     peers_live = peers_live.saturating_add(live.snapshot.peer_stats.live);
                     peers_seeders =
                         peers_seeders.saturating_add(live.snapshot.peer_stats.live_seeders);
-                    peers_seen = peers_seen.saturating_add(live.snapshot.peer_stats.seen);
                     download_mbps += live.download_speed.mbps;
                     upload_mbps += live.upload_speed.mbps;
                 }
@@ -366,7 +361,6 @@ impl StreamingEngine {
                 active_torrents,
                 peers_live,
                 peers_seeders,
-                peers_seen,
                 download_mbps,
                 upload_mbps,
                 active_progress_pct,
@@ -392,12 +386,10 @@ impl StreamingEngine {
         EngineStats {
             online: true,
             endpoint: self.endpoint(),
-            cache_dir: self.cache_dir.display().to_string(),
             cache_bytes_used,
             active_torrents,
             peers_live,
             peers_seeders,
-            peers_seen,
             download_mbps,
             upload_mbps,
             active_file,

@@ -1302,28 +1302,20 @@ pub type SessionAction = Box<dyn Fn(&mut Session, &mut Context<Session>) + 'stat
 
 pub struct CardOptions {
     pub width: f32,
-    pub landscape: bool,
     pub selected: bool,
     pub progress: Option<f32>,
     pub watched: bool,
     pub show_dismiss: bool,
-    pub show_play_overlay: bool,
-    pub dismiss_id: Option<ElementId>,
-    pub subtitle: Option<SharedString>,
 }
 
 impl Default for CardOptions {
     fn default() -> Self {
         Self {
             width: 162.,
-            landscape: false,
             selected: false,
             progress: None,
             watched: false,
             show_dismiss: false,
-            show_play_overlay: false,
-            dismiss_id: None,
-            subtitle: None,
         }
     }
 }
@@ -1359,13 +1351,6 @@ impl Session {
             .library
             .iter()
             .any(|v| v.id == m.id && v.kind == m.kind)
-    }
-
-    pub fn is_watched(&self, video_id: &str) -> bool {
-        self.data
-            .history
-            .iter()
-            .any(|e| e.video_id == video_id && e.watched)
     }
 
     pub fn is_video_watched(&self, kind: &str, video_id: &str) -> bool {
@@ -1537,16 +1522,8 @@ impl Session {
         on_dismiss: Option<SessionAction>,
     ) -> Stateful<Div> {
         let card_id: ElementId = id.into();
-        let height = if opts.landscape {
-            opts.width * 0.5625
-        } else {
-            opts.width * 1.464
-        };
-        let art_candidates = if opts.landscape {
-            [meta.background.as_ref(), meta.poster.as_ref()]
-        } else {
-            [meta.poster.as_ref(), meta.background.as_ref()]
-        };
+        let height = opts.width * 1.464;
+        let art_candidates = [meta.poster.as_ref(), meta.background.as_ref()];
         let mut poster = div()
             .relative()
             .w_full()
@@ -1568,30 +1545,6 @@ impl Session {
                 None,
             ));
 
-        if opts.show_play_overlay {
-            poster = poster.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .size(sp(48.))
-                            .rounded_full()
-                            .bg(ca(OVERLAY_PLAY))
-                            .border_2()
-                            .border_color(ca(FG_PRIMARY))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .hover(|s| s.bg(c(ACTION)).border_color(c(ACTION)))
-                            .child(icons::icon(icons::PLAY, 22., cha(FG_PRIMARY))),
-                    ),
-            );
-        }
-
         if opts.watched {
             poster = poster.child(
                 div()
@@ -1611,12 +1564,10 @@ impl Session {
         if opts.show_dismiss
             && let Some(dismiss_fn) = on_dismiss
         {
-            let dismiss_id = opts.dismiss_id.unwrap_or_else(|| {
-                ElementId::Name(SharedString::from(format!(
-                    "dismiss-{card_id:?}-{}-{}",
-                    meta.kind, meta.id
-                )))
-            });
+            let dismiss_id = ElementId::Name(SharedString::from(format!(
+                "dismiss-{card_id:?}-{}-{}",
+                meta.kind, meta.id
+            )));
             poster = poster.child(
                 div()
                     .id(dismiss_id)
@@ -1663,64 +1614,26 @@ impl Session {
             );
         }
 
-        let card_tip = if opts.show_play_overlay {
-            format!("Resume {}", meta.name)
-        } else {
-            meta.name.clone()
-        };
-
-        let footer = if let Some(sub) = opts.subtitle {
-            div()
-                .w_full()
-                .h(sp(38.))
-                .px(sp(4.))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(sp(2.))
-                .child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .truncate()
-                        .text_center()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(ca(FG_PRIMARY))
-                        .child(meta.name.clone()),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .truncate()
-                        .text_center()
-                        .text_xs()
-                        .text_color(ca(FG_TERTIARY))
-                        .child(sub),
-                )
-        } else {
-            div()
-                .w_full()
-                .h(sp(38.))
-                .px(sp(4.))
-                .flex()
-                .items_start()
-                .justify_center()
-                .child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_center()
-                        .text_ellipsis()
-                        .line_clamp(2)
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(ca(FG_PRIMARY))
-                        .child(meta.name.clone()),
-                )
-        };
+        let footer = div()
+            .w_full()
+            .h(sp(38.))
+            .px(sp(4.))
+            .flex()
+            .items_start()
+            .justify_center()
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_center()
+                    .text_ellipsis()
+                    .line_clamp(2)
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .child(meta.name.clone()),
+            );
 
         div()
             .id(card_id)
@@ -1736,7 +1649,7 @@ impl Session {
                 on_click(s, cx);
                 cx.notify();
             }))
-            .tip(card_tip)
+            .tip(meta.name.clone())
     }
 
     pub fn continue_watching_card(

@@ -49,19 +49,13 @@ function createHookedD1() {
 
 function gate() {
   let release;
-  let reachedResolve;
-  const reached = new Promise((resolve) => {
-    reachedResolve = resolve;
-  });
   const wait = new Promise((resolve) => {
     release = resolve;
   });
   return {
     before: async () => {
-      reachedResolve();
       await wait;
     },
-    reached,
     release,
   };
 }

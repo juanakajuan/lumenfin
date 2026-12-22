@@ -391,47 +391,9 @@ public enum ProfileLockState: Sendable, Equatable {
         return false
     }
 
-    public var lockedReason: ProfileLockReason? {
-        if case .locked(_, let reason) = self { return reason }
-        return nil
-    }
-
     public var lockedProfileId: ProfileId? {
         if case .locked(let profileId, _) = self { return profileId }
         return nil
-    }
-
-    public func recordingActivity(now: Date = Date()) -> ProfileLockState {
-        switch self {
-        case .unlocked:
-            return .unlocked(lastActivity: now)
-        case .locked:
-            return self
-        }
-    }
-
-    public func checkInactivity(
-        active: ProfileMeta,
-        activelyPlaying: Bool,
-        now: Date = Date()
-    ) -> ProfileLockState {
-        guard case .unlocked(let lastActivity) = self else {
-            return self
-        }
-        guard active.hasPin else {
-            return self
-        }
-        if activelyPlaying {
-            return .unlocked(lastActivity: now)
-        }
-        guard let timeout = active.lockTimeout.seconds else {
-            return self
-        }
-        let elapsed = max(0, now.timeIntervalSince(lastActivity))
-        if elapsed >= timeout {
-            return .locked(profileId: active.id, reason: .inactivityTimeout)
-        }
-        return self
     }
 }
 

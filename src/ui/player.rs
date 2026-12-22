@@ -4,7 +4,6 @@ use crate::{
     addon::Meta,
     i18n::{TextKey, tr},
     player::{Control, PlaybackState, PlayerStats, Track},
-    server,
     store::{
         AudioLeveler, Entry, EpisodeWatchState, PLAYBACK_SPEED_PRESETS, SUB_BG_COLORS,
         SUB_OFFSET_MAX, SUB_OFFSET_STEP, SUB_SIZE_MAX, SUB_SIZE_MIN, SUB_SIZE_STEP,
@@ -3210,7 +3209,6 @@ impl Session {
                 let name = dev.name.clone();
                 let protocol = dev.protocol_label();
                 let cast_tip = format!("Cast stream to {name} ({protocol})");
-                let is_dlna = matches!(dev.kind, server::DeviceKind::Dlna { .. });
                 list = list.child(
                     div()
                         .id(("cast-device", idx))
@@ -3239,14 +3237,10 @@ impl Session {
                                 .px(sp(6.))
                                 .py(sp(2.))
                                 .rounded(sp(4.))
-                                .bg(if is_dlna {
-                                    ca(ACCENT_SOFT)
-                                } else {
-                                    ca(SURFACE_HOVER)
-                                })
+                                .bg(ca(ACCENT_SOFT))
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if is_dlna { c(ACCENT) } else { ca(FG_SECONDARY) })
+                                .text_color(c(ACCENT))
                                 .child(protocol),
                         )
                         .on_click(cx.listener(move |s, _, _, cx| {

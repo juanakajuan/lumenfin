@@ -9,7 +9,6 @@ private struct DeferredSettingsCard<Content: View>: View {
 
 public struct AddonsSettingsView: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
 
     private enum SyncAuthMode: String, CaseIterable, Identifiable {
         case signIn

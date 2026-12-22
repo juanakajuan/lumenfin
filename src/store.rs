@@ -1610,23 +1610,6 @@ impl Data {
             .unwrap_or_else(|| FALLBACK.get_or_init(ProfileMeta::main_default))
     }
 
-    pub fn active_profile_mut(&mut self) -> &mut ProfileMeta {
-        if self.profiles.is_empty()
-            || !self
-                .profiles
-                .iter()
-                .any(|p| p.meta.id == self.active_profile_id)
-        {
-            self.normalize_profiles();
-        }
-        let idx = self
-            .profiles
-            .iter()
-            .position(|p| p.meta.id == self.active_profile_id)
-            .unwrap_or(0);
-        &mut self.profiles[idx].meta
-    }
-
     pub fn profile_meta(&self, id: &ProfileId) -> Option<&ProfileMeta> {
         self.profiles
             .iter()

@@ -481,7 +481,6 @@ public struct AddonListing: Identifiable, Codable, Hashable, Sendable {
     public let types: [String]
     public let manifestURL: URL
     public let configureURL: URL?
-    public let required: Bool
 
     public init(
         id: String? = nil,
@@ -491,8 +490,7 @@ public struct AddonListing: Identifiable, Codable, Hashable, Sendable {
         logo: URL? = nil,
         types: [String] = [],
         manifestURL: URL,
-        configureURL: URL? = nil,
-        required: Bool = false
+        configureURL: URL? = nil
     ) {
         self.id = id ?? manifestURL.absoluteString
         self.name = name
@@ -502,7 +500,6 @@ public struct AddonListing: Identifiable, Codable, Hashable, Sendable {
         self.types = types
         self.manifestURL = manifestURL
         self.configureURL = configureURL
-        self.required = required
     }
 }
 
@@ -598,13 +595,6 @@ public struct StreamSource: Identifiable, Hashable, Sendable {
     public let headers: [String: String]
     public let subtitles: [SubtitleTrack]
     public let providerURL: URL?
-
-    public func canContinue(group: String?) -> Bool {
-        guard !external, let group, !group.isEmpty else {
-            return false
-        }
-        return bingeGroup == group
-    }
 
     public static func findMatchIndex(in streams: [StreamSource], saved: SavedStream) -> Int? {
         if let savedURL = saved.url,
@@ -726,12 +716,6 @@ public struct WatchHistoryEntry: Codable, Hashable, Identifiable, Sendable {
 
     public var isCompleted: Bool {
         watched
-    }
-
-    public var remainingSeconds: Double? {
-        guard durationSeconds.isFinite, durationSeconds > 1 else { return nil }
-        let pos = positionSeconds.isFinite ? max(positionSeconds, 0) : 0
-        return max(durationSeconds - pos, 0)
     }
 
     public var isSeriesEpisode: Bool {
@@ -1050,19 +1034,7 @@ public enum SubtitleColorPreset: String, Codable, CaseIterable, Identifiable, Ha
         case .silver: return 0xE0E0E0
         }
     }
-
-    public var hexString: String {
-        switch self {
-        case .white: return "#FFFFFF"
-        case .yellow: return "#F6D32D"
-        case .cyan: return "#5CE1E6"
-        case .green: return "#57E389"
-        case .silver: return "#E0E0E0"
-        }
-    }
 }
-
-public typealias SubtitleTextColor = SubtitleColorPreset
 
 public enum SubtitleBackgroundColor: String, CaseIterable, Codable, Identifiable, Hashable, Sendable {
     case none = "#00000000"
@@ -1461,13 +1433,6 @@ public enum VideoFillMode: String, Codable, CaseIterable, Identifiable, Sendable
         case .fill: return "Fill"
         }
     }
-
-    public var panscanValue: Double {
-        switch self {
-        case .fit: return 0.0
-        case .fill: return 1.0
-        }
-    }
 }
 
 public struct PlayerTrack: Identifiable, Hashable, Sendable {
@@ -1602,8 +1567,6 @@ public struct ProfileData: Codable, Equatable, Sendable {
     public var seekIntervalSeconds: Int
     public var hdrMode: HDRMode
     public var videoFillMode: VideoFillMode
-    public var subtitleScale: Double
-    public var subtitleOffset: Int
     public var subtitleAppearance: SubtitleAppearance
     public var rememberedSeasons: [String: Int]
     public var syncServerURL: String
@@ -1643,8 +1606,6 @@ public struct ProfileData: Codable, Equatable, Sendable {
         seekIntervalSeconds: Int = 10,
         hdrMode: HDRMode = .auto,
         videoFillMode: VideoFillMode = .fit,
-        subtitleScale: Double = 1.0,
-        subtitleOffset: Int = 95,
         syncServerURL: String = "https://lumenfin-sync.juanix.workers.dev",
         syncToken: String? = nil,
         syncEmail: String? = nil,
@@ -1683,8 +1644,6 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.seekIntervalSeconds = seekIntervalSeconds
         self.hdrMode = hdrMode
         self.videoFillMode = videoFillMode
-        self.subtitleScale = subtitleScale
-        self.subtitleOffset = subtitleOffset
         self.subtitleAppearance = subtitleAppearance
         self.rememberedSeasons = rememberedSeasons
         self.syncServerURL = syncServerURL
@@ -1719,7 +1678,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case addons, library, history, preferredPlayer
-        case seekIntervalSeconds, hdrMode, videoFillMode, subtitleScale, subtitleOffset
+        case seekIntervalSeconds, hdrMode, videoFillMode
         case subtitleAppearance, rememberedSeasons
         case syncServerURL, syncToken, syncEmail, syncAccountId, syncCursor
         case themeId, spotlightAutoplay, showSpotlight, blurUnwatched
@@ -1739,8 +1698,6 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.seekIntervalSeconds = try c.decodeIfPresent(Int.self, forKey: .seekIntervalSeconds) ?? 10
         self.hdrMode = try c.decodeIfPresent(HDRMode.self, forKey: .hdrMode) ?? .auto
         self.videoFillMode = try c.decodeIfPresent(VideoFillMode.self, forKey: .videoFillMode) ?? .fit
-        self.subtitleScale = try c.decodeIfPresent(Double.self, forKey: .subtitleScale) ?? 1.0
-        self.subtitleOffset = try c.decodeIfPresent(Int.self, forKey: .subtitleOffset) ?? 95
         self.subtitleAppearance = try c.decodeIfPresent(SubtitleAppearance.self, forKey: .subtitleAppearance) ?? SubtitleAppearance()
         self.rememberedSeasons = try c.decodeIfPresent([String: Int].self, forKey: .rememberedSeasons) ?? [:]
         self.syncServerURL = try c.decodeIfPresent(String.self, forKey: .syncServerURL) ?? "https://lumenfin-sync.juanix.workers.dev"
@@ -1823,7 +1780,6 @@ public struct CatalogRail: Identifiable, Hashable, Sendable {
     public let items: [MediaMeta]
     public let addonURL: URL?
     public let catalogId: String?
-    public let genres: [String]
 
     public init(
         id: String,
@@ -1831,8 +1787,7 @@ public struct CatalogRail: Identifiable, Hashable, Sendable {
         kind: String,
         items: [MediaMeta],
         addonURL: URL? = nil,
-        catalogId: String? = nil,
-        genres: [String] = []
+        catalogId: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -1840,7 +1795,6 @@ public struct CatalogRail: Identifiable, Hashable, Sendable {
         self.items = items
         self.addonURL = addonURL
         self.catalogId = catalogId
-        self.genres = genres
     }
 }
 
@@ -1910,8 +1864,6 @@ public enum AppTab: String, CaseIterable, Identifiable, Sendable {
     case search
     case addons
 
-    public static let primaryTabs: [AppTab] = [.home, .discover, .library, .calendar, .addons]
-
     public var id: String { rawValue }
 
     public var title: String {
@@ -1922,28 +1874,6 @@ public enum AppTab: String, CaseIterable, Identifiable, Sendable {
         case .calendar: return "Calendar"
         case .search: return "Search"
         case .addons: return "Settings"
-        }
-    }
-
-    public var systemImage: String {
-        switch self {
-        case .home: return "house.fill"
-        case .discover: return "safari.fill"
-        case .library: return "rectangle.stack.fill"
-        case .calendar: return "calendar"
-        case .search: return "magnifyingglass"
-        case .addons: return "gearshape.fill"
-        }
-    }
-
-    public var outlineSystemImage: String {
-        switch self {
-        case .home: return "house"
-        case .discover: return "safari"
-        case .library: return "rectangle.stack"
-        case .calendar: return "calendar"
-        case .search: return "magnifyingglass"
-        case .addons: return "gearshape"
         }
     }
 }

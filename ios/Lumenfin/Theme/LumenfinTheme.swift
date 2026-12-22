@@ -16,12 +16,9 @@ public enum LumenfinTheme {
     public static let borderActive = Color.white.opacity(0.90)
     public static let overlayPanel = Color(hex: 0x101014, alpha: 0.78)
     public static let overlayBadge = Color(hex: 0x0B0B0B, alpha: 0.68)
-    public static let overlayPlay = Color(hex: 0x0B0B0B, alpha: 0.50)
-    public static let overlayScrim = Color(hex: 0x0B0B0B, alpha: 0.84)
     public static let thumbScrim = Color(hex: 0x000000, alpha: 0.40)
     public static let cellEmptyBg = Color.white.opacity(0.025)
     public static let progressTrack = Color.white.opacity(0.30)
-    public static let modalBackdrop = Color.black.opacity(0.50)
 
     public static let fgPrimary = Color.white.opacity(0.92)
     public static let fgSecondary = Color.white.opacity(0.65)
@@ -34,7 +31,6 @@ public enum LumenfinTheme {
     public static let accentBorder = Color(hex: 0x7B5BF5, alpha: 0.40)
 
     public static let action = Color(hex: 0x22B365)
-    public static let actionHover = Color(hex: 0x2BC773)
     public static let actionSoft = Color(hex: 0x22B365, alpha: 0.16)
     public static let actionBorder = Color(hex: 0x22B365, alpha: 0.40)
 
@@ -49,28 +45,6 @@ public enum LumenfinTheme {
     public static let dangerBorder = Color(hex: 0xDC2626, alpha: 0.40)
 
     public static let pageBackgroundGradient = Color(uiColor: .systemBackground)
-
-    public static let pageBackground = pageBackgroundGradient
-
-    public static let scrimLeft = LinearGradient(
-        stops: [
-            .init(color: Color(hex: 0x0B0B0B, alpha: 0.90), location: 0.0),
-            .init(color: Color(hex: 0x0B0B0B, alpha: 0.0), location: 0.72)
-        ],
-        startPoint: .leading,
-        endPoint: .trailing
-    )
-
-    public static let heroBottomScrim = LinearGradient(
-        stops: [
-            .init(color: Color(hex: 0x0B0B0B, alpha: 0.0), location: 0.0),
-            .init(color: Color(hex: 0x0B0B0B, alpha: 0.35), location: 0.45),
-            .init(color: Color(hex: 0x0B0B0B, alpha: 0.88), location: 0.78),
-            .init(color: Color(hex: 0x0B0B0B, alpha: 1.0), location: 1.0)
-        ],
-        startPoint: .top,
-        endPoint: .bottom
-    )
 
     public static let heroTopScrim = LinearGradient(
         colors: [Color(hex: 0x0B0B0B, alpha: 0.70), Color(hex: 0x0B0B0B, alpha: 0.0)],

@@ -17,16 +17,6 @@ public struct CalendarYMD: Hashable, Comparable, Codable, Sendable {
         return lhs.day < rhs.day
     }
 
-    public var isoString: String {
-        String(format: "%04d-%02d-%02d", year, month, day)
-    }
-
-    private static let utcGregorian: Calendar = {
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
-        return cal
-    }()
-
     private static let monthAbbreviations = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun",
         "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
@@ -113,15 +103,6 @@ public struct CalendarYMD: Hashable, Comparable, Codable, Sendable {
             month: comps.month ?? 1,
             day: comps.day ?? 1
         )
-    }
-
-    public func toUTCDate() -> Date? {
-        var comps = DateComponents()
-        comps.year = year
-        comps.month = month
-        comps.day = day
-        comps.hour = 12
-        return Self.utcGregorian.date(from: comps)
     }
 
     public func addingDays(_ days: Int) -> CalendarYMD {

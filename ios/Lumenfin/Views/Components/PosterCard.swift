@@ -6,22 +6,19 @@ public struct PosterCard: View {
     public let showWatchedBadge: Bool
     public let progress: Double?
     public let showTitle: Bool
-    public let onDismiss: (() -> Void)?
 
     public init(
         meta: MediaMeta,
         width: CGFloat? = nil,
         showWatchedBadge: Bool = false,
         progress: Double? = nil,
-        showTitle: Bool = true,
-        onDismiss: (() -> Void)? = nil
+        showTitle: Bool = true
     ) {
         self.meta = meta
         self.width = width
         self.showWatchedBadge = showWatchedBadge
         self.progress = progress
         self.showTitle = showTitle
-        self.onDismiss = onDismiss
     }
 
     private var posterArtworkURLs: [URL] {
@@ -45,12 +42,6 @@ public struct PosterCard: View {
                 .overlay(alignment: .topLeading) {
                     if showWatchedBadge {
                         watchedBadge
-                            .padding(8)
-                    }
-                }
-                .overlay(alignment: .topTrailing) {
-                    if let onDismiss {
-                        dismissButton(action: onDismiss)
                             .padding(8)
                     }
                 }
@@ -124,11 +115,6 @@ public struct PosterCard: View {
             .accessibilityLabel("Watched")
     }
 
-    private func dismissButton(action: @escaping () -> Void) -> some View {
-        Button("Remove", systemImage: "xmark", action: action)
-            .lumenfinIconButton(size: .small)
-    }
-
     private func posterProgressBar(progress: Double) -> some View {
         ProgressView(value: progress)
             .tint(.white)
@@ -138,16 +124,13 @@ public struct PosterCard: View {
 public struct ContinueWatchingCard: View {
     public let entry: WatchHistoryEntry
     public let width: CGFloat?
-    public let onDismiss: (() -> Void)?
 
     public init(
         entry: WatchHistoryEntry,
-        width: CGFloat? = 240,
-        onDismiss: (() -> Void)? = nil
+        width: CGFloat? = 240
     ) {
         self.entry = entry
         self.width = width
-        self.onDismiss = onDismiss
     }
 
     private var matchedVideo: VideoEpisode? {
@@ -215,12 +198,6 @@ public struct ContinueWatchingCard: View {
             }
             .overlay {
                 LumenfinTheme.cardBottomScrim
-            }
-            .overlay(alignment: .topLeading) {
-                if let onDismiss {
-                    dismissButton(action: onDismiss)
-                        .padding(10)
-                }
             }
             .overlay(alignment: .topTrailing) {
                 if let remaining = remainingTimeLabel {
@@ -297,66 +274,8 @@ public struct ContinueWatchingCard: View {
         }
     }
 
-    private func dismissButton(action: @escaping () -> Void) -> some View {
-        Button("Remove", systemImage: "xmark", action: action)
-            .lumenfinIconButton(size: .small)
-            .accessibilityLabel("Dismiss from Continue Watching")
-    }
-
     private func progressBar(progress: Double) -> some View {
         ProgressView(value: progress)
             .tint(.white)
-    }
-}
-
-public struct PosterRail: View {
-    public let title: String
-    public let items: [MediaMeta]
-    public let cardWidth: CGFloat
-
-    public init(title: String, items: [MediaMeta], cardWidth: CGFloat = 124) {
-        self.title = title
-        self.items = items
-        self.cardWidth = cardWidth
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text(title)
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .lineLimit(1)
-
-                Text("\(items.count)")
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(LumenfinTheme.fgSecondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(LumenfinTheme.surface)
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                            )
-                    )
-
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 16)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 14) {
-                    ForEach(items) { meta in
-                        NavigationLink(value: meta) {
-                            PosterCard(meta: meta, width: cardWidth)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 16)
-            }
-        }
     }
 }

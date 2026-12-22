@@ -1175,9 +1175,7 @@ public struct PlayerView: View {
         controller.load(
             session: session,
             hdrMode: appStore.hdrMode,
-            fillMode: appStore.videoFillMode,
-            subtitleScale: appStore.subtitleScale,
-            subtitleOffset: appStore.subtitleOffset
+            fillMode: appStore.videoFillMode
         ) { position, duration, ended in
             let autoWatched = WatchCompletionPolicy.shouldMarkWatched(
                 positionSeconds: position,

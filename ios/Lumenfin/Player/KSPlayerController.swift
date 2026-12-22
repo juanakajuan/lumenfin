@@ -30,8 +30,6 @@ public final class KSPlayerController {
     public private(set) var selectedAudioTrackId: Int? = nil
     public private(set) var selectedSubtitleTrackId: Int? = nil
     public private(set) var subtitleDelay: Double = 0
-    public private(set) var subtitleScale: Double = 1.0
-    public private(set) var subtitleOffset: Int = 95
     public private(set) var fillMode: VideoFillMode = .fit
     public private(set) var audioChannels: AudioChannels = .auto
     public private(set) var assStyling: Bool = true
@@ -42,7 +40,6 @@ public final class KSPlayerController {
     public private(set) var isPipSupported: Bool = false
     public private(set) var isPipActive: Bool = false
     public private(set) var isPipStopping: Bool = false
-    public private(set) var activeSubtitleLines: [String] = []
     public private(set) var activeSubtitleCues: [SubtitleCueLine] = []
     public private(set) var activeSubtitleImage: UIImage? = nil
 
@@ -61,7 +58,6 @@ public final class KSPlayerController {
     @ObservationIgnored private var didTriggerPipStopFromApp: Bool = false
     @ObservationIgnored private var shouldStopPipWhenStarted: Bool = false
     @ObservationIgnored private var appDidEnterBackground: Bool = false
-    @ObservationIgnored private var didActivateAudioSession: Bool = false
     @ObservationIgnored private var backgroundTransitionTask: Task<Void, Never>?
     @ObservationIgnored private var isAudioOnlyBackground: Bool = false
     @ObservationIgnored private var suspendedVideoTracks: [any MediaPlayerTrack] = []
@@ -166,8 +162,6 @@ public final class KSPlayerController {
         session: PlaybackSession,
         hdrMode: HDRMode,
         fillMode: VideoFillMode,
-        subtitleScale: Double = 1.0,
-        subtitleOffset: Int = 95,
         onProgress: @escaping @MainActor (Double, Double, Bool) -> Void
     ) {
         if activeSession != nil, !didEndPlayback, duration > 1, currentTime > 0 {
@@ -179,8 +173,6 @@ public final class KSPlayerController {
 
         self.hdrMode = hdrMode
         self.fillMode = fillMode
-        self.subtitleScale = Self.clampSubtitleScale(subtitleScale)
-        self.subtitleOffset = Self.clampSubtitleOffset(subtitleOffset)
 
         resetSessionState(keepBuffering: true)
         activeSession = session
@@ -256,7 +248,6 @@ public final class KSPlayerController {
         resetSessionState(keepBuffering: false)
 
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-        didActivateAudioSession = false
         deactivateAudioSessionAsync()
         UIApplication.shared.isIdleTimerDisabled = false
     }
@@ -325,10 +316,6 @@ public final class KSPlayerController {
         updateNowPlayingMetadata()
     }
 
-    public func setPlaybackRate(_ rate: Float) {
-        setRate(rate)
-    }
-
     public func setTemporaryBoostRate(_ active: Bool) {
         if active {
             guard !isBoostedSpeed else { return }
@@ -365,7 +352,6 @@ public final class KSPlayerController {
             subtitleModel.selectedSubtitleInfo = nil
             selectedSubtitleTrackId = nil
             subtitleTracks = Self.markSelected(subtitleTracks, id: nil)
-            activeSubtitleLines = []
             activeSubtitleCues = []
             activeSubtitleImage = nil
             return
@@ -446,14 +432,6 @@ public final class KSPlayerController {
         subtitleDelay = clamped
         subtitleModel.subtitleDelay = clamped
         evaluateSubtitles(at: currentTime, forceRefresh: true)
-    }
-
-    public func setSubtitleScale(_ scale: Double) {
-        subtitleScale = Self.clampSubtitleScale(scale)
-    }
-
-    public func setSubtitleOffset(_ offset: Int) {
-        subtitleOffset = Self.clampSubtitleOffset(offset)
     }
 
     public func setFillMode(_ mode: VideoFillMode) {
@@ -546,7 +524,6 @@ public final class KSPlayerController {
     private func configureAudioSession() {
         guard !isAudioSessionActive else { return }
         isAudioSessionActive = true
-        didActivateAudioSession = true
         Self.audioSessionQueue.async {
             let audioSession = AVAudioSession.sharedInstance()
             do {
@@ -1208,7 +1185,6 @@ public final class KSPlayerController {
         telemetrySnapshot = PlayerTelemetrySnapshot()
         isPipSupported = false
         isPipActive = false
-        activeSubtitleLines = []
         activeSubtitleCues = []
         activeSubtitleImage = nil
 
@@ -1233,7 +1209,6 @@ public final class KSPlayerController {
         subtitleIdByKey.removeAll()
         subtitleMetadataById.removeAll()
         nextSubtitleTrackId = 1
-        activeSubtitleLines = []
         activeSubtitleCues = []
         activeSubtitleImage = nil
     }
@@ -1653,9 +1628,6 @@ public final class KSPlayerController {
 
     private func evaluateSubtitles(at time: TimeInterval, forceRefresh: Bool) {
         guard let selected = subtitleModel.selectedSubtitleInfo else {
-            if !activeSubtitleLines.isEmpty {
-                activeSubtitleLines = []
-            }
             if !activeSubtitleCues.isEmpty {
                 activeSubtitleCues = []
             }
@@ -1683,12 +1655,10 @@ public final class KSPlayerController {
 
         let selectedMeta = selectedSubtitleTrackId.flatMap { subtitleMetadataById[$0] }
         let isASSTrack = SubtitleCueParser.isNativeASSTrack(
-            codec: selectedMeta?.codec ?? "",
-            isExternal: selectedMeta?.isExternal ?? false
+            codec: selectedMeta?.codec ?? ""
         )
 
         var parsedCues: [SubtitleCueLine] = []
-        var plainLines: [String] = []
 
         for part in parts {
             guard let attrText = part.text else { continue }
@@ -1697,17 +1667,11 @@ public final class KSPlayerController {
                 isASSTrack: isASSTrack,
                 preserveASSStyling: assStyling
             )
-            for line in lines {
-                parsedCues.append(line)
-                plainLines.append(line.plainText)
-            }
+            parsedCues.append(contentsOf: lines)
         }
 
         let image = parts.compactMap(\.image).first
 
-        if activeSubtitleLines != plainLines {
-            activeSubtitleLines = plainLines
-        }
         if activeSubtitleCues != parsedCues {
             activeSubtitleCues = parsedCues
         }
@@ -2021,14 +1985,6 @@ public final class KSPlayerController {
 
     private static func clampRate(_ rate: Float) -> Float {
         rate.isFinite ? min(max(rate, 0.25), 4.0) : 1.0
-    }
-
-    private static func clampSubtitleScale(_ scale: Double) -> Double {
-        scale.isFinite ? min(max(scale, 0.5), 2.5) : 1.0
-    }
-
-    private static func clampSubtitleOffset(_ offset: Int) -> Int {
-        min(max(offset, 0), 100)
     }
 
     public static func normalizeLanguageCode(_ raw: String) -> String {

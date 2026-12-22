@@ -457,13 +457,6 @@ public struct SyncPullResponse: Codable, Hashable, Sendable {
 }
 
 public enum LumenfinSyncLogic: Sendable {
-    public static func exactResumePositionSeconds(for record: SyncProgressRecord) -> Double {
-        guard !record.removed, record.positionMs > 0 else {
-            return 0
-        }
-        return Double(record.positionMs) / 1000.0
-    }
-
     public static func mergeProgress(
         local: [SyncProgressRecord],
         remote: [SyncProgressRecord]
@@ -613,10 +606,6 @@ public actor LumenfinSyncClient {
     private static func isLoopbackHost(_ host: String?) -> Bool {
         guard let host else { return false }
         return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
-    }
-
-    public func currentToken() -> String? {
-        authToken
     }
 
     public func setAuthToken(_ token: String?) {
@@ -842,80 +831,6 @@ public actor LumenfinSyncClient {
             requiresAuth: true
         )
         authToken = nil
-    }
-
-    public static func changePassword(
-        baseURL: URL,
-        token: String,
-        currentPassword: String,
-        newPassword: String,
-        confirmPassword: String,
-        revokeOtherSessions: Bool = true
-    ) async throws -> ChangePasswordResponse {
-        let normalized = try normalizeServerURL(baseURL.absoluteString)
-        let client = LumenfinSyncClient(baseURL: normalized, authToken: token)
-        return try await client.changePassword(
-            currentPassword: currentPassword,
-            newPassword: newPassword,
-            confirmPassword: confirmPassword,
-            revokeOtherSessions: revokeOtherSessions
-        )
-    }
-
-    public static func listSessions(
-        baseURL: URL,
-        token: String
-    ) async throws -> SessionsListResponse {
-        let normalized = try normalizeServerURL(baseURL.absoluteString)
-        let client = LumenfinSyncClient(baseURL: normalized, authToken: token)
-        return try await client.listSessions()
-    }
-
-    public static func revokeOtherSessions(
-        baseURL: URL,
-        token: String
-    ) async throws -> RevokeSessionsResponse {
-        let normalized = try normalizeServerURL(baseURL.absoluteString)
-        let client = LumenfinSyncClient(baseURL: normalized, authToken: token)
-        return try await client.revokeOtherSessions()
-    }
-
-    public static func revokeSession(
-        baseURL: URL,
-        token: String,
-        sessionId: String
-    ) async throws -> RevokeSessionResponse {
-        let normalized = try normalizeServerURL(baseURL.absoluteString)
-        let client = LumenfinSyncClient(baseURL: normalized, authToken: token)
-        return try await client.revokeSession(sessionId: sessionId)
-    }
-
-    public static func clearCloudHistory(
-        baseURL: URL,
-        token: String
-    ) async throws -> ClearHistoryResponse {
-        let normalized = try normalizeServerURL(baseURL.absoluteString)
-        let client = LumenfinSyncClient(baseURL: normalized, authToken: token)
-        return try await client.clearCloudHistory()
-    }
-
-    public static func exportCloudAccount(
-        baseURL: URL,
-        token: String
-    ) async throws -> CloudAccountExport {
-        let normalized = try normalizeServerURL(baseURL.absoluteString)
-        let client = LumenfinSyncClient(baseURL: normalized, authToken: token)
-        return try await client.exportCloudAccount()
-    }
-
-    public static func deleteAccount(
-        baseURL: URL,
-        token: String,
-        password: String
-    ) async throws {
-        let normalized = try normalizeServerURL(baseURL.absoluteString)
-        let client = LumenfinSyncClient(baseURL: normalized, authToken: token)
-        try await client.deleteAccount(password: password)
     }
 
     private struct RegisterRequest: Encodable, Sendable {

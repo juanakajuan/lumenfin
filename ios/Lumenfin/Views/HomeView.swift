@@ -37,10 +37,6 @@ public struct HomeView: View {
 
     public init() {}
 
-    private var continueWatchingEntries: [WatchHistoryEntry] {
-        store.continueWatchingEntries
-    }
-
     private var continueWatchingHydrationKey: String {
         store.continueWatchingEntries
             .filter(\.needsContinueWatchingMetadataHydration)
