@@ -2,33 +2,113 @@ import SwiftUI
 import UIKit
 
 public enum LumenfinTheme {
-    public static let bgPrimary = Color(hex: 0x0B0B0B)
-    public static let bgElevated = Color(hex: 0x131317)
-    public static let cardBg = Color(hex: 0x161616)
+    private static var activeTheme: AppThemeId {
+        AppThemeState.currentTheme
+    }
+
+    private static var palette: AppThemePalette {
+        AppThemeState.currentPalette
+    }
+
+    public static var isLight: Bool {
+        activeTheme.isLight
+    }
+
+    public static var preferredColorScheme: ColorScheme {
+        isLight ? .light : .dark
+    }
+
+    public static var bgPrimary: Color {
+        Color(hex: palette.bgPrimary)
+    }
+
+    public static var bgElevated: Color {
+        Color(hex: palette.bgElevated)
+    }
+
+    public static var cardBg: Color {
+        Color(hex: palette.cardBg)
+    }
+
     public static let pureBlack = Color(hex: 0x000000)
 
-    public static let surface = Color.white.opacity(0.07)
-    public static let surfaceHover = Color.white.opacity(0.13)
-    public static let surfaceStrong = Color.white.opacity(0.19)
-    public static let borderSubtle = Color.white.opacity(0.10)
-    public static let borderMedium = Color.white.opacity(0.17)
-    public static let borderGlass = Color.white.opacity(0.20)
-    public static let borderActive = Color.white.opacity(0.90)
-    public static let overlayPanel = Color(hex: 0x101014, alpha: 0.78)
-    public static let overlayBadge = Color(hex: 0x0B0B0B, alpha: 0.68)
+    public static var surface: Color {
+        Color(rgbaHex: palette.surface)
+    }
+
+    public static var surfaceHover: Color {
+        Color(rgbaHex: palette.surfaceHover)
+    }
+
+    public static var surfaceStrong: Color {
+        Color(rgbaHex: palette.surfaceStrong)
+    }
+
+    public static var borderSubtle: Color {
+        Color(rgbaHex: palette.borderSubtle)
+    }
+
+    public static var borderMedium: Color {
+        Color(rgbaHex: palette.borderMedium)
+    }
+
+    public static var borderGlass: Color {
+        Color(rgbaHex: palette.borderGlass)
+    }
+
+    public static var borderActive: Color {
+        Color(rgbaHex: palette.borderActive)
+    }
+
+    public static var overlayPanel: Color {
+        Color(rgbaHex: palette.overlayPanel)
+    }
+
+    public static var overlayBadge: Color {
+        Color(rgbaHex: palette.overlayBadge)
+    }
+
     public static let thumbScrim = Color(hex: 0x000000, alpha: 0.40)
-    public static let cellEmptyBg = Color.white.opacity(0.025)
-    public static let progressTrack = Color.white.opacity(0.30)
 
-    public static let fgPrimary = Color.white.opacity(0.92)
-    public static let fgSecondary = Color.white.opacity(0.65)
-    public static let fgTertiary = Color.white.opacity(0.45)
-    public static let fgMuted = Color.white.opacity(0.30)
+    public static var cellEmptyBg: Color {
+        Color(rgbaHex: palette.cellEmptyBg)
+    }
 
-    public static let accent = Color(hex: 0x7B5BF5)
-    public static let accentHover = Color(hex: 0x8F74F8)
-    public static let accentSoft = Color(hex: 0x7B5BF5, alpha: 0.18)
-    public static let accentBorder = Color(hex: 0x7B5BF5, alpha: 0.40)
+    public static var progressTrack: Color {
+        Color(rgbaHex: palette.progressTrack)
+    }
+
+    public static var fgPrimary: Color {
+        Color(rgbaHex: palette.fgPrimary)
+    }
+
+    public static var fgSecondary: Color {
+        Color(rgbaHex: palette.fgSecondary)
+    }
+
+    public static var fgTertiary: Color {
+        Color(rgbaHex: palette.fgTertiary)
+    }
+
+    public static var fgMuted: Color {
+        Color(rgbaHex: palette.fgMuted)
+    }
+
+    public static var accent: Color {
+        Color(hex: palette.accent)
+    }
+
+    public static var accentHover: Color {
+        Color(hex: palette.accentHover)
+    }
+
+    public static var accentSoft: Color {
+        Color(rgbaHex: palette.accentSoft)
+    }
+
+    public static var accentBorder: Color {
+        Color(rgbaHex: palette.accentBorder)
+    }
 
     public static let action = Color(hex: 0x22B365)
     public static let actionSoft = Color(hex: 0x22B365, alpha: 0.16)
@@ -44,13 +124,23 @@ public enum LumenfinTheme {
     public static let dangerSoft = Color(hex: 0xDC2626, alpha: 0.15)
     public static let dangerBorder = Color(hex: 0xDC2626, alpha: 0.40)
 
-    public static let pageBackgroundGradient = Color(uiColor: .systemBackground)
+    public static var pageBackgroundGradient: LinearGradient {
+        let current = palette
+        return LinearGradient(
+            colors: [Color(hex: current.bgPrimary), Color(hex: current.bgElevated)],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
 
-    public static let heroTopScrim = LinearGradient(
-        colors: [Color(hex: 0x0B0B0B, alpha: 0.70), Color(hex: 0x0B0B0B, alpha: 0.0)],
-        startPoint: .top,
-        endPoint: .bottom
-    )
+    public static var heroTopScrim: LinearGradient {
+        let base = palette.scrimRgb
+        return LinearGradient(
+            colors: [Color(hex: base, alpha: 0.70), Color(hex: base, alpha: 0.0)],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+    }
 
     public static let cardBottomScrim = LinearGradient(
         stops: [
@@ -74,6 +164,14 @@ public extension Color {
         let g = Double((hex >> 8) & 0xFF) / 255.0
         let b = Double(hex & 0xFF) / 255.0
         self.init(.sRGB, red: r, green: g, blue: b, opacity: alpha)
+    }
+
+    init(rgbaHex: UInt32) {
+        let r = Double((rgbaHex >> 24) & 0xFF) / 255.0
+        let g = Double((rgbaHex >> 16) & 0xFF) / 255.0
+        let b = Double((rgbaHex >> 8) & 0xFF) / 255.0
+        let a = Double(rgbaHex & 0xFF) / 255.0
+        self.init(.sRGB, red: r, green: g, blue: b, opacity: a)
     }
 }
 
@@ -259,16 +357,17 @@ private struct LumenfinButtonModifier: ViewModifier {
 
 private struct LumenfinIconButtonModifier: ViewModifier {
     let size: LumenfinButtonSize
-    let foreground: Color
+    let foreground: Color?
 
     func body(content: Content) -> some View {
+        let resolvedForeground = foreground ?? LumenfinTheme.fgPrimary
         content
             .labelStyle(.iconOnly)
-            .foregroundStyle(foreground)
+            .foregroundStyle(resolvedForeground)
             .controlSize(size.controlSize)
             .buttonBorderShape(.circle)
             .nativeGlassButton()
-            .tint(foreground)
+            .tint(resolvedForeground)
     }
 }
 
@@ -282,7 +381,7 @@ extension View {
 
     func lumenfinIconButton(
         size: LumenfinButtonSize = .regular,
-        foreground: Color = LumenfinTheme.fgPrimary
+        foreground: Color? = nil
     ) -> some View {
         modifier(LumenfinIconButtonModifier(size: size, foreground: foreground))
     }
@@ -312,6 +411,13 @@ extension View {
     }
 
     func groupedCard(cornerRadius: CGFloat = 16) -> some View {
-        background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: cornerRadius))
+        background(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(LumenfinTheme.cardBg)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 0.75)
+        )
     }
 }

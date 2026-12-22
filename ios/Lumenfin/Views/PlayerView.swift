@@ -23,6 +23,19 @@ public struct PlayerView: View {
         }
     }
 
+    private enum PlayerDownloadState: Equatable, Sendable {
+        case none
+        case inProgress
+        case completed
+    }
+
+    private struct PlayerFeedbackToast: Equatable, Sendable {
+        let id: UUID
+        let message: String
+        let systemImage: String
+        let isCompleted: Bool
+    }
+
     @State private var controller = KSPlayerController()
     @State private var showControls = true
     @State private var isLocked = false
@@ -42,6 +55,9 @@ public struct PlayerView: View {
     @State private var skipLookupTask: Task<Void, Never>?
     @State private var recentlySkippedSegmentId: String?
     @State private var recentlySkippedAt: Date = .distantPast
+    @State private var activeExternalSubtitle: SubtitleTrack?
+    @State private var feedbackToast: PlayerFeedbackToast?
+    @State private var feedbackDismissTask: Task<Void, Never>?
 
     private let quickSpeedPresets: [Float] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
 
@@ -63,6 +79,30 @@ public struct PlayerView: View {
 
     private var isSeriesPlayback: Bool {
         session.meta.isSeries || session.episode != nil || !session.meta.videos.isEmpty
+    }
+
+    private var isVideoDownloadable: Bool {
+        isHTTPDownloadableURL(session.stream.url)
+    }
+
+    private var videoDownloadState: PlayerDownloadState {
+        downloadState(for: session.stream.url, kind: .video)
+    }
+
+    private func isHTTPDownloadableURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        return scheme == "http" || scheme == "https"
+    }
+
+    private func downloadState(for url: URL, kind: DownloadKind) -> PlayerDownloadState {
+        let matching = store.downloadManager.items.filter { $0.kind == kind && $0.sourceURL == url }
+        if matching.contains(where: { $0.status.isInProgress }) {
+            return .inProgress
+        }
+        if matching.contains(where: { $0.status.isCompleted && store.downloadManager.fileExists(for: $0) }) {
+            return .completed
+        }
+        return .none
     }
 
     private var isBufferingIndicatorVisible: Bool {
@@ -352,8 +392,16 @@ public struct PlayerView: View {
                     .transition(.opacity)
                     .zIndex(50)
                 }
+
+                if let toast = feedbackToast {
+                    downloadFeedbackBanner(toast)
+                        .allowsHitTesting(false)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .zIndex(60)
+                }
             }
             .animation(.spring(response: 0.28, dampingFraction: 0.88), value: activeSheet)
+            .animation(.spring(response: 0.28, dampingFraction: 0.88), value: feedbackToast)
         }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
@@ -415,6 +463,7 @@ public struct PlayerView: View {
             hideControlsTask?.cancel()
             skipLookupTask?.cancel()
             metaHydrationTask?.cancel()
+            feedbackDismissTask?.cancel()
             if !didStopController {
                 if !controller.didEndPlayback && !didPersistOnClose {
                     didPersistOnClose = true
@@ -514,6 +563,13 @@ public struct PlayerView: View {
                 initialTab: initialTab,
                 onClose: {
                     dismissSideDrawer()
+                },
+                activeExternalSubtitle: activeExternalSubtitle,
+                onSelectExternalSubtitle: { track in
+                    activeExternalSubtitle = track
+                },
+                onDownloadSubtitle: { track in
+                    downloadSubtitle(track)
                 }
             )
         case .settings:
@@ -530,6 +586,13 @@ public struct PlayerView: View {
                 },
                 onClose: {
                     dismissSideDrawer()
+                },
+                activeExternalSubtitle: activeExternalSubtitle,
+                onDownloadVideo: {
+                    downloadCurrentVideo()
+                },
+                onDownloadSubtitle: { track in
+                    downloadSubtitle(track)
                 }
             )
         case .episodes(let initialTab):
@@ -695,6 +758,17 @@ public struct PlayerView: View {
                 AirPlayRoutePickerButton()
                     .frame(width: 44, height: 44)
                     .accessibilityLabel("AirPlay")
+
+                if isVideoDownloadable {
+                    hudIconButton(
+                        systemImage: videoDownloadState == .none ? "arrow.down.circle" : "checkmark.circle.fill",
+                        isActive: videoDownloadState != .none,
+                        accessibilityLabel: L10n.tr(.playerDownloadVideo)
+                    ) {
+                        downloadCurrentVideo()
+                        scheduleControlsHide()
+                    }
+                }
 
                 hudIconButton(
                     systemImage: "chart.bar.xaxis",
@@ -917,7 +991,7 @@ public struct PlayerView: View {
                     hudIconButton(
                         systemImage: controller.isPipActive ? "pip.exit" : "pip.enter",
                         isActive: controller.isPipActive,
-                        accessibilityLabel: controller.isPipActive ? "Exit Picture in Picture" : "Picture in Picture"
+                        accessibilityLabel: L10n.tr(.playerPip)
                     ) {
                         controller.togglePictureInPicture()
                         scheduleControlsHide()
@@ -1142,6 +1216,9 @@ public struct PlayerView: View {
         didTriggerAutoplayNext = false
         isScrubbing = false
         showControls = true
+        activeExternalSubtitle = nil
+        feedbackDismissTask?.cancel()
+        feedbackToast = nil
         loadSkipSegments(for: session)
 
         let appStore = store
@@ -1303,6 +1380,107 @@ public struct PlayerView: View {
     private func copyStreamURL() {
         UIPasteboard.general.string = session.stream.url.absoluteString
         copiedURL = true
+    }
+
+    private func downloadCurrentVideo() {
+        guard isVideoDownloadable else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let state = videoDownloadState
+        if state == .completed {
+            showDownloadFeedback(
+                "Already downloaded",
+                systemImage: "checkmark.circle.fill",
+                isCompleted: true
+            )
+            return
+        }
+        if store.downloadManager.startVideoDownload(
+            meta: effectiveMeta,
+            episode: session.episode,
+            stream: session.stream
+        ) != nil {
+            showDownloadFeedback(
+                "Downloading video…",
+                systemImage: "arrow.down.circle.fill",
+                isCompleted: false
+            )
+        }
+    }
+
+    private func downloadSubtitle(_ track: SubtitleTrack) {
+        guard isHTTPDownloadableURL(track.url) else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let state = downloadState(for: track.url, kind: .subtitle)
+        if state == .completed {
+            showDownloadFeedback(
+                "Subtitles already downloaded",
+                systemImage: "checkmark.circle.fill",
+                isCompleted: true
+            )
+            return
+        }
+        if store.downloadManager.startSubtitleDownload(
+            meta: effectiveMeta,
+            episode: session.episode,
+            subtitle: track
+        ) != nil {
+            showDownloadFeedback(
+                "Downloading subtitles…",
+                systemImage: "arrow.down.circle.fill",
+                isCompleted: false
+            )
+        }
+    }
+
+    private func showDownloadFeedback(
+        _ message: String,
+        systemImage: String,
+        isCompleted: Bool
+    ) {
+        feedbackDismissTask?.cancel()
+        let toast = PlayerFeedbackToast(
+            id: UUID(),
+            message: message,
+            systemImage: systemImage,
+            isCompleted: isCompleted
+        )
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+            feedbackToast = toast
+        }
+        let toastId = toast.id
+        feedbackDismissTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.4))
+            guard !Task.isCancelled else { return }
+            if feedbackToast?.id == toastId {
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    feedbackToast = nil
+                }
+            }
+        }
+    }
+
+    private func downloadFeedbackBanner(_ toast: PlayerFeedbackToast) -> some View {
+        VStack {
+            HStack(spacing: 8) {
+                Image(systemName: toast.systemImage)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(toast.isCompleted ? LumenfinTheme.action : LumenfinTheme.accent)
+
+                Text(toast.message)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(LumenfinTheme.fgPrimary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .nativeGlassSurface(in: Capsule())
+            .shadow(color: Color.black.opacity(0.4), radius: 12, y: 4)
+            .padding(.top, isHUDVisible ? 68 : 20)
+            .animation(.easeInOut(duration: 0.2), value: isHUDVisible)
+
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func switchToStream(_ chosenStream: StreamSource) {

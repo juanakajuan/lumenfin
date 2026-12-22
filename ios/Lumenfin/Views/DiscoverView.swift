@@ -120,7 +120,7 @@ public struct DiscoverView: View {
                                     icon: "film.stack",
                                     title: "Nothing in This Catalog",
                                     subtitle: emptyCatalogSubtitle,
-                                    actionTitle: effectiveGenre != nil && !isGenreRequired ? "Show All Genres" : "Retry"
+                                    actionTitle: effectiveGenre != nil && !isGenreRequired ? "Show All Genres" : L10n.tr(.downloadsRetry)
                                 ) {
                                     if effectiveGenre != nil && !isGenreRequired {
                                         selectedGenre = nil
@@ -156,7 +156,7 @@ public struct DiscoverView: View {
                     }
                 }
             }
-            .navigationTitle("Discover")
+            .navigationTitle(L10n.tr(.navDiscover))
             .navigationDestination(for: MediaMeta.self) { meta in
                 DetailView(meta: meta)
             }
@@ -566,7 +566,7 @@ public struct CatalogGridView: View {
                                 subtitle: effectiveGenre != nil
                                     ? "No titles matched \(effectiveGenre ?? ""). Try another genre."
                                     : "This catalog returned no titles right now.",
-                                actionTitle: effectiveGenre != nil && !isGenreRequired ? "Show All" : "Retry"
+                                actionTitle: effectiveGenre != nil && !isGenreRequired ? "Show All" : L10n.tr(.downloadsRetry)
                             ) {
                                 if effectiveGenre != nil && !isGenreRequired {
                                     selectedGenre = nil
@@ -601,7 +601,7 @@ public struct CatalogGridView: View {
         .navigationTitle(option.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .toolbarColorScheme(.dark, for: .navigationBar)
+        .toolbarColorScheme(LumenfinTheme.preferredColorScheme, for: .navigationBar)
         .task(id: queryKey) {
             if !hasConsumedInitialSeed {
                 hasConsumedInitialSeed = true
@@ -623,7 +623,7 @@ public struct CatalogGridView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(spacing: 8) {
                 if !isGenreRequired {
-                    genreChip(title: "All", isSelected: effectiveGenre == nil) {
+                    genreChip(title: L10n.tr(.downloadsAll), isSelected: effectiveGenre == nil) {
                         selectedGenre = nil
                     }
                 }
@@ -850,7 +850,7 @@ private struct DiscoverPosterGrid: View {
             }
 
             if let loadMoreError {
-                DiscoverErrorBanner(message: loadMoreError, actionTitle: "Retry") {
+                DiscoverErrorBanner(message: loadMoreError, actionTitle: L10n.tr(.downloadsRetry)) {
                     onLoadMore()
                 }
             } else if isLoadingMore {
@@ -911,7 +911,7 @@ private struct DiscoverSkeletonGrid: View {
 
 private struct DiscoverErrorBanner: View {
     let message: String
-    var actionTitle: String = "Retry"
+    var actionTitle: String? = nil
     let onRetry: () -> Void
 
     var body: some View {
@@ -927,7 +927,7 @@ private struct DiscoverErrorBanner: View {
 
             Spacer(minLength: 8)
 
-            Button(actionTitle, action: onRetry)
+            Button(actionTitle ?? L10n.tr(.downloadsRetry), action: onRetry)
                 .lumenfinButton(.secondary, size: .small)
         }
         .padding(14)

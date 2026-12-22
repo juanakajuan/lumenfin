@@ -4,13 +4,16 @@ public struct LibraryView: View {
     private enum LibrarySegment: String, CaseIterable, Identifiable {
         case saved
         case history
+        case downloads
 
         var id: String { rawValue }
 
+        @MainActor
         var title: String {
             switch self {
-            case .saved: return "Saved"
-            case .history: return "Continue Watching"
+            case .saved: return L10n.tr(.librarySaved)
+            case .history: return L10n.tr(.libraryContinueWatching)
+            case .downloads: return L10n.tr(.libraryDownloads)
             }
         }
     }
@@ -88,10 +91,12 @@ public struct LibraryView: View {
                         savedTabContent
                     case .history:
                         historyTabContent
+                    case .downloads:
+                        DownloadsView()
                     }
                 }
             }
-            .navigationTitle("Library")
+            .navigationTitle(L10n.tr(.navLibrary))
             .toolbar {
                 if selectedSegment == .history && (!continueWatchingEntries.isEmpty || !store.history.isEmpty) {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -131,12 +136,22 @@ public struct LibraryView: View {
         }
     }
 
+    private func count(for segment: LibrarySegment) -> Int {
+        switch segment {
+        case .saved:
+            return store.library.count
+        case .history:
+            return continueWatchingEntries.count
+        case .downloads:
+            return store.downloadManager.items.count
+        }
+    }
+
     private var libraryHeader: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Picker("Library", selection: $selectedSegment) {
+            Picker(L10n.tr(.navLibrary), selection: $selectedSegment) {
                 ForEach(LibrarySegment.allCases) { segment in
-                    let count = segment == .saved ? store.library.count : continueWatchingEntries.count
-                    Text("\(segment.title) (\(count))").tag(segment)
+                    Text("\(segment.title) (\(count(for: segment)))").tag(segment)
                 }
             }
             .pickerStyle(.segmented)

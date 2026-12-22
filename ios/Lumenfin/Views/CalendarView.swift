@@ -6,12 +6,120 @@ public struct CalendarView: View {
         let videoId: String
     }
 
+    private struct CalendarPosterLayout: Sendable {
+        let shown: Int
+        let width: CGFloat
+        let height: CGFloat
+        let cornerRadius: CGFloat
+    }
+
+    private struct CalendarGridMetrics: Sendable {
+        let cellWidth: CGFloat
+        let cellHeight: CGFloat
+        let cellPadding: CGFloat
+        let cellGap: CGFloat
+        let cellCornerRadius: CGFloat
+        let posterGap: CGFloat
+        let isSpacious: Bool
+        let maxMultiPosters: Int
+        let minPosterWidth: CGFloat
+        let overflowBadgeWidth: CGFloat
+        let maxPosterHeight: CGFloat
+        let innerWidth: CGFloat
+
+        init(gridWidth: CGFloat, isRegularWidth: Bool) {
+            let resolvedGridWidth = gridWidth > 0 ? gridWidth : (isRegularWidth ? 720 : 340)
+            let computedCellWidth = max(40, (resolvedGridWidth - 6 * 4) / 7)
+            let spacious = isRegularWidth || computedCellWidth >= 76
+            let height: CGFloat
+            if spacious {
+                height = min(132, max(108, (computedCellWidth * 1.15).rounded()))
+            } else {
+                height = max(92, min(104, (computedCellWidth * 1.85).rounded()))
+            }
+            let padding: CGFloat = spacious ? 6 : 4
+            let gap: CGFloat = spacious ? 5 : 3
+            let topRowHeight: CGFloat = spacious ? 22 : 16
+            let dotsRowHeight: CGFloat = spacious ? 6 : 5
+            let availablePosterHeight = max(24, height - 2 * padding - topRowHeight - dotsRowHeight - 2 * gap)
+
+            self.cellWidth = computedCellWidth
+            self.cellHeight = height
+            self.cellPadding = padding
+            self.cellGap = gap
+            self.cellCornerRadius = spacious ? 11 : 9
+            self.posterGap = spacious ? 4 : 2.5
+            self.isSpacious = spacious
+            self.maxMultiPosters = spacious ? 3 : 2
+            self.minPosterWidth = spacious ? 22 : 14
+            self.overflowBadgeWidth = spacious ? 24 : 16
+            self.maxPosterHeight = min(84, availablePosterHeight)
+            self.innerWidth = max(24, computedCellWidth - 2 * padding)
+        }
+
+        private func posterSize(availableWidthEach: CGFloat) -> (width: CGFloat, height: CGFloat, cornerRadius: CGFloat) {
+            let maxH = floor(maxPosterHeight)
+            let width = max(minPosterWidth, floor(min(maxH * (2.0 / 3.0), availableWidthEach)))
+            let height = min(maxH, max(minPosterWidth * 1.5, (width * 1.5).rounded()))
+            let radius: CGFloat = height >= 48 ? 5 : 3.5
+            return (width, height, radius)
+        }
+
+        func multiPosterLayout(episodeCount: Int) -> CalendarPosterLayout {
+            guard episodeCount > 0 else {
+                return CalendarPosterLayout(
+                    shown: 0,
+                    width: minPosterWidth,
+                    height: minPosterWidth * 1.5,
+                    cornerRadius: 3.5
+                )
+            }
+            if episodeCount <= maxMultiPosters {
+                let count = CGFloat(episodeCount)
+                let availEach = (innerWidth - (count - 1) * posterGap) / count
+                if availEach >= minPosterWidth {
+                    let dims = posterSize(availableWidthEach: availEach)
+                    return CalendarPosterLayout(
+                        shown: episodeCount,
+                        width: dims.width,
+                        height: dims.height,
+                        cornerRadius: dims.cornerRadius
+                    )
+                }
+            }
+            let upper = min(episodeCount, maxMultiPosters)
+            for shown in stride(from: upper, through: 1, by: -1) {
+                let shownF = CGFloat(shown)
+                let availEach = (innerWidth - overflowBadgeWidth - shownF * posterGap) / shownF
+                if availEach >= minPosterWidth {
+                    let dims = posterSize(availableWidthEach: availEach)
+                    return CalendarPosterLayout(
+                        shown: shown,
+                        width: dims.width,
+                        height: dims.height,
+                        cornerRadius: dims.cornerRadius
+                    )
+                }
+            }
+            let clampedW = max(12, floor(innerWidth - overflowBadgeWidth - posterGap))
+            let clampedH = min(floor(maxPosterHeight), (clampedW * 1.5).rounded())
+            return CalendarPosterLayout(
+                shown: 1,
+                width: clampedW,
+                height: max(18, clampedH),
+                cornerRadius: 3.5
+            )
+        }
+    }
+
     @Environment(AppStore.self) private var store
     @Environment(AppNavigationRouter.self) private var router
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var displayedYear: Int
     @State private var displayedMonth: Int
     @State private var selectedDay: Int
+    @State private var gridWidth: CGFloat = 0
 
     private static let weekdayLabels = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
     private static let monthNames = [
@@ -96,7 +204,7 @@ public struct CalendarView: View {
 
                             if !upcoming.isEmpty {
                                 episodeListSection(
-                                    title: "UPCOMING (NEXT 14 DAYS)",
+                                    title: L10n.tr(.calendarUpcoming).uppercased(),
                                     episodes: upcoming,
                                     today: currentToday
                                 )
@@ -104,7 +212,7 @@ public struct CalendarView: View {
 
                             if !recent.isEmpty {
                                 episodeListSection(
-                                    title: "RECENTLY AIRED",
+                                    title: L10n.tr(.calendarRecentlyAired).uppercased(),
                                     episodes: recent,
                                     today: currentToday
                                 )
@@ -121,11 +229,11 @@ public struct CalendarView: View {
                     await store.refreshCalendar()
                 }
             }
-            .navigationTitle("Calendar")
+            .navigationTitle(L10n.tr(.navCalendar))
             .toolbar {
                 if hasLibrarySeries {
                     ToolbarItemGroup(placement: .topBarTrailing) {
-                        Button("Today", action: jumpToToday)
+                        Button(L10n.tr(.calendarToday), action: jumpToToday)
                             .tint(LumenfinTheme.fgPrimary)
                         Button {
                             Task { await store.refreshCalendar() }
@@ -133,7 +241,7 @@ public struct CalendarView: View {
                             if store.calendarLoading {
                                 ProgressView().accessibilityLabel("Syncing…")
                             } else {
-                                Label("Refresh", systemImage: "arrow.clockwise")
+                                Label(L10n.tr(.calendarRefresh), systemImage: "arrow.clockwise")
                             }
                         }
                         .tint(LumenfinTheme.fgPrimary)
@@ -167,7 +275,12 @@ public struct CalendarView: View {
     }
 
     private func monthGridCard(episodesByDay: [Int: [CalendarEpisode]], today: CalendarYMD) -> some View {
-        VStack(spacing: 6) {
+        let metrics = CalendarGridMetrics(
+            gridWidth: gridWidth,
+            isRegularWidth: horizontalSizeClass == .regular
+        )
+
+        return VStack(spacing: 6) {
             HStack(spacing: 4) {
                 ForEach(Self.weekdayLabels, id: \.self) { label in
                     Text(label)
@@ -180,9 +293,9 @@ public struct CalendarView: View {
 
             LazyVGrid(columns: gridColumns, spacing: 4) {
                 ForEach(0..<leadingBlankCount, id: \.self) { index in
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    RoundedRectangle(cornerRadius: metrics.cellCornerRadius, style: .continuous)
                         .fill(LumenfinTheme.cellEmptyBg)
-                        .frame(height: 74)
+                        .frame(height: metrics.cellHeight)
                         .id("lead-\(index)")
                 }
 
@@ -198,15 +311,23 @@ public struct CalendarView: View {
                         today: today,
                         episodes: dayEpisodes,
                         isToday: isToday,
-                        isSelected: isSelected
+                        isSelected: isSelected,
+                        metrics: metrics
                     )
                 }
 
                 ForEach(0..<trailingBlankCount, id: \.self) { index in
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    RoundedRectangle(cornerRadius: metrics.cellCornerRadius, style: .continuous)
                         .fill(LumenfinTheme.cellEmptyBg)
-                        .frame(height: 74)
+                        .frame(height: metrics.cellHeight)
                         .id("trail-\(index)")
+                }
+            }
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.width
+            } action: { newWidth in
+                if abs(newWidth - gridWidth) > 0.5 {
+                    gridWidth = newWidth
                 }
             }
         }
@@ -220,93 +341,407 @@ public struct CalendarView: View {
         today: CalendarYMD,
         episodes: [CalendarEpisode],
         isToday: Bool,
-        isSelected: Bool
+        isSelected: Bool,
+        metrics: CalendarGridMetrics
     ) -> some View {
-        let allWatched = !episodes.isEmpty && episodes.allSatisfy(\.watched)
-        let isFuture = date.isFuture(from: today)
-        let pillBg: Color = allWatched
-            ? LumenfinTheme.actionSoft
-            : (isFuture ? LumenfinTheme.notice.opacity(0.18) : LumenfinTheme.accentSoft)
-        let pillFg: Color = allWatched
-            ? LumenfinTheme.action
-            : (isFuture ? LumenfinTheme.notice : LumenfinTheme.accent)
+        let episodeWord = episodes.count == 1 ? "episode" : "episodes"
 
         return Button {
             withAnimation(.snappy(duration: 0.18)) {
                 selectedDay = day
             }
         } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 2) {
-                    Text("\(day)")
-                        .font(.system(size: 11, weight: isToday || isSelected ? .bold : .semibold).monospacedDigit())
-                        .foregroundStyle(isToday ? LumenfinTheme.accent : (isSelected ? LumenfinTheme.fgPrimary : LumenfinTheme.fgSecondary))
+            if episodes.count == 1, let episode = episodes.first {
+                singleEpisodeCell(
+                    day: day,
+                    today: today,
+                    episode: episode,
+                    isToday: isToday,
+                    isSelected: isSelected,
+                    metrics: metrics
+                )
+            } else if !episodes.isEmpty {
+                multiEpisodeCell(
+                    day: day,
+                    date: date,
+                    today: today,
+                    episodes: episodes,
+                    isToday: isToday,
+                    isSelected: isSelected,
+                    metrics: metrics
+                )
+            } else {
+                emptyDayCell(
+                    day: day,
+                    isToday: isToday,
+                    isSelected: isSelected,
+                    metrics: metrics
+                )
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(monthTitle) \(day), \(episodes.count) \(episodeWord)")
+    }
+
+    private func singleEpisodeCell(
+        day: Int,
+        today: CalendarYMD,
+        episode: CalendarEpisode,
+        isToday: Bool,
+        isSelected: Bool,
+        metrics: CalendarGridMetrics
+    ) -> some View {
+        let isFuture = episode.released.isFuture(from: today)
+        let shouldBlur = store.blurUnwatched && !episode.watched
+        let artworkURLs = MediaMeta.deduplicatedArtworkURLs([
+            episode.thumbnail,
+            episode.meta.poster,
+            episode.meta.background
+        ])
+
+        let dotColor: Color
+        let pillFg: Color
+        let pillBg: Color
+        if episode.watched {
+            dotColor = LumenfinTheme.action
+            pillFg = LumenfinTheme.action
+            pillBg = Color(hex: 0x0B1610, alpha: 0.82)
+        } else if isFuture {
+            dotColor = LumenfinTheme.notice
+            pillFg = LumenfinTheme.notice
+            pillBg = Color(hex: 0x1F1908, alpha: 0.82)
+        } else {
+            dotColor = LumenfinTheme.accent
+            pillFg = LumenfinTheme.accent
+            pillBg = Color(hex: 0x141024, alpha: 0.82)
+        }
+
+        let tilePadding: CGFloat = metrics.isSpacious ? 6 : 3.5
+
+        return LumenfinTheme.cardBg
+            .frame(maxWidth: .infinity)
+            .frame(height: metrics.cellHeight)
+            .overlay {
+                CachedAsyncImage(
+                    urls: artworkURLs,
+                    maxPixelSize: metrics.isSpacious ? 360 : 240,
+                    blur: shouldBlur
+                ) { image in
+                    image
+                        .resizable()
+                        .scaledToFill()
+                } placeholder: {
+                    LumenfinTheme.cardBg
+                }
+            }
+            .overlay(alignment: .top) {
+                LinearGradient(
+                    colors: [Color.black.opacity(0.68), Color.black.opacity(0.0)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: metrics.isSpacious ? 42 : 34)
+            }
+            .overlay {
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.black.opacity(0.0), location: 0.30),
+                        .init(color: Color.black.opacity(0.50), location: 0.68),
+                        .init(color: Color.black.opacity(0.88), location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+            .overlay {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: metrics.isSpacious ? 4 : 2) {
+                        singleDayPill(day: day, isToday: isToday, isSpacious: metrics.isSpacious)
+                            .fixedSize()
+
+                        Spacer(minLength: 1)
+
+                        ViewThatFits(in: .horizontal) {
+                            singleEpisodeCodePill(
+                                text: fullEpisodeCode(for: episode),
+                                fg: pillFg,
+                                bg: pillBg,
+                                isSpacious: metrics.isSpacious
+                            )
+                            .fixedSize()
+
+                            singleEpisodeCodePill(
+                                text: compactEpisodeCode(for: episode),
+                                fg: pillFg,
+                                bg: pillBg,
+                                isSpacious: metrics.isSpacious
+                            )
+                        }
+                    }
 
                     Spacer(minLength: 0)
 
-                    if !episodes.isEmpty {
-                        Text("\(episodes.count)")
-                            .font(.system(size: 9, weight: .bold).monospacedDigit())
-                            .foregroundStyle(pillFg)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(pillBg)
+                    HStack(spacing: metrics.isSpacious ? 5 : 3) {
+                        Circle()
+                            .fill(dotColor)
+                            .frame(
+                                width: metrics.isSpacious ? 6 : 4.5,
+                                height: metrics.isSpacious ? 6 : 4.5
                             )
+
+                        Text(episode.meta.name)
+                            .font(.system(size: metrics.isSpacious ? 11 : 9, weight: .bold))
+                            .foregroundStyle(Color.white)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .padding(tilePadding)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: metrics.cellCornerRadius, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: metrics.cellCornerRadius, style: .continuous)
+                    .strokeBorder(
+                        isSelected
+                            ? LumenfinTheme.borderActive
+                            : (isToday ? LumenfinTheme.accent : LumenfinTheme.borderSubtle),
+                        lineWidth: isSelected ? 2 : (isToday ? 1.5 : 0.5)
+                    )
+            }
+    }
+
+    private func multiEpisodeCell(
+        day: Int,
+        date: CalendarYMD,
+        today: CalendarYMD,
+        episodes: [CalendarEpisode],
+        isToday: Bool,
+        isSelected: Bool,
+        metrics: CalendarGridMetrics
+    ) -> some View {
+        let allWatched = episodes.allSatisfy(\.watched)
+        let isFuture = date.isFuture(from: today)
+        let pillBg: Color = allWatched
+            ? LumenfinTheme.actionSoft
+            : (isFuture ? LumenfinTheme.warningSoft : LumenfinTheme.accentSoft)
+        let pillFg: Color = allWatched
+            ? LumenfinTheme.action
+            : (isFuture ? upcomingIndicatorColor : LumenfinTheme.accent)
+        let posterLayout = metrics.multiPosterLayout(episodeCount: episodes.count)
+        let shownEpisodes = Array(episodes.prefix(posterLayout.shown))
+        let overflowCount = max(0, episodes.count - posterLayout.shown)
+
+        return VStack(alignment: .leading, spacing: metrics.cellGap) {
+            HStack(spacing: 2) {
+                standardDayBadge(
+                    day: day,
+                    isToday: isToday,
+                    isSelected: isSelected,
+                    isSpacious: metrics.isSpacious
+                )
+                .fixedSize()
 
                 Spacer(minLength: 0)
 
-                if let first = episodes.first {
-                    miniPoster(for: first.meta)
-                        .frame(width: 22, height: 30)
-                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        .frame(maxWidth: .infinity, alignment: .center)
+                Text("\(episodes.count)")
+                    .font(.system(size: metrics.isSpacious ? 10 : 8.5, weight: .bold).monospacedDigit())
+                    .foregroundStyle(pillFg)
+                    .lineLimit(1)
+                    .padding(.horizontal, metrics.isSpacious ? 5 : 3.5)
+                    .padding(.vertical, 1.5)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(pillBg)
+                    )
+            }
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: metrics.posterGap) {
+                ForEach(shownEpisodes) { ep in
+                    miniPoster(
+                        for: ep.meta,
+                        width: posterLayout.width,
+                        height: posterLayout.height,
+                        cornerRadius: posterLayout.cornerRadius,
+                        isSpacious: metrics.isSpacious
+                    )
                 }
 
-                if !episodes.isEmpty {
-                    HStack(spacing: 3) {
-                        ForEach(Array(episodes.prefix(4).enumerated()), id: \.offset) { _, ep in
-                            Circle()
-                                .fill(statusDotColor(for: ep, today: today))
-                                .frame(width: 4.5, height: 4.5)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .center)
+                if overflowCount > 0 {
+                    Text("+\(overflowCount)")
+                        .font(.system(size: metrics.isSpacious ? 10 : 8, weight: .bold).monospacedDigit())
+                        .foregroundStyle(LumenfinTheme.accent)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .padding(.horizontal, metrics.isSpacious ? 4.5 : 2.5)
+                        .padding(.vertical, metrics.isSpacious ? 3 : 2)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(LumenfinTheme.accentSoft)
+                        )
                 }
             }
-            .padding(5)
-            .frame(maxWidth: .infinity)
-            .frame(height: 74)
-            .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(isSelected ? LumenfinTheme.accentSoft : LumenfinTheme.surface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .strokeBorder(
-                                isToday
-                                    ? LumenfinTheme.accent
-                                    : (isSelected ? LumenfinTheme.accentBorder : Color.clear),
-                                lineWidth: isToday ? 1.5 : 1
-                            )
-                    )
-            )
+            .frame(maxWidth: .infinity, alignment: .center)
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: metrics.isSpacious ? 4 : 2.5) {
+                ForEach(Array(episodes.prefix(4).enumerated()), id: \.offset) { _, ep in
+                    Circle()
+                        .fill(statusDotColor(for: ep, today: today))
+                        .frame(
+                            width: metrics.isSpacious ? 5.5 : 4.5,
+                            height: metrics.isSpacious ? 5.5 : 4.5
+                        )
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(monthTitle) \(day), \(episodes.count) episodes")
+        .padding(metrics.cellPadding)
+        .frame(maxWidth: .infinity)
+        .frame(height: metrics.cellHeight)
+        .background(
+            RoundedRectangle(cornerRadius: metrics.cellCornerRadius, style: .continuous)
+                .fill(isSelected ? LumenfinTheme.accentSoft : LumenfinTheme.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: metrics.cellCornerRadius, style: .continuous)
+                        .strokeBorder(
+                            isSelected
+                                ? LumenfinTheme.borderActive
+                                : (isToday ? LumenfinTheme.accent : Color.clear),
+                            lineWidth: isSelected ? 1.75 : 1.5
+                        )
+                )
+        )
+        .clipped()
+    }
+
+    private func emptyDayCell(
+        day: Int,
+        isToday: Bool,
+        isSelected: Bool,
+        metrics: CalendarGridMetrics
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            standardDayBadge(
+                day: day,
+                isToday: isToday,
+                isSelected: isSelected,
+                isSpacious: metrics.isSpacious
+            )
+            Spacer(minLength: 0)
+        }
+        .padding(metrics.cellPadding)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .frame(height: metrics.cellHeight)
+        .background(
+            RoundedRectangle(cornerRadius: metrics.cellCornerRadius, style: .continuous)
+                .fill(isSelected ? LumenfinTheme.accentSoft : LumenfinTheme.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: metrics.cellCornerRadius, style: .continuous)
+                        .strokeBorder(
+                            isSelected
+                                ? LumenfinTheme.borderActive
+                                : (isToday ? LumenfinTheme.accent : Color.clear),
+                            lineWidth: isSelected ? 1.75 : 1.5
+                        )
+                )
+        )
+    }
+
+    private func singleDayPill(day: Int, isToday: Bool, isSpacious: Bool) -> some View {
+        let diameter: CGFloat = isSpacious ? 22 : 16
+        return Text("\(day)")
+            .font(.system(size: isSpacious ? 11 : 9, weight: isToday ? .bold : .semibold).monospacedDigit())
+            .foregroundStyle(Color.white)
+            .lineLimit(1)
+            .padding(.horizontal, isToday ? (isSpacious ? 4 : 2.5) : (isSpacious ? 5.5 : 3.5))
+            .frame(minWidth: diameter, minHeight: diameter)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(isToday ? LumenfinTheme.accent : Color.black.opacity(0.55))
+            )
+    }
+
+    private func singleEpisodeCodePill(
+        text: String,
+        fg: Color,
+        bg: Color,
+        isSpacious: Bool
+    ) -> some View {
+        Text(text)
+            .font(.system(size: isSpacious ? 10 : 8, weight: .bold).monospacedDigit())
+            .foregroundStyle(fg)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .allowsTightening(true)
+            .padding(.horizontal, isSpacious ? 5 : 3)
+            .padding(.vertical, isSpacious ? 2 : 1.5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(bg)
+            )
     }
 
     @ViewBuilder
-    private func miniPoster(for meta: MediaMeta) -> some View {
-        CachedAsyncImage(urls: meta.posterArtworkURLs, maxPixelSize: 96) { image in
-            image
-                .resizable()
-                .scaledToFill()
-        } placeholder: {
-            LumenfinTheme.cardBg
+    private func standardDayBadge(day: Int, isToday: Bool, isSelected: Bool, isSpacious: Bool) -> some View {
+        if isToday {
+            let diameter: CGFloat = isSpacious ? 22 : 16
+            Text("\(day)")
+                .font(.system(size: isSpacious ? 11 : 9.5, weight: .bold).monospacedDigit())
+                .foregroundStyle(Color.white)
+                .lineLimit(1)
+                .padding(.horizontal, isSpacious ? 4 : 2.5)
+                .frame(minWidth: diameter, minHeight: diameter)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(LumenfinTheme.accent)
+                )
+        } else {
+            Text("\(day)")
+                .font(.system(size: isSpacious ? 11.5 : 10.5, weight: isSelected ? .bold : .semibold).monospacedDigit())
+                .foregroundStyle(isSelected ? LumenfinTheme.fgPrimary : LumenfinTheme.fgSecondary)
+                .lineLimit(1)
+                .frame(minHeight: isSpacious ? 22 : 16)
         }
+    }
+
+    private func fullEpisodeCode(for episode: CalendarEpisode) -> String {
+        String(format: "S%02dE%02d", episode.season, episode.episode)
+    }
+
+    private func compactEpisodeCode(for episode: CalendarEpisode) -> String {
+        if episode.episode > 0 {
+            return String(format: "E%02d", episode.episode)
+        }
+        return fullEpisodeCode(for: episode)
+    }
+
+    private func miniPoster(
+        for meta: MediaMeta,
+        width: CGFloat,
+        height: CGFloat,
+        cornerRadius: CGFloat,
+        isSpacious: Bool
+    ) -> some View {
+        LumenfinTheme.cardBg
+            .frame(width: width, height: height)
+            .overlay {
+                CachedAsyncImage(urls: meta.posterArtworkURLs, maxPixelSize: isSpacious ? 160 : 96) { image in
+                    image
+                        .resizable()
+                        .scaledToFill()
+                } placeholder: {
+                    Color.clear
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+
+    private var upcomingIndicatorColor: Color {
+        LumenfinTheme.isLight ? LumenfinTheme.warning : LumenfinTheme.notice
     }
 
     private func statusDotColor(for ep: CalendarEpisode, today: CalendarYMD) -> Color {
@@ -314,7 +749,7 @@ public struct CalendarView: View {
             return LumenfinTheme.action
         }
         if ep.released.isFuture(from: today) {
-            return LumenfinTheme.notice
+            return upcomingIndicatorColor
         }
         return LumenfinTheme.accent
     }
@@ -395,9 +830,9 @@ public struct CalendarView: View {
 
     private var legendFooter: some View {
         HStack(spacing: 16) {
-            legendItem(color: LumenfinTheme.action, label: "Watched")
-            legendItem(color: LumenfinTheme.accent, label: "Unwatched")
-            legendItem(color: LumenfinTheme.notice, label: "Upcoming")
+            legendItem(color: LumenfinTheme.action, label: L10n.tr(.calendarWatched))
+            legendItem(color: LumenfinTheme.accent, label: L10n.tr(.calendarUnwatched))
+            legendItem(color: upcomingIndicatorColor, label: L10n.tr(.calendarUpcoming))
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 14)
@@ -429,7 +864,7 @@ public struct CalendarView: View {
 
             Spacer(minLength: 8)
 
-            Button("Retry") {
+            Button(L10n.tr(.downloadsRetry)) {
                 Task {
                     await store.refreshCalendar()
                 }
@@ -559,7 +994,7 @@ private struct CalendarEpisodeRow: View {
                         Text("Spoiler hidden")
                             .font(.system(size: 9.5, weight: .semibold))
                     }
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
+                    .foregroundStyle(Color.white)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 4)
                     .background(
@@ -593,17 +1028,17 @@ private struct CalendarEpisodeRow: View {
 
                     if episode.watched {
                         statusPill(
-                            text: "Watched",
+                            text: L10n.tr(.calendarWatched),
                             fg: LumenfinTheme.action,
                             bg: LumenfinTheme.actionSoft,
                             border: LumenfinTheme.actionBorder
                         )
                     } else if isUpcoming {
                         statusPill(
-                            text: "Upcoming",
-                            fg: LumenfinTheme.notice,
-                            bg: LumenfinTheme.notice.opacity(0.16),
-                            border: LumenfinTheme.notice.opacity(0.40)
+                            text: L10n.tr(.calendarUpcoming),
+                            fg: LumenfinTheme.isLight ? LumenfinTheme.warning : LumenfinTheme.notice,
+                            bg: LumenfinTheme.isLight ? LumenfinTheme.warningSoft : LumenfinTheme.notice.opacity(0.16),
+                            border: LumenfinTheme.isLight ? LumenfinTheme.warningBorder : LumenfinTheme.notice.opacity(0.40)
                         )
                     }
                 }

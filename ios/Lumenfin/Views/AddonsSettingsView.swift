@@ -141,7 +141,11 @@ public struct AddonsSettingsView: View {
     }
 
     private var showInterfaceCard: Bool {
-        matchesSearch("interface", "spotlight", "autoplay", "blur", "spoiler", "unwatched", "appearance")
+        matchesSearch(
+            "interface", "spotlight", "autoplay", "blur", "spoiler", "unwatched", "appearance",
+            "theme", "palette", "color", "paper", "light", "dark", "monochrome", "blueberry",
+            "night", "ocean", "lime", "vulcano", "language", "localization", "locale"
+        )
     }
 
     private var showAudioPlaybackCard: Bool {
@@ -228,9 +232,9 @@ public struct AddonsSettingsView: View {
                 }
             }
             .searchable(text: $settingsSearchQuery, prompt: "Search settings")
-            .navigationTitle("Settings")
+            .navigationTitle(L10n.tr(.navSettings))
             .navigationBarTitleDisplayMode(.large)
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbarColorScheme(LumenfinTheme.preferredColorScheme, for: .navigationBar)
             .onAppear {
                 if syncServerURLInput.isEmpty {
                     syncServerURLInput = store.syncServerURL
@@ -286,7 +290,7 @@ public struct AddonsSettingsView: View {
     private var profilesCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Label("Manage Profiles", systemImage: "person.2.fill")
+                Label(L10n.tr(.settingsProfiles), systemImage: "person.2.fill")
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(LumenfinTheme.fgPrimary)
 
@@ -463,10 +467,67 @@ public struct AddonsSettingsView: View {
     }
 
     private var interfaceCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label("Interface", systemImage: "sparkles.rectangle.stack")
+        let activeTheme = AppThemeId.fromId(store.themeId)
+
+        return VStack(alignment: .leading, spacing: 16) {
+            Label(L10n.tr(.settingsInterface), systemImage: "sparkles.rectangle.stack")
                 .font(.headline.weight(.semibold))
                 .foregroundStyle(LumenfinTheme.fgPrimary)
+
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.tr(.settingsTheme))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(LumenfinTheme.fgPrimary)
+                    Text(L10n.tr(.settingsThemeSubtitle))
+                        .font(.caption)
+                        .foregroundStyle(LumenfinTheme.fgTertiary)
+                }
+
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 132), spacing: 8)],
+                    spacing: 8
+                ) {
+                    ForEach(AppThemeId.allCases) { theme in
+                        themeChip(theme, isSelected: activeTheme == theme)
+                    }
+                }
+            }
+
+            Divider().overlay(LumenfinTheme.borderSubtle)
+
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.tr(.settingsInterfaceLanguage))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(LumenfinTheme.fgPrimary)
+                    Text(L10n.tr(.settingsInterfaceLanguageSubtitle))
+                        .font(.caption)
+                        .foregroundStyle(LumenfinTheme.fgTertiary)
+                }
+
+                Spacer(minLength: 8)
+
+                Picker(
+                    L10n.tr(.settingsInterfaceLanguage),
+                    selection: Binding(
+                        get: { InterfaceLanguage.fromCode(store.interfaceLanguage) },
+                        set: { newLanguage in
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            store.interfaceLanguage = newLanguage.code
+                        }
+                    )
+                ) {
+                    ForEach(InterfaceLanguage.allCases) { language in
+                        Text(language.label).tag(language)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .tint(LumenfinTheme.accent)
+            }
+
+            Divider().overlay(LumenfinTheme.borderSubtle)
 
             Toggle(
                 isOn: Binding(
@@ -488,9 +549,58 @@ public struct AddonsSettingsView: View {
         .padding(.vertical, 6)
     }
 
+    private func themeChip(_ theme: AppThemeId, isSelected: Bool) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            withAnimation(.snappy(duration: 0.2)) {
+                store.themeId = theme.id
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(Color(hex: theme.swatchHex))
+                    .frame(width: 18, height: 18)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(LumenfinTheme.borderMedium, lineWidth: 1)
+                    )
+
+                Text(theme.label)
+                    .font(.caption.weight(isSelected ? .semibold : .medium))
+                    .foregroundStyle(LumenfinTheme.fgPrimary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 2)
+
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(LumenfinTheme.accent)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(isSelected ? LumenfinTheme.accentSoft : LumenfinTheme.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(
+                                isSelected ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
+                                lineWidth: isSelected ? 1.5 : 1
+                            )
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
     private var audioAndPlaybackCard: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Label("Audio & Playback", systemImage: "play.tv.fill")
+            Label(L10n.tr(.settingsPlayer), systemImage: "play.tv.fill")
                 .font(.headline.weight(.semibold))
                 .foregroundStyle(LumenfinTheme.fgPrimary)
 
@@ -756,7 +866,7 @@ public struct AddonsSettingsView: View {
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Label("Subtitles", systemImage: "captions.bubble.fill")
+                Label(L10n.tr(.settingsSubtitles), systemImage: "captions.bubble.fill")
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(LumenfinTheme.fgPrimary)
 
@@ -816,7 +926,7 @@ public struct AddonsSettingsView: View {
             .padding(13)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.white.opacity(0.055))
+                    .fill(LumenfinTheme.surface)
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
@@ -836,7 +946,7 @@ public struct AddonsSettingsView: View {
 
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text("Add-ons")
+                    Text(L10n.tr(.settingsAddons))
                         .font(.headline.weight(.semibold))
                         .foregroundStyle(LumenfinTheme.fgPrimary)
 
@@ -1317,7 +1427,7 @@ public struct AddonsSettingsView: View {
     private var lumenfinSyncCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Label("Account & Cloud Sync", systemImage: "icloud.fill")
+                Label(L10n.tr(.settingsAccount), systemImage: "icloud.fill")
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(LumenfinTheme.fgPrimary)
 
@@ -1619,7 +1729,7 @@ public struct AddonsSettingsView: View {
     private var clearWatchHistoryCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Label("Watch History", systemImage: "clock.arrow.circlepath")
+                Label(L10n.tr(.settingsWatchHistory), systemImage: "clock.arrow.circlepath")
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(LumenfinTheme.fgPrimary)
 
@@ -1647,7 +1757,7 @@ public struct AddonsSettingsView: View {
         let appBuild = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
 
         return VStack(alignment: .leading, spacing: 14) {
-            Label("Help & About", systemImage: "info.circle.fill")
+            Label(L10n.tr(.settingsHelp), systemImage: "info.circle.fill")
                 .font(.headline.weight(.semibold))
                 .foregroundStyle(LumenfinTheme.fgPrimary)
 

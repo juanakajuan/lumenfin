@@ -1575,6 +1575,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
     public var syncAccountId: String?
     public var syncCursor: Int64
     public var themeId: String
+    public var interfaceLanguage: String
     public var spotlightAutoplay: Bool
     public var showSpotlight: Bool
     public var blurUnwatched: Bool
@@ -1594,6 +1595,8 @@ public struct ProfileData: Codable, Equatable, Sendable {
     public var subtitleBackgroundColor: SubtitleBackgroundColor
     public var subtitleOutlineColor: SubtitleOutlineColor
     public var searchHistory: [String]
+    public var episodeNotifications: Set<String>
+    public var notifiedEpisodes: Set<String>
     public var libraryUpdatedAtMs: [String: Int64]
     public var libraryRemovedAtMs: [String: Int64]
     public var lastSyncedAtMs: Int64?
@@ -1614,6 +1617,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
         subtitleAppearance: SubtitleAppearance = SubtitleAppearance(),
         rememberedSeasons: [String: Int] = [:],
         themeId: String = "monochrome",
+        interfaceLanguage: String = "en",
         spotlightAutoplay: Bool = true,
         showSpotlight: Bool = true,
         blurUnwatched: Bool = false,
@@ -1633,6 +1637,8 @@ public struct ProfileData: Codable, Equatable, Sendable {
         subtitleBackgroundColor: SubtitleBackgroundColor = .none,
         subtitleOutlineColor: SubtitleOutlineColor = .black,
         searchHistory: [String] = [],
+        episodeNotifications: Set<String> = [],
+        notifiedEpisodes: Set<String> = [],
         libraryUpdatedAtMs: [String: Int64] = [:],
         libraryRemovedAtMs: [String: Int64] = [:],
         lastSyncedAtMs: Int64? = nil
@@ -1652,6 +1658,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.syncAccountId = syncAccountId
         self.syncCursor = syncCursor
         self.themeId = themeId
+        self.interfaceLanguage = interfaceLanguage
         self.spotlightAutoplay = spotlightAutoplay
         self.showSpotlight = showSpotlight
         self.blurUnwatched = blurUnwatched
@@ -1671,6 +1678,8 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.subtitleBackgroundColor = subtitleBackgroundColor
         self.subtitleOutlineColor = subtitleOutlineColor
         self.searchHistory = searchHistory
+        self.episodeNotifications = episodeNotifications
+        self.notifiedEpisodes = notifiedEpisodes
         self.libraryUpdatedAtMs = libraryUpdatedAtMs
         self.libraryRemovedAtMs = libraryRemovedAtMs
         self.lastSyncedAtMs = lastSyncedAtMs
@@ -1681,11 +1690,12 @@ public struct ProfileData: Codable, Equatable, Sendable {
         case seekIntervalSeconds, hdrMode, videoFillMode
         case subtitleAppearance, rememberedSeasons
         case syncServerURL, syncToken, syncEmail, syncAccountId, syncCursor
-        case themeId, spotlightAutoplay, showSpotlight, blurUnwatched
+        case themeId, interfaceLanguage, spotlightAutoplay, showSpotlight, blurUnwatched
         case showPlayerClock, showPlayerStats, skipSegmentsEnabled, backgroundPlayEnabled, autoplayNextEpisode, nextVideoCountdownSecs
         case defaultPlaybackSpeed, primaryAudioLanguage, secondaryAudioLanguage
         case primarySubLanguage, secondarySubLanguage, assStyling, audioChannels
         case subtitleBackgroundColor, subtitleOutlineColor, searchHistory
+        case episodeNotifications, notifiedEpisodes
         case libraryUpdatedAtMs, libraryRemovedAtMs, lastSyncedAtMs
     }
 
@@ -1706,6 +1716,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.syncAccountId = try c.decodeIfPresent(String.self, forKey: .syncAccountId)
         self.syncCursor = try c.decodeIfPresent(Int64.self, forKey: .syncCursor) ?? 0
         self.themeId = try c.decodeIfPresent(String.self, forKey: .themeId) ?? "monochrome"
+        self.interfaceLanguage = try c.decodeIfPresent(String.self, forKey: .interfaceLanguage) ?? "en"
         self.spotlightAutoplay = try c.decodeIfPresent(Bool.self, forKey: .spotlightAutoplay) ?? true
         self.showSpotlight = try c.decodeIfPresent(Bool.self, forKey: .showSpotlight) ?? true
         self.blurUnwatched = try c.decodeIfPresent(Bool.self, forKey: .blurUnwatched) ?? false
@@ -1725,6 +1736,8 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.subtitleBackgroundColor = try c.decodeIfPresent(SubtitleBackgroundColor.self, forKey: .subtitleBackgroundColor) ?? .none
         self.subtitleOutlineColor = try c.decodeIfPresent(SubtitleOutlineColor.self, forKey: .subtitleOutlineColor) ?? .black
         self.searchHistory = try c.decodeIfPresent([String].self, forKey: .searchHistory) ?? []
+        self.episodeNotifications = try c.decodeIfPresent(Set<String>.self, forKey: .episodeNotifications) ?? []
+        self.notifiedEpisodes = try c.decodeIfPresent(Set<String>.self, forKey: .notifiedEpisodes) ?? []
         self.libraryUpdatedAtMs = try c.decodeIfPresent([String: Int64].self, forKey: .libraryUpdatedAtMs) ?? [:]
         self.libraryRemovedAtMs = try c.decodeIfPresent([String: Int64].self, forKey: .libraryRemovedAtMs) ?? [:]
         self.lastSyncedAtMs = try c.decodeIfPresent(Int64.self, forKey: .lastSyncedAtMs)
@@ -1746,22 +1759,25 @@ public struct MultiProfileStoreData: Codable, Sendable, Equatable {
     public var activeProfileId: ProfileId
     public var profiles: [StoredProfile]
     public var themeId: String
+    public var interfaceLanguage: String
     public var spotlightAutoplay: Bool
 
     public init(
         activeProfileId: ProfileId = .main,
         profiles: [StoredProfile] = [StoredProfile(meta: .mainDefault())],
         themeId: String = "monochrome",
+        interfaceLanguage: String = "en",
         spotlightAutoplay: Bool = true
     ) {
         self.activeProfileId = activeProfileId
         self.profiles = profiles
         self.themeId = themeId
+        self.interfaceLanguage = interfaceLanguage
         self.spotlightAutoplay = spotlightAutoplay
     }
 
     private enum CodingKeys: String, CodingKey {
-        case activeProfileId, profiles, themeId, spotlightAutoplay
+        case activeProfileId, profiles, themeId, interfaceLanguage, spotlightAutoplay
     }
 
     public init(from decoder: Decoder) throws {
@@ -1769,6 +1785,7 @@ public struct MultiProfileStoreData: Codable, Sendable, Equatable {
         self.activeProfileId = try c.decode(ProfileId.self, forKey: .activeProfileId)
         self.profiles = try c.decode([StoredProfile].self, forKey: .profiles)
         self.themeId = try c.decodeIfPresent(String.self, forKey: .themeId) ?? "monochrome"
+        self.interfaceLanguage = try c.decodeIfPresent(String.self, forKey: .interfaceLanguage) ?? "en"
         self.spotlightAutoplay = try c.decodeIfPresent(Bool.self, forKey: .spotlightAutoplay) ?? true
     }
 }
@@ -1874,6 +1891,18 @@ public enum AppTab: String, CaseIterable, Identifiable, Sendable {
         case .calendar: return "Calendar"
         case .search: return "Search"
         case .addons: return "Settings"
+        }
+    }
+
+    @MainActor
+    public var localizedTitle: String {
+        switch self {
+        case .home: return L10n.tr(.navBoard)
+        case .discover: return L10n.tr(.navDiscover)
+        case .library: return L10n.tr(.navLibrary)
+        case .calendar: return L10n.tr(.navCalendar)
+        case .search: return L10n.tr(.navSearch)
+        case .addons: return L10n.tr(.navSettings)
         }
     }
 }

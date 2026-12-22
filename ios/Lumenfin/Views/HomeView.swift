@@ -66,7 +66,7 @@ public struct HomeView: View {
                     boardContent
                 }
             }
-            .navigationTitle("")
+            .navigationTitle(L10n.tr(.navBoard))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -90,7 +90,7 @@ public struct HomeView: View {
                     NativeToolbarSearchBar(
                         text: $bindableStore.searchQuery,
                         isActive: $isSearchPresented,
-                        placeholder: "Search",
+                        placeholder: L10n.tr(.navSearch),
                         onSubmit: {
                             isSearchFocused = false
                             searchSubmitTrigger &+= 1
@@ -101,7 +101,7 @@ public struct HomeView: View {
 
                 ToolbarItem(placement: .topBarTrailing) {
                     if isShowingSearch {
-                        Button("Cancel", systemImage: "xmark") {
+                        Button(L10n.tr(.downloadsCancel), systemImage: "xmark") {
                             dismissSearch()
                         }
                         .tint(LumenfinTheme.fgPrimary)
@@ -202,7 +202,7 @@ public struct HomeView: View {
     private func continueWatchingSection(entries: [WatchHistoryEntry]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Text("Continue Watching")
+                Text(L10n.tr(.libraryContinueWatching))
                     .font(.title2.bold())
                     .foregroundStyle(LumenfinTheme.fgPrimary)
 
@@ -397,7 +397,7 @@ public struct HomeView: View {
                             .controlSize(.mini)
                             .tint(LumenfinTheme.fgPrimary)
                     }
-                    Text(isRetrying ? "Retrying" : "Retry")
+                    Text(isRetrying ? "Retrying" : L10n.tr(.downloadsRetry))
                 }
             }
             .lumenfinButton(.secondary, size: .small)
@@ -426,7 +426,7 @@ public struct HomeView: View {
 
             Spacer(minLength: 8)
 
-            Button("Retry") {
+            Button(L10n.tr(.downloadsRetry)) {
                 Task {
                     await store.refreshBoard()
                 }
@@ -595,10 +595,10 @@ public struct ContinueWatchingListView: View {
                 }
             }
         }
-        .navigationTitle("Continue Watching")
+        .navigationTitle(L10n.tr(.libraryContinueWatching))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .toolbarColorScheme(.dark, for: .navigationBar)
+        .toolbarColorScheme(LumenfinTheme.preferredColorScheme, for: .navigationBar)
         .task(id: hydrationKey) {
             guard !hydrationKey.isEmpty else { return }
             await store.hydrateContinueWatchingMetadataIfNeeded()
@@ -637,6 +637,9 @@ private struct NativeToolbarSearchBar: UIViewRepresentable {
 
     func updateUIView(_ uiView: UISearchBar, context: Context) {
         context.coordinator.parent = self
+        if uiView.placeholder != placeholder {
+            uiView.placeholder = placeholder
+        }
         if uiView.text != text {
             uiView.text = text
         }

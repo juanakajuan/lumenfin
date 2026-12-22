@@ -61,6 +61,9 @@ public struct PlayerTracksSheet: View {
     private let session: PlaybackSession
     private let initialTab: PlayerTracksTab
     private let onClose: (@MainActor () -> Void)?
+    private let activeExternalSubtitle: SubtitleTrack?
+    private let onSelectExternalSubtitle: (@MainActor (SubtitleTrack) -> Void)?
+    private let onDownloadSubtitle: (@MainActor (SubtitleTrack) -> Void)?
 
     @State private var selectedTab: PlayerTracksTab
     @State private var subtitleSection: SubtitlePanelSection = .tracks
@@ -69,18 +72,36 @@ public struct PlayerTracksSheet: View {
     @State private var isLoadingOnlineSubtitles = false
     @State private var hasLoadedOnlineSubtitles = false
     @State private var loadedExternalURLs: Set<URL> = []
+    @State private var selectedExternalSubtitle: SubtitleTrack?
+    @State private var localFeedbackMessage: String?
+    @State private var localFeedbackTask: Task<Void, Never>?
 
     public init(
         controller: KSPlayerController,
         session: PlaybackSession,
         initialTab: PlayerTracksTab = .audio,
-        onClose: (@MainActor () -> Void)? = nil
+        onClose: (@MainActor () -> Void)? = nil,
+        activeExternalSubtitle: SubtitleTrack? = nil,
+        onSelectExternalSubtitle: (@MainActor (SubtitleTrack) -> Void)? = nil,
+        onDownloadSubtitle: (@MainActor (SubtitleTrack) -> Void)? = nil
     ) {
         self.controller = controller
         self.session = session
         self.initialTab = initialTab
         self.onClose = onClose
+        self.activeExternalSubtitle = activeExternalSubtitle
+        self.onSelectExternalSubtitle = onSelectExternalSubtitle
+        self.onDownloadSubtitle = onDownloadSubtitle
         self._selectedTab = State(initialValue: initialTab)
+        self._selectedExternalSubtitle = State(initialValue: activeExternalSubtitle)
+        var seen = Set<String>()
+        var initialSubtitles: [SubtitleTrack] = []
+        for sub in session.stream.subtitles {
+            if seen.insert(sub.url.absoluteString).inserted {
+                initialSubtitles.append(sub)
+            }
+        }
+        self._onlineSubtitles = State(initialValue: initialSubtitles)
     }
 
     private func closeSheet() {
@@ -111,6 +132,19 @@ public struct PlayerTracksSheet: View {
             let label = formatted.isEmpty ? "Other" : formatted
             return label == selectedOnlineLanguage
         }
+    }
+
+    private var downloadableSubtitleTarget: SubtitleTrack? {
+        if let selectedExternalSubtitle, isHTTPDownloadableURL(selectedExternalSubtitle.url) {
+            return selectedExternalSubtitle
+        }
+        if let activeExternalSubtitle, isHTTPDownloadableURL(activeExternalSubtitle.url) {
+            return activeExternalSubtitle
+        }
+        if let firstFiltered = filteredOnlineSubtitles.first(where: { isHTTPDownloadableURL($0.url) }) {
+            return firstFiltered
+        }
+        return onlineSubtitles.first(where: { isHTTPDownloadableURL($0.url) })
     }
 
     public var body: some View {
@@ -153,6 +187,14 @@ public struct PlayerTracksSheet: View {
         .modifier(PlayerSheetNavigation(title: "Audio & Subtitles", onClose: closeSheet))
         .onChange(of: initialTab) { _, newTab in
             selectedTab = newTab
+        }
+        .onChange(of: activeExternalSubtitle) { _, newTrack in
+            if let newTrack {
+                selectedExternalSubtitle = newTrack
+            }
+        }
+        .onDisappear {
+            localFeedbackTask?.cancel()
         }
         .task(id: "\(session.videoId)::\(selectedTab == .subtitles)") {
             guard selectedTab == .subtitles, !hasLoadedOnlineSubtitles else { return }
@@ -332,6 +374,70 @@ public struct PlayerTracksSheet: View {
                 }
             }
 
+            if let localFeedbackMessage {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LumenfinTheme.action)
+                    Text(localFeedbackMessage)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(LumenfinTheme.fgPrimary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 8)
+                .drawerCardSurface()
+            }
+
+            if let target = downloadableSubtitleTarget {
+                let targetState = subtitleDownloadState(for: target.url)
+                let targetLang = PlayerTrack.formatLanguage(target.lang)
+                let targetTitle = targetLang.isEmpty ? subtitleFormatExtension(target.url) : "\(targetLang) · \(subtitleFormatExtension(target.url))"
+                Button {
+                    triggerSubtitleDownload(target)
+                } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: targetState == .none ? "arrow.down.circle" : "checkmark.circle.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(downloadStateTint(targetState))
+                            .frame(width: 20)
+
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            Text(L10n.tr(.playerDownloadSubtitles))
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(LumenfinTheme.fgPrimary)
+                                .lineLimit(1)
+                            Text(targetTitle)
+                                .font(.system(size: 11))
+                                .foregroundStyle(LumenfinTheme.fgTertiary)
+                                .lineLimit(1)
+                        }
+
+                        Spacer(minLength: 6)
+
+                        if targetState == .completed {
+                            Text(L10n.tr(.downloadsCompleted))
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(LumenfinTheme.action)
+                        } else if targetState == .inProgress {
+                            Text(L10n.tr(.downloadsInProgress))
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(LumenfinTheme.accent)
+                        } else {
+                            Image(systemName: "arrow.down")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(LumenfinTheme.fgTertiary)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .drawerCardSurface()
+            }
+
             if isLoadingOnlineSubtitles && onlineSubtitles.isEmpty {
                 emptySectionCard("Searching installed subtitle add-ons...")
             } else if filteredOnlineSubtitles.isEmpty {
@@ -346,23 +452,7 @@ public struct PlayerTracksSheet: View {
                         if index > 0 {
                             drawerRowDivider
                         }
-                        let formattedLang = PlayerTrack.formatLanguage(sub.lang)
-                        let displayTitle = formattedLang.isEmpty ? "Subtitle" : formattedLang
-                        let isLoaded = loadedExternalURLs.contains(sub.url)
-                        drawerTrackRow(
-                            title: displayTitle,
-                            subtitle: sub.url.host ?? sub.url.lastPathComponent,
-                            badge: subtitleFormatExtension(sub.url),
-                            isExternal: true,
-                            isSelected: isLoaded
-                        ) {
-                            controller.addExternalSubtitle(
-                                url: sub.url,
-                                title: displayTitle,
-                                lang: sub.lang
-                            )
-                            loadedExternalURLs.insert(sub.url)
-                        }
+                        onlineSubtitleRow(sub)
                     }
                 }
             }
@@ -489,12 +579,95 @@ public struct PlayerTracksSheet: View {
             : "Subtitles appear earlier than audio"
     }
 
+    private func onlineSubtitleRow(_ sub: SubtitleTrack) -> some View {
+        let formattedLang = PlayerTrack.formatLanguage(sub.lang)
+        let displayTitle = formattedLang.isEmpty ? "Subtitle" : formattedLang
+        let isLoaded = loadedExternalURLs.contains(sub.url) || selectedExternalSubtitle?.url == sub.url
+        let canDownload = isHTTPDownloadableURL(sub.url)
+        let dlState: PlayerSheetDownloadState = canDownload ? subtitleDownloadState(for: sub.url) : .none
+
+        return HStack(spacing: 0) {
+            drawerTrackRow(
+                title: displayTitle,
+                subtitle: sub.url.host ?? sub.url.lastPathComponent,
+                badge: subtitleFormatExtension(sub.url),
+                isExternal: true,
+                isSelected: isLoaded,
+                applySelectionBackground: false
+            ) {
+                controller.addExternalSubtitle(
+                    url: sub.url,
+                    title: displayTitle,
+                    lang: sub.lang
+                )
+                loadedExternalURLs.insert(sub.url)
+                selectedExternalSubtitle = sub
+                onSelectExternalSubtitle?(sub)
+            }
+
+            if canDownload {
+                Button {
+                    triggerSubtitleDownload(sub)
+                } label: {
+                    Image(systemName: dlState == .none ? "arrow.down.circle" : "checkmark.circle.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(downloadStateTint(dlState))
+                        .frame(width: 38, height: 42)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.trailing, 4)
+                .accessibilityLabel("\(L10n.tr(.playerDownloadSubtitles)): \(displayTitle)")
+            }
+        }
+        .background(isLoaded ? LumenfinTheme.accentSoft.opacity(0.65) : Color.clear)
+    }
+
+    private func subtitleDownloadState(for url: URL) -> PlayerSheetDownloadState {
+        sheetDownloadState(for: url, kind: .subtitle, in: store.downloadManager)
+    }
+
+    private func triggerSubtitleDownload(_ track: SubtitleTrack) {
+        if let onDownloadSubtitle {
+            onDownloadSubtitle(track)
+            return
+        }
+        guard isHTTPDownloadableURL(track.url) else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if subtitleDownloadState(for: track.url) == .completed {
+            showLocalFeedback("Subtitles already downloaded")
+            return
+        }
+        if store.downloadManager.startSubtitleDownload(
+            meta: session.meta,
+            episode: session.episode,
+            subtitle: track
+        ) != nil {
+            showLocalFeedback("Downloading subtitles…")
+        }
+    }
+
+    private func showLocalFeedback(_ message: String) {
+        localFeedbackTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.2)) {
+            localFeedbackMessage = message
+        }
+        localFeedbackTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.4))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                localFeedbackMessage = nil
+            }
+        }
+    }
+
     private func drawerTrackRow(
         title: String,
         subtitle: String?,
         badge: String,
         isExternal: Bool,
         isSelected: Bool,
+        applySelectionBackground: Bool = true,
         action: @escaping @MainActor () -> Void
     ) -> some View {
         Button(action: action) {
@@ -548,7 +721,7 @@ public struct PlayerTracksSheet: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(isSelected ? LumenfinTheme.accentSoft.opacity(0.65) : Color.clear)
+            .background((applySelectionBackground && isSelected) ? LumenfinTheme.accentSoft.opacity(0.65) : Color.clear)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -608,6 +781,12 @@ public struct PlayerSettingsSheet: View {
     private let onOpenExternalPlayer: @MainActor (PreferredPlayer) -> Void
     private let onCopyStreamURL: @MainActor () -> Void
     private let onClose: (@MainActor () -> Void)?
+    private let activeExternalSubtitle: SubtitleTrack?
+    private let onDownloadVideo: (@MainActor () -> Void)?
+    private let onDownloadSubtitle: (@MainActor (SubtitleTrack) -> Void)?
+
+    @State private var localFeedbackMessage: String?
+    @State private var localFeedbackTask: Task<Void, Never>?
 
     private let seekSteps: [Int] = [5, 10, 15, 30]
     private let speedPresets: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
@@ -619,7 +798,10 @@ public struct PlayerSettingsSheet: View {
         copiedURL: Bool,
         onOpenExternalPlayer: @escaping @MainActor (PreferredPlayer) -> Void,
         onCopyStreamURL: @escaping @MainActor () -> Void,
-        onClose: (@MainActor () -> Void)? = nil
+        onClose: (@MainActor () -> Void)? = nil,
+        activeExternalSubtitle: SubtitleTrack? = nil,
+        onDownloadVideo: (@MainActor () -> Void)? = nil,
+        onDownloadSubtitle: (@MainActor (SubtitleTrack) -> Void)? = nil
     ) {
         self.controller = controller
         self.session = session
@@ -628,6 +810,20 @@ public struct PlayerSettingsSheet: View {
         self.onOpenExternalPlayer = onOpenExternalPlayer
         self.onCopyStreamURL = onCopyStreamURL
         self.onClose = onClose
+        self.activeExternalSubtitle = activeExternalSubtitle
+        self.onDownloadVideo = onDownloadVideo
+        self.onDownloadSubtitle = onDownloadSubtitle
+    }
+
+    private var isVideoDownloadable: Bool {
+        isHTTPDownloadableURL(session.stream.url)
+    }
+
+    private var downloadableSubtitleTarget: SubtitleTrack? {
+        if let activeExternalSubtitle, isHTTPDownloadableURL(activeExternalSubtitle.url) {
+            return activeExternalSubtitle
+        }
+        return session.stream.subtitles.first(where: { isHTTPDownloadableURL($0.url) })
     }
 
     private func closeSheet() {
@@ -644,6 +840,9 @@ public struct PlayerSettingsSheet: View {
                 playbackSpeedSection
                 seekStepSection
                 videoAndColorSection
+                if isVideoDownloadable || downloadableSubtitleTarget != nil {
+                    downloadsSection
+                }
                 externalPlayersSection
             }
             .padding(.horizontal, 14)
@@ -651,6 +850,9 @@ public struct PlayerSettingsSheet: View {
             .padding(.bottom, 18)
         }
         .modifier(PlayerSheetNavigation(title: "Playback Settings", onClose: closeSheet))
+        .onDisappear {
+            localFeedbackTask?.cancel()
+        }
     }
 
     private var playbackSpeedSection: some View {
@@ -842,6 +1044,176 @@ public struct PlayerSettingsSheet: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(Color.white.opacity(0.05))
         )
+    }
+
+    private var downloadsSection: some View {
+        let videoState = sheetDownloadState(for: session.stream.url, kind: .video, in: store.downloadManager)
+        let subTarget = downloadableSubtitleTarget
+
+        return VStack(alignment: .leading, spacing: 7) {
+            sectionTitle(L10n.tr(.navDownloads).uppercased())
+
+            VStack(spacing: 8) {
+                if isVideoDownloadable {
+                    Button {
+                        triggerVideoDownload()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: videoState == .none ? "arrow.down.circle" : "checkmark.circle.fill")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(downloadStateTint(videoState))
+                                .frame(width: 18)
+
+                            Text(L10n.tr(.playerDownloadVideo))
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(LumenfinTheme.fgPrimary)
+                                .lineLimit(1)
+
+                            Spacer(minLength: 6)
+
+                            downloadTrailingBadge(for: videoState)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if let subTarget {
+                    let subState = sheetDownloadState(for: subTarget.url, kind: .subtitle, in: store.downloadManager)
+                    let langLabel = PlayerTrack.formatLanguage(subTarget.lang)
+
+                    if isVideoDownloadable {
+                        Divider().overlay(LumenfinTheme.borderSubtle)
+                    }
+
+                    Button {
+                        triggerSubtitleDownload(subTarget)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: subState == .none ? "arrow.down.circle" : "checkmark.circle.fill")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(downloadStateTint(subState))
+                                .frame(width: 18)
+
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(L10n.tr(.playerDownloadSubtitles))
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(LumenfinTheme.fgPrimary)
+                                    .lineLimit(1)
+
+                                if !langLabel.isEmpty {
+                                    Text(langLabel)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(LumenfinTheme.fgTertiary)
+                                        .lineLimit(1)
+                                }
+                            }
+
+                            Spacer(minLength: 6)
+
+                            downloadTrailingBadge(for: subState)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if let localFeedbackMessage {
+                    Divider().overlay(LumenfinTheme.borderSubtle)
+
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(LumenfinTheme.action)
+                        Text(localFeedbackMessage)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(LumenfinTheme.fgSecondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                }
+            }
+            .padding(10)
+            .drawerCardSurface()
+        }
+    }
+
+    @ViewBuilder
+    private func downloadTrailingBadge(for state: PlayerSheetDownloadState) -> some View {
+        switch state {
+        case .completed:
+            Text(L10n.tr(.downloadsCompleted))
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(LumenfinTheme.action)
+        case .inProgress:
+            Text(L10n.tr(.downloadsInProgress))
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(LumenfinTheme.accent)
+        case .none:
+            Image(systemName: "arrow.down")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(LumenfinTheme.fgTertiary)
+        }
+    }
+
+    private func triggerVideoDownload() {
+        if let onDownloadVideo {
+            onDownloadVideo()
+            return
+        }
+        guard isVideoDownloadable else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if sheetDownloadState(for: session.stream.url, kind: .video, in: store.downloadManager) == .completed {
+            showLocalFeedback("Already downloaded")
+            return
+        }
+        if store.downloadManager.startVideoDownload(
+            meta: session.meta,
+            episode: session.episode,
+            stream: session.stream
+        ) != nil {
+            showLocalFeedback("Downloading video…")
+        }
+    }
+
+    private func triggerSubtitleDownload(_ track: SubtitleTrack) {
+        if let onDownloadSubtitle {
+            onDownloadSubtitle(track)
+            return
+        }
+        guard isHTTPDownloadableURL(track.url) else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if sheetDownloadState(for: track.url, kind: .subtitle, in: store.downloadManager) == .completed {
+            showLocalFeedback("Subtitles already downloaded")
+            return
+        }
+        if store.downloadManager.startSubtitleDownload(
+            meta: session.meta,
+            episode: session.episode,
+            subtitle: track
+        ) != nil {
+            showLocalFeedback("Downloading subtitles…")
+        }
+    }
+
+    private func showLocalFeedback(_ message: String) {
+        localFeedbackTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.2)) {
+            localFeedbackMessage = message
+        }
+        localFeedbackTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.4))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                localFeedbackMessage = nil
+            }
+        }
     }
 
     private var externalPlayersSection: some View {
@@ -1796,4 +2168,43 @@ private func emptySectionCard(_ message: String) -> some View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
         .drawerCardSurface()
+}
+
+private enum PlayerSheetDownloadState: Equatable, Sendable {
+    case none
+    case inProgress
+    case completed
+}
+
+private func isHTTPDownloadableURL(_ url: URL) -> Bool {
+    guard let scheme = url.scheme?.lowercased() else { return false }
+    return scheme == "http" || scheme == "https"
+}
+
+@MainActor
+private func sheetDownloadState(
+    for url: URL,
+    kind: DownloadKind,
+    in manager: DownloadManager
+) -> PlayerSheetDownloadState {
+    let matching = manager.items.filter { $0.kind == kind && $0.sourceURL == url }
+    if matching.contains(where: { $0.status.isInProgress }) {
+        return .inProgress
+    }
+    if matching.contains(where: { $0.status.isCompleted && manager.fileExists(for: $0) }) {
+        return .completed
+    }
+    return .none
+}
+
+@MainActor
+private func downloadStateTint(_ state: PlayerSheetDownloadState) -> Color {
+    switch state {
+    case .completed:
+        return LumenfinTheme.action
+    case .inProgress:
+        return LumenfinTheme.accent
+    case .none:
+        return LumenfinTheme.fgSecondary
+    }
 }

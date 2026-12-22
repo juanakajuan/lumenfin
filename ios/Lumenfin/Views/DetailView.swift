@@ -26,20 +26,29 @@ public struct DetailView: View {
         let topBarHeight: CGFloat
     }
 
+    private struct EpisodeScrollRequest: Equatable, Sendable {
+        let token: Int
+        let episodeId: String
+    }
+
     private static let heroHeight: CGFloat = 465
     private static let headerCollapseThreshold: CGFloat = 335
 
     @State private var fullMeta: MediaMeta
+    @State private var enrichment: DetailsEnrichment = .empty
     @State private var isLoadingMeta = true
     @State private var metaLoadError: String?
     @State private var selectedSeason: Int?
     @State private var hasUserSelectedSeason = false
+    @State private var prefersSeasonPosters: Bool?
     @State private var isSynopsisExpanded = false
     @State private var episodeSearchQuery = ""
     @State private var selectedTrailerType: String?
     @State private var isHeaderCollapsed = false
     @State private var topBarHeight: CGFloat = 108
     @State private var streamPickerTarget: StreamPickerTarget?
+    @State private var episodeScrollRequest: EpisodeScrollRequest?
+    @State private var episodeScrollToken = 0
 
     public init(meta: MediaMeta, initialEpisodeId: String? = nil) {
         self.initialMeta = meta
@@ -57,6 +66,33 @@ public struct DetailView: View {
 
     private var isMediaWatched: Bool {
         store.isMediaWatched(fullMeta)
+    }
+
+    private var isEpisodeNotificationsEnabled: Bool {
+        fullMeta.isSeries && store.episodeNotificationsEnabled(for: fullMeta)
+    }
+
+    private var mergedCastMembers: [CastMember] {
+        enrichment.mergedCast(for: fullMeta)
+    }
+
+    private var isSeasonPostersVisible: Bool {
+        guard fullMeta.seasons.count > 1 else { return false }
+        if let prefersSeasonPosters {
+            return prefersSeasonPosters
+        }
+        return !enrichment.seasonPosters.isEmpty
+    }
+
+    private var primaryOfflineDownload: DownloadItem? {
+        let videoId = primaryEpisode?.id ?? fullMeta.primaryVideoId
+        if let item = store.downloadManager.localVideoDownload(metaId: fullMeta.id, videoId: videoId) {
+            return item
+        }
+        if initialMeta.id != fullMeta.id {
+            return store.downloadManager.localVideoDownload(metaId: initialMeta.id, videoId: videoId)
+        }
+        return nil
     }
 
     private var primaryEpisode: VideoEpisode? {
@@ -250,25 +286,25 @@ public struct DetailView: View {
 
     private var detailRows: [DetailRowItem] {
         var rows: [DetailRowItem] = []
-        if let status = fullMeta.resolvedStatus {
+        if let status = nonEmptyTrimmed(fullMeta.resolvedStatus) ?? nonEmptyTrimmed(enrichment.status) {
             rows.append(DetailRowItem(id: "status", label: "Status", value: status))
         }
-        if let year = fullMeta.year?.trimmingCharacters(in: .whitespacesAndNewlines), !year.isEmpty {
+        if let year = nonEmptyTrimmed(fullMeta.year) {
             rows.append(DetailRowItem(id: "release", label: "Release Info", value: year))
         }
         if let runtime = fullMeta.formattedRuntime {
             rows.append(DetailRowItem(id: "runtime", label: "Runtime", value: runtime))
         }
-        if let cert = fullMeta.certification?.trimmingCharacters(in: .whitespacesAndNewlines), !cert.isEmpty {
+        if let cert = nonEmptyTrimmed(fullMeta.certification) {
             rows.append(DetailRowItem(id: "certification", label: "Certification", value: cert))
         }
-        if let country = fullMeta.country?.trimmingCharacters(in: .whitespacesAndNewlines), !country.isEmpty {
+        if let country = nonEmptyTrimmed(fullMeta.country) ?? nonEmptyTrimmed(enrichment.country) {
             rows.append(DetailRowItem(id: "country", label: "Origin Country", value: country))
         }
-        if let lang = fullMeta.formattedOriginalLanguage {
+        if let lang = nonEmptyTrimmed(fullMeta.formattedOriginalLanguage) ?? nonEmptyTrimmed(enrichment.language) {
             rows.append(DetailRowItem(id: "language", label: "Original Language", value: lang))
         }
-        if let awards = fullMeta.awards?.trimmingCharacters(in: .whitespacesAndNewlines), !awards.isEmpty {
+        if let awards = nonEmptyTrimmed(fullMeta.awards) {
             rows.append(DetailRowItem(id: "awards", label: "Awards", value: awards))
         }
         return rows
@@ -295,67 +331,75 @@ public struct DetailView: View {
     }
 
     public var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 0) {
-                heroSection
+        ScrollViewReader { scrollProxy in
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 0) {
+                    heroSection
 
-                VStack(alignment: .leading, spacing: 22) {
-                    VStack(alignment: .leading, spacing: 16) {
-                        primaryActionBar
+                    VStack(alignment: .leading, spacing: 22) {
+                        VStack(alignment: .leading, spacing: 16) {
+                            primaryActionBar
 
-                        if let metaLoadError {
-                            metaErrorBanner(message: metaLoadError)
+                            if let metaLoadError {
+                                metaErrorBanner(message: metaLoadError)
+                            }
+
+                            if hasMetadataRow {
+                                metadataSummaryRow
+                            }
+
+                            if !fullMeta.directors.isEmpty || !fullMeta.writers.isEmpty {
+                                creditsLinesSection
+                            }
+
+                            if let description = nonEmptyTrimmed(fullMeta.description) {
+                                synopsisSection(description)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+
+                        if fullMeta.isSeries {
+                            episodesSection
+                                .padding(.horizontal, 16)
                         }
 
-                        if hasMetadataRow {
-                            metadataSummaryRow
+                        if !mergedCastMembers.isEmpty {
+                            castSection
                         }
 
-                        if !fullMeta.directors.isEmpty || !fullMeta.writers.isEmpty {
-                            creditsLinesSection
+                        if !fullMeta.resolvedTrailers.isEmpty {
+                            trailersSection
                         }
 
-                        if let description = fullMeta.description?.trimmingCharacters(in: .whitespacesAndNewlines),
-                           !description.isEmpty
-                        {
-                            synopsisSection(description)
+                        if !detailRows.isEmpty {
+                            detailsTableSection
+                                .padding(.horizontal, 16)
                         }
                     }
-                    .padding(.horizontal, 16)
-
-                    if fullMeta.isSeries {
-                        episodesSection
-                            .padding(.horizontal, 16)
-                    }
-
-                    if !fullMeta.resolvedCastMembers.isEmpty {
-                        castSection
-                    }
-
-                    if !fullMeta.resolvedTrailers.isEmpty {
-                        trailersSection
-                    }
-
-                    if !detailRows.isEmpty {
-                        detailsTableSection
-                            .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 36)
+                }
+            }
+            .onScrollGeometryChange(for: ScrollHeaderMetrics.self) { geo in
+                let insetTop = max(geo.contentInsets.top, 0)
+                let collapsed = (geo.contentOffset.y + insetTop) > Self.headerCollapseThreshold
+                return ScrollHeaderMetrics(collapsed: collapsed, topBarHeight: insetTop)
+            } action: { _, metrics in
+                if metrics.topBarHeight > 44, abs(metrics.topBarHeight - topBarHeight) > 0.5 {
+                    topBarHeight = metrics.topBarHeight
+                }
+                if metrics.collapsed != isHeaderCollapsed {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        isHeaderCollapsed = metrics.collapsed
                     }
                 }
-                .padding(.top, 12)
-                .padding(.bottom, 36)
             }
-        }
-        .onScrollGeometryChange(for: ScrollHeaderMetrics.self) { geo in
-            let insetTop = max(geo.contentInsets.top, 0)
-            let collapsed = (geo.contentOffset.y + insetTop) > Self.headerCollapseThreshold
-            return ScrollHeaderMetrics(collapsed: collapsed, topBarHeight: insetTop)
-        } action: { _, metrics in
-            if metrics.topBarHeight > 44, abs(metrics.topBarHeight - topBarHeight) > 0.5 {
-                topBarHeight = metrics.topBarHeight
-            }
-            if metrics.collapsed != isHeaderCollapsed {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    isHeaderCollapsed = metrics.collapsed
+            .task(id: episodeScrollRequest) {
+                guard let request = episodeScrollRequest else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: 0.3)) {
+                    scrollProxy.scrollTo(request.episodeId, anchor: .center)
                 }
             }
         }
@@ -363,10 +407,10 @@ public struct DetailView: View {
         .overlay(alignment: .top) {
             if isHeaderCollapsed {
                 VStack(spacing: 0) {
-                    Color.black
+                    LumenfinTheme.bgPrimary
                         .frame(height: topBarHeight)
                     Rectangle()
-                        .fill(Color.white.opacity(0.12))
+                        .fill(LumenfinTheme.borderSubtle)
                         .frame(height: 0.5)
                 }
                 .ignoresSafeArea(edges: .top)
@@ -374,7 +418,7 @@ public struct DetailView: View {
                 .transition(.opacity)
             }
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(LumenfinTheme.bgPrimary.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
@@ -394,13 +438,13 @@ public struct DetailView: View {
                         Image(systemName: inLibrary ? "checkmark" : "plus")
                             .font(.system(size: 16, weight: .semibold))
                     }
-                    .tint(inLibrary ? LumenfinTheme.action : .white)
+                    .tint(inLibrary ? LumenfinTheme.action : LumenfinTheme.fgPrimary)
                     .accessibilityLabel(inLibrary ? "Remove from Library" : "Add to Library")
                     .transition(.opacity)
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(LumenfinTheme.preferredColorScheme)
         .sheet(item: $streamPickerTarget) { target in
             StreamPickerSheet(meta: target.meta, episode: target.episode)
         }
@@ -423,13 +467,13 @@ public struct DetailView: View {
             } placeholder: {
                 Text(fullMeta.name)
                     .font(.headline.weight(.bold))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(LumenfinTheme.fgPrimary)
                     .lineLimit(1)
             }
         } else {
             Text(fullMeta.name)
                 .font(.headline.weight(.bold))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(LumenfinTheme.fgPrimary)
                 .lineLimit(1)
         }
     }
@@ -460,8 +504,8 @@ public struct DetailView: View {
                     .init(color: Color.black.opacity(0.0), location: 0.0),
                     .init(color: Color.black.opacity(0.06), location: 0.42),
                     .init(color: Color.black.opacity(0.55), location: 0.68),
-                    .init(color: Color.black.opacity(0.92), location: 0.87),
-                    .init(color: Color.black, location: 1.0),
+                    .init(color: Color.black.opacity(0.90), location: 0.87),
+                    .init(color: LumenfinTheme.isLight ? Color.black.opacity(0.92) : LumenfinTheme.bgPrimary, location: 1.0),
                 ],
                 startPoint: .top,
                 endPoint: .bottom
@@ -552,15 +596,27 @@ public struct DetailView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                 }
-                .foregroundStyle(Color.black)
+                .foregroundStyle(LumenfinTheme.isLight ? Color.white : Color.black)
                 .frame(maxWidth: .infinity)
                 .frame(height: 50)
-                .background(Color.white, in: Capsule())
+                .background(
+                    LumenfinTheme.isLight ? LumenfinTheme.fgPrimary : Color.white,
+                    in: Capsule()
+                )
             }
             .buttonStyle(.plain)
             .accessibilityLabel(primaryActionTitle)
 
             Menu {
+                if let offlineItem = primaryOfflineDownload {
+                    Button {
+                        triggerLightHaptic()
+                        _ = store.startOfflinePlayback(for: offlineItem)
+                    } label: {
+                        Label(L10n.tr(.downloadsPlayOffline), systemImage: "arrow.down.circle.fill")
+                    }
+                }
+
                 Button {
                     triggerLightHaptic()
                     store.toggleLibrary(fullMeta)
@@ -569,6 +625,19 @@ public struct DetailView: View {
                         inLibrary ? "Remove from Library" : "Add to Library",
                         systemImage: inLibrary ? "checkmark.circle.fill" : "plus"
                     )
+                }
+
+                if fullMeta.isSeries {
+                    Button {
+                        handleToggleEpisodeNotifications()
+                    } label: {
+                        Label(
+                            isEpisodeNotificationsEnabled
+                                ? L10n.tr(.detailsEpisodeNotificationsOn)
+                                : L10n.tr(.detailsEpisodeNotificationsOff),
+                            systemImage: isEpisodeNotificationsEnabled ? "bell.fill" : "bell"
+                        )
+                    }
                 }
 
                 Button {
@@ -605,9 +674,13 @@ public struct DetailView: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(LumenfinTheme.fgPrimary)
                     .frame(width: 50, height: 50)
-                    .background(Color.white.opacity(0.14), in: Circle())
+                    .background(LumenfinTheme.surfaceHover, in: Circle())
+                    .overlay(
+                        Circle()
+                            .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 0.75)
+                    )
             }
             .accessibilityLabel("More Options")
         }
@@ -643,10 +716,10 @@ public struct DetailView: View {
                 Task { await loadFullMeta() }
             }
             .font(.caption.weight(.semibold))
-            .foregroundStyle(Color.white)
+            .foregroundStyle(LumenfinTheme.fgPrimary)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .background(Color.white.opacity(0.14), in: Capsule())
+            .background(LumenfinTheme.surfaceHover, in: Capsule())
             .buttonStyle(.plain)
         }
         .padding(12)
@@ -662,31 +735,31 @@ public struct DetailView: View {
 
     private var metadataSummaryRow: some View {
         HStack(spacing: 12) {
-            if let year = fullMeta.year?.trimmingCharacters(in: .whitespacesAndNewlines), !year.isEmpty {
+            if let year = nonEmptyTrimmed(fullMeta.year) {
                 Text(year)
                     .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(LumenfinTheme.fgPrimary)
             }
 
             if let runtime = fullMeta.formattedRuntime {
                 Text(runtime)
                     .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(LumenfinTheme.fgPrimary)
             }
 
-            if let cert = fullMeta.certification?.trimmingCharacters(in: .whitespacesAndNewlines), !cert.isEmpty {
+            if let cert = nonEmptyTrimmed(fullMeta.certification) {
                 Text(cert)
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.84))
+                    .foregroundStyle(LumenfinTheme.fgPrimary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .overlay(
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.32), lineWidth: 1)
+                            .strokeBorder(LumenfinTheme.borderMedium, lineWidth: 1)
                     )
             }
 
-            if let rating = fullMeta.rating?.trimmingCharacters(in: .whitespacesAndNewlines), !rating.isEmpty {
+            if let rating = nonEmptyTrimmed(fullMeta.rating) {
                 HStack(spacing: 5) {
                     Text("IMDb")
                         .font(.system(size: 11, weight: .black))
@@ -700,7 +773,7 @@ public struct DetailView: View {
 
                     Text(rating)
                         .font(.system(size: 15, weight: .bold).monospacedDigit())
-                        .foregroundStyle(LumenfinTheme.imdbGold)
+                        .foregroundStyle(LumenfinTheme.isLight ? LumenfinTheme.fgPrimary : LumenfinTheme.imdbGold)
                 }
             }
 
@@ -731,10 +804,10 @@ public struct DetailView: View {
         let joined = names.joined(separator: ", ")
         let lineText = Text("\(label): ")
             .font(.system(size: 14, weight: .medium))
-            .foregroundStyle(Color.white.opacity(0.55))
+            .foregroundStyle(LumenfinTheme.fgSecondary)
             + Text(joined)
             .font(.system(size: 14, weight: .regular))
-            .foregroundStyle(Color.white.opacity(0.92))
+            .foregroundStyle(LumenfinTheme.fgPrimary)
 
         if names.count == 1, let single = names.first {
             Button {
@@ -768,7 +841,7 @@ public struct DetailView: View {
         return VStack(alignment: .leading, spacing: 6) {
             Text(description)
                 .font(.system(size: 15, weight: .regular))
-                .foregroundStyle(Color.white.opacity(0.88))
+                .foregroundStyle(LumenfinTheme.fgPrimary)
                 .lineSpacing(4)
                 .lineLimit(isSynopsisExpanded ? nil : 4)
                 .fixedSize(horizontal: false, vertical: true)
@@ -781,7 +854,7 @@ public struct DetailView: View {
                 } label: {
                     Text(isSynopsisExpanded ? "Less" : "More")
                         .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.55))
+                        .foregroundStyle(LumenfinTheme.fgSecondary)
                 }
                 .buttonStyle(.plain)
             }
@@ -789,11 +862,11 @@ public struct DetailView: View {
     }
 
     private var castSection: some View {
-        let members = Array(fullMeta.resolvedCastMembers.prefix(20))
+        let members = Array(mergedCastMembers.prefix(20))
         return VStack(alignment: .leading, spacing: 14) {
-            Text("Cast")
+            Text(L10n.tr(.detailsCast))
                 .font(.system(size: 21, weight: .bold))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(LumenfinTheme.fgPrimary)
                 .padding(.horizontal, 16)
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -831,20 +904,20 @@ public struct DetailView: View {
             .clipShape(Circle())
             .overlay(
                 Circle()
-                    .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+                    .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
             )
 
             VStack(spacing: 2) {
                 Text(member.name)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(LumenfinTheme.fgPrimary)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
                 if let character = member.character, !character.isEmpty {
                     Text(character)
                         .font(.system(size: 11.5, weight: .regular))
-                        .foregroundStyle(Color.white.opacity(0.50))
+                        .foregroundStyle(LumenfinTheme.fgSecondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
@@ -856,13 +929,13 @@ public struct DetailView: View {
     private func castInitialsAvatar(_ initials: String) -> some View {
         ZStack {
             LinearGradient(
-                colors: [Color(hex: 0x26262B), Color(hex: 0x151518)],
+                colors: [LumenfinTheme.surfaceHover, LumenfinTheme.cardBg],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
             Text(initials)
                 .font(.system(size: 22, weight: .semibold, design: .rounded))
-                .foregroundStyle(Color.white.opacity(0.74))
+                .foregroundStyle(LumenfinTheme.fgSecondary)
         }
     }
 
@@ -872,9 +945,9 @@ public struct DetailView: View {
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
-                Text("Trailers")
+                Text(L10n.tr(.detailsTrailers))
                     .font(.system(size: 21, weight: .bold))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(LumenfinTheme.fgPrimary)
 
                 if !types.isEmpty {
                     Menu {
@@ -910,10 +983,14 @@ public struct DetailView: View {
                             Image(systemName: "chevron.down")
                                 .font(.system(size: 11, weight: .semibold))
                         }
-                        .foregroundStyle(Color.white.opacity(0.90))
+                        .foregroundStyle(LumenfinTheme.fgPrimary)
                         .padding(.horizontal, 13)
                         .padding(.vertical, 6)
-                        .background(Color.white.opacity(0.11), in: Capsule())
+                        .background(LumenfinTheme.surface, in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 0.75)
+                        )
                     }
                     .buttonStyle(.plain)
                 }
@@ -958,12 +1035,12 @@ public struct DetailView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.75)
+                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 0.75)
                 )
 
             Text(trailer.title)
                 .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(LumenfinTheme.fgPrimary)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(width: 196, alignment: .leading)
@@ -972,19 +1049,19 @@ public struct DetailView: View {
 
     private var trailerPlaceholder: some View {
         ZStack {
-            Color(hex: 0x18181C)
+            LumenfinTheme.cardBg
             Image(systemName: "play.fill")
                 .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.65))
+                .foregroundStyle(LumenfinTheme.fgSecondary)
         }
     }
 
     private var detailsTableSection: some View {
         let rows = detailRows
         return VStack(alignment: .leading, spacing: 6) {
-            Text(fullMeta.isSeries ? "Series Details" : "Movie Details")
+            Text(fullMeta.isSeries ? L10n.tr(.detailsSeriesDetails) : L10n.tr(.detailsMovieDetails))
                 .font(.system(size: 21, weight: .bold))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(LumenfinTheme.fgPrimary)
                 .padding(.bottom, 4)
 
             VStack(spacing: 0) {
@@ -992,20 +1069,20 @@ public struct DetailView: View {
                     HStack(alignment: .firstTextBaseline, spacing: 16) {
                         Text(row.label)
                             .font(.system(size: 14.5, weight: .regular))
-                            .foregroundStyle(Color.white.opacity(0.55))
+                            .foregroundStyle(LumenfinTheme.fgSecondary)
 
                         Spacer(minLength: 12)
 
                         Text(row.value)
                             .font(.system(size: 14.5, weight: .medium))
-                            .foregroundStyle(Color.white.opacity(0.92))
+                            .foregroundStyle(LumenfinTheme.fgPrimary)
                             .multilineTextAlignment(.trailing)
                     }
                     .padding(.vertical, 13)
 
                     if index < rows.count - 1 {
                         Rectangle()
-                            .fill(Color.white.opacity(0.10))
+                            .fill(LumenfinTheme.borderSubtle)
                             .frame(height: 0.5)
                     }
                 }
@@ -1015,13 +1092,46 @@ public struct DetailView: View {
 
     @ViewBuilder
     private var episodesSection: some View {
+        let episodes = displayedEpisodes
+        let today = CalendarYMD.today()
+        let focusInfo = trimmedEpisodeQuery.isEmpty ? focusEpisodeInfo(in: episodes, today: today) : nil
+
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Episodes")
+            HStack(spacing: 10) {
+                Text(L10n.tr(.detailsEpisodes))
                     .font(.system(size: 21, weight: .bold))
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(LumenfinTheme.fgPrimary)
 
                 Spacer()
+
+                if let focusInfo, focusInfo.index > 0 {
+                    let focusCode = focusInfo.episode.shortCode.isEmpty
+                        ? String(format: "E%02d", focusInfo.episode.episode)
+                        : focusInfo.episode.shortCode
+                    Button {
+                        triggerLightHaptic()
+                        requestEpisodeScroll(to: focusInfo.episode)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.down.to.line")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("Jump to \(focusCode)")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                        }
+                        .foregroundStyle(LumenfinTheme.accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            Capsule()
+                                .fill(LumenfinTheme.accentSoft)
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(LumenfinTheme.accentBorder, lineWidth: 0.75)
+                                )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
 
                 if isLoadingMeta && fullMeta.seasons.isEmpty {
                     ProgressView()
@@ -1030,45 +1140,259 @@ public struct DetailView: View {
                 }
             }
 
+            episodeNotificationsRow
+
             if isLoadingMeta && fullMeta.seasons.isEmpty {
                 episodeSkeletonList
             } else if !fullMeta.seasons.isEmpty {
                 if trimmedEpisodeQuery.isEmpty {
                     seasonPickerRow
+
+                    if isSeasonPostersVisible {
+                        seasonPostersRail
+                    }
                 }
 
                 episodeSearchBar
 
-                let episodes = displayedEpisodes
-                let today = CalendarYMD.today()
                 if episodes.isEmpty {
                     Text("No episodes match \"\(trimmedEpisodeQuery)\".")
                         .font(.subheadline)
-                        .foregroundStyle(Color.white.opacity(0.55))
+                        .foregroundStyle(LumenfinTheme.fgSecondary)
                         .padding(16)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color.white.opacity(0.06))
+                                .fill(LumenfinTheme.surface)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 0.75)
+                                )
                         )
                 } else {
                     LazyVStack(spacing: 10) {
                         ForEach(episodes) { episode in
-                            episodeRow(episode, showSeasonCode: !trimmedEpisodeQuery.isEmpty, today: today)
+                            episodeRow(
+                                episode,
+                                showSeasonCode: !trimmedEpisodeQuery.isEmpty,
+                                today: today,
+                                isFocused: focusInfo?.episode.id == episode.id && (focusInfo?.index ?? 0) > 0
+                            )
+                            .id(episodeScrollId(episode))
                         }
                     }
                 }
             } else {
                 Text("No episodes available from installed metadata add-ons.")
                     .font(.subheadline)
-                    .foregroundStyle(Color.white.opacity(0.55))
+                    .foregroundStyle(LumenfinTheme.fgSecondary)
                     .padding(16)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(Color.white.opacity(0.06))
+                            .fill(LumenfinTheme.surface)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 0.75)
+                            )
                     )
             }
+        }
+    }
+
+    private var episodeNotificationsRow: some View {
+        let enabled = isEpisodeNotificationsEnabled
+        return Button(action: handleToggleEpisodeNotifications) {
+            HStack(spacing: 10) {
+                Image(systemName: enabled ? "bell.fill" : "bell")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(enabled ? LumenfinTheme.accent : LumenfinTheme.fgSecondary)
+                    .frame(width: 30, height: 30)
+                    .background(
+                        Circle()
+                            .fill(enabled ? LumenfinTheme.accentSoft : LumenfinTheme.surfaceHover)
+                    )
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(L10n.tr(.detailsEpisodeNotifications))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(LumenfinTheme.fgPrimary)
+                        .lineLimit(1)
+
+                    Text(
+                        enabled
+                            ? L10n.tr(.detailsEpisodeNotificationsOn)
+                            : L10n.tr(.detailsEpisodeNotificationsOff)
+                    )
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(enabled ? LumenfinTheme.accent : LumenfinTheme.fgSecondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .background(
+                        Capsule()
+                            .fill(enabled ? LumenfinTheme.accentSoft : LumenfinTheme.surfaceHover)
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(
+                                        enabled ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
+                                        lineWidth: 0.75
+                                    )
+                            )
+                    )
+                }
+
+                Spacer(minLength: 8)
+
+                Image(systemName: enabled ? "checkmark.circle.fill" : "bell.badge")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(enabled ? LumenfinTheme.accent : LumenfinTheme.fgMuted)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(LumenfinTheme.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(
+                                enabled ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
+                                lineWidth: 0.75
+                            )
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(L10n.tr(.detailsEpisodeNotifications))
+        .accessibilityValue(
+            enabled
+                ? L10n.tr(.detailsEpisodeNotificationsOn)
+                : L10n.tr(.detailsEpisodeNotificationsOff)
+        )
+    }
+
+    private var seasonPostersRail: some View {
+        let currentSeason = activeSeason
+        return ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 10) {
+                    ForEach(fullMeta.seasons, id: \.self) { season in
+                        seasonPosterCard(season: season, isSelected: season == currentSeason)
+                            .id(season)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .onAppear {
+                if let currentSeason {
+                    proxy.scrollTo(currentSeason, anchor: .center)
+                }
+            }
+            .onChange(of: currentSeason) { _, nextSeason in
+                if let nextSeason {
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        proxy.scrollTo(nextSeason, anchor: .center)
+                    }
+                }
+            }
+            .onChange(of: fullMeta.seasons) { _, _ in
+                if let currentSeason {
+                    proxy.scrollTo(currentSeason, anchor: .center)
+                }
+            }
+        }
+    }
+
+    private func seasonPosterCard(season: Int, isSelected: Bool) -> some View {
+        let posterURL = enrichment.seasonPosters[season] ?? fullMeta.poster
+        let stats = store.seasonWatchStats(for: fullMeta, season: season)
+        let label = season == 0 ? "Specials" : "Season \(season)"
+        let countSummary: String = {
+            guard stats.total > 0 else { return "" }
+            if stats.allReleasedWatched {
+                return "\(stats.total)/\(stats.total)"
+            }
+            if stats.watched > 0 {
+                return "\(stats.watched)/\(stats.total)"
+            }
+            return "\(stats.total) ep"
+        }()
+
+        return Button {
+            triggerLightHaptic()
+            selectSeason(season)
+        } label: {
+            ZStack(alignment: .bottomLeading) {
+                Color.clear
+                    .frame(width: 82, height: 122)
+                    .overlay {
+                        if let posterURL {
+                            CachedAsyncImage(url: posterURL, maxPixelSize: 280) { image in
+                                image
+                                    .resizable()
+                                    .scaledToFill()
+                            } placeholder: {
+                                seasonPosterFallback(season: season)
+                            }
+                        } else {
+                            seasonPosterFallback(season: season)
+                        }
+                    }
+
+                LumenfinTheme.cardBottomScrim
+                    .allowsHitTesting(false)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(label)
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(1)
+
+                    if !countSummary.isEmpty {
+                        Text(countSummary)
+                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(stats.allReleasedWatched ? LumenfinTheme.action : Color.white.opacity(0.75))
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 7)
+                .padding(.bottom, 6)
+            }
+            .frame(width: 82, height: 122)
+            .overlay(alignment: .topTrailing) {
+                if stats.allReleasedWatched {
+                    Circle()
+                        .fill(LumenfinTheme.action)
+                        .frame(width: 18, height: 18)
+                        .overlay {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(Color.white)
+                        }
+                        .padding(5)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? LumenfinTheme.accent : LumenfinTheme.borderSubtle,
+                        lineWidth: isSelected ? 2 : 0.75
+                    )
+            )
+            .opacity(isSelected ? 1.0 : 0.82)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private func seasonPosterFallback(season: Int) -> some View {
+        ZStack {
+            LumenfinTheme.cardBg
+            Text(season == 0 ? "SP" : "S\(season)")
+                .font(.headline.weight(.bold).monospacedDigit())
+                .foregroundStyle(LumenfinTheme.fgSecondary)
         }
     }
 
@@ -1076,11 +1400,11 @@ public struct DetailView: View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(.subheadline)
-                .foregroundStyle(Color.white.opacity(0.48))
+                .foregroundStyle(LumenfinTheme.fgTertiary)
 
             TextField("Search episodes (title, S01E02, date)…", text: $episodeSearchQuery)
                 .font(.subheadline)
-                .foregroundStyle(Color.white)
+                .foregroundStyle(LumenfinTheme.fgPrimary)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
@@ -1091,7 +1415,7 @@ public struct DetailView: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.subheadline)
-                        .foregroundStyle(Color.white.opacity(0.48))
+                        .foregroundStyle(LumenfinTheme.fgTertiary)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Clear episode search")
@@ -1101,10 +1425,10 @@ public struct DetailView: View {
         .padding(.vertical, 9)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.white.opacity(0.07))
+                .fill(LumenfinTheme.surface)
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.75)
+                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 0.75)
                 )
         )
     }
@@ -1126,7 +1450,7 @@ public struct DetailView: View {
                 .padding(10)
                 .background(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color.white.opacity(0.06))
+                        .fill(LumenfinTheme.surface)
                 )
             }
         }
@@ -1146,9 +1470,7 @@ public struct DetailView: View {
             Menu {
                 ForEach(fullMeta.seasons, id: \.self) { season in
                     Button {
-                        hasUserSelectedSeason = true
-                        selectedSeason = season
-                        store.setRememberedSeason(season, for: fullMeta.id)
+                        selectSeason(season)
                     } label: {
                         HStack {
                             Text(season == 0 ? "Specials" : "Season \(season)")
@@ -1165,10 +1487,14 @@ public struct DetailView: View {
                     Image(systemName: "chevron.down")
                         .font(.system(size: 11, weight: .semibold))
                 }
-                .foregroundStyle(Color.white)
+                .foregroundStyle(LumenfinTheme.fgPrimary)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .background(Color.white.opacity(0.11), in: Capsule())
+                .background(LumenfinTheme.surface, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 0.75)
+                )
             }
             .buttonStyle(.plain)
 
@@ -1185,17 +1511,44 @@ public struct DetailView: View {
                 } else if stats.watched > 0 {
                     Text("\(stats.watched)/\(stats.total) watched")
                         .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(Color.white.opacity(0.65))
+                        .foregroundStyle(LumenfinTheme.fgSecondary)
                         .fixedSize()
                 } else {
                     Text("\(stats.total) \(stats.total == 1 ? "episode" : "episodes")")
                         .font(.caption.weight(.medium).monospacedDigit())
-                        .foregroundStyle(Color.white.opacity(0.50))
+                        .foregroundStyle(LumenfinTheme.fgTertiary)
                         .fixedSize()
                 }
             }
 
             Spacer(minLength: 4)
+
+            if fullMeta.seasons.count > 1 {
+                Button {
+                    triggerLightHaptic()
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        prefersSeasonPosters = !isSeasonPostersVisible
+                    }
+                } label: {
+                    Image(systemName: isSeasonPostersVisible ? "rectangle.stack.fill" : "rectangle.stack")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(isSeasonPostersVisible ? LumenfinTheme.accent : LumenfinTheme.fgSecondary)
+                        .frame(width: 34, height: 34)
+                        .background(
+                            isSeasonPostersVisible ? LumenfinTheme.accentSoft : LumenfinTheme.surface,
+                            in: Circle()
+                        )
+                        .overlay(
+                            Circle()
+                                .strokeBorder(
+                                    isSeasonPostersVisible ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
+                                    lineWidth: 0.75
+                                )
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.tr(.detailsSeasons))
+            }
 
             if let currentSeason, let stats, stats.total > 0 {
                 let seasonName = currentSeason == 0 ? "Specials" : "Season \(currentSeason)"
@@ -1234,16 +1587,25 @@ public struct DetailView: View {
                 } label: {
                     Image(systemName: stats.allReleasedWatched ? "checkmark.circle.fill" : "ellipsis")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(stats.allReleasedWatched ? LumenfinTheme.action : Color.white.opacity(0.75))
+                        .foregroundStyle(stats.allReleasedWatched ? LumenfinTheme.action : LumenfinTheme.fgSecondary)
                         .frame(width: 34, height: 34)
-                        .background(Color.white.opacity(0.10), in: Circle())
+                        .background(LumenfinTheme.surface, in: Circle())
+                        .overlay(
+                            Circle()
+                                .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 0.75)
+                        )
                 }
                 .accessibilityLabel("Season Watched Options")
             }
         }
     }
 
-    private func episodeRow(_ episode: VideoEpisode, showSeasonCode: Bool, today: CalendarYMD) -> some View {
+    private func episodeRow(
+        _ episode: VideoEpisode,
+        showSeasonCode: Bool,
+        today: CalendarYMD,
+        isFocused: Bool
+    ) -> some View {
         let episodeHistory = store.historyEntry(for: fullMeta, episode: episode)
         let watched = episodeHistory?.watched ?? store.isEpisodeWatched(for: fullMeta, episode: episode)
         let rawProgress = episodeHistory?.progress ?? 0
@@ -1258,6 +1620,10 @@ public struct DetailView: View {
         let hasEarlierUnwatched = store.hasUnwatchedEpisodesBefore(meta: fullMeta, episode: episode)
         let seasonStats = store.seasonWatchStats(for: fullMeta, season: episode.season)
         let seasonName = episode.season == 0 ? "Specials" : "Season \(episode.season)"
+        let episodeKey = EpisodeKey(season: episode.season, episode: episode.episode)
+        let episodeRating = enrichment.episodeRatings[episodeKey]
+        let episodeRuntime = enrichment.episodeRuntimes[episodeKey]
+        let offlineDownloadItem = offlineDownload(for: episode)
 
         return HStack(alignment: .center, spacing: 10) {
             Button {
@@ -1272,16 +1638,16 @@ public struct DetailView: View {
                     )
 
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 5) {
                             Text(badgeCode)
                                 .font(.caption2.weight(.bold).monospacedDigit())
-                                .foregroundStyle(watched ? LumenfinTheme.action : Color.white)
+                                .foregroundStyle(watched ? LumenfinTheme.action : LumenfinTheme.fgPrimary)
                                 .fixedSize()
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(
                                     Capsule()
-                                        .fill(watched ? LumenfinTheme.actionSoft : Color.white.opacity(0.14))
+                                        .fill(watched ? LumenfinTheme.actionSoft : LumenfinTheme.surfaceHover)
                                         .overlay(
                                             Capsule()
                                                 .strokeBorder(
@@ -1325,24 +1691,49 @@ public struct DetailView: View {
                             } else if isTBA {
                                 Text("TBA")
                                     .font(.system(size: 9, weight: .bold))
-                                    .foregroundStyle(Color.white.opacity(0.55))
+                                    .foregroundStyle(LumenfinTheme.fgSecondary)
                                     .fixedSize()
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background(
                                         Capsule()
-                                            .fill(Color.white.opacity(0.08))
+                                            .fill(LumenfinTheme.surfaceHover)
                                             .overlay(
                                                 Capsule()
-                                                    .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
+                                                    .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
                                             )
                                     )
+                            }
+
+                            if offlineDownloadItem != nil {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(LumenfinTheme.action)
+                                    .accessibilityLabel(L10n.tr(.downloadsCompleted))
+                            }
+
+                            if let episodeRating, !episodeRating.isEmpty {
+                                HStack(spacing: 2) {
+                                    Image(systemName: "star.fill")
+                                        .font(.system(size: 8.5, weight: .bold))
+                                    Text(episodeRating)
+                                        .font(.caption2.weight(.bold).monospacedDigit())
+                                }
+                                .foregroundStyle(LumenfinTheme.imdbGold)
+                                .fixedSize()
+                            }
+
+                            if let episodeRuntime, !episodeRuntime.isEmpty {
+                                Text(episodeRuntime)
+                                    .font(.caption2.weight(.medium).monospacedDigit())
+                                    .foregroundStyle(LumenfinTheme.fgTertiary)
+                                    .fixedSize()
                             }
 
                             if let airDate = formattedReleaseDate(episode.released) {
                                 Text(airDate)
                                     .font(.caption2)
-                                    .foregroundStyle(Color.white.opacity(0.45))
+                                    .foregroundStyle(LumenfinTheme.fgTertiary)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
                                     .layoutPriority(-1)
@@ -1351,15 +1742,13 @@ public struct DetailView: View {
 
                         Text(episode.title.isEmpty ? "Episode \(episode.episode)" : episode.title)
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(watched ? Color.white.opacity(0.65) : Color.white)
+                            .foregroundStyle(watched ? LumenfinTheme.fgSecondary : LumenfinTheme.fgPrimary)
                             .lineLimit(1)
 
-                        if let desc = episode.description?.trimmingCharacters(in: .whitespacesAndNewlines),
-                           !desc.isEmpty
-                        {
+                        if let desc = nonEmptyTrimmed(episode.description) {
                             Text(desc)
                                 .font(.caption)
-                                .foregroundStyle(watched ? Color.white.opacity(0.42) : Color.white.opacity(0.62))
+                                .foregroundStyle(watched ? LumenfinTheme.fgMuted : LumenfinTheme.fgSecondary)
                                 .lineLimit(2)
                                 .multilineTextAlignment(.leading)
                         }
@@ -1376,7 +1765,7 @@ public struct DetailView: View {
             } label: {
                 Image(systemName: watched ? "checkmark.circle.fill" : "checkmark.circle")
                     .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(watched ? LumenfinTheme.action : Color.white.opacity(0.40))
+                    .foregroundStyle(watched ? LumenfinTheme.action : LumenfinTheme.fgTertiary)
                     .frame(width: 32, height: 32)
             }
             .buttonStyle(.plain)
@@ -1386,16 +1775,29 @@ public struct DetailView: View {
         .padding(10)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.white.opacity(0.055))
+                .fill(LumenfinTheme.surface)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(
-                    watched ? LumenfinTheme.actionBorder.opacity(0.45) : Color.white.opacity(0.08),
-                    lineWidth: 0.75
+                    watched
+                        ? LumenfinTheme.actionBorder.opacity(0.6)
+                        : (isFocused ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle),
+                    lineWidth: isFocused && !watched ? 1 : 0.75
                 )
         )
         .contextMenu {
+            if let offlineDownloadItem {
+                Button {
+                    triggerLightHaptic()
+                    _ = store.startOfflinePlayback(for: offlineDownloadItem)
+                } label: {
+                    Label(L10n.tr(.downloadsPlayOffline), systemImage: "arrow.down.circle.fill")
+                }
+
+                Divider()
+            }
+
             Button {
                 triggerLightHaptic()
                 store.markWatched(meta: fullMeta, episode: episode, watched: !watched)
@@ -1474,7 +1876,7 @@ public struct DetailView: View {
                         Text("Spoiler hidden")
                             .font(.system(size: 9, weight: .semibold))
                     }
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
+                    .foregroundStyle(Color.white)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
                     .background(
@@ -1482,7 +1884,7 @@ public struct DetailView: View {
                             .fill(LumenfinTheme.overlayBadge)
                             .overlay(
                                 Capsule()
-                                    .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
+                                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
                             )
                     )
                 } else {
@@ -1492,7 +1894,7 @@ public struct DetailView: View {
                         .overlay {
                             Image(systemName: "play.fill")
                                 .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(LumenfinTheme.fgPrimary)
+                                .foregroundStyle(Color.white)
                                 .offset(x: 1)
                         }
                         .opacity(watched ? 0.72 : 1.0)
@@ -1540,12 +1942,112 @@ public struct DetailView: View {
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(watched ? LumenfinTheme.actionBorder.opacity(0.6) : Color.white.opacity(0.10), lineWidth: 0.75)
+                    .strokeBorder(
+                        watched ? LumenfinTheme.actionBorder.opacity(0.6) : LumenfinTheme.borderSubtle,
+                        lineWidth: 0.75
+                    )
             )
     }
 
     private func triggerLightHaptic() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func nonEmptyTrimmed(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty
+        else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private func episodeScrollId(_ episode: VideoEpisode) -> String {
+        "episode::\(episode.id)"
+    }
+
+    private func requestEpisodeScroll(to episode: VideoEpisode) {
+        episodeScrollToken += 1
+        episodeScrollRequest = EpisodeScrollRequest(
+            token: episodeScrollToken,
+            episodeId: episodeScrollId(episode)
+        )
+    }
+
+    private func selectSeason(_ season: Int) {
+        let changed = activeSeason != season
+        hasUserSelectedSeason = true
+        selectedSeason = season
+        store.setRememberedSeason(season, for: fullMeta.id)
+
+        if changed && trimmedEpisodeQuery.isEmpty {
+            let seasonEpisodes = fullMeta.episodes(in: season)
+            let today = CalendarYMD.today()
+            if let focus = focusEpisodeInfo(in: seasonEpisodes, today: today),
+               focus.index > 0
+            {
+                requestEpisodeScroll(to: focus.episode)
+            }
+        }
+    }
+
+    private func focusEpisodeInfo(
+        in episodes: [VideoEpisode],
+        today: CalendarYMD
+    ) -> (index: Int, episode: VideoEpisode)? {
+        guard !episodes.isEmpty else { return nil }
+
+        if let history = historyEntry, !history.watched, history.progress > 0 {
+            if let idx = episodes.firstIndex(where: { $0.id == history.videoId }) {
+                return (idx, episodes[idx])
+            }
+            if let season = history.season,
+               let epNum = history.episode,
+               let idx = episodes.firstIndex(where: { $0.season == season && $0.episode == epNum })
+            {
+                return (idx, episodes[idx])
+            }
+        }
+
+        if let idx = episodes.firstIndex(where: { episode in
+            guard let epHistory = store.historyEntry(for: fullMeta, episode: episode) else {
+                return false
+            }
+            return !epHistory.watched && epHistory.progress > 0.01
+        }) {
+            return (idx, episodes[idx])
+        }
+
+        if let idx = episodes.firstIndex(where: { episode in
+            let epHistory = store.historyEntry(for: fullMeta, episode: episode)
+            let watched = epHistory?.watched ?? store.isEpisodeWatched(for: fullMeta, episode: episode)
+            let parsedRelease = episode.released.flatMap { CalendarYMD.parse($0) }
+            let isUpcoming = parsedRelease?.isFuture(from: today) ?? false
+            return !watched && !isUpcoming
+        }) {
+            return (idx, episodes[idx])
+        }
+
+        return (0, episodes[0])
+    }
+
+    private func offlineDownload(for episode: VideoEpisode) -> DownloadItem? {
+        if let item = store.downloadManager.localVideoDownload(metaId: fullMeta.id, videoId: episode.id) {
+            return item
+        }
+        if initialMeta.id != fullMeta.id {
+            return store.downloadManager.localVideoDownload(metaId: initialMeta.id, videoId: episode.id)
+        }
+        return nil
+    }
+
+    private func handleToggleEpisodeNotifications() {
+        triggerLightHaptic()
+        let appStore = store
+        let targetMeta = fullMeta
+        Task { @MainActor in
+            _ = await appStore.toggleEpisodeNotifications(for: targetMeta)
+        }
     }
 
     private var episodeThumbnailFallback: some View {
@@ -1594,12 +2096,33 @@ public struct DetailView: View {
     private func loadFullMeta() async {
         isLoadingMeta = true
         metaLoadError = nil
+        enrichment = .empty
         applyDefaultSeason(for: fullMeta)
 
+        let appStore = store
+        let seedMeta = fullMeta
+        let shouldPreloadEnrichment = DetailsEnrichmentService.resolveImdbId(for: seedMeta) != nil
+            || !seedMeta.resolvedCastMembers.isEmpty
+        async let earlyEnrichment: DetailsEnrichment? = shouldPreloadEnrichment
+            ? await appStore.enrichDetails(for: seedMeta)
+            : nil
+
         do {
-            let loaded = try await store.fetchFullMeta(for: initialMeta)
+            let loaded = try await appStore.fetchFullMeta(for: initialMeta)
             fullMeta = loaded
             applyDefaultSeason(for: loaded)
+            isLoadingMeta = false
+
+            if let early = await earlyEnrichment, !Task.isCancelled, !early.isEmpty {
+                enrichment = enrichment.merged(with: early)
+            }
+            if !Task.isCancelled {
+                let fullEnrichment = await appStore.enrichDetails(for: loaded)
+                if !Task.isCancelled, !fullEnrichment.isEmpty {
+                    enrichment = enrichment.merged(with: fullEnrichment)
+                }
+            }
+            return
         } catch is CancellationError {
             return
         } catch {
@@ -1607,6 +2130,9 @@ public struct DetailView: View {
         }
 
         isLoadingMeta = false
+        if let early = await earlyEnrichment, !Task.isCancelled, !early.isEmpty {
+            enrichment = enrichment.merged(with: early)
+        }
     }
 
     private func applyDefaultSeason(for meta: MediaMeta) {

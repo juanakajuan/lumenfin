@@ -48,7 +48,7 @@ public struct LumenfinApp: App {
             RootTabView()
                 .environment(store)
                 .tint(LumenfinTheme.accent)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(LumenfinTheme.preferredColorScheme)
         }
     }
 }
@@ -74,19 +74,19 @@ public struct RootTabView: View {
 
         ZStack {
             TabView(selection: $navigation.selectedTab) {
-                Tab(AppTab.home.title, systemImage: "house", value: AppTab.home) {
+                Tab(AppTab.home.localizedTitle, systemImage: "house", value: AppTab.home) {
                     HomeView()
                 }
-                Tab(AppTab.discover.title, systemImage: "safari", value: AppTab.discover) {
+                Tab(AppTab.discover.localizedTitle, systemImage: "safari", value: AppTab.discover) {
                     DiscoverView()
                 }
-                Tab(AppTab.library.title, systemImage: "rectangle.stack", value: AppTab.library) {
+                Tab(AppTab.library.localizedTitle, systemImage: "rectangle.stack", value: AppTab.library) {
                     LibraryView()
                 }
-                Tab(AppTab.calendar.title, systemImage: "calendar", value: AppTab.calendar) {
+                Tab(AppTab.calendar.localizedTitle, systemImage: "calendar", value: AppTab.calendar) {
                     CalendarView()
                 }
-                Tab(AppTab.addons.title, systemImage: "gearshape", value: AppTab.addons) {
+                Tab(AppTab.addons.localizedTitle, systemImage: "gearshape", value: AppTab.addons) {
                     AddonsSettingsView()
                 }
             }

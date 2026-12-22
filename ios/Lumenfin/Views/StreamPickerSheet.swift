@@ -144,6 +144,13 @@ public struct StreamPickerSheet: View {
                 .padding(.horizontal)
                 .padding(.vertical, 6)
 
+                if let downloaded = store.downloadManager.localVideoDownload(metaId: meta.id, videoId: videoId) {
+                    offlineDownloadBanner(for: downloaded)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 4)
+                        .padding(.bottom, 6)
+                }
+
                 contentView
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -340,14 +347,59 @@ public struct StreamPickerSheet: View {
         .scrollContentBackground(.hidden)
     }
 
+    private func offlineDownloadBanner(for downloaded: DownloadItem) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            dismiss()
+            _ = store.startOfflinePlayback(for: downloaded)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(LumenfinTheme.action)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Downloaded — \(L10n.tr(.downloadsPlayOffline))")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(LumenfinTheme.fgPrimary)
+                        .lineLimit(1)
+
+                    Text(downloaded.formattedSizeSummary)
+                        .font(.caption.weight(.medium).monospacedDigit())
+                        .foregroundStyle(LumenfinTheme.fgSecondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Image(systemName: "play.fill")
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(LumenfinTheme.action))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(LumenfinTheme.actionSoft)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(LumenfinTheme.actionBorder, lineWidth: 1)
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     private func streamRow(_ row: StreamRowModel, hideAddonBadge: Bool) -> some View {
         let stream = row.stream
         let isLastUsed = row.isLastUsed
+        let downloadable = isDownloadableStream(stream)
 
-        return Button {
-            handleSelection(stream)
-        } label: {
-            HStack(alignment: .center, spacing: 12) {
+        return HStack(alignment: .center, spacing: 10) {
+            Button {
+                handleSelection(stream)
+            } label: {
                 VStack(alignment: .leading, spacing: 6) {
                     badgeRow(for: row, hideAddonBadge: hideAddonBadge)
 
@@ -368,7 +420,17 @@ public struct StreamPickerSheet: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
 
+            if downloadable {
+                streamDownloadButton(for: stream)
+            }
+
+            Button {
+                handleSelection(stream)
+            } label: {
                 Image(systemName: stream.external ? "arrow.up.right" : "play.fill")
                     .font(.system(size: stream.external ? 12 : 12.5, weight: .bold))
                     .foregroundStyle(stream.external ? LumenfinTheme.fgPrimary : LumenfinTheme.action)
@@ -385,11 +447,19 @@ public struct StreamPickerSheet: View {
                             )
                     )
             }
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
         .listRowBackground(isLastUsed ? LumenfinTheme.accentSoft : nil)
         .contextMenu {
+            if downloadable {
+                Button {
+                    startDownload(for: stream)
+                } label: {
+                    Label(L10n.tr(.playerDownloadVideo), systemImage: "arrow.down.circle")
+                }
+                .disabled(isStreamDownloading(stream))
+            }
+
             Button {
                 UIPasteboard.general.string = stream.url.absoluteString
                 showCopiedToast("Copied stream URL")
@@ -408,6 +478,89 @@ public struct StreamPickerSheet: View {
                     }
                 }
             }
+        }
+    }
+
+    private func isDownloadableStream(_ stream: StreamSource) -> Bool {
+        guard let scheme = stream.url.scheme?.lowercased() else {
+            return false
+        }
+        return scheme == "http" || scheme == "https"
+    }
+
+    private func isStreamDownloading(_ stream: StreamSource) -> Bool {
+        store.downloadManager.items.contains {
+            $0.sourceURL == stream.url && $0.status.isInProgress
+        }
+    }
+
+    private func isStreamDownloaded(_ stream: StreamSource) -> Bool {
+        store.downloadManager.items.contains {
+            $0.sourceURL == stream.url
+                && $0.status.isCompleted
+                && store.downloadManager.fileExists(for: $0)
+        }
+    }
+
+    @ViewBuilder
+    private func streamDownloadButton(for stream: StreamSource) -> some View {
+        let downloading = isStreamDownloading(stream)
+        let downloaded = isStreamDownloaded(stream)
+
+        Button {
+            if downloading {
+                showCopiedToast("Download in progress")
+            } else if downloaded {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                showCopiedToast("Already downloaded")
+            } else {
+                startDownload(for: stream)
+            }
+        } label: {
+            Group {
+                if downloading {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(LumenfinTheme.accent)
+                } else if downloaded {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(LumenfinTheme.action)
+                } else {
+                    Image(systemName: "arrow.down.circle")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(LumenfinTheme.fgSecondary)
+                }
+            }
+            .frame(width: 30, height: 30)
+            .background(
+                Circle()
+                    .fill(
+                        downloading
+                            ? LumenfinTheme.accentSoft
+                            : (downloaded ? LumenfinTheme.actionSoft : LumenfinTheme.surface)
+                    )
+                    .overlay(
+                        Circle()
+                            .strokeBorder(
+                                downloading
+                                    ? LumenfinTheme.accentBorder
+                                    : (downloaded ? LumenfinTheme.actionBorder : LumenfinTheme.borderSubtle),
+                                lineWidth: 1
+                            )
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(L10n.tr(.playerDownloadVideo))
+    }
+
+    private func startDownload(for stream: StreamSource) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if store.downloadManager.startVideoDownload(meta: meta, episode: episode, stream: stream) != nil {
+            showCopiedToast("Download started")
+        } else {
+            showCopiedToast("Unable to start download")
         }
     }
 

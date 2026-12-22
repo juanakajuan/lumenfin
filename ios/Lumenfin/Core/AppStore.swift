@@ -64,6 +64,9 @@ public final class AppStore {
     }
     public private(set) var searchHistory: [String] = []
     public private(set) var rememberedSeasons: [String: Int] = [:]
+    public private(set) var episodeNotifications: Set<String> = []
+    public private(set) var notifiedEpisodes: Set<String> = []
+    public let downloadManager = DownloadManager()
 
     public var preferredPlayer: PreferredPlayer = .inApp {
         didSet {
@@ -107,7 +110,17 @@ public final class AppStore {
 
     public var themeId: String = "monochrome" {
         didSet {
+            AppThemeState.shared.apply(themeId: themeId)
             if hasLoadedProfile, themeId != oldValue {
+                scheduleSave()
+            }
+        }
+    }
+
+    public var interfaceLanguage: String = "en" {
+        didSet {
+            AppLanguageState.shared.apply(languageCode: interfaceLanguage)
+            if hasLoadedProfile, interfaceLanguage != oldValue {
                 scheduleSave()
             }
         }
@@ -329,6 +342,8 @@ public final class AppStore {
         self.addonClient = AddonClient()
         self.profileURL = Self.makeProfileURL()
         loadProfile()
+        AppThemeState.shared.apply(themeId: themeId)
+        AppLanguageState.shared.apply(languageCode: interfaceLanguage)
         self.hasLoadedProfile = true
     }
 
@@ -336,6 +351,8 @@ public final class AppStore {
         self.addonClient = AddonClient()
         self.profileURL = profileURL
         loadProfile()
+        AppThemeState.shared.apply(themeId: themeId)
+        AppLanguageState.shared.apply(languageCode: interfaceLanguage)
         self.hasLoadedProfile = true
     }
 
@@ -363,6 +380,7 @@ public final class AppStore {
         )
         var data = ProfileData(
             themeId: themeId,
+            interfaceLanguage: interfaceLanguage,
             spotlightAutoplay: spotlightAutoplay
         )
         if copyAddons {
@@ -1230,6 +1248,104 @@ public final class AppStore {
             calendarError = "Could not refresh episode schedules from installed add-ons."
         }
         calendarLastUpdated = Date()
+        await evaluateEpisodeNotifications()
+    }
+
+    public func enrichDetails(for meta: MediaMeta) async -> DetailsEnrichment {
+        await DetailsEnrichmentService.shared.enrich(meta: meta)
+    }
+
+    public func episodeNotificationsEnabled(for meta: MediaMeta) -> Bool {
+        let key = EpisodeNotificationEngine.libraryKey(kind: meta.kind, id: meta.id)
+        return episodeNotifications.contains(key)
+    }
+
+    @discardableResult
+    public func toggleEpisodeNotifications(for meta: MediaMeta) async -> Bool {
+        let key = EpisodeNotificationEngine.libraryKey(kind: meta.kind, id: meta.id)
+        if episodeNotifications.contains(key) {
+            episodeNotifications.remove(key)
+            scheduleSave()
+            await evaluateEpisodeNotifications()
+            return false
+        }
+        episodeNotifications.insert(key)
+        if !isInLibrary(meta) {
+            toggleLibrary(meta)
+        }
+        scheduleSave()
+        #if canImport(UserNotifications)
+        _ = await EpisodeNotificationScheduler.shared.requestAuthorizationIfNeeded()
+        #endif
+        await evaluateEpisodeNotifications()
+        return true
+    }
+
+    public func evaluateEpisodeNotifications() async {
+        let today = CalendarYMD.today()
+        let alerts = EpisodeNotificationEngine.collectNewEpisodeAlerts(
+            library: library,
+            history: history,
+            subscribedKeys: episodeNotifications,
+            alreadyNotifiedVideoIds: notifiedEpisodes,
+            today: today,
+            windowDays: 7
+        )
+        let upcoming = EpisodeNotificationEngine.collectUpcomingEpisodeAlerts(
+            library: library,
+            history: history,
+            subscribedKeys: episodeNotifications,
+            today: today,
+            windowDays: 14
+        )
+        #if canImport(UserNotifications)
+        if !alerts.isEmpty {
+            let delivered = await EpisodeNotificationScheduler.shared.deliverNewAlerts(alerts)
+            if !delivered.isEmpty {
+                for videoId in delivered {
+                    notifiedEpisodes.insert(videoId)
+                }
+                scheduleSave()
+            }
+        }
+        if episodeNotifications.isEmpty {
+            await EpisodeNotificationScheduler.shared.removeAllPendingEpisodeNotifications()
+        } else {
+            await EpisodeNotificationScheduler.shared.syncUpcomingNotifications(for: upcoming)
+        }
+        #else
+        _ = alerts
+        _ = upcoming
+        #endif
+    }
+
+    @discardableResult
+    public func startOfflinePlayback(for item: DownloadItem) -> Bool {
+        guard let baseStream = item.localStreamSource(in: downloadManager.downloadsDirectory) else {
+            return false
+        }
+        let localSubs = downloadManager.localSubtitleURLs(metaId: item.metaId, videoId: item.videoId)
+            .map { url in
+                SubtitleTrack(
+                    lang: "local",
+                    url: url
+                )
+            }
+        let stream = StreamSource(
+            id: baseStream.id,
+            addonName: baseStream.addonName,
+            bingeGroup: baseStream.bingeGroup,
+            name: baseStream.name,
+            description: baseStream.description,
+            label: baseStream.label,
+            url: baseStream.url,
+            headers: baseStream.headers,
+            subtitles: localSubs
+        )
+        let meta = library.first(where: { $0.id == item.metaId && $0.kind == item.metaKind }) ?? item.asMediaMeta()
+        let episode = item.asEpisode()
+        startPlayback(meta: meta, episode: episode, stream: stream)
+        return true
     }
 
     public func monthCalendarEpisodes(year: Int, month: Int) -> [Int: [CalendarEpisode]] {
@@ -2956,6 +3072,7 @@ public final class AppStore {
             subtitleAppearance: subtitleAppearance,
             rememberedSeasons: rememberedSeasons,
             themeId: themeId,
+            interfaceLanguage: interfaceLanguage,
             spotlightAutoplay: spotlightAutoplay,
             showSpotlight: showSpotlight,
             blurUnwatched: blurUnwatched,
@@ -2975,6 +3092,8 @@ public final class AppStore {
             subtitleBackgroundColor: subtitleBackgroundColor,
             subtitleOutlineColor: subtitleOutlineColor,
             searchHistory: Array(searchHistory.prefix(Self.maxSearchHistoryCount)),
+            episodeNotifications: episodeNotifications,
+            notifiedEpisodes: notifiedEpisodes,
             libraryUpdatedAtMs: libraryUpdatedAtMs,
             libraryRemovedAtMs: libraryRemovedAtMs,
             lastSyncedAtMs: lastSyncedAtMs
@@ -3038,6 +3157,7 @@ public final class AppStore {
 
         if !preserveGlobalTheme {
             themeId = profile.themeId
+            interfaceLanguage = profile.interfaceLanguage
             spotlightAutoplay = profile.spotlightAutoplay
         }
         showSpotlight = profile.showSpotlight
@@ -3070,6 +3190,8 @@ public final class AppStore {
             }
         }
         searchHistory = dedupedSearch
+        episodeNotifications = profile.episodeNotifications
+        notifiedEpisodes = profile.notifiedEpisodes
 
         libraryUpdatedAtMs = profile.libraryUpdatedAtMs
         libraryRemovedAtMs = profile.libraryRemovedAtMs
@@ -3122,6 +3244,7 @@ public final class AppStore {
             let activeStored = loadedProfiles.first(where: { $0.id == resolvedActiveId }) ?? loadedProfiles[0]
             applyProfileData(activeStored.data)
             themeId = multi.themeId
+            interfaceLanguage = multi.interfaceLanguage
             spotlightAutoplay = multi.spotlightAutoplay
             lockState = ProfileLockState.initial(for: activeStored.meta)
             return
@@ -3196,6 +3319,7 @@ public final class AppStore {
             activeProfileId: activeProfileId,
             profiles: snapshotProfiles,
             themeId: themeId,
+            interfaceLanguage: interfaceLanguage,
             spotlightAutoplay: spotlightAutoplay
         )
 
