@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Orchestrate Lumenfin iOS builds, simulator lifecycle, and MKV playback verification over SSH."""
+"""Local macOS harness for building, installing, health-checking, testing, and cleaning up
+Lumenfin iOS verification runs against the iOS Simulator.
+
+Interactive UI driving, app launches/relaunches, snapshots, and screenshots belong to
+`agent-device` (from T3 Code's `device_open`). This script owns the local build/install
+pipeline, deterministic fixture server, read-only doctor check, request log inspection,
+XCTest/XCUITest runner, and evidence-preserving cleanup.
+"""
 
 from __future__ import annotations
 
@@ -8,126 +15,94 @@ import datetime as dt
 import json
 import os
 import re
-import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any
 
-DEFAULT_SSH_HOST = os.environ.get("LUMENFIN_IOS_SSH_HOST", "apple")
-DEFAULT_SIM_ID = "83FFF757-3127-43FD-9985-C964F9447B0B"
 BUNDLE_ID = "com.juanix.lumenfin"
-REMOTE_IOS_DIR = "~/lumenfin-ios"
+DEFAULT_SIM_NAME = "iPhone 18 Pro"
+DEFAULT_DERIVED_DATA = Path.home() / "lumenfin-ios" / "DerivedData"
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-REMOTE_PATH_PREFIX = 'export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"; '
 BUILD_TIMEOUT_SECONDS = 900
-QUALITY_SAMPLE_X_START = 0.20
-QUALITY_SAMPLE_X_END = 0.80
-QUALITY_SAMPLE_Y_START = 0.20
-QUALITY_SAMPLE_Y_END = 0.80
-QUALITY_MIN_MEAN_LUMA = 65.0
-QUALITY_MIN_P95_LUMA = 180.0
-FRAMING_PIXEL_THRESHOLD = 25
-FRAMING_COL_SCAN_Y_START = 0.50
-FRAMING_COL_SCAN_Y_END = 0.85
-FRAMING_ROW_SCAN_X_START = 0.48
-FRAMING_ROW_SCAN_X_END = 0.78
-FRAMING_MIN_HEIGHT_FILL_RATIO = 0.94
-FRAMING_MAX_CENTER_OFFSET_RATIO = 0.03
-FRAMING_MIN_ASPECT = 1.65
-FRAMING_MAX_ASPECT = 1.92
-_ACTIVE_PIXEL_LUT = [255 if level > FRAMING_PIXEL_THRESHOLD else 0 for level in range(256)]
-
-
-class VideoFramingResult(TypedDict):
-    method: str
-    image_size: list[int]
-    is_landscape: bool
-    video_box: list[int] | None
-    video_size: list[int] | None
-    height_fill_ratio: float
-    center_offset_ratio: float
-    rendered_aspect: float
-    height_fill_ok: bool
-    center_offset_ok: bool
-    aspect_ok: bool
-    framing_ok: bool
-
-
-class LuminanceResult(TypedDict):
-    method: str
-    region_source: str
-    image_size: list[int]
-    band_box: list[int]
-    total_pixels: int
-    mean_luma: float
-    p50_luma: int
-    p95_luma: int
-    p99_luma: int
 
 
 @dataclass(frozen=True)
 class RunState:
     run_id: str
-    ssh_host: str
     sim_id: str
+    sim_name: str
     bundle_id: str
-    remote_dir: str
-    remote_ios_dir: str
+    work_dir: str
+    derived_data: str
+    app_path: str
+    evidence_dir: str
     fixture_port: int
     fixture_pid: int
     fixture_url: str
-    mkv_url: str
-    hdr_mkv_url: str
+    clip_url: str
+    hdr_mkv_url: str | None
+    subtitles_url: str
     manifest_url: str
-    app_path: str
+    clip_format: str
     launched_at: str
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "run_id": self.run_id,
-            "ssh_host": self.ssh_host,
             "sim_id": self.sim_id,
+            "sim_name": self.sim_name,
             "bundle_id": self.bundle_id,
-            "remote_dir": self.remote_dir,
-            "remote_ios_dir": self.remote_ios_dir,
+            "work_dir": self.work_dir,
+            "derived_data": self.derived_data,
+            "app_path": self.app_path,
+            "evidence_dir": self.evidence_dir,
             "fixture_port": self.fixture_port,
             "fixture_pid": self.fixture_pid,
             "fixture_url": self.fixture_url,
-            "mkv_url": self.mkv_url,
+            "clip_url": self.clip_url,
             "hdr_mkv_url": self.hdr_mkv_url,
+            "subtitles_url": self.subtitles_url,
             "manifest_url": self.manifest_url,
-            "app_path": self.app_path,
+            "clip_format": self.clip_format,
             "launched_at": self.launched_at,
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RunState:
-        fixture_url = str(data["fixture_url"])
         return cls(
             run_id=str(data["run_id"]),
-            ssh_host=str(data["ssh_host"]),
             sim_id=str(data["sim_id"]),
+            sim_name=str(data.get("sim_name", "")),
             bundle_id=str(data["bundle_id"]),
-            remote_dir=str(data["remote_dir"]),
-            remote_ios_dir=str(data["remote_ios_dir"]),
+            work_dir=str(data["work_dir"]),
+            derived_data=str(data["derived_data"]),
+            app_path=str(data["app_path"]),
+            evidence_dir=str(data["evidence_dir"]),
             fixture_port=int(data["fixture_port"]),
             fixture_pid=int(data["fixture_pid"]),
-            fixture_url=fixture_url,
-            mkv_url=str(data["mkv_url"]),
-            hdr_mkv_url=str(data.get("hdr_mkv_url") or f"{fixture_url}/clip-hdr10.mkv"),
+            fixture_url=str(data["fixture_url"]),
+            clip_url=str(data["clip_url"]),
+            hdr_mkv_url=str(data["hdr_mkv_url"]) if data.get("hdr_mkv_url") else None,
+            subtitles_url=str(data["subtitles_url"]),
             manifest_url=str(data["manifest_url"]),
-            app_path=str(data["app_path"]),
+            clip_format=str(data.get("clip_format", "mp4")),
             launched_at=str(data["launched_at"]),
         )
 
 
 def repo_root() -> Path:
     return Path(__file__).resolve().parents[4]
+
+
+def scripts_dir() -> Path:
+    return Path(__file__).resolve().parent
 
 
 def current_run_file() -> Path:
@@ -138,12 +113,12 @@ def state_file_path(run_id: str) -> Path:
     return Path(f"/tmp/lumenfin-verify-ios-{run_id}.json")
 
 
-def local_work_dir(run_id: str) -> Path:
+def work_dir_path(run_id: str) -> Path:
     return Path(f"/tmp/lumenfin-verify-ios-{run_id}")
 
 
-def remote_work_dir(run_id: str) -> str:
-    return f"/tmp/lumenfin-verify-ios-{run_id}"
+def evidence_dir_path(run_id: str) -> Path:
+    return (repo_root() / ".audit" / "verify-ios-evidence" / run_id).resolve()
 
 
 def validate_run_id(run_id: str) -> str:
@@ -167,7 +142,7 @@ def resolve_run_id(explicit: str | None, *, for_launch: bool = False) -> str:
             return validate_run_id(saved)
     if for_launch:
         return dt.datetime.now(dt.timezone.utc).strftime("ios-%Y%m%d-%H%M%S")
-    return "default"
+    raise SystemExit("error: no active run_id (pass --run-id or run 'launch' first)")
 
 
 def load_state(run_id: str) -> RunState:
@@ -195,635 +170,171 @@ def save_state(state: RunState) -> Path:
     return path
 
 
-def run_local(
+def run_cmd(
     cmd: list[str],
     *,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
     check: bool = True,
     capture: bool = True,
+    timeout: int | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    merged_env = os.environ.copy()
+    path_parts = [p for p in ("/opt/homebrew/bin", "/usr/local/bin", merged_env.get("PATH", "")) if p]
+    merged_env["PATH"] = ":".join(path_parts)
+    if env:
+        merged_env.update(env)
     return subprocess.run(
         cmd,
+        cwd=str(cwd) if cwd else None,
+        env=merged_env,
         check=check,
         text=True,
         stdout=subprocess.PIPE if capture else None,
         stderr=subprocess.PIPE if capture else None,
-    )
-
-
-def run_ssh(
-    host: str,
-    remote_cmd: str,
-    *,
-    check: bool = True,
-    timeout: int | None = None,
-) -> subprocess.CompletedProcess[str]:
-    cmd = [
-        "ssh",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "ConnectTimeout=10",
-        "-o",
-        "ServerAliveInterval=30",
-        "-o",
-        "ServerAliveCountMax=20",
-        host,
-        REMOTE_PATH_PREFIX + remote_cmd,
-    ]
-    return subprocess.run(
-        cmd,
-        check=check,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
         timeout=timeout,
     )
 
 
-def scp_to_remote(host: str, local_path: Path, remote_path: str) -> None:
-    cmd = [
-        "scp",
-        "-q",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "ConnectTimeout=10",
-        str(local_path),
-        f"{host}:{remote_path}",
-    ]
-    run_local(cmd, check=True)
+def list_simulators() -> list[dict[str, Any]]:
+    proc = run_cmd(["xcrun", "simctl", "list", "devices", "-j"], check=True)
+    data = json.loads(proc.stdout)
+    devices: list[dict[str, Any]] = []
+    for runtime, entries in data.get("devices", {}).items():
+        if "iOS" not in runtime:
+            continue
+        for dev in entries:
+            if dev.get("isAvailable", True):
+                devices.append({**dev, "runtime": runtime})
+    return devices
 
 
-def scp_from_remote(host: str, remote_path: str, local_path: Path) -> None:
-    local_path.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        "scp",
-        "-q",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "ConnectTimeout=10",
-        f"{host}:{remote_path}",
-        str(local_path),
-    ]
-    run_local(cmd, check=True)
+def resolve_simulator(explicit_udid: str | None) -> tuple[str, str]:
+    devices = list_simulators()
+    requested = explicit_udid or os.environ.get("LUMENFIN_VERIFY_IOS_SIM")
+    if requested:
+        for dev in devices:
+            if dev.get("udid") == requested:
+                return str(dev["udid"]), str(dev.get("name", ""))
+        raise SystemExit(f"error: iOS simulator UDID not found: {requested}")
+
+    for dev in devices:
+        if dev.get("state") == "Booted":
+            return str(dev["udid"]), str(dev.get("name", ""))
+
+    for dev in devices:
+        if dev.get("name") == DEFAULT_SIM_NAME:
+            return str(dev["udid"]), str(dev["name"])
+
+    for dev in devices:
+        if "iPhone" in str(dev.get("name", "")):
+            return str(dev["udid"]), str(dev["name"])
+
+    raise SystemExit("error: no available iOS Simulator found (check `xcrun simctl list devices`)")
 
 
-def _ffmpeg_supports(ffmpeg_bin: str, query_flag: str, token: str) -> bool:
-    proc = run_local([ffmpeg_bin, "-hide_banner", query_flag], check=False)
-    if proc.returncode != 0:
+def pid_alive(pid: int) -> bool:
+    if pid <= 0:
         return False
-    return re.search(rf"(?<!\S){re.escape(token)}(?!\S)", proc.stdout) is not None
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
 
 
-def generate_mkv_clip(output_path: Path) -> None:
-    """Generate a 12s 1280x720 24fps SDR BT.709 H.264 + AAC Matroska test clip."""
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    ffmpeg_bin = shutil.which("ffmpeg")
-    if not ffmpeg_bin:
-        raise SystemExit("error: ffmpeg not found in PATH")
-    cmd = [
-        ffmpeg_bin,
-        "-y",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-f",
-        "lavfi",
-        "-i",
-        "testsrc2=size=1280x720:rate=24:duration=12",
-        "-f",
-        "lavfi",
-        "-i",
-        "sine=frequency=440:sample_rate=48000:duration=12",
-        "-vf",
-        "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
-        "-c:v",
-        "libx264",
-        "-pix_fmt",
-        "yuv420p",
-        "-preset",
-        "veryfast",
-        "-g",
-        "24",
-        "-color_primaries",
-        "bt709",
-        "-color_trc",
-        "bt709",
-        "-colorspace",
-        "bt709",
-        "-color_range",
-        "tv",
-        "-x264-params",
-        "colorprim=bt709:transfer=bt709:colormatrix=bt709",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "128k",
-        "-f",
-        "matroska",
-        str(output_path),
-    ]
-    proc = run_local(cmd, check=False)
-    if proc.returncode != 0 or not output_path.is_file() or output_path.stat().st_size == 0:
-        raise SystemExit(
-            f"error: failed to generate clip.mkv via ffmpeg (exit {proc.returncode}): {proc.stderr.strip()}"
-        )
-
-
-def generate_hdr10_mkv_clip(output_path: Path) -> str:
-    """Generate a 12s 1280x720 24fps HDR10 10-bit PQ + AAC Matroska test clip.
-
-    Prefers libx265 (10-bit Main 10 HEVC with BT.2020/SMPTE2084 + mastering display / MaxCLL SEI).
-    Falls back cleanly to 10-bit (or 8-bit) libx264 with BT.2020/SMPTE2084 tags if libx265 is unavailable.
-    """
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    ffmpeg_bin = shutil.which("ffmpeg")
-    if not ffmpeg_bin:
-        raise SystemExit("error: ffmpeg not found in PATH")
-
-    has_zscale = _ffmpeg_supports(ffmpeg_bin, "-filters", "zscale")
-    has_x265 = _ffmpeg_supports(ffmpeg_bin, "-encoders", "libx265")
-    has_x264 = _ffmpeg_supports(ffmpeg_bin, "-encoders", "libx264")
-
-    vf_10bit = (
-        "zscale=pin=bt709:tin=bt709:min=bt709:rin=tv:"
-        "p=bt2020:t=smpte2084:m=bt2020nc:r=tv:npl=400,format=yuv420p10le"
-        if has_zscale
-        else "format=yuv420p10le"
-    )
-    vf_8bit = (
-        "zscale=pin=bt709:tin=bt709:min=bt709:rin=tv:"
-        "p=bt2020:t=smpte2084:m=bt2020nc:r=tv:npl=400,format=yuv420p"
-        if has_zscale
-        else "format=yuv420p"
-    )
-
-    x265_params = (
-        "log-level=error:hdr10=1:hdr10-opt=1:repeat-headers=1:"
-        "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:"
-        "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(4000000,1):"
-        "max-cll=400,200"
-    )
-
-    candidates: list[tuple[str, list[str]]] = []
-    if has_x265:
-        candidates.append(
-            (
-                "libx265",
-                [
-                    "-vf",
-                    vf_10bit,
-                    "-c:v",
-                    "libx265",
-                    "-pix_fmt",
-                    "yuv420p10le",
-                    "-preset",
-                    "ultrafast",
-                    "-g",
-                    "24",
-                    "-color_primaries",
-                    "bt2020",
-                    "-color_trc",
-                    "smpte2084",
-                    "-colorspace",
-                    "bt2020nc",
-                    "-color_range",
-                    "tv",
-                    "-x265-params",
-                    x265_params,
-                ],
-            )
-        )
-    if has_x264:
-        x264_hdr_params = "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc"
-        candidates.append(
-            (
-                "libx264-10bit",
-                [
-                    "-vf",
-                    vf_10bit,
-                    "-c:v",
-                    "libx264",
-                    "-pix_fmt",
-                    "yuv420p10le",
-                    "-preset",
-                    "veryfast",
-                    "-g",
-                    "24",
-                    "-color_primaries",
-                    "bt2020",
-                    "-color_trc",
-                    "smpte2084",
-                    "-colorspace",
-                    "bt2020nc",
-                    "-color_range",
-                    "tv",
-                    "-x264-params",
-                    x264_hdr_params,
-                ],
-            )
-        )
-        candidates.append(
-            (
-                "libx264-8bit",
-                [
-                    "-vf",
-                    vf_8bit,
-                    "-c:v",
-                    "libx264",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-preset",
-                    "veryfast",
-                    "-g",
-                    "24",
-                    "-color_primaries",
-                    "bt2020",
-                    "-color_trc",
-                    "smpte2084",
-                    "-colorspace",
-                    "bt2020nc",
-                    "-color_range",
-                    "tv",
-                    "-x264-params",
-                    x264_hdr_params,
-                ],
-            )
-        )
-
-    if not candidates:
-        raise SystemExit("error: ffmpeg has neither libx265 nor libx264 available for HDR10 clip generation")
-
-    errors: list[str] = []
-    for encoder_label, video_args in candidates:
-        cmd = [
-            ffmpeg_bin,
-            "-y",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=size=1280x720:rate=24:duration=12",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:sample_rate=48000:duration=12",
-            *video_args,
-            "-c:a",
-            "aac",
-            "-b:a",
-            "128k",
-            "-f",
-            "matroska",
-            str(output_path),
-        ]
-        proc = run_local(cmd, check=False)
-        if proc.returncode == 0 and output_path.is_file() and output_path.stat().st_size > 0:
-            return encoder_label
-        errors.append(f"{encoder_label} (exit {proc.returncode}): {proc.stderr.strip()}")
-
-    raise SystemExit("error: failed to generate clip-hdr10.mkv via ffmpeg:\n" + "\n".join(errors))
-
-
-def _histogram_percentile(hist: list[int], total_pixels: int, quantile: float) -> int:
-    if total_pixels <= 0:
-        return 0
-    threshold = quantile * total_pixels
-    cumulative = 0
-    for level, count in enumerate(hist):
-        cumulative += count
-        if cumulative >= threshold:
-            return level
-    return 255
-
-
-def _longest_active_run(
-    values: bytes,
-    threshold: int,
-    *,
-    max_gap: int = 1,
-    min_length: int = 8,
-) -> tuple[int, int] | None:
-    """Return inclusive (start, end) of the longest contiguous run with values[i] >= threshold."""
-    best_start = -1
-    best_end = -1
-    best_len = 0
-
-    run_start = -1
-    last_active = -1
-    gap = 0
-
-    for idx, val in enumerate(values):
-        if val >= threshold:
-            if run_start == -1:
-                run_start = idx
-            last_active = idx
-            gap = 0
-        elif run_start != -1:
-            gap += 1
-            if gap > max_gap:
-                run_len = last_active - run_start + 1
-                if run_len > best_len:
-                    best_len = run_len
-                    best_start = run_start
-                    best_end = last_active
-                run_start = -1
-                last_active = -1
-                gap = 0
-
-    if run_start != -1:
-        run_len = last_active - run_start + 1
-        if run_len > best_len:
-            best_len = run_len
-            best_start = run_start
-            best_end = last_active
-
-    if best_len < min_length:
+def http_get_json(url: str, timeout: float = 3.0) -> Any | None:
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            if resp.status != 200:
+                return None
+            return json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
         return None
-    return (best_start, best_end)
 
 
-def measure_video_framing(image_path: Path) -> VideoFramingResult:
-    """Measure landscape orientation, video bounding box, centering, and rendered aspect ratio.
-
-    Detects the video rectangle via a cross-scan on max(R, G, B) > 25 that avoids the top-left
-    telemetry overlay (which occupies x <= 45% and y <= 47% on landscape screenshots) and returns
-    inclusive pixel coordinates [video_left, video_top, video_right, video_bottom].
-    """
-    try:
-        from PIL import Image, ImageChops
-    except ImportError as exc:
-        raise SystemExit(
-            "error: Pillow (PIL) is required to measure video framing for verify-ios"
-        ) from exc
-
-    resample_box = getattr(getattr(Image, "Resampling", Image), "BOX")
-
-    with Image.open(image_path) as raw:
-        rgb = raw.convert("RGB")
-        width, height = rgb.size
-        is_landscape = width > height
-
-        r_band, g_band, b_band = rgb.split()
-        energy = ImageChops.lighter(ImageChops.lighter(r_band, g_band), b_band)
-        mask = energy.point(_ACTIVE_PIXEL_LUT)
-
-        min_run_x = max(8, width // 32)
-        min_run_y = max(8, height // 32)
-
-        def scan_columns(y_start_ratio: float, y_end_ratio: float, coverage: float) -> tuple[int, int] | None:
-            y0 = max(0, min(height - 1, int(round(height * y_start_ratio))))
-            y1 = max(y0 + 1, min(height, int(round(height * y_end_ratio))))
-            col_means = mask.crop((0, y0, width, y1)).resize((width, 1), resample=resample_box).tobytes()
-            threshold = max(1, int(round(255 * coverage)))
-            return _longest_active_run(col_means, threshold, max_gap=1, min_length=min_run_x)
-
-        x_run = scan_columns(FRAMING_COL_SCAN_Y_START, FRAMING_COL_SCAN_Y_END, 0.25)
-        if x_run is None:
-            x_run = scan_columns(0.15, 0.50, 0.55)
-        if x_run is None:
-            x_run = scan_columns(0.75, 1.00, 0.25)
-
-        y_run: tuple[int, int] | None = None
-        if x_run is not None:
-            video_left, video_right = x_run
-            video_w = video_right - video_left + 1
-            clear_x0 = max(video_left, int(round(width * FRAMING_ROW_SCAN_X_START)))
-            clear_x1 = min(video_right + 1, int(round(width * FRAMING_ROW_SCAN_X_END)))
-            if clear_x1 - clear_x0 >= max(8, int(round(width * 0.05))):
-                scan_x0, scan_x1 = clear_x0, clear_x1
-            else:
-                inset = min(8, video_w // 10)
-                scan_x0 = video_left + inset
-                scan_x1 = max(scan_x0 + 1, video_right + 1 - inset)
-
-            row_means = mask.crop((scan_x0, 0, scan_x1, height)).resize((1, height), resample=resample_box).tobytes()
-            y_run = _longest_active_run(row_means, int(round(255 * 0.50)), max_gap=1, min_length=min_run_y)
-
-        if x_run is None or y_run is None:
-            return {
-                "method": "pillow",
-                "image_size": [width, height],
-                "is_landscape": is_landscape,
-                "video_box": None,
-                "video_size": None,
-                "height_fill_ratio": 0.0,
-                "center_offset_ratio": 1.0,
-                "rendered_aspect": 0.0,
-                "height_fill_ok": False,
-                "center_offset_ok": False,
-                "aspect_ok": False,
-                "framing_ok": False,
-            }
-
-        video_left, video_right = x_run
-        video_top, video_bottom = y_run
-        video_w = video_right - video_left + 1
-        video_h = video_bottom - video_top + 1
-
-        height_fill_ratio = video_h / max(height, 1)
-        video_center_x = (video_left + video_right + 1) / 2.0
-        center_offset_ratio = abs(video_center_x - (width / 2.0)) / max(width, 1)
-        rendered_aspect = video_w / max(video_h, 1)
-
-        height_fill_ok = height_fill_ratio >= FRAMING_MIN_HEIGHT_FILL_RATIO
-        center_offset_ok = center_offset_ratio <= FRAMING_MAX_CENTER_OFFSET_RATIO
-        aspect_ok = FRAMING_MIN_ASPECT <= rendered_aspect <= FRAMING_MAX_ASPECT
-        framing_ok = is_landscape and height_fill_ok and center_offset_ok and aspect_ok
-
-        return {
-            "method": "pillow",
-            "image_size": [width, height],
-            "is_landscape": is_landscape,
-            "video_box": [video_left, video_top, video_right, video_bottom],
-            "video_size": [video_w, video_h],
-            "height_fill_ratio": round(height_fill_ratio, 4),
-            "center_offset_ratio": round(center_offset_ratio, 4),
-            "rendered_aspect": round(rendered_aspect, 4),
-            "height_fill_ok": height_fill_ok,
-            "center_offset_ok": center_offset_ok,
-            "aspect_ok": aspect_ok,
-            "framing_ok": framing_ok,
-        }
-
-
-def measure_center_band_luma(
-    image_path: Path,
-    *,
-    x_start: float = QUALITY_SAMPLE_X_START,
-    x_end: float = QUALITY_SAMPLE_X_END,
-    y_start: float = QUALITY_SAMPLE_Y_START,
-    y_end: float = QUALITY_SAMPLE_Y_END,
-    video_box: Sequence[int] | None = None,
-) -> LuminanceResult:
-    """Measure luminance (0-255) statistics inside the central region of the detected video box."""
-    try:
-        from PIL import Image
-    except ImportError as exc:
-        raise SystemExit(
-            "error: Pillow (PIL) is required to measure screenshot luminance for verify-quality"
-        ) from exc
-
-    resolved_box = list(video_box) if video_box is not None else measure_video_framing(image_path)["video_box"]
-
-    with Image.open(image_path) as raw:
-        luma = raw.convert("L")
-        width, height = luma.size
-
-        if (
-            resolved_box is not None
-            and len(resolved_box) == 4
-            and resolved_box[2] >= resolved_box[0]
-            and resolved_box[3] >= resolved_box[1]
-        ):
-            reg_x0 = max(0, min(width - 1, int(resolved_box[0])))
-            reg_y0 = max(0, min(height - 1, int(resolved_box[1])))
-            reg_x1 = max(reg_x0 + 1, min(width, int(resolved_box[2]) + 1))
-            reg_y1 = max(reg_y0 + 1, min(height, int(resolved_box[3]) + 1))
-            region_source = "video_box"
-        else:
-            reg_x0, reg_y0, reg_x1, reg_y1 = 0, 0, width, height
-            region_source = "image_center"
-
-        reg_w = reg_x1 - reg_x0
-        reg_h = reg_y1 - reg_y0
-        bx0 = max(reg_x0, min(reg_x1 - 1, reg_x0 + int(round(reg_w * x_start))))
-        bx1 = max(bx0 + 1, min(reg_x1, reg_x0 + int(round(reg_w * x_end))))
-        by0 = max(reg_y0, min(reg_y1 - 1, reg_y0 + int(round(reg_h * y_start))))
-        by1 = max(by0 + 1, min(reg_y1, reg_y0 + int(round(reg_h * y_end))))
-
-        band = luma.crop((bx0, by0, bx1, by1))
-        hist = band.histogram()
-        total_pixels = sum(hist)
-        mean_luma = sum(level * count for level, count in enumerate(hist)) / max(1, total_pixels)
-        p50_luma = _histogram_percentile(hist, total_pixels, 0.50)
-        p95_luma = _histogram_percentile(hist, total_pixels, 0.95)
-        p99_luma = _histogram_percentile(hist, total_pixels, 0.99)
-
-        return {
-            "method": "pillow",
-            "region_source": region_source,
-            "image_size": [width, height],
-            "band_box": [bx0, by0, bx1, by1],
-            "total_pixels": total_pixels,
-            "mean_luma": round(mean_luma, 2),
-            "p50_luma": p50_luma,
-            "p95_luma": p95_luma,
-            "p99_luma": p99_luma,
-        }
-
-
-def fetch_fixture_requests(state: RunState) -> list[dict[str, Any]]:
-    req_proc = run_ssh(
-        state.ssh_host,
-        f"curl -sf {shlex.quote(state.fixture_url + '/requests')}",
-        check=False,
-    )
-    if req_proc.returncode != 0 or not req_proc.stdout.strip():
-        return []
-    try:
-        parsed = json.loads(req_proc.stdout)
-        return [item for item in parsed if isinstance(item, dict)] if isinstance(parsed, list) else []
-    except json.JSONDecodeError:
-        return []
-
-
-def compare_frames(frame1: Path, frame2: Path) -> dict[str, Any]:
-    """Compare two PNG screenshots and verify they are non-blank and differ."""
-    try:
-        from PIL import Image, ImageChops
-
-        with Image.open(frame1) as im1_raw, Image.open(frame2) as im2_raw:
-            im1 = im1_raw.convert("RGB")
-            im2 = im2_raw.convert("RGB")
-            if im1.size != im2.size:
-                return {
-                    "method": "pillow",
-                    "frames_differ": True,
-                    "frames_non_blank": True,
-                    "diff_pixels": im1.size[0] * im1.size[1],
-                    "diff_ratio": 1.0,
-                    "size_1": list(im1.size),
-                    "size_2": list(im2.size),
-                }
-
-            diff = ImageChops.difference(im1, im2).convert("L")
-            hist = diff.histogram()
-            total_pixels = im1.size[0] * im1.size[1]
-            unchanged = sum(hist[:3])
-            diff_pixels = total_pixels - unchanged
-            diff_ratio = round(diff_pixels / max(1, total_pixels), 6)
-
-            colors_1 = im1.getcolors(maxcolors=256)
-            colors_2 = im2.getcolors(maxcolors=256)
-            distinct_1 = 257 if colors_1 is None else len(colors_1)
-            distinct_2 = 257 if colors_2 is None else len(colors_2)
-            non_blank = distinct_1 > 8 and distinct_2 > 8
-
-            return {
-                "method": "pillow",
-                "frames_differ": diff_pixels > 0,
-                "frames_non_blank": non_blank,
-                "diff_pixels": diff_pixels,
-                "total_pixels": total_pixels,
-                "diff_ratio": diff_ratio,
-                "distinct_colors_1": distinct_1,
-                "distinct_colors_2": distinct_2,
-            }
-    except ImportError:
-        pass
-
-    compare_bin = shutil.which("compare")
-    identify_bin = shutil.which("identify")
-    if compare_bin and identify_bin:
-        proc = run_local(
-            [compare_bin, "-metric", "AE", "-fuzz", "1%", str(frame1), str(frame2), "null:"],
+def generate_fixture_clips(work_dir: Path) -> tuple[Path, Path | None, str]:
+    """Generate deterministic SDR clip (MKV if ffmpeg is available, else native AVFoundation MP4)."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if ffmpeg_bin:
+        mkv_path = work_dir / "clip.mkv"
+        proc = run_cmd(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=1280x720:rate=24:duration=12",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=12",
+                "-vf",
+                "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-preset",
+                "veryfast",
+                "-g",
+                "24",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-f",
+                "matroska",
+                str(mkv_path),
+            ],
             check=False,
         )
-        metric_text = (proc.stderr or proc.stdout).strip().split()[0] if (proc.stderr or proc.stdout).strip() else "0"
-        try:
-            diff_pixels = int(float(metric_text))
-        except ValueError:
-            diff_pixels = 0
-        c1_proc = run_local([identify_bin, "-format", "%k", str(frame1)], check=False)
-        c2_proc = run_local([identify_bin, "-format", "%k", str(frame2)], check=False)
-        distinct_1 = int(c1_proc.stdout.strip() or "0")
-        distinct_2 = int(c2_proc.stdout.strip() or "0")
-        return {
-            "method": "imagemagick",
-            "frames_differ": diff_pixels > 0,
-            "frames_non_blank": distinct_1 > 8 and distinct_2 > 8,
-            "diff_pixels": diff_pixels,
-            "distinct_colors_1": distinct_1,
-            "distinct_colors_2": distinct_2,
-        }
+        if proc.returncode == 0 and mkv_path.is_file() and mkv_path.stat().st_size > 0:
+            return mkv_path, None, "mkv"
 
-    b1 = frame1.read_bytes()
-    b2 = frame2.read_bytes()
-    return {
-        "method": "bytes",
-        "frames_differ": b1 != b2,
-        "frames_non_blank": len(b1) > 4096 and len(b2) > 4096,
-        "bytes_1": len(b1),
-        "bytes_2": len(b2),
-    }
+    mp4_path = work_dir / "clip.mp4"
+    gen_script = scripts_dir() / "generate-fixture-clip.swift"
+    if not gen_script.is_file():
+        raise SystemExit(f"error: clip generator missing: {gen_script}")
+    proc = run_cmd(["swift", str(gen_script), str(mp4_path), "12"], check=False, timeout=120)
+    if proc.returncode != 0 or not mp4_path.is_file() or mp4_path.stat().st_size == 0:
+        raise SystemExit(
+            f"error: failed to generate clip.mp4 via Swift AVFoundation (exit {proc.returncode}): "
+            f"{proc.stderr.strip() or proc.stdout.strip()}"
+        )
+    return mp4_path, None, "mp4"
+
+
+def ensure_xcode_project(ios_dir: Path) -> Path:
+    proj = ios_dir / "Lumenfin.xcodeproj"
+    spec = ios_dir / "project.yml"
+    pbx = proj / "project.pbxproj"
+    needs_gen = not pbx.is_file() or spec.stat().st_mtime > pbx.stat().st_mtime
+    if needs_gen:
+        proc = run_cmd(["xcodegen", "generate"], cwd=ios_dir, check=False)
+        if proc.returncode != 0:
+            raise SystemExit(
+                f"error: xcodegen generate failed (exit {proc.returncode}): "
+                f"{proc.stderr.strip() or proc.stdout.strip()}"
+            )
+    return proj
 
 
 def cmd_launch(args: argparse.Namespace) -> int:
     run_id = resolve_run_id(args.run_id, for_launch=True)
-    host = args.host
-    sim_id = args.sim_id
-    r_dir = remote_work_dir(run_id)
-    l_dir = local_work_dir(run_id)
-    root = repo_root()
-    ios_src = root / "ios"
-    fixture_script = Path(__file__).resolve().parent / "fixture-server-ios.py"
+    sim_id, sim_name = resolve_simulator(args.sim_id)
+    ios_dir = repo_root() / "ios"
+    work_dir = work_dir_path(run_id)
+    derived_data = Path(args.derived_data).expanduser().resolve()
+    fixture_script = scripts_dir() / "fixture-server-ios.py"
 
-    if not ios_src.is_dir():
-        raise SystemExit(f"error: ios/ directory not found at {ios_src}")
+    if not ios_dir.is_dir():
+        raise SystemExit(f"error: ios/ directory not found at {ios_dir}")
     if not fixture_script.is_file():
         raise SystemExit(f"error: fixture-server-ios.py not found at {fixture_script}")
 
@@ -831,440 +342,133 @@ def cmd_launch(args: argparse.Namespace) -> int:
     if prior_state_path.is_file():
         try:
             prior = load_state(run_id)
-            run_ssh(prior.ssh_host, f"kill {prior.fixture_pid} 2>/dev/null || true", check=False)
-        except SystemExit:
+            if pid_alive(prior.fixture_pid):
+                os.kill(prior.fixture_pid, signal.SIGTERM)
+        except (SystemExit, OSError):
             pass
 
-    local_mkv = l_dir / "clip.mkv"
-    local_hdr_mkv = l_dir / "clip-hdr10.mkv"
-    generate_mkv_clip(local_mkv)
-    hdr_encoder = generate_hdr10_mkv_clip(local_hdr_mkv)
+    clip_path, hdr_mkv_path, clip_format = generate_fixture_clips(work_dir)
 
-    run_ssh(
-        host,
-        f"mkdir -p {shlex.quote(r_dir)} ~/lumenfin-ios",
-        check=True,
-    )
-    rsync_cmd = [
-        "rsync",
-        "-az",
-        "--delete",
-        "--exclude",
-        "DerivedData",
-        "--exclude",
-        "*.xcodeproj",
-        "--exclude",
-        ".build",
-        "-e",
-        "ssh -o BatchMode=yes -o ConnectTimeout=10",
-        f"{ios_src}/",
-        f"{host}:~/lumenfin-ios/",
-    ]
-    rsync_proc = run_local(rsync_cmd, check=False)
-    if rsync_proc.returncode != 0:
-        raise SystemExit(f"error: rsync ios/ failed: {rsync_proc.stderr.strip()}")
-
-    remote_mkv = f"{r_dir}/clip.mkv"
-    remote_hdr_mkv = f"{r_dir}/clip-hdr10.mkv"
-    remote_fixture = f"{r_dir}/fixture-server-ios.py"
-    remote_port_file = f"{r_dir}/fixture.port"
-    remote_log = f"{r_dir}/fixture.log"
-    scp_to_remote(host, local_mkv, remote_mkv)
-    scp_to_remote(host, local_hdr_mkv, remote_hdr_mkv)
-    scp_to_remote(host, fixture_script, remote_fixture)
-    run_ssh(host, f"chmod +x {shlex.quote(remote_fixture)}", check=True)
-
+    app_path = derived_data / "Build" / "Products" / "Debug-iphonesimulator" / "Lumenfin.app"
     if not args.skip_build:
-        build_cmd = (
-            "cd ~/lumenfin-ios && "
-            "xcodegen generate && "
-            "xcodebuild -project Lumenfin.xcodeproj "
-            "-scheme Lumenfin "
-            "-derivedDataPath ~/lumenfin-ios/DerivedData "
-            "-resolvePackageDependencies && "
-            "xcodebuild -project Lumenfin.xcodeproj "
-            "-scheme Lumenfin "
-            "-configuration Debug "
-            "-sdk iphonesimulator "
-            f"-destination {shlex.quote(f'id={sim_id}')} "
-            "-derivedDataPath ~/lumenfin-ios/DerivedData "
-            "CODE_SIGNING_ALLOWED=NO "
-            "build"
+        ensure_xcode_project(ios_dir)
+        build_proc = run_cmd(
+            [
+                "xcodebuild",
+                "-project",
+                "Lumenfin.xcodeproj",
+                "-scheme",
+                "Lumenfin",
+                "-configuration",
+                "Debug",
+                "-sdk",
+                "iphonesimulator",
+                "-destination",
+                f"id={sim_id}",
+                "-derivedDataPath",
+                str(derived_data),
+                "CODE_SIGNING_ALLOWED=NO",
+                "build",
+            ],
+            cwd=ios_dir,
+            check=False,
+            timeout=BUILD_TIMEOUT_SECONDS,
         )
-        build_proc = run_ssh(host, build_cmd, check=False, timeout=BUILD_TIMEOUT_SECONDS)
         if build_proc.returncode != 0:
             tail = "\n".join((build_proc.stdout + "\n" + build_proc.stderr).splitlines()[-40:])
             raise SystemExit(f"error: xcodebuild failed (exit {build_proc.returncode}):\n{tail}")
 
-    app_path = "~/lumenfin-ios/DerivedData/Build/Products/Debug-iphonesimulator/Lumenfin.app"
-    boot_and_install = (
-        f"xcrun simctl boot {shlex.quote(sim_id)} 2>/dev/null || true; "
-        f"xcrun simctl bootstatus {shlex.quote(sim_id)} -b && "
-        f"test -d {app_path} && "
-        f"xcrun simctl install {shlex.quote(sim_id)} {app_path}"
-    )
-    sim_proc = run_ssh(host, boot_and_install, check=False)
-    if sim_proc.returncode != 0:
+    if not app_path.is_dir():
+        raise SystemExit(f"error: built Lumenfin.app not found at {app_path}")
+
+    run_cmd(["xcrun", "simctl", "boot", sim_id], check=False)
+    boot_proc = run_cmd(["xcrun", "simctl", "bootstatus", sim_id, "-b"], check=False, timeout=120)
+    if boot_proc.returncode != 0:
         raise SystemExit(
-            f"error: simulator boot/install failed (exit {sim_proc.returncode}): "
-            f"{sim_proc.stderr.strip() or sim_proc.stdout.strip()}"
+            f"error: simulator failed to boot ({sim_id}): {boot_proc.stderr.strip() or boot_proc.stdout.strip()}"
         )
 
-    start_fixture = (
-        f"rm -f {shlex.quote(remote_port_file)} && "
-        f"nohup python3 {shlex.quote(remote_fixture)} "
-        f"--mkv-path {shlex.quote(remote_mkv)} "
-        f"--hdr-mkv-path {shlex.quote(remote_hdr_mkv)} "
-        f"--port-file {shlex.quote(remote_port_file)} "
-        f"</dev/null >{shlex.quote(remote_log)} 2>&1 & echo $!"
-    )
-    pid_proc = run_ssh(host, start_fixture, check=True)
-    try:
-        fixture_pid = int(pid_proc.stdout.strip().splitlines()[-1])
-    except (IndexError, ValueError) as exc:
-        raise SystemExit(f"error: failed to parse fixture server PID: {pid_proc.stdout!r}") from exc
+    if not args.keep_data:
+        run_cmd(["xcrun", "simctl", "uninstall", sim_id, BUNDLE_ID], check=False)
+
+    install_proc = run_cmd(["xcrun", "simctl", "install", sim_id, str(app_path)], check=False)
+    if install_proc.returncode != 0:
+        raise SystemExit(
+            f"error: simctl install failed: {install_proc.stderr.strip() or install_proc.stdout.strip()}"
+        )
+
+    port_file = work_dir / "fixture.port"
+    log_file = work_dir / "fixture.log"
+    port_file.unlink(missing_ok=True)
+
+    fixture_cmd = [
+        sys.executable,
+        str(fixture_script),
+        "--mkv-path",
+        str(clip_path),
+        "--port-file",
+        str(port_file),
+    ]
+    if hdr_mkv_path is not None:
+        fixture_cmd.extend(["--hdr-mkv-path", str(hdr_mkv_path)])
+
+    with log_file.open("wb") as log_fh:
+        proc = subprocess.Popen(
+            fixture_cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=log_fh,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    fixture_pid = proc.pid
 
     fixture_port: int | None = None
     deadline = time.monotonic() + 15.0
-    try:
-        while time.monotonic() < deadline:
-            port_proc = run_ssh(
-                host,
-                f"test -s {shlex.quote(remote_port_file)} && cat {shlex.quote(remote_port_file)}",
-                check=False,
-            )
-            if port_proc.returncode == 0 and port_proc.stdout.strip().isdigit():
-                candidate_port = int(port_proc.stdout.strip())
-                health_proc = run_ssh(
-                    host,
-                    f"curl -sf http://127.0.0.1:{candidate_port}/health",
-                    check=False,
-                )
-                if health_proc.returncode == 0:
-                    fixture_port = candidate_port
+    while time.monotonic() < deadline:
+        if port_file.is_file():
+            raw_port = port_file.read_text(encoding="utf-8").strip()
+            if raw_port.isdigit():
+                candidate = int(raw_port)
+                health = http_get_json(f"http://127.0.0.1:{candidate}/health")
+                if isinstance(health, dict) and health.get("ok") is True:
+                    fixture_port = candidate
                     break
-            time.sleep(0.3)
+        if proc.poll() is not None:
+            break
+        time.sleep(0.2)
 
-        if fixture_port is None:
-            log_proc = run_ssh(host, f"cat {shlex.quote(remote_log)} 2>/dev/null || true", check=False)
-            raise SystemExit(
-                f"error: fixture server did not become healthy within 15s.\n{log_proc.stdout}"
-            )
-    except BaseException:
-        run_ssh(host, f"kill {fixture_pid} 2>/dev/null || true", check=False)
-        raise
+    if fixture_port is None:
+        if pid_alive(fixture_pid):
+            os.kill(fixture_pid, signal.SIGTERM)
+        log_text = log_file.read_text(encoding="utf-8", errors="replace") if log_file.is_file() else ""
+        raise SystemExit(f"error: fixture server failed to become healthy:\n{log_text}")
 
     fixture_url = f"http://127.0.0.1:{fixture_port}"
+    clip_route = "/clip.mkv" if clip_format == "mkv" else "/clip.mp4"
+    ev_dir = evidence_dir_path(run_id)
+    ev_dir.mkdir(parents=True, exist_ok=True)
+
     state = RunState(
         run_id=run_id,
-        ssh_host=host,
         sim_id=sim_id,
+        sim_name=sim_name,
         bundle_id=BUNDLE_ID,
-        remote_dir=r_dir,
-        remote_ios_dir=REMOTE_IOS_DIR,
+        work_dir=str(work_dir),
+        derived_data=str(derived_data),
+        app_path=str(app_path),
+        evidence_dir=str(ev_dir),
         fixture_port=fixture_port,
         fixture_pid=fixture_pid,
         fixture_url=fixture_url,
-        mkv_url=f"{fixture_url}/clip.mkv",
-        hdr_mkv_url=f"{fixture_url}/clip-hdr10.mkv",
+        clip_url=f"{fixture_url}{clip_route}",
+        hdr_mkv_url=f"{fixture_url}/clip-hdr10.mkv" if hdr_mkv_path is not None else None,
+        subtitles_url=f"{fixture_url}/subtitles.vtt",
         manifest_url=f"{fixture_url}/stremio/fixture/manifest.json",
-        app_path=app_path,
+        clip_format=clip_format,
         launched_at=dt.datetime.now(dt.timezone.utc).isoformat(),
     )
-    saved_path = save_state(state)
-
-    output = state.to_dict()
-    output["hdr_mkv_encoder"] = hdr_encoder
-    output["state_file"] = str(saved_path)
-    print(json.dumps(output, indent=2))
-    return 0
-
-
-def cmd_verify_mkv(args: argparse.Namespace) -> int:
-    run_id = resolve_run_id(args.run_id)
-    state = load_state(run_id)
-    evidence_dir = (
-        Path(args.evidence_dir).resolve()
-        if args.evidence_dir
-        else (repo_root() / ".audit" / "verify-ios-evidence" / run_id).resolve()
-    )
-    evidence_dir.mkdir(parents=True, exist_ok=True)
-
-    launch_cmd = (
-        f"xcrun simctl terminate {shlex.quote(state.sim_id)} {shlex.quote(state.bundle_id)} 2>/dev/null || true; "
-        f"xcrun simctl launch {shlex.quote(state.sim_id)} {shlex.quote(state.bundle_id)} "
-        f"--verify-play-url {shlex.quote(state.mkv_url)} "
-        f"--verify-play-title {shlex.quote('Fixture MKV Test')}"
-    )
-    launch_proc = run_ssh(state.ssh_host, launch_cmd, check=False)
-    if launch_proc.returncode != 0:
-        result = {
-            "pass": False,
-            "error": f"simctl launch failed: {launch_proc.stderr.strip() or launch_proc.stdout.strip()}",
-            "mkv_requests": [],
-            "frames_differ": False,
-            "frames_non_blank": False,
-            "is_landscape": False,
-            "framing_ok": False,
-            "framing": None,
-            "screenshots": [],
-        }
-        print(json.dumps(result, indent=2))
-        return 1
-
-    remote_f1 = f"{state.remote_dir}/mkv-frame-1.png"
-    remote_f2 = f"{state.remote_dir}/mkv-frame-2.png"
-    local_f1 = evidence_dir / "mkv-frame-1.png"
-    local_f2 = evidence_dir / "mkv-frame-2.png"
-
-    time.sleep(4.0)
-    run_ssh(
-        state.ssh_host,
-        f"xcrun simctl io {shlex.quote(state.sim_id)} screenshot {shlex.quote(remote_f1)}",
-        check=True,
-    )
-    time.sleep(3.0)
-    run_ssh(
-        state.ssh_host,
-        f"xcrun simctl io {shlex.quote(state.sim_id)} screenshot {shlex.quote(remote_f2)}",
-        check=True,
-    )
-
-    scp_from_remote(state.ssh_host, remote_f1, local_f1)
-    scp_from_remote(state.ssh_host, remote_f2, local_f2)
-
-    all_requests = fetch_fixture_requests(state)
-    mkv_requests = [
-        r
-        for r in all_requests
-        if r.get("path") == "/clip.mkv" and r.get("status") in (200, 206)
-    ]
-
-    diff_info = compare_frames(local_f1, local_f2)
-    frames_differ = bool(diff_info.get("frames_differ", False))
-    frames_non_blank = bool(diff_info.get("frames_non_blank", False))
-    framing = measure_video_framing(local_f2)
-    is_landscape = bool(framing["is_landscape"])
-    framing_ok = bool(framing["framing_ok"])
-
-    passed = len(mkv_requests) > 0 and frames_differ and frames_non_blank and is_landscape and framing_ok
-    result = {
-        "pass": passed,
-        "run_id": state.run_id,
-        "mkv_url": state.mkv_url,
-        "mkv_requests": mkv_requests,
-        "frames_differ": frames_differ,
-        "frames_non_blank": frames_non_blank,
-        "is_landscape": is_landscape,
-        "framing_ok": framing_ok,
-        "framing": framing,
-        "frame_diff": diff_info,
-        "screenshots": [str(local_f1), str(local_f2)],
-    }
-    print(json.dumps(result, indent=2))
-    return 0 if passed else 1
-
-
-def _run_quality_stream_probe(
-    state: RunState,
-    *,
-    url: str,
-    expected_path: str,
-    title: str,
-    evidence_dir: Path,
-    frame_prefix: str,
-    initial_wait_s: float = 5.0,
-    frame_gap_s: float = 3.0,
-) -> dict[str, Any]:
-    before_count = len(fetch_fixture_requests(state))
-
-    launch_cmd = (
-        f"xcrun simctl terminate {shlex.quote(state.sim_id)} {shlex.quote(state.bundle_id)} 2>/dev/null || true; "
-        f"xcrun simctl launch {shlex.quote(state.sim_id)} {shlex.quote(state.bundle_id)} "
-        f"--verify-play-url {shlex.quote(url)} "
-        f"--verify-play-title {shlex.quote(title)} "
-        "--verify-show-stats"
-    )
-    launch_proc = run_ssh(state.ssh_host, launch_cmd, check=False)
-    if launch_proc.returncode != 0:
-        return {
-            "pass": False,
-            "url": url,
-            "expected_path": expected_path,
-            "error": f"simctl launch failed: {launch_proc.stderr.strip() or launch_proc.stdout.strip()}",
-            "http_ok": False,
-            "requests": [],
-            "frames_differ": False,
-            "frames_non_blank": False,
-            "is_landscape": False,
-            "framing_ok": False,
-            "framing": None,
-            "brightness_ok": False,
-            "screenshots": [],
-        }
-
-    f1_name = f"{frame_prefix}-frame-1.png"
-    f2_name = f"{frame_prefix}-frame-2.png"
-    remote_f1 = f"{state.remote_dir}/{f1_name}"
-    remote_f2 = f"{state.remote_dir}/{f2_name}"
-    local_f1 = evidence_dir / f1_name
-    local_f2 = evidence_dir / f2_name
-
-    time.sleep(initial_wait_s)
-    run_ssh(
-        state.ssh_host,
-        f"xcrun simctl io {shlex.quote(state.sim_id)} screenshot {shlex.quote(remote_f1)}",
-        check=True,
-    )
-    time.sleep(frame_gap_s)
-    run_ssh(
-        state.ssh_host,
-        f"xcrun simctl io {shlex.quote(state.sim_id)} screenshot {shlex.quote(remote_f2)}",
-        check=True,
-    )
-
-    scp_from_remote(state.ssh_host, remote_f1, local_f1)
-    scp_from_remote(state.ssh_host, remote_f2, local_f2)
-
-    all_requests = fetch_fixture_requests(state)
-    new_requests = all_requests[before_count:]
-    matching_requests = [
-        r
-        for r in new_requests
-        if r.get("path") == expected_path and r.get("status") in (200, 206)
-    ]
-    http_ok = len(matching_requests) > 0
-
-    diff_info = compare_frames(local_f1, local_f2)
-    frames_differ = bool(diff_info.get("frames_differ", False))
-    frames_non_blank = bool(diff_info.get("frames_non_blank", False))
-
-    framing = measure_video_framing(local_f2)
-    is_landscape = bool(framing["is_landscape"])
-    framing_ok = bool(framing["framing_ok"])
-
-    f1_video_box = framing["video_box"] if "size_1" not in diff_info else None
-    luma_1 = measure_center_band_luma(local_f1, video_box=f1_video_box)
-    luma_2 = measure_center_band_luma(local_f2, video_box=framing["video_box"])
-    mean_luma = round((luma_1["mean_luma"] + luma_2["mean_luma"]) / 2.0, 2)
-    p95_luma = round((luma_1["p95_luma"] + luma_2["p95_luma"]) / 2.0, 2)
-    min_mean_luma = min(luma_1["mean_luma"], luma_2["mean_luma"])
-    min_p95_luma = min(luma_1["p95_luma"], luma_2["p95_luma"])
-
-    brightness_ok = (
-        mean_luma >= QUALITY_MIN_MEAN_LUMA
-        and p95_luma >= QUALITY_MIN_P95_LUMA
-        and luma_2["mean_luma"] >= QUALITY_MIN_MEAN_LUMA
-        and luma_2["p95_luma"] >= QUALITY_MIN_P95_LUMA
-    )
-    passed = http_ok and frames_differ and frames_non_blank and is_landscape and framing_ok and brightness_ok
-
-    return {
-        "pass": passed,
-        "url": url,
-        "expected_path": expected_path,
-        "http_ok": http_ok,
-        "requests": matching_requests,
-        "frames_differ": frames_differ,
-        "frames_non_blank": frames_non_blank,
-        "is_landscape": is_landscape,
-        "framing_ok": framing_ok,
-        "framing": framing,
-        "brightness_ok": brightness_ok,
-        "frame_diff": diff_info,
-        "luminance": {
-            "sample_x_range": [QUALITY_SAMPLE_X_START, QUALITY_SAMPLE_X_END],
-            "sample_y_range": [QUALITY_SAMPLE_Y_START, QUALITY_SAMPLE_Y_END],
-            "mean_luma": mean_luma,
-            "p95_luma": p95_luma,
-            "min_mean_luma": min_mean_luma,
-            "min_p95_luma": min_p95_luma,
-            "frame_1": luma_1,
-            "frame_2": luma_2,
-        },
-        "screenshots": [str(local_f1), str(local_f2)],
-    }
-
-
-def cmd_verify_quality(args: argparse.Namespace) -> int:
-    run_id = resolve_run_id(args.run_id)
-    state = load_state(run_id)
-    evidence_dir = (
-        Path(args.evidence_dir).resolve()
-        if args.evidence_dir
-        else (repo_root() / ".audit" / "verify-ios-evidence" / run_id).resolve()
-    )
-    evidence_dir.mkdir(parents=True, exist_ok=True)
-
-    sdr_report = _run_quality_stream_probe(
-        state,
-        url=state.mkv_url,
-        expected_path="/clip.mkv",
-        title="Fixture SDR MKV",
-        evidence_dir=evidence_dir,
-        frame_prefix="sdr",
-    )
-    hdr_report = _run_quality_stream_probe(
-        state,
-        url=state.hdr_mkv_url,
-        expected_path="/clip-hdr10.mkv",
-        title="Fixture HDR10 MKV",
-        evidence_dir=evidence_dir,
-        frame_prefix="hdr",
-    )
-
-    is_landscape = bool(sdr_report["is_landscape"]) and bool(hdr_report["is_landscape"])
-    framing_ok = bool(sdr_report["framing_ok"]) and bool(hdr_report["framing_ok"])
-    passed = bool(sdr_report["pass"]) and bool(hdr_report["pass"])
-    result = {
-        "pass": passed,
-        "run_id": state.run_id,
-        "is_landscape": is_landscape,
-        "framing_ok": framing_ok,
-        "thresholds": {
-            "min_mean_luma": QUALITY_MIN_MEAN_LUMA,
-            "min_p95_luma": QUALITY_MIN_P95_LUMA,
-            "sample_x_range": [QUALITY_SAMPLE_X_START, QUALITY_SAMPLE_X_END],
-            "sample_y_range": [QUALITY_SAMPLE_Y_START, QUALITY_SAMPLE_Y_END],
-            "require_landscape": True,
-            "min_height_fill_ratio": FRAMING_MIN_HEIGHT_FILL_RATIO,
-            "max_center_offset_ratio": FRAMING_MAX_CENTER_OFFSET_RATIO,
-            "rendered_aspect_range": [FRAMING_MIN_ASPECT, FRAMING_MAX_ASPECT],
-        },
-        "sdr": sdr_report,
-        "hdr10": hdr_report,
-        "screenshots": [*sdr_report["screenshots"], *hdr_report["screenshots"]],
-    }
-    print(json.dumps(result, indent=2))
-    return 0 if passed else 1
-
-
-def cmd_screenshot(args: argparse.Namespace) -> int:
-    run_id = resolve_run_id(args.run_id)
-    state = load_state(run_id)
-    out_path = Path(args.out).resolve()
-    remote_tmp = f"{state.remote_dir}/screenshot-{int(time.time() * 1000)}.png"
-
-    run_ssh(
-        state.ssh_host,
-        f"xcrun simctl io {shlex.quote(state.sim_id)} screenshot {shlex.quote(remote_tmp)}",
-        check=True,
-    )
-    try:
-        scp_from_remote(state.ssh_host, remote_tmp, out_path)
-    finally:
-        run_ssh(state.ssh_host, f"rm -f {shlex.quote(remote_tmp)}", check=False)
-
-    print(
-        json.dumps(
-            {
-                "run_id": state.run_id,
-                "path": str(out_path),
-                "bytes": out_path.stat().st_size,
-            },
-            indent=2,
-        )
-    )
+    save_state(state)
+    print(json.dumps(state.to_dict(), indent=2))
     return 0
 
 
@@ -1274,99 +478,138 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     checks: dict[str, Any] = {
         "run_id": state.run_id,
-        "ssh_host": state.ssh_host,
         "sim_id": state.sim_id,
-        "ssh_ok": False,
+        "sim_name": state.sim_name,
+        "bundle_id": state.bundle_id,
+        "fixture_url": state.fixture_url,
+        "manifest_url": state.manifest_url,
+        "clip_url": state.clip_url,
+        "evidence_dir": state.evidence_dir,
         "simulator_booted": False,
-        "fixture_pid_alive": False,
-        "fixture_health": False,
         "app_installed": False,
+        "fixture_pid_alive": pid_alive(state.fixture_pid),
+        "fixture_health": False,
+        "fixture_manifest_ok": False,
     }
 
-    ssh_proc = run_ssh(state.ssh_host, "true", check=False, timeout=10)
-    checks["ssh_ok"] = ssh_proc.returncode == 0
-    if not checks["ssh_ok"]:
-        checks["ok"] = False
-        print(json.dumps(checks, indent=2))
-        return 1
+    for dev in list_simulators():
+        if dev.get("udid") == state.sim_id:
+            checks["simulator_state"] = dev.get("state")
+            checks["simulator_booted"] = dev.get("state") == "Booted"
+            break
 
-    sim_proc = run_ssh(state.ssh_host, "xcrun simctl list devices -j", check=False)
-    if sim_proc.returncode == 0:
-        try:
-            devices_by_runtime = json.loads(sim_proc.stdout).get("devices", {})
-            for devices in devices_by_runtime.values():
-                for dev in devices:
-                    if dev.get("udid") == state.sim_id:
-                        checks["simulator_state"] = dev.get("state")
-                        checks["simulator_name"] = dev.get("name")
-                        checks["simulator_booted"] = dev.get("state") == "Booted"
-        except json.JSONDecodeError:
-            pass
-
-    pid_proc = run_ssh(state.ssh_host, f"kill -0 {state.fixture_pid} 2>/dev/null", check=False)
-    checks["fixture_pid_alive"] = pid_proc.returncode == 0
-
-    health_proc = run_ssh(
-        state.ssh_host,
-        f"curl -sf {shlex.quote(state.fixture_url + '/health')}",
+    container_proc = run_cmd(
+        ["xcrun", "simctl", "get_app_container", state.sim_id, state.bundle_id],
         check=False,
     )
-    if health_proc.returncode == 0:
-        try:
-            checks["fixture_health"] = json.loads(health_proc.stdout).get("ok") is True
-        except json.JSONDecodeError:
-            checks["fixture_health"] = False
+    if container_proc.returncode == 0:
+        checks["app_installed"] = True
+        checks["installed_container"] = container_proc.stdout.strip()
 
-    app_proc = run_ssh(
-        state.ssh_host,
-        f"xcrun simctl get_app_container {shlex.quote(state.sim_id)} {shlex.quote(state.bundle_id)}",
-        check=False,
+    health = http_get_json(f"{state.fixture_url}/health")
+    checks["fixture_health"] = isinstance(health, dict) and health.get("ok") is True
+
+    manifest = http_get_json(state.manifest_url)
+    checks["fixture_manifest_ok"] = (
+        isinstance(manifest, dict) and manifest.get("id") == "org.lumenfin.ios.fixture"
     )
-    checks["app_installed"] = app_proc.returncode == 0
 
     all_ok = (
-        checks["ssh_ok"]
-        and checks["simulator_booted"]
+        checks["simulator_booted"]
+        and checks["app_installed"]
         and checks["fixture_pid_alive"]
         and checks["fixture_health"]
-        and checks["app_installed"]
+        and checks["fixture_manifest_ok"]
     )
     checks["ok"] = all_ok
     print(json.dumps(checks, indent=2))
     return 0 if all_ok else 1
 
 
+def cmd_requests(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    state = load_state(run_id)
+    payload = http_get_json(f"{state.fixture_url}/requests")
+    if not isinstance(payload, list):
+        raise SystemExit(f"error: could not fetch requests from {state.fixture_url}/requests")
+    if args.filter:
+        payload = [r for r in payload if args.filter in str(r.get("path", ""))]
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
+def cmd_test(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    state = load_state(run_id)
+    ios_dir = repo_root() / "ios"
+    ensure_xcode_project(ios_dir)
+
+    target = "LumenfinTests" if args.suite == "unit" else "LumenfinUITests"
+    only_arg = args.only if args.only else target
+    ev_dir = Path(state.evidence_dir)
+    ev_dir.mkdir(parents=True, exist_ok=True)
+
+    cmd = [
+        "xcodebuild",
+        "-project",
+        "Lumenfin.xcodeproj",
+        "-scheme",
+        "Lumenfin",
+        "-configuration",
+        "Debug",
+        "-sdk",
+        "iphonesimulator",
+        "-destination",
+        f"id={state.sim_id}",
+        "-derivedDataPath",
+        state.derived_data,
+        "CODE_SIGNING_ALLOWED=NO",
+        f"-only-testing:{only_arg}",
+        "test",
+    ]
+    test_env = {
+        "LUMENFIN_FIXTURE_PORT": str(state.fixture_port),
+        "LUMENFIN_SUB_FIXTURE_URL": state.subtitles_url,
+        "LUMENFIN_CAPTURE_DIR": str(ev_dir),
+    }
+    proc = run_cmd(cmd, cwd=ios_dir, env=test_env, check=False, capture=False, timeout=BUILD_TIMEOUT_SECONDS)
+    return int(proc.returncode)
+
+
 def cmd_cleanup(args: argparse.Namespace) -> int:
     run_id = resolve_run_id(args.run_id)
     state_path = state_file_path(run_id)
-    host = args.host
-    sim_id = DEFAULT_SIM_ID
+    work_dir = work_dir_path(run_id)
+    sim_id: str | None = None
     fixture_pid: int | None = None
-    r_dir = remote_work_dir(run_id)
+    ev_dir = evidence_dir_path(run_id)
 
     if state_path.is_file():
         state = load_state(run_id)
-        host = state.ssh_host
         sim_id = state.sim_id
         fixture_pid = state.fixture_pid
-        r_dir = state.remote_dir
+        work_dir = Path(state.work_dir)
+        ev_dir = Path(state.evidence_dir)
 
-    remote_steps = [
-        f"xcrun simctl terminate {shlex.quote(sim_id)} {shlex.quote(BUNDLE_ID)} 2>/dev/null || true",
-    ]
-    if fixture_pid is not None:
-        remote_steps.append(f"kill {fixture_pid} 2>/dev/null || true")
-    remote_steps.append(f"rm -rf {shlex.quote(r_dir)}")
-    if args.shutdown_sim:
-        remote_steps.append(f"xcrun simctl shutdown {shlex.quote(sim_id)} 2>/dev/null || true")
+    pid_stopped = False
+    if fixture_pid is not None and pid_alive(fixture_pid):
+        try:
+            os.kill(fixture_pid, signal.SIGTERM)
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and pid_alive(fixture_pid):
+                time.sleep(0.1)
+            if pid_alive(fixture_pid):
+                os.kill(fixture_pid, signal.SIGKILL)
+            pid_stopped = True
+        except OSError:
+            pass
 
-    run_ssh(host, "; ".join(remote_steps), check=False)
+    if sim_id and args.shutdown_sim:
+        run_cmd(["xcrun", "simctl", "shutdown", sim_id], check=False)
 
-    l_dir = local_work_dir(run_id)
-    if l_dir.exists():
-        shutil.rmtree(l_dir, ignore_errors=True)
-    if state_path.exists():
-        state_path.unlink(missing_ok=True)
+    if work_dir.exists():
+        shutil.rmtree(work_dir, ignore_errors=True)
+    state_path.unlink(missing_ok=True)
 
     marker = current_run_file()
     if marker.is_file() and marker.read_text(encoding="utf-8").strip() == run_id:
@@ -1377,9 +620,11 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
             {
                 "cleaned": True,
                 "run_id": run_id,
-                "remote_dir_removed": r_dir,
+                "fixture_pid_stopped": pid_stopped,
+                "work_dir_removed": str(work_dir),
                 "simulator_shutdown": bool(args.shutdown_sim),
-                "evidence_preserved": True,
+                "evidence_preserved": ev_dir.exists(),
+                "evidence_dir": str(ev_dir),
             },
             indent=2,
         )
@@ -1390,43 +635,63 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="control-lumenfin-ios",
-        description="Build, launch, and verify the Lumenfin iOS app on the iOS Simulator via SSH.",
-    )
-    parser.add_argument(
-        "--host",
-        default=DEFAULT_SSH_HOST,
-        help=f"SSH host for macOS simulator (default: {DEFAULT_SSH_HOST})",
+        description="Local macOS build, install, fixture-server, doctor, test, and cleanup harness for Lumenfin iOS.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_launch = sub.add_parser("launch", help="Generate SDR + HDR10 MKV clips, sync, build, install, and start fixture server.")
-    p_launch.add_argument("--run-id", default=None, help="Run identifier (default: timestamped ID)")
-    p_launch.add_argument("--sim-id", default=DEFAULT_SIM_ID, help=f"Simulator UDID (default: {DEFAULT_SIM_ID})")
-    p_launch.add_argument("--skip-build", action="store_true", help="Skip xcodegen/xcodebuild and reuse existing Lumenfin.app")
+    p_launch = sub.add_parser(
+        "launch",
+        help="Generate deterministic fixture clip, build & install Lumenfin.app, and start local fixture server.",
+    )
+    p_launch.add_argument("--run-id", default=None, help="Run identifier (default: UTC timestamp)")
+    p_launch.add_argument("--sim-id", default=None, help="Simulator UDID (default: booted sim or iPhone 18 Pro)")
+    p_launch.add_argument("--skip-build", action="store_true", help="Reuse existing Debug-iphonesimulator/Lumenfin.app")
+    p_launch.add_argument(
+        "--keep-data",
+        action="store_true",
+        help="Keep existing simulator app container data instead of uninstalling before install",
+    )
+    p_launch.add_argument(
+        "--derived-data",
+        default=str(DEFAULT_DERIVED_DATA),
+        help=f"Xcode DerivedData path (default: {DEFAULT_DERIVED_DATA})",
+    )
     p_launch.set_defaults(func=cmd_launch)
 
-    p_verify = sub.add_parser("verify-mkv", help="Launch app with fixture MKV URL and prove landscape framing and live playback.")
-    p_verify.add_argument("--run-id", default=None, help="Run identifier")
-    p_verify.add_argument("--evidence-dir", default=None, help="Output directory for screenshots (default: .audit/verify-ios-evidence/<run-id>)")
-    p_verify.set_defaults(func=cmd_verify_mkv)
-
-    p_quality = sub.add_parser("verify-quality", help="Verify SDR and HDR10 10-bit MKV landscape framing, aspect ratio, tone-mapping brightness, and live telemetry.")
-    p_quality.add_argument("--run-id", default=None, help="Run identifier")
-    p_quality.add_argument("--evidence-dir", default=None, help="Output directory for screenshots (default: .audit/verify-ios-evidence/<run-id>)")
-    p_quality.set_defaults(func=cmd_verify_quality)
-
-    p_shot = sub.add_parser("screenshot", help="Capture a simulator screenshot and copy it locally.")
-    p_shot.add_argument("--run-id", default=None, help="Run identifier")
-    p_shot.add_argument("--out", required=True, help="Local output PNG path")
-    p_shot.set_defaults(func=cmd_screenshot)
-
-    p_doc = sub.add_parser("doctor", help="Check SSH, simulator boot state, fixture health, and app install.")
+    p_doc = sub.add_parser(
+        "doctor",
+        help="Read-only health check: simulator booted, app installed, fixture PID alive, /health & manifest OK.",
+    )
     p_doc.add_argument("--run-id", default=None, help="Run identifier")
     p_doc.set_defaults(func=cmd_doctor)
 
-    p_clean = sub.add_parser("cleanup", help="Terminate app, stop fixture server, and clean remote/local temp files.")
+    p_req = sub.add_parser(
+        "requests",
+        help="Print JSON HTTP request log captured by the run's fixture server.",
+    )
+    p_req.add_argument("--run-id", default=None, help="Run identifier")
+    p_req.add_argument("--filter", default=None, help="Optional substring filter on request path")
+    p_req.set_defaults(func=cmd_requests)
+
+    p_test = sub.add_parser(
+        "test",
+        help="Run LumenfinTests or LumenfinUITests against the run's simulator and fixture server.",
+    )
+    p_test.add_argument("--run-id", default=None, help="Run identifier")
+    p_test.add_argument("--suite", choices=["unit", "ui"], default="ui", help="Test bundle (default: ui)")
+    p_test.add_argument(
+        "--only",
+        default=None,
+        help="Optional -only-testing identifier (e.g. LumenfinUITests/PlayerTests/testNativeTabs)",
+    )
+    p_test.set_defaults(func=cmd_test)
+
+    p_clean = sub.add_parser(
+        "cleanup",
+        help="Stop the run's fixture server and remove scratch files while preserving .audit/verify-ios-evidence/.",
+    )
     p_clean.add_argument("--run-id", default=None, help="Run identifier")
-    p_clean.add_argument("--shutdown-sim", action="store_true", help="Also shut down the iOS Simulator")
+    p_clean.add_argument("--shutdown-sim", action="store_true", help="Also shut down the simulator")
     p_clean.set_defaults(func=cmd_cleanup)
 
     return parser
