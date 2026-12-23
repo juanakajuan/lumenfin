@@ -1369,7 +1369,7 @@ pub enum Message {
     SyncFull(
         u64,
         bool,
-        Result<(sync::SyncPullResponse, usize, usize), String>,
+        Result<(sync::SyncPullResponse, usize, usize, bool), String>,
     ),
     SyncPull(u64, Result<sync::SyncPullResponse, String>),
     SyncProgressPushed(u64, Result<sync::ProgressPutResponse, String>),
@@ -1700,6 +1700,8 @@ pub struct Session {
     pub sync_confirm_password_input: String,
     pub sync_register_mode: bool,
     pub sync_busy: bool,
+    sync_pending: bool,
+    sync_pending_silent: bool,
     pub sync_status_text: Option<String>,
     pub discord_client_id_input: String,
     pub discord_status: discord::Status,
@@ -2030,6 +2032,8 @@ impl Session {
             sync_confirm_password_input: String::new(),
             sync_register_mode: false,
             sync_busy: false,
+            sync_pending: false,
+            sync_pending_silent: true,
             sync_status_text: None,
             discord_client_id_input: initial_discord_client_id,
             discord_status: discord::Status::Disabled,
@@ -3360,6 +3364,8 @@ impl Session {
         self.generation = self.generation.wrapping_add(1);
         self.streams_generation = self.streams_generation.wrapping_add(1);
         self.sync_busy = false;
+        self.sync_pending = false;
+        self.sync_pending_silent = true;
         self.sync_status_text = None;
         self.calendar_loading = false;
         self.calendar_fetched = false;
@@ -4234,6 +4240,10 @@ impl Session {
 
     pub fn sync_now(&mut self, silent: bool) {
         if self.sync_busy {
+            self.sync_pending = true;
+            if !silent {
+                self.sync_pending_silent = false;
+            }
             return;
         }
         let Some(account) = self.data.sync_account.clone() else {
@@ -4244,9 +4254,33 @@ impl Session {
         self.sync_generation = self.sync_generation.wrapping_add(1);
         let g = self.sync_generation;
         self.sync_busy = true;
+        self.sync_pending = false;
+        self.sync_pending_silent = true;
         self.sync_status_text = Some("Syncing…".into());
         self.task(move || {
-            let result = (|| -> Result<(sync::SyncPullResponse, usize, usize), String> {
+            let result = (|| -> Result<(sync::SyncPullResponse, usize, usize, bool), String> {
+                if cursor == 0 {
+                    let initial_pull = sync::pull_since(&account, 0)?;
+                    if initial_pull.cursor == 0 && !payload.is_empty() {
+                        let pushed = sync::push_batch(
+                            &account,
+                            &payload.progress,
+                            &payload.library,
+                            &payload.lists,
+                            &payload.list_items,
+                        )?;
+                        let pulled = sync::pull_since(&account, 0)?;
+                        let pushed_lists = pushed.applied_library
+                            + pushed.applied_lists
+                            + pushed.applied_list_items;
+                        return Ok((pulled, pushed.applied_progress, pushed_lists, false));
+                    }
+                    let needs_followup_push = !payload.is_empty()
+                        || (initial_pull.lists.is_empty()
+                            && initial_pull.list_items.is_empty()
+                            && !initial_pull.library.is_empty());
+                    return Ok((initial_pull, 0, 0, needs_followup_push));
+                }
                 let mut pushed_progress = 0usize;
                 let mut pushed_lists = 0usize;
                 if !payload.is_empty() {
@@ -4262,7 +4296,7 @@ impl Session {
                         pushed.applied_library + pushed.applied_lists + pushed.applied_list_items;
                 }
                 let pulled = sync::pull_since(&account, cursor)?;
-                Ok((pulled, pushed_progress, pushed_lists))
+                Ok((pulled, pushed_progress, pushed_lists, false))
             })();
             Message::SyncFull(g, silent, result)
         });
@@ -4330,6 +4364,8 @@ impl Session {
         self.sync_generation = self.sync_generation.wrapping_add(1);
         let g = self.sync_generation;
         self.sync_busy = false;
+        self.sync_pending = false;
+        self.sync_pending_silent = true;
         self.sync_status_text = None;
         self.sync_password_input.clear();
         self.sync_confirm_password_input.clear();
@@ -5384,8 +5420,9 @@ impl Session {
             }
             Message::SyncFull(g, silent, result) if g == self.sync_generation => {
                 self.sync_busy = false;
+                let mut followup_needed = false;
                 match result {
-                    Ok((pulled, pushed_progress, pushed_lists)) => {
+                    Ok((pulled, pushed_progress, pushed_lists, needs_followup_push)) => {
                         let summary = apply_sync_pull(&mut self.data, pulled);
                         let lists_changed = summary.lists_updated > 0
                             || summary.list_items_added > 0
@@ -5416,6 +5453,7 @@ impl Session {
                                 summary.progress_updated, list_items_pulled
                             ));
                         }
+                        followup_needed = needs_followup_push;
                     }
                     Err(err) => {
                         self.sync_status_text = Some(err.clone());
@@ -5423,6 +5461,16 @@ impl Session {
                             self.show_toast(err);
                         }
                     }
+                }
+                if self.sync_pending || followup_needed {
+                    let next_silent = if self.sync_pending {
+                        self.sync_pending_silent
+                    } else {
+                        true
+                    };
+                    self.sync_pending = false;
+                    self.sync_pending_silent = true;
+                    self.sync_now(next_silent);
                 }
             }
             Message::SyncPull(g, result) if g == self.sync_generation => {
@@ -5447,6 +5495,12 @@ impl Session {
                         self.hydrate_continue_watching_meta_if_needed();
                         self.sync_status_text = Some("Synced".into());
                     }
+                }
+                if self.sync_pending {
+                    let next_silent = self.sync_pending_silent;
+                    self.sync_pending = false;
+                    self.sync_pending_silent = true;
+                    self.sync_now(next_silent);
                 }
             }
             Message::SyncProgressPushed(g, result) if g == self.sync_generation => {

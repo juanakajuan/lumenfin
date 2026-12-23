@@ -1536,7 +1536,11 @@ impl Session {
         if transition == crate::store::WatchLaterTransition::MovedSeriesToFollowing {
             self.calendar_fetched = false;
         }
-        self.push_records_to_sync(records);
+        if transition != crate::store::WatchLaterTransition::None {
+            self.sync_now(true);
+        } else {
+            self.push_records_to_sync(records);
+        }
         let label = if season == 0 {
             "Specials".to_owned()
         } else {
@@ -1559,7 +1563,6 @@ impl Session {
         };
         self.show_toast(toast);
         self.save();
-        self.sync_now(true);
     }
 
     pub fn toggle_series_watched(&mut self, meta: Meta) {
@@ -1600,7 +1603,11 @@ impl Session {
         if transition == crate::store::WatchLaterTransition::MovedSeriesToFollowing {
             self.calendar_fetched = false;
         }
-        self.push_records_to_sync(records);
+        if transition != crate::store::WatchLaterTransition::None {
+            self.sync_now(true);
+        } else {
+            self.push_records_to_sync(records);
+        }
         let toast = match transition {
             crate::store::WatchLaterTransition::RemovedCompletedMovie => {
                 "Marked watched · Removed from Watch Later."
@@ -1618,7 +1625,6 @@ impl Session {
         };
         self.show_toast(toast);
         self.save();
-        self.sync_now(true);
     }
 
     pub fn poster_card(

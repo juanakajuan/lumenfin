@@ -1832,8 +1832,22 @@ impl Session {
                                 "Discover Series",
                                 cx,
                                 |s, _| {
-                                    s.navigate(Page::Discover);
-                                    s.screen.discover_type = "series".into();
+                                    let series_cat = s
+                                        .catalogs()
+                                        .find(|(_, c)| {
+                                            c.kind == "series"
+                                                && c.required.iter().all(|r| r == "genre")
+                                        })
+                                        .or_else(|| {
+                                            s.catalogs().find(|(_, c)| c.kind == "series")
+                                        })
+                                        .map(|(i, c)| (i, c.clone()));
+                                    if let Some((addon_idx, cat)) = series_cat {
+                                        s.discover(addon_idx, cat, String::new());
+                                    } else {
+                                        s.navigate(Page::Discover);
+                                        s.screen.discover_type = "series".into();
+                                    }
                                 },
                             )
                             .tip("Browse TV series in Discover"),

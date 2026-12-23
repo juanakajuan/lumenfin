@@ -1309,14 +1309,15 @@ fn migrate_legacy_library_fields(
             .copied()
             .filter(|&t| t > 0)
             .unwrap_or(fallback_ts);
-        let target_list = if meta.kind == "series"
+        let is_series = is_calendar_series_meta(&meta);
+        let target_list = if is_series
             && (history
                 .iter()
                 .any(|entry| entry.meta.kind == meta.kind && entry.meta.id == meta.id)
                 || episode_notifications.contains(&key))
         {
             LIST_FOLLOWING
-        } else if meta.kind != "series"
+        } else if !is_series
             && history.iter().any(|entry| {
                 entry.watched && entry.meta.kind == meta.kind && entry.video_id == meta.video_id()
             })
@@ -1667,9 +1668,12 @@ impl Data {
         let meta_id = meta.id.clone();
         self.upsert_saved_meta(meta);
         let key = list_item_key(list_id, &kind, &meta_id);
-        if self.list_items.get(&key).is_some_and(|item| !item.removed) {
-            return false;
-        }
+        let prev_updated = match self.list_items.get(&key) {
+            Some(item) if !item.removed => return false,
+            Some(item) => item.updated_at_ms,
+            None => 0,
+        };
+        let updated_ts = ts.max(prev_updated.saturating_add(1));
         self.list_items.insert(
             key,
             ListMembership {
@@ -1677,7 +1681,7 @@ impl Data {
                 kind,
                 meta_id,
                 added_at_ms: ts,
-                updated_at_ms: ts,
+                updated_at_ms: updated_ts,
                 removed: false,
             },
         );
@@ -1694,7 +1698,7 @@ impl Data {
         }
         let ts = resolved_timestamp(now_ms);
         existing.removed = true;
-        existing.updated_at_ms = ts;
+        existing.updated_at_ms = ts.max(existing.updated_at_ms.saturating_add(1));
         self.prune_saved_meta_if_orphaned(kind, id);
         true
     }
@@ -1750,7 +1754,7 @@ impl Data {
             .find(|list| list.id == id && !list.removed)
             .ok_or_else(|| "List not found.".to_owned())?;
         list.name = clean_name;
-        list.updated_at_ms = ts;
+        list.updated_at_ms = ts.max(list.updated_at_ms.saturating_add(1));
         Ok(())
     }
 
@@ -1767,13 +1771,13 @@ impl Data {
         };
         let ts = resolved_timestamp(now_ms);
         list.removed = true;
-        list.updated_at_ms = ts;
+        list.updated_at_ms = ts.max(list.updated_at_ms.saturating_add(1));
 
         let mut affected = Vec::new();
         for item in self.list_items.values_mut() {
             if item.list_id == id && !item.removed {
                 item.removed = true;
-                item.updated_at_ms = ts;
+                item.updated_at_ms = ts.max(item.updated_at_ms.saturating_add(1));
                 affected.push((item.kind.clone(), item.meta_id.clone()));
             }
         }
@@ -1806,11 +1810,12 @@ impl Data {
         if !self.is_in_watch_later(&meta.kind, &meta.id) {
             return WatchLaterTransition::None;
         }
-        if meta.kind == "series" && started_or_watched {
+        let is_series = is_calendar_series_meta(meta);
+        if is_series && started_or_watched {
             self.add_to_list(LIST_FOLLOWING, meta.clone(), now_ms);
             self.remove_from_list(LIST_WATCH_LATER, &meta.kind, &meta.id, now_ms);
             WatchLaterTransition::MovedSeriesToFollowing
-        } else if meta.kind != "series" && watched {
+        } else if !is_series && watched {
             self.remove_from_list(LIST_WATCH_LATER, &meta.kind, &meta.id, now_ms);
             WatchLaterTransition::RemovedCompletedMovie
         } else {
@@ -4538,5 +4543,56 @@ mod tests {
 
         let shared = series.iter().find(|m| m.id == "tt_shared").unwrap();
         assert_eq!(shared.videos.len(), 2);
+    }
+
+    #[test]
+    fn list_mutations_advance_updated_at_monotonically_under_clock_skew() {
+        let mut data = Data::default();
+        let movie = Meta {
+            id: "tt_skew".into(),
+            kind: "movie".into(),
+            name: "Clock Skew".into(),
+            ..Default::default()
+        };
+        assert!(data.add_to_list(LIST_WATCH_LATER, movie.clone(), 5_000));
+        let key = list_item_key(LIST_WATCH_LATER, "movie", "tt_skew");
+        assert_eq!(data.list_items[&key].updated_at_ms, 5_000);
+
+        assert!(data.remove_from_list(LIST_WATCH_LATER, "movie", "tt_skew", 4_000));
+        assert_eq!(data.list_items[&key].updated_at_ms, 5_001);
+
+        assert!(data.add_to_list(LIST_WATCH_LATER, movie.clone(), 5_001));
+        assert_eq!(data.list_items[&key].updated_at_ms, 5_002);
+
+        let list = data.create_custom_list("Sci-Fi", 10_000).unwrap();
+        assert!(data.add_to_list(&list.id, movie, 10_000));
+        data.rename_custom_list(&list.id, "Sci-Fi Classics", 9_000)
+            .unwrap();
+        let renamed = data.custom_lists.iter().find(|l| l.id == list.id).unwrap();
+        assert_eq!(renamed.updated_at_ms, 10_001);
+
+        assert!(data.delete_custom_list(&list.id, 9_500));
+        let deleted = data.custom_lists.iter().find(|l| l.id == list.id).unwrap();
+        assert!(deleted.removed);
+        assert_eq!(deleted.updated_at_ms, 10_002);
+        let item_key = list_item_key(&list.id, "movie", "tt_skew");
+        assert!(data.list_items[&item_key].removed);
+        assert_eq!(data.list_items[&item_key].updated_at_ms, 10_001);
+    }
+
+    #[test]
+    fn anime_in_watch_later_moves_to_following_when_started_or_watched() {
+        let mut data = Data::default();
+        let anime = Meta {
+            id: "kitsu:123".into(),
+            kind: "anime".into(),
+            name: "Sample Anime".into(),
+            ..Default::default()
+        };
+        assert!(data.add_to_list(LIST_WATCH_LATER, anime.clone(), 1_000));
+        let transition = data.apply_watch_later_auto_transition(&anime, true, true, 2_000);
+        assert_eq!(transition, WatchLaterTransition::MovedSeriesToFollowing);
+        assert!(!data.is_in_watch_later("anime", "kitsu:123"));
+        assert!(data.is_following("anime", "kitsu:123"));
     }
 }

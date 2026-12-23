@@ -1043,13 +1043,25 @@ pub fn merge_remote(
             if has_local_item {
                 continue;
             }
-            let target_list = if rec.kind == "series"
-                && data
+            let is_series = rec.kind == "series" || rec.kind == "anime";
+            let target_list = if is_series
+                && (data
                     .history
                     .iter()
                     .any(|entry| entry.meta.kind == rec.kind && entry.meta.id == rec.meta_id)
+                    || data
+                        .episode_notifications
+                        .contains(&library_key(&rec.kind, &rec.meta_id)))
             {
                 LIST_FOLLOWING
+            } else if !is_series
+                && data.history.iter().any(|entry| {
+                    entry.watched
+                        && entry.meta.kind == rec.kind
+                        && (entry.video_id == rec.meta_id || entry.meta.id == rec.meta_id)
+                })
+            {
+                crate::store::LIST_FAVORITES
             } else {
                 LIST_WATCH_LATER
             };
@@ -1857,5 +1869,62 @@ mod tests {
         assert!(fresh.is_following("series", "tt_legacy_show"));
         assert!(fresh.is_in_watch_later("movie", "tt_legacy_movie"));
         assert!(!fresh.is_in_watch_later("movie", "tt_removed_legacy"));
+
+        let mut fresh_watched = Data::default();
+        let summary_watched = merge_remote(
+            &mut fresh_watched,
+            vec![
+                ProgressRecord {
+                    kind: "movie".into(),
+                    meta_id: "tt_done_movie".into(),
+                    video_id: "tt_done_movie".into(),
+                    title: "Done Movie".into(),
+                    poster: None,
+                    position_ms: 5_000,
+                    duration_ms: 5_000,
+                    watched: true,
+                    times_watched: 1,
+                    updated_at_ms: 2_000,
+                    removed: false,
+                },
+                ProgressRecord {
+                    kind: "anime".into(),
+                    meta_id: "kitsu:99".into(),
+                    video_id: "kitsu:99:1".into(),
+                    title: "Legacy Anime".into(),
+                    poster: None,
+                    position_ms: 60_000,
+                    duration_ms: 1_400_000,
+                    watched: false,
+                    times_watched: 0,
+                    updated_at_ms: 2_100,
+                    removed: false,
+                },
+            ],
+            vec![
+                LibraryRecord {
+                    kind: "movie".into(),
+                    meta_id: "tt_done_movie".into(),
+                    title: "Done Movie".into(),
+                    poster: None,
+                    removed: false,
+                    updated_at_ms: 2_200,
+                },
+                LibraryRecord {
+                    kind: "anime".into(),
+                    meta_id: "kitsu:99".into(),
+                    title: "Legacy Anime".into(),
+                    poster: None,
+                    removed: false,
+                    updated_at_ms: 2_300,
+                },
+            ],
+            vec![],
+            vec![],
+        );
+        assert_eq!(summary_watched.list_items_added, 2);
+        assert!(fresh_watched.is_in_favorites("movie", "tt_done_movie"));
+        assert!(!fresh_watched.is_in_watch_later("movie", "tt_done_movie"));
+        assert!(fresh_watched.is_following("anime", "kitsu:99"));
     }
 }
