@@ -1,6 +1,6 @@
 use crate::addon::{CastMember, Meta, redirect_allowed};
 use reqwest::blocking::Client;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::Read,
@@ -15,10 +15,13 @@ use url::Url;
 
 const DEFAULT_IMDB_SUGGESTION_BASE: &str = "https://v3.sg.media-imdb.com/suggestion";
 const DEFAULT_TVMAZE_BASE: &str = "https://api.tvmaze.com";
+const DEFAULT_JUSTWATCH_GRAPHQL_URL: &str = "https://apis.justwatch.com/graphql";
 const MAX_CAST_PHOTO_LOOKUPS: usize = 16;
 const MAX_CAST_PHOTO_WORKERS: usize = 4;
 const MAX_CAST_PHOTO_CACHE_ENTRIES: usize = 1024;
 const CAST_PHOTO_RESPONSE_LIMIT: u64 = 1024 * 1024;
+const CERTIFICATION_RESPONSE_LIMIT: u64 = 512 * 1024;
+const MAX_CERTIFICATION_CACHE_ENTRIES: usize = 512;
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct DetailsEnrichment {
@@ -27,6 +30,7 @@ pub struct DetailsEnrichment {
     pub episode_ratings: HashMap<(u32, u32), String>,
     pub episode_runtimes: HashMap<(u32, u32), String>,
     pub status: Option<String>,
+    pub certification: Option<String>,
     pub country: Option<String>,
     pub language: Option<String>,
 }
@@ -61,6 +65,9 @@ impl DetailsEnrichment {
         if self.status.is_none() {
             self.status = incoming.status;
         }
+        if self.certification.is_none() {
+            self.certification = incoming.certification;
+        }
         if self.country.is_none() {
             self.country = incoming.country;
         }
@@ -89,6 +96,126 @@ pub fn resolve_imdb_id(meta: &Meta) -> Option<String> {
         .as_deref()
         .and_then(normalize_imdb_candidate)
         .or_else(|| normalize_imdb_candidate(&meta.id))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CertificationQuery {
+    pub title: String,
+    pub is_series: bool,
+    pub imdb_id: Option<String>,
+    pub release_year: Option<u32>,
+}
+
+impl CertificationQuery {
+    pub fn from_meta(meta: &Meta) -> Option<Self> {
+        let title = meta.name.trim();
+        if title.is_empty() {
+            return None;
+        }
+        Some(Self {
+            title: title.to_owned(),
+            is_series: meta.kind == "series" || !meta.videos.is_empty(),
+            imdb_id: resolve_imdb_id(meta),
+            release_year: parse_release_year(meta.year.as_deref()),
+        })
+    }
+}
+
+fn parse_release_year(raw: Option<&str>) -> Option<u32> {
+    raw?.split(|ch: char| !ch.is_ascii_digit())
+        .filter(|part| part.len() == 4)
+        .filter_map(|part| part.parse::<u32>().ok())
+        .find(|year| (1880..=2100).contains(year))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CertificationMatch {
+    Matched(Option<String>),
+    NoMatch,
+}
+
+fn match_justwatch_certification(
+    payload: &Value,
+    query: &CertificationQuery,
+) -> CertificationMatch {
+    let Some(edges) = payload["data"]["popularTitles"]["edges"].as_array() else {
+        return CertificationMatch::NoMatch;
+    };
+    let expected_type = if query.is_series { "SHOW" } else { "MOVIE" };
+    let target_imdb = query.imdb_id.as_deref().and_then(normalize_imdb_candidate);
+
+    struct Candidate {
+        age_cert: Option<String>,
+        imdb_id: Option<String>,
+        title: Option<String>,
+        year: Option<u32>,
+    }
+
+    let candidates: Vec<Candidate> = edges
+        .iter()
+        .filter_map(|edge| {
+            let node = &edge["node"];
+            if trimmed_text(&node["objectType"]).as_deref() != Some(expected_type) {
+                return None;
+            }
+            let content = &node["content"];
+            Some(Candidate {
+                age_cert: trimmed_text(&content["ageCertification"]),
+                imdb_id: trimmed_text(&content["externalIds"]["imdbId"])
+                    .as_deref()
+                    .and_then(normalize_imdb_candidate),
+                title: trimmed_text(&content["title"]),
+                year: content["originalReleaseYear"]
+                    .as_u64()
+                    .and_then(|y| u32::try_from(y).ok()),
+            })
+        })
+        .collect();
+
+    if let Some(target_id) = target_imdb.as_deref()
+        && let Some(exact) = candidates
+            .iter()
+            .find(|c| c.imdb_id.as_deref() == Some(target_id))
+    {
+        return CertificationMatch::Matched(exact.age_cert.clone());
+    }
+
+    let target_title = normalize_person_name(&query.title);
+    if target_title.is_empty() {
+        return CertificationMatch::NoMatch;
+    }
+
+    for candidate in candidates {
+        if target_imdb.is_some() && candidate.imdb_id.is_some() {
+            continue;
+        }
+        let Some(node_title) = candidate.title.as_deref() else {
+            continue;
+        };
+        if normalize_person_name(node_title) != target_title {
+            continue;
+        }
+        if let Some(expected_year) = query.release_year
+            && !candidate
+                .year
+                .is_some_and(|ny| ny.abs_diff(expected_year) <= 1)
+        {
+            continue;
+        }
+        return CertificationMatch::Matched(candidate.age_cert);
+    }
+
+    CertificationMatch::NoMatch
+}
+
+pub fn parse_justwatch_certification(
+    payload: &Value,
+    query: &CertificationQuery,
+) -> Option<String> {
+    match match_justwatch_certification(payload, query) {
+        CertificationMatch::Matched(cert) => cert,
+        CertificationMatch::NoMatch => None,
+    }
 }
 
 fn trimmed_text(v: &Value) -> Option<String> {
@@ -368,6 +495,11 @@ fn cast_photo_cache() -> &'static Mutex<HashMap<String, String>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn certification_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 fn fetch_json(client: &Client, url: &Url, max_bytes: u64) -> Option<Value> {
     let response = client.get(url.clone()).send().ok()?;
     if !response.status().is_success() {
@@ -379,6 +511,132 @@ fn fetch_json(client: &Client, url: &Url, max_bytes: u64) -> Option<Value> {
         return None;
     }
     serde_json::from_slice(&buf).ok()
+}
+
+fn post_json(client: &Client, url: &Url, body: &Value, max_bytes: u64) -> Option<Value> {
+    let encoded = serde_json::to_vec(body).ok()?;
+    let response = client
+        .post(url.clone())
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(encoded)
+        .send()
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let mut buf = Vec::new();
+    response.take(max_bytes + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > max_bytes {
+        return None;
+    }
+    serde_json::from_slice(&buf).ok()
+}
+
+const JUSTWATCH_CERTIFICATION_QUERY: &str = r#"query GetCertification($country: Country!, $language: Language!, $first: Int!, $filter: TitleFilter) {
+  popularTitles(country: $country, first: $first, filter: $filter) {
+    edges {
+      node {
+        objectType
+        content(country: $country, language: $language) {
+          title
+          originalReleaseYear
+          ageCertification
+          externalIds {
+            imdbId
+          }
+        }
+      }
+    }
+  }
+}"#;
+
+fn justwatch_certification_body(query: &CertificationQuery, include_year: bool) -> Value {
+    let object_type = if query.is_series { "SHOW" } else { "MOVIE" };
+    let mut filter = serde_json::Map::new();
+    filter.insert("searchQuery".into(), Value::String(query.title.clone()));
+    filter.insert("objectTypes".into(), json!([object_type]));
+    if include_year && let Some(y) = query.release_year {
+        filter.insert(
+            "releaseYear".into(),
+            json!({
+                "min": y.saturating_sub(1),
+                "max": y.saturating_add(1),
+            }),
+        );
+    }
+    json!({
+        "operationName": "GetCertification",
+        "query": JUSTWATCH_CERTIFICATION_QUERY,
+        "variables": {
+            "country": "US",
+            "language": "en",
+            "first": 10,
+            "filter": filter,
+        }
+    })
+}
+
+fn is_graphql_error_without_edges(payload: &Value) -> bool {
+    payload["data"]["popularTitles"]["edges"].is_null()
+        && payload["errors"]
+            .as_array()
+            .is_some_and(|errors| !errors.is_empty())
+}
+
+pub(crate) fn fetch_certification_with_url(
+    client: &Client,
+    endpoint: &str,
+    query: &CertificationQuery,
+) -> Option<Option<String>> {
+    let url = Url::parse(endpoint).ok()?;
+    let include_year = query.release_year.is_some();
+    let first_body = justwatch_certification_body(query, include_year);
+    let first_payload = post_json(client, &url, &first_body, CERTIFICATION_RESPONSE_LIMIT)?;
+    if is_graphql_error_without_edges(&first_payload) {
+        return None;
+    }
+    match match_justwatch_certification(&first_payload, query) {
+        CertificationMatch::Matched(cert) => Some(cert),
+        CertificationMatch::NoMatch if include_year => {
+            let retry_body = justwatch_certification_body(query, false);
+            let retry_payload = post_json(client, &url, &retry_body, CERTIFICATION_RESPONSE_LIMIT)?;
+            if is_graphql_error_without_edges(&retry_payload) {
+                return None;
+            }
+            Some(parse_justwatch_certification(&retry_payload, query))
+        }
+        CertificationMatch::NoMatch => Some(None),
+    }
+}
+
+fn certification_cache_key(query: &CertificationQuery) -> String {
+    if let Some(imdb_id) = query.imdb_id.as_deref().and_then(normalize_imdb_candidate) {
+        return format!("imdb:{imdb_id}");
+    }
+    let kind = if query.is_series { "series" } else { "movie" };
+    let title = normalize_person_name(&query.title);
+    let year = query
+        .release_year
+        .map_or_else(|| "any".to_owned(), |y| y.to_string());
+    format!("title:{kind}:{title}:{year}")
+}
+
+pub fn fetch_certification(query: &CertificationQuery) -> Option<String> {
+    let key = certification_cache_key(query);
+    if let Ok(cache) = certification_cache().lock()
+        && let Some(cached) = cache.get(&key)
+    {
+        return cached.clone();
+    }
+    let client = enrichment_client()?;
+    let fetched = fetch_certification_with_url(client, DEFAULT_JUSTWATCH_GRAPHQL_URL, query)?;
+    if let Ok(mut cache) = certification_cache().lock() {
+        if cache.len() >= MAX_CERTIFICATION_CACHE_ENTRIES {
+            cache.clear();
+        }
+        cache.insert(key, fetched.clone());
+    }
+    fetched
 }
 
 fn imdb_suggestion_url(base: &str, actor_name: &str) -> Option<Url> {
@@ -584,9 +842,9 @@ pub fn fetch_tvmaze_enrichment(imdb_id: &str) -> Option<DetailsEnrichment> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use crate::addon::Video;
     use std::{
-        io::{BufRead, BufReader, Write},
+        io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
     };
 
@@ -970,5 +1228,389 @@ mod tests {
             members[2].photo.as_deref(),
             Some("https://m.media-amazon.com/images/M/kw._V1_UX300_.jpg")
         );
+    }
+
+    #[test]
+    fn certification_query_from_meta_parses_movie_series_ranges_and_rejects_blank() {
+        let blank = Meta {
+            id: "tt1".into(),
+            kind: "movie".into(),
+            name: "   ".into(),
+            ..Default::default()
+        };
+        assert_eq!(CertificationQuery::from_meta(&blank), None);
+
+        let movie = Meta {
+            id: "tmdb:550".into(),
+            imdb_id: Some("tt0137523".into()),
+            kind: "movie".into(),
+            name: " Fight Club ".into(),
+            year: Some("1999".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            CertificationQuery::from_meta(&movie),
+            Some(CertificationQuery {
+                title: "Fight Club".into(),
+                is_series: false,
+                imdb_id: Some("tt0137523".into()),
+                release_year: Some(1999),
+            })
+        );
+
+        let series = Meta {
+            id: "tt0903747".into(),
+            kind: "series".into(),
+            name: "Breaking Bad".into(),
+            year: Some("2008–2013".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            CertificationQuery::from_meta(&series),
+            Some(CertificationQuery {
+                title: "Breaking Bad".into(),
+                is_series: true,
+                imdb_id: Some("tt0903747".into()),
+                release_year: Some(2008),
+            })
+        );
+
+        let series_from_videos = Meta {
+            id: "tt1234567".into(),
+            kind: "anime".into(),
+            name: "Mini Show".into(),
+            year: Some("2024-".into()),
+            videos: vec![Video {
+                id: "tt1234567:1:1".into(),
+                title: "Ep 1".into(),
+                season: 1,
+                episode: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            CertificationQuery::from_meta(&series_from_videos),
+            Some(CertificationQuery {
+                title: "Mini Show".into(),
+                is_series: true,
+                imdb_id: Some("tt1234567".into()),
+                release_year: Some(2024),
+            })
+        );
+    }
+
+    #[test]
+    fn parse_justwatch_certification_handles_exact_imdb_empty_cert_object_type_and_fallback() {
+        let remakes_payload = json!({
+            "data": {
+                "popularTitles": {
+                    "edges": [
+                        {
+                            "node": {
+                                "objectType": "SHOW",
+                                "content": {
+                                    "title": "Sense and Sensibility",
+                                    "originalReleaseYear": 2008,
+                                    "ageCertification": "TV-PG",
+                                    "externalIds": {"imdbId": "tt0847150"}
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "objectType": "MOVIE",
+                                "content": {
+                                    "title": "Sense and Sensibility",
+                                    "originalReleaseYear": 1995,
+                                    "ageCertification": "PG-13",
+                                    "externalIds": {"imdbId": "tt0114388"}
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "objectType": "MOVIE",
+                                "content": {
+                                    "title": "Sense and Sensibility",
+                                    "originalReleaseYear": 2026,
+                                    "ageCertification": "PG",
+                                    "externalIds": {"imdbId": "tt2800001"}
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        });
+
+        let query_2026 = CertificationQuery {
+            title: "Sense and Sensibility".into(),
+            is_series: false,
+            imdb_id: Some("tt2800001".into()),
+            release_year: Some(2026),
+        };
+        assert_eq!(
+            parse_justwatch_certification(&remakes_payload, &query_2026).as_deref(),
+            Some("PG")
+        );
+
+        let show_query_as_movie = CertificationQuery {
+            title: "Sense and Sensibility".into(),
+            is_series: false,
+            imdb_id: Some("tt0847150".into()),
+            release_year: Some(2008),
+        };
+        assert_eq!(
+            parse_justwatch_certification(&remakes_payload, &show_query_as_movie),
+            None
+        );
+
+        let empty_exact_payload = json!({
+            "data": {
+                "popularTitles": {
+                    "edges": [
+                        {
+                            "node": {
+                                "objectType": "MOVIE",
+                                "content": {
+                                    "title": "Sense and Sensibility",
+                                    "originalReleaseYear": 2026,
+                                    "ageCertification": "",
+                                    "externalIds": {"imdbId": "tt2800001"}
+                                }
+                            }
+                        },
+                        {
+                            "node": {
+                                "objectType": "MOVIE",
+                                "content": {
+                                    "title": "Sense and Sensibility",
+                                    "originalReleaseYear": 2026,
+                                    "ageCertification": "R",
+                                    "externalIds": {"imdbId": null}
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        });
+        assert_eq!(
+            match_justwatch_certification(&empty_exact_payload, &query_2026),
+            CertificationMatch::Matched(None)
+        );
+        assert_eq!(
+            parse_justwatch_certification(&empty_exact_payload, &query_2026),
+            None
+        );
+
+        let no_imdb_query = CertificationQuery {
+            title: "Sense and Sensibility".into(),
+            is_series: false,
+            imdb_id: None,
+            release_year: Some(2025),
+        };
+        assert_eq!(
+            parse_justwatch_certification(&remakes_payload, &no_imdb_query).as_deref(),
+            Some("PG")
+        );
+
+        let mismatched_imdb_query = CertificationQuery {
+            title: "Sense and Sensibility".into(),
+            is_series: false,
+            imdb_id: Some("tt9999999".into()),
+            release_year: Some(2026),
+        };
+        assert_eq!(
+            parse_justwatch_certification(&remakes_payload, &mismatched_imdb_query),
+            None
+        );
+    }
+
+    fn read_http_post_json(stream: &mut std::net::TcpStream) -> Value {
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut content_length = 0usize;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let read = reader.read_line(&mut line).unwrap();
+            if read == 0 || line == "\r\n" || line == "\n" {
+                break;
+            }
+            if let Some((k, v)) = line.split_once(':')
+                && k.trim().eq_ignore_ascii_case("content-length")
+            {
+                content_length = v.trim().parse().unwrap_or(0);
+            }
+        }
+        let mut body = vec![0u8; content_length];
+        reader.read_exact(&mut body).unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    #[test]
+    fn fetch_certification_with_url_handles_direct_hit_retry_without_year_and_http_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = thread::spawn(move || {
+            for idx in 0..4 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_http_post_json(&mut stream);
+                let has_year = req["variables"]["filter"].get("releaseYear").is_some();
+                let (status, body) = match idx {
+                    0 => {
+                        assert!(has_year);
+                        (
+                            "200 OK",
+                            json!({
+                                "data": {
+                                    "popularTitles": {
+                                        "edges": [{
+                                            "node": {
+                                                "objectType": "MOVIE",
+                                                "content": {
+                                                    "title": "Dune",
+                                                    "originalReleaseYear": 2021,
+                                                    "ageCertification": "PG-13",
+                                                    "externalIds": {"imdbId": "tt1160419"}
+                                                }
+                                            }
+                                        }]
+                                    }
+                                }
+                            })
+                            .to_string(),
+                        )
+                    }
+                    1 => {
+                        assert!(has_year);
+                        (
+                            "200 OK",
+                            json!({"data": {"popularTitles": {"edges": []}}}).to_string(),
+                        )
+                    }
+                    2 => {
+                        assert!(!has_year);
+                        (
+                            "200 OK",
+                            json!({
+                                "data": {
+                                    "popularTitles": {
+                                        "edges": [{
+                                            "node": {
+                                                "objectType": "MOVIE",
+                                                "content": {
+                                                    "title": "Festival Film",
+                                                    "originalReleaseYear": 2022,
+                                                    "ageCertification": "R",
+                                                    "externalIds": {"imdbId": "tt7777777"}
+                                                }
+                                            }
+                                        }]
+                                    }
+                                }
+                            })
+                            .to_string(),
+                        )
+                    }
+                    _ => ("500 Internal Server Error", "{}".to_owned()),
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+
+        let client = Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let endpoint = format!("http://{addr}/graphql");
+
+        let direct_query = CertificationQuery {
+            title: "Dune".into(),
+            is_series: false,
+            imdb_id: Some("tt1160419".into()),
+            release_year: Some(2021),
+        };
+        assert_eq!(
+            fetch_certification_with_url(&client, &endpoint, &direct_query),
+            Some(Some("PG-13".into()))
+        );
+
+        let retry_query = CertificationQuery {
+            title: "Festival Film".into(),
+            is_series: false,
+            imdb_id: Some("tt7777777".into()),
+            release_year: Some(2025),
+        };
+        assert_eq!(
+            fetch_certification_with_url(&client, &endpoint, &retry_query),
+            Some(Some("R".into()))
+        );
+
+        let err_query = CertificationQuery {
+            title: "Broken".into(),
+            is_series: false,
+            imdb_id: Some("tt8888888".into()),
+            release_year: None,
+        };
+        assert_eq!(
+            fetch_certification_with_url(&client, &endpoint, &err_query),
+            None
+        );
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn details_enrichment_merge_preserves_existing_certification_and_backfills_missing() {
+        let mut target = DetailsEnrichment::default();
+        target.merge(DetailsEnrichment {
+            certification: Some("PG".into()),
+            ..Default::default()
+        });
+        assert_eq!(target.certification.as_deref(), Some("PG"));
+
+        target.merge(DetailsEnrichment {
+            certification: Some("R".into()),
+            ..Default::default()
+        });
+        assert_eq!(target.certification.as_deref(), Some("PG"));
+    }
+
+    #[test]
+    #[ignore = "Requires network access to public JustWatch"]
+    fn live_justwatch_certification() {
+        let sense_and_sensibility = CertificationQuery {
+            title: "Sense and Sensibility".into(),
+            is_series: false,
+            imdb_id: Some("tt13609648".into()),
+            release_year: Some(2026),
+        };
+        assert_eq!(
+            fetch_certification(&sense_and_sensibility).as_deref(),
+            Some("PG")
+        );
+
+        let dark_knight = CertificationQuery {
+            title: "The Dark Knight".into(),
+            is_series: false,
+            imdb_id: Some("tt0468569".into()),
+            release_year: Some(2008),
+        };
+        assert_eq!(fetch_certification(&dark_knight).as_deref(), Some("PG-13"));
+
+        let breaking_bad = CertificationQuery {
+            title: "Breaking Bad".into(),
+            is_series: true,
+            imdb_id: Some("tt0903747".into()),
+            release_year: Some(2008),
+        };
+        assert_eq!(fetch_certification(&breaking_bad).as_deref(), Some("TV-MA"));
     }
 }

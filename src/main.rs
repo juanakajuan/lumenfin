@@ -1029,6 +1029,7 @@ pub struct Screen {
     pub details_enrichment: Option<details_enrichment::DetailsEnrichment>,
     pub details_enrichment_requested: bool,
     pub details_enrichment_in_flight: bool,
+    pub details_certification_requested: bool,
     pub details_cast_photos_requested: HashSet<String>,
     pub details_season_mode: SeasonDisplayMode,
     pub details_hovered_season: Option<u32>,
@@ -1085,6 +1086,7 @@ impl Screen {
             details_enrichment: None,
             details_enrichment_requested: false,
             details_enrichment_in_flight: false,
+            details_certification_requested: false,
             details_cast_photos_requested: HashSet::new(),
             details_season_mode: SeasonDisplayMode::Posters,
             details_hovered_season: None,
@@ -1329,6 +1331,7 @@ pub enum Message {
     Details(u64, Result<Box<Meta>, String>),
     DetailsEnriched(u64, String, Option<details_enrichment::DetailsEnrichment>),
     CastPhotosEnriched(u64, String, Vec<addon::CastMember>),
+    CertificationEnriched(u64, String, Option<String>),
     PlayingMeta(u64, Result<Box<Meta>, String>),
     HistoryMeta(Box<Meta>),
     Sources(u64, usize, Result<Vec<Stream>, String>),
@@ -5357,6 +5360,7 @@ impl Session {
                         let default_vid = arc.video_id().to_owned();
                         self.screen.title = Some(arc.clone());
                         self.maybe_fetch_details_enrichment(&arc);
+                        self.maybe_fetch_certification(&arc);
                         if stored_changed {
                             self.save();
                         }
@@ -5367,7 +5371,12 @@ impl Session {
                             self.fetch_streams(arc, default_vid);
                         }
                     }
-                    Err(e) => self.screen.errors.push(e),
+                    Err(e) => {
+                        self.screen.errors.push(e);
+                        if let Some(title) = self.screen.title.clone() {
+                            self.maybe_fetch_certification(&title);
+                        }
+                    }
                 }
             }
             Message::DetailsEnriched(g, meta_id, enrichment) if g == self.generation => {
@@ -5397,6 +5406,19 @@ impl Session {
                         .get_or_insert_default()
                         .merge(details_enrichment::DetailsEnrichment {
                             cast: members,
+                            ..Default::default()
+                        });
+                }
+            }
+            Message::CertificationEnriched(g, meta_id, certification) if g == self.generation => {
+                if self.screen.title.as_ref().is_some_and(|m| m.id == meta_id)
+                    && let Some(cert) = certification
+                {
+                    self.screen
+                        .details_enrichment
+                        .get_or_insert_default()
+                        .merge(details_enrichment::DetailsEnrichment {
+                            certification: Some(cert),
                             ..Default::default()
                         });
                 }
@@ -5813,6 +5835,34 @@ impl Session {
         if !self.screen.details_enrichment_in_flight {
             self.maybe_fetch_cast_photos(meta);
         }
+    }
+
+    fn maybe_fetch_certification(&mut self, meta: &Meta) {
+        if meta.local.is_some()
+            || !self.has_remote_meta_addon(meta)
+            || self.screen.details_certification_requested
+        {
+            return;
+        }
+        if meta
+            .certification
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+        {
+            return;
+        }
+        let Some(query) = details_enrichment::CertificationQuery::from_meta(meta) else {
+            return;
+        };
+        self.screen.details_certification_requested = true;
+        let g = self.generation;
+        let meta_id = meta.id.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let cert = details_enrichment::fetch_certification(&query);
+            let _ = tx.send_blocking(Message::CertificationEnriched(g, meta_id, cert));
+        });
     }
 
     fn fetch_details_meta(&mut self, m: Meta) {

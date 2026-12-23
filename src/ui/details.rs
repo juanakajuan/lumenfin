@@ -198,6 +198,71 @@ pub(crate) fn normalize_status(raw: &str) -> String {
     }
 }
 
+pub(crate) fn resolved_certification<'a>(
+    meta: &'a Meta,
+    enrichment: Option<&'a DetailsEnrichment>,
+) -> Option<&'a str> {
+    meta.certification
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            enrichment
+                .and_then(|e| e.certification.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+}
+
+pub(crate) fn details_info_rows(
+    meta: &Meta,
+    enrichment: Option<&DetailsEnrichment>,
+) -> Vec<(&'static str, String)> {
+    let mut rows: Vec<(&'static str, String)> = Vec::new();
+
+    if let Some(status) = meta
+        .status
+        .as_deref()
+        .or_else(|| enrichment.and_then(|e| e.status.as_deref()))
+        .filter(|s| !s.trim().is_empty())
+    {
+        rows.push(("Status", normalize_status(status)));
+    }
+    if let Some(year) = meta.year.as_deref().filter(|s| !s.trim().is_empty()) {
+        rows.push(("Release Info", year.to_owned()));
+    }
+    if let Some(runtime) = meta.runtime.as_deref().filter(|s| !s.trim().is_empty()) {
+        rows.push(("Runtime", runtime.to_owned()));
+    }
+    if let Some(cert) = resolved_certification(meta, enrichment) {
+        rows.push(("Certification", cert.to_owned()));
+    }
+    if let Some(country) = meta
+        .country
+        .as_deref()
+        .or_else(|| enrichment.and_then(|e| e.country.as_deref()))
+        .filter(|s| !s.trim().is_empty())
+    {
+        rows.push(("Origin Country", country.to_owned()));
+    }
+    if let Some(language) = meta
+        .language
+        .as_deref()
+        .or_else(|| enrichment.and_then(|e| e.language.as_deref()))
+        .filter(|s| !s.trim().is_empty())
+    {
+        rows.push(("Original Language", language.to_owned()));
+    }
+    if !meta.directors.is_empty() {
+        rows.push(("Directors", meta.directors.join(", ")));
+    }
+    if let Some(awards) = meta.awards.as_deref().filter(|s| !s.trim().is_empty()) {
+        rows.push(("Awards", awards.to_owned()));
+    }
+
+    rows
+}
+
 pub(crate) fn actor_initials(name: &str) -> String {
     let mut parts = name
         .split_whitespace()
@@ -672,7 +737,7 @@ impl Session {
                     .child(runtime.clone()),
             );
         }
-        if let Some(cert) = meta.certification.as_ref() {
+        if let Some(cert) = resolved_certification(&meta, self.screen.details_enrichment.as_ref()) {
             facts_row = facts_row.child(
                 div()
                     .px(sp(7.))
@@ -683,7 +748,7 @@ impl Session {
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ca(0xffffffcc))
-                    .child(cert.clone()),
+                    .child(cert.to_owned()),
             );
         }
         if let Some(rating) = meta.rating.as_deref() {
@@ -2226,51 +2291,7 @@ impl Session {
         enrichment: Option<&DetailsEnrichment>,
         is_series: bool,
     ) -> Option<Div> {
-        let mut rows: Vec<(&'static str, String)> = Vec::new();
-
-        if let Some(status) = meta
-            .status
-            .as_deref()
-            .or_else(|| enrichment.and_then(|e| e.status.as_deref()))
-            .filter(|s| !s.trim().is_empty())
-        {
-            rows.push(("Status", normalize_status(status)));
-        }
-        if let Some(year) = meta.year.as_deref().filter(|s| !s.trim().is_empty()) {
-            rows.push(("Release Info", year.to_owned()));
-        }
-        if let Some(runtime) = meta.runtime.as_deref().filter(|s| !s.trim().is_empty()) {
-            rows.push(("Runtime", runtime.to_owned()));
-        }
-        if let Some(cert) = meta
-            .certification
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-        {
-            rows.push(("Certification", cert.to_owned()));
-        }
-        if let Some(country) = meta
-            .country
-            .as_deref()
-            .or_else(|| enrichment.and_then(|e| e.country.as_deref()))
-            .filter(|s| !s.trim().is_empty())
-        {
-            rows.push(("Origin Country", country.to_owned()));
-        }
-        if let Some(language) = meta
-            .language
-            .as_deref()
-            .or_else(|| enrichment.and_then(|e| e.language.as_deref()))
-            .filter(|s| !s.trim().is_empty())
-        {
-            rows.push(("Original Language", language.to_owned()));
-        }
-        if !meta.directors.is_empty() {
-            rows.push(("Directors", meta.directors.join(", ")));
-        }
-        if let Some(awards) = meta.awards.as_deref().filter(|s| !s.trim().is_empty()) {
-            rows.push(("Awards", awards.to_owned()));
-        }
+        let rows = details_info_rows(meta, enrichment);
 
         if rows.is_empty() {
             return None;
@@ -3325,7 +3346,8 @@ impl Session {
 mod tests {
     use super::{
         HeroCta, HeroCtaAction, actor_initials, auto_scroll_target_index, build_hero_cta,
-        focus_episode_index, format_release_date, merged_cast, normalize_status,
+        details_info_rows, focus_episode_index, format_release_date, merged_cast, normalize_status,
+        resolved_certification,
     };
     use crate::{
         addon::{CastMember, Meta, Video},
@@ -3563,5 +3585,80 @@ mod tests {
             focus_episode_index(&series, &indices, None, &watched, today),
             0
         );
+    }
+
+    #[test]
+    fn resolved_certification_prefers_meta_then_enrichment_and_ignores_blank() {
+        let mut meta = Meta {
+            id: "tt2800001".into(),
+            kind: "movie".into(),
+            name: "Sense and Sensibility".into(),
+            ..Default::default()
+        };
+        let enriched = DetailsEnrichment {
+            certification: Some(" PG ".into()),
+            ..Default::default()
+        };
+
+        assert_eq!(resolved_certification(&meta, None), None);
+        assert_eq!(resolved_certification(&meta, Some(&enriched)), Some("PG"));
+
+        meta.certification = Some("   ".into());
+        assert_eq!(resolved_certification(&meta, Some(&enriched)), Some("PG"));
+        assert_eq!(
+            resolved_certification(
+                &meta,
+                Some(&DetailsEnrichment {
+                    certification: Some("  ".into()),
+                    ..Default::default()
+                })
+            ),
+            None
+        );
+
+        meta.certification = Some(" PG-13 ".into());
+        assert_eq!(
+            resolved_certification(&meta, Some(&enriched)),
+            Some("PG-13")
+        );
+    }
+
+    #[test]
+    fn details_info_rows_includes_certification_for_movies_and_series_with_meta_precedence() {
+        let movie = Meta {
+            id: "tt2800001".into(),
+            kind: "movie".into(),
+            name: "Sense and Sensibility".into(),
+            year: Some("2026".into()),
+            ..Default::default()
+        };
+        let movie_enrichment = DetailsEnrichment {
+            certification: Some("PG".into()),
+            ..Default::default()
+        };
+        let movie_rows = details_info_rows(&movie, Some(&movie_enrichment));
+        assert!(movie_rows.contains(&("Certification", "PG".into())));
+
+        let series = Meta {
+            id: "tt0903747".into(),
+            kind: "series".into(),
+            name: "Breaking Bad".into(),
+            year: Some("2008–2013".into()),
+            ..Default::default()
+        };
+        let series_enrichment = DetailsEnrichment {
+            certification: Some("TV-MA".into()),
+            ..Default::default()
+        };
+        let series_rows = details_info_rows(&series, Some(&series_enrichment));
+        assert!(series_rows.contains(&("Certification", "TV-MA".into())));
+
+        let explicit_meta = Meta {
+            certification: Some("R".into()),
+            ..movie
+        };
+        let explicit_rows = details_info_rows(&explicit_meta, Some(&movie_enrichment));
+        assert!(explicit_rows.contains(&("Certification", "R".into())));
+        assert!(!explicit_rows.contains(&("Certification", "PG".into())));
     }
 }

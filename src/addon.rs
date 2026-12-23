@@ -639,7 +639,8 @@ impl Meta {
             status: text(&v["status"]),
             certification: text(&v["certification"])
                 .or_else(|| text(&v["ageRating"]))
-                .or_else(|| text(&v["contentRating"])),
+                .or_else(|| text(&v["contentRating"]))
+                .or_else(|| text(&v["app_extras"]["certification"])),
             country: text(&v["country"]),
             language: text(&v["language"]).or_else(|| text(&v["originalLanguage"])),
             imdb_id: text(&v["imdb_id"]).or_else(|| text(&v["imdbId"])),
@@ -1380,5 +1381,37 @@ mod tests {
             meta.cast_members[2].photo.as_deref(),
             Some("https://img.example/ken.jpg")
         );
+    }
+
+    #[test]
+    fn parses_app_extras_certification_fallback() {
+        let meta = Meta::parse(
+            &json!({
+                "id": "tt0114388",
+                "type": "movie",
+                "name": "Sense and Sensibility",
+                "app_extras": {
+                    "certification": "PG"
+                }
+            }),
+            "movie",
+        )
+        .unwrap();
+        assert_eq!(meta.certification.as_deref(), Some("PG"));
+
+        let top_level_wins = Meta::parse(
+            &json!({
+                "id": "tt0114388",
+                "type": "movie",
+                "name": "Sense and Sensibility",
+                "certification": "PG-13",
+                "app_extras": {
+                    "certification": "PG"
+                }
+            }),
+            "movie",
+        )
+        .unwrap();
+        assert_eq!(top_level_wins.certification.as_deref(), Some("PG-13"));
     }
 }
