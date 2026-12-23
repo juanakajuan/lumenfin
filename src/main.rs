@@ -3132,10 +3132,19 @@ impl Session {
     }
 
     pub fn toggle_release_notifications(&mut self, meta: Meta) {
-        let enabled = self.data.toggle_release_notifications(&meta.kind, &meta.id);
+        if meta.local.is_some()
+            || meta.kind == "local"
+            || meta.kind.is_empty()
+            || meta.id.is_empty()
+        {
+            return;
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        let enabled = self
+            .data
+            .toggle_release_notifications_at(&meta.kind, &meta.id, now);
         let mut added_to_watch_later = false;
         if enabled {
-            let now = chrono::Utc::now().timestamp_millis();
             if !self.data.is_in_watch_later(&meta.kind, &meta.id) {
                 added_to_watch_later = self
                     .data
@@ -3145,9 +3154,7 @@ impl Session {
             }
         }
         self.save();
-        if added_to_watch_later {
-            self.sync_lists_now();
-        }
+        self.sync_release_notifications_now(added_to_watch_later);
         if enabled {
             self.show_toast(format!(
                 "Digital release alerts enabled for {}.",
@@ -4344,11 +4351,13 @@ impl Session {
                             &payload.library,
                             &payload.lists,
                             &payload.list_items,
+                            &payload.release_notifications,
                         )?;
                         let pulled = sync::pull_since(&account, 0)?;
                         let pushed_lists = pushed.applied_library
                             + pushed.applied_lists
-                            + pushed.applied_list_items;
+                            + pushed.applied_list_items
+                            + pushed.applied_release_notifications;
                         return Ok((pulled, pushed.applied_progress, pushed_lists, false));
                     }
                     let needs_followup_push = !payload.is_empty()
@@ -4366,10 +4375,13 @@ impl Session {
                         &payload.library,
                         &payload.lists,
                         &payload.list_items,
+                        &payload.release_notifications,
                     )?;
                     pushed_progress = pushed.applied_progress;
-                    pushed_lists =
-                        pushed.applied_library + pushed.applied_lists + pushed.applied_list_items;
+                    pushed_lists = pushed.applied_library
+                        + pushed.applied_lists
+                        + pushed.applied_list_items
+                        + pushed.applied_release_notifications;
                 }
                 let pulled = sync::pull_since(&account, cursor)?;
                 Ok((pulled, pushed_progress, pushed_lists, false))
@@ -4394,7 +4406,40 @@ impl Session {
         self.task(move || {
             Message::SyncListsPushed(
                 g,
-                sync::push_batch(&account, &[], &[], &lists, &list_items),
+                sync::push_batch(&account, &[], &[], &lists, &list_items, &[]),
+            )
+        });
+    }
+
+    pub fn sync_release_notifications_now(&mut self, include_lists: bool) {
+        let Some(account) = self.data.sync_account.clone() else {
+            return;
+        };
+        if account.cursor == 0 {
+            self.sync_now(true);
+            return;
+        }
+        let release_notifications = sync::build_release_notifications_push_payload(&self.data);
+        let (lists, list_items) = if include_lists {
+            sync::build_lists_push_payload(&self.data)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        if lists.is_empty() && list_items.is_empty() && release_notifications.is_empty() {
+            return;
+        }
+        let g = self.sync_generation;
+        self.task(move || {
+            Message::SyncListsPushed(
+                g,
+                sync::push_batch(
+                    &account,
+                    &[],
+                    &[],
+                    &lists,
+                    &list_items,
+                    &release_notifications,
+                ),
             )
         });
     }
@@ -4445,7 +4490,7 @@ impl Session {
         let g = self.sync_generation;
         self.last_sync_push_at = Some(Instant::now());
         self.task(move || {
-            let res = sync::push_batch(&account, &records, &[], &[], &[]).map(|resp| {
+            let res = sync::push_batch(&account, &records, &[], &[], &[], &[]).map(|resp| {
                 sync::ProgressPutResponse {
                     cursor: resp.cursor,
                     applied: resp.applied_progress > 0,
@@ -5549,7 +5594,12 @@ impl Session {
                         if summary.progress_updated > 0 || list_items_pulled > 0 {
                             self.hydrate_continue_watching_meta_if_needed();
                         }
-                        let updated = summary.progress_updated + list_items_pulled;
+                        if summary.release_notifications_added > 0 {
+                            self.check_release_notifications(None);
+                        }
+                        let updated = summary.progress_updated
+                            + list_items_pulled
+                            + summary.release_notifications_added;
                         self.sync_status_text = Some(format!(
                             "Synced ({} pulled, {} pushed)",
                             updated,
@@ -5587,7 +5637,8 @@ impl Session {
                     let changed = !pulled.progress.is_empty()
                         || !pulled.library.is_empty()
                         || !pulled.lists.is_empty()
-                        || !pulled.list_items.is_empty();
+                        || !pulled.list_items.is_empty()
+                        || !pulled.release_notifications.is_empty();
                     let summary = apply_sync_pull(&mut self.data, pulled);
                     if changed {
                         if summary.lists_updated > 0
@@ -5601,6 +5652,9 @@ impl Session {
                         self.hydrated_cw_meta.clear();
                         self.save();
                         self.hydrate_continue_watching_meta_if_needed();
+                        if summary.release_notifications_added > 0 {
+                            self.check_release_notifications(None);
+                        }
                         self.sync_status_text = Some("Synced".into());
                     }
                 }
@@ -7190,6 +7244,7 @@ fn apply_sync_pull(data: &mut Data, pulled: sync::SyncPullResponse) -> sync::Mer
         pulled.library,
         pulled.lists,
         pulled.list_items,
+        pulled.release_notifications,
     );
     if let Some(account) = &mut data.sync_account {
         account.cursor = account.cursor.max(pulled.cursor);
@@ -7497,6 +7552,7 @@ mod tests {
                 library: vec![],
                 lists: vec![],
                 list_items: vec![],
+                release_notifications: vec![],
             };
             apply_sync_pull(&mut data, next);
             assert_eq!(data.history.len(), 1);
@@ -7571,12 +7627,76 @@ mod tests {
                     removed: false,
                     updated_at_ms: 5_100,
                 }],
+                release_notifications: vec![],
             },
         );
         assert_eq!(summary.lists_updated, 1);
         assert_eq!(summary.list_items_added, 1);
         assert!(data.is_in_list("list_1234", "movie", "tt42"));
         assert_eq!(data.sync_account.as_ref().unwrap().cursor, 9);
+    }
+
+    #[test]
+    fn apply_sync_pull_merges_release_notifications_and_advances_cursor() {
+        use super::{apply_sync_pull, sync};
+
+        let mut data = Data {
+            sync_account: Some(sync::SyncAccount {
+                server_url: "https://sync.example".into(),
+                account_id: "test".into(),
+                email: "test@example.org".into(),
+                token: "test".into(),
+                cursor: 4,
+                last_synced_at_ms: 0,
+            }),
+            ..Data::default()
+        };
+
+        let enable = apply_sync_pull(
+            &mut data,
+            sync::SyncPullResponse {
+                cursor: 12,
+                progress: vec![],
+                library: vec![],
+                lists: vec![],
+                list_items: vec![],
+                release_notifications: vec![sync::ReleaseNotificationRecord {
+                    kind: "movie".into(),
+                    meta_id: "tt900".into(),
+                    title: "Upcoming Premiere".into(),
+                    poster: Some("https://img.example/premiere.jpg".into()),
+                    removed: false,
+                    updated_at_ms: 8_000,
+                }],
+            },
+        );
+        assert_eq!(enable.release_notifications_added, 1);
+        assert!(data.release_notifications_enabled("movie", "tt900"));
+        assert_eq!(data.release_notification_metas().len(), 1);
+        assert_eq!(data.sync_account.as_ref().unwrap().cursor, 12);
+
+        let disable = apply_sync_pull(
+            &mut data,
+            sync::SyncPullResponse {
+                cursor: 10,
+                progress: vec![],
+                library: vec![],
+                lists: vec![],
+                list_items: vec![],
+                release_notifications: vec![sync::ReleaseNotificationRecord {
+                    kind: "movie".into(),
+                    meta_id: "tt900".into(),
+                    title: String::new(),
+                    poster: None,
+                    removed: true,
+                    updated_at_ms: 9_000,
+                }],
+            },
+        );
+        assert_eq!(disable.release_notifications_removed, 1);
+        assert!(!data.release_notifications_enabled("movie", "tt900"));
+        assert!(data.saved_meta("movie", "tt900").is_none());
+        assert_eq!(data.sync_account.as_ref().unwrap().cursor, 12);
     }
 
     #[test]

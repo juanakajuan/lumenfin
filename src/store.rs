@@ -592,6 +592,16 @@ pub struct ListMembership {
     pub removed: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseNotificationState {
+    pub kind: String,
+    pub meta_id: String,
+    #[serde(default)]
+    pub updated_at_ms: i64,
+    #[serde(default)]
+    pub removed: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WatchLaterTransition {
     None,
@@ -648,6 +658,8 @@ pub struct ProfilePayload {
     #[serde(default)]
     pub release_notifications: BTreeSet<String>,
     #[serde(default)]
+    pub release_notification_states: BTreeMap<String, ReleaseNotificationState>,
+    #[serde(default)]
     pub notified_releases: BTreeSet<String>,
     #[serde(default)]
     pub player_prefs: PlayerPrefs,
@@ -679,6 +691,7 @@ impl Default for ProfilePayload {
             episode_notifications: BTreeSet::new(),
             notified_episodes: BTreeSet::new(),
             release_notifications: BTreeSet::new(),
+            release_notification_states: BTreeMap::new(),
             notified_releases: BTreeSet::new(),
             player_prefs: PlayerPrefs::default(),
         }
@@ -748,6 +761,8 @@ pub struct Data {
     #[serde(default)]
     pub release_notifications: BTreeSet<String>,
     #[serde(default)]
+    pub release_notification_states: BTreeMap<String, ReleaseNotificationState>,
+    #[serde(default)]
     pub notified_releases: BTreeSet<String>,
     #[serde(default)]
     pub dismissed_server_warning: bool,
@@ -804,6 +819,7 @@ impl Default for Data {
             episode_notifications: BTreeSet::new(),
             notified_episodes: BTreeSet::new(),
             release_notifications: BTreeSet::new(),
+            release_notification_states: BTreeMap::new(),
             notified_releases: BTreeSet::new(),
             dismissed_server_warning: false,
             theme_id: default_theme(),
@@ -1611,6 +1627,7 @@ impl Data {
         self.episode_notifications = payload.episode_notifications;
         self.notified_episodes = payload.notified_episodes;
         self.release_notifications = payload.release_notifications;
+        self.release_notification_states = payload.release_notification_states;
         self.notified_releases = payload.notified_releases;
         self.player_prefs = payload.player_prefs.sanitized();
     }
@@ -2011,18 +2028,46 @@ impl Data {
         self.notified_releases.contains(&library_key(kind, id))
     }
 
-    pub fn toggle_release_notifications(&mut self, kind: &str, id: &str) -> bool {
+    pub fn toggle_release_notifications_at(&mut self, kind: &str, id: &str, now_ms: i64) -> bool {
         let key = library_key(kind, id);
+        let ts = resolved_timestamp(now_ms);
+        let prev_updated = self
+            .release_notification_states
+            .get(&key)
+            .map_or(0, |s| s.updated_at_ms);
+        let updated_ts = ts.max(prev_updated.saturating_add(1));
         if self.release_notifications.contains(&key) {
             self.release_notifications.remove(&key);
             self.notified_releases.remove(&key);
+            self.release_notification_states.insert(
+                key,
+                ReleaseNotificationState {
+                    kind: kind.to_owned(),
+                    meta_id: id.to_owned(),
+                    updated_at_ms: updated_ts,
+                    removed: true,
+                },
+            );
             self.prune_saved_meta_if_orphaned(kind, id);
             false
         } else {
             self.release_notifications.insert(key.clone());
             self.notified_releases.remove(&key);
+            self.release_notification_states.insert(
+                key,
+                ReleaseNotificationState {
+                    kind: kind.to_owned(),
+                    meta_id: id.to_owned(),
+                    updated_at_ms: updated_ts,
+                    removed: false,
+                },
+            );
             true
         }
+    }
+
+    pub fn toggle_release_notifications(&mut self, kind: &str, id: &str) -> bool {
+        self.toggle_release_notifications_at(kind, id, chrono::Utc::now().timestamp_millis())
     }
 
     pub fn install(&mut self, addon: Addon) {
@@ -2463,6 +2508,7 @@ impl Data {
             episode_notifications: std::mem::take(&mut self.episode_notifications),
             notified_episodes: std::mem::take(&mut self.notified_episodes),
             release_notifications: std::mem::take(&mut self.release_notifications),
+            release_notification_states: std::mem::take(&mut self.release_notification_states),
             notified_releases: std::mem::take(&mut self.notified_releases),
             player_prefs: std::mem::take(&mut self.player_prefs),
         }
@@ -4240,6 +4286,88 @@ mod tests {
         assert!(reloaded.release_notifications_enabled("movie", "tt0133093"));
         assert!(reloaded.release_notified("movie", "tt0133093"));
         assert!(!reloaded.release_notifications_enabled("movie", "tt9999999"));
+    }
+
+    #[test]
+    fn release_notification_states_track_monotonic_tombstones_profile_switch_and_legacy_json() {
+        let mut data = Data::default();
+        data.upsert_saved_meta(Meta {
+            id: "tt2026001".into(),
+            kind: "movie".into(),
+            name: "Upcoming Film".into(),
+            poster: Some("https://img.example/upcoming.jpg".into()),
+            ..Default::default()
+        });
+
+        assert!(data.toggle_release_notifications_at("movie", "tt2026001", 10_000));
+        let key = library_key("movie", "tt2026001");
+        assert_eq!(
+            data.release_notification_states.get(&key),
+            Some(&ReleaseNotificationState {
+                kind: "movie".into(),
+                meta_id: "tt2026001".into(),
+                updated_at_ms: 10_000,
+                removed: false,
+            })
+        );
+
+        data.notified_releases.insert(key.clone());
+        assert!(!data.toggle_release_notifications_at("movie", "tt2026001", 10_000));
+        assert!(!data.release_notifications_enabled("movie", "tt2026001"));
+        assert!(!data.release_notified("movie", "tt2026001"));
+        assert!(data.saved_meta("movie", "tt2026001").is_none());
+        assert_eq!(
+            data.release_notification_states.get(&key),
+            Some(&ReleaseNotificationState {
+                kind: "movie".into(),
+                meta_id: "tt2026001".into(),
+                updated_at_ms: 10_001,
+                removed: true,
+            })
+        );
+
+        assert!(data.toggle_release_notifications_at("movie", "tt2026001", 9_000));
+        assert!(data.release_notifications_enabled("movie", "tt2026001"));
+        assert_eq!(
+            data.release_notification_states.get(&key),
+            Some(&ReleaseNotificationState {
+                kind: "movie".into(),
+                meta_id: "tt2026001".into(),
+                updated_at_ms: 10_002,
+                removed: false,
+            })
+        );
+
+        assert!(!data.toggle_release_notifications_at("movie", "tt2026001", 20_000));
+        let second_id = data
+            .create_profile("Guest", ProfileAvatarColor::Ocean, false)
+            .unwrap()
+            .id;
+        assert!(data.switch_profile(&second_id).unwrap());
+        assert!(data.release_notification_states.is_empty());
+
+        let main_id = ProfileId::main();
+        assert!(data.switch_profile(&main_id).unwrap());
+        assert_eq!(
+            data.release_notification_states.get(&key),
+            Some(&ReleaseNotificationState {
+                kind: "movie".into(),
+                meta_id: "tt2026001".into(),
+                updated_at_ms: 20_000,
+                removed: true,
+            })
+        );
+
+        let mut legacy_value = serde_json::to_value(Data::default()).unwrap();
+        let obj = legacy_value.as_object_mut().unwrap();
+        obj.remove("release_notification_states");
+        obj.insert(
+            "release_notifications".into(),
+            serde_json::json!(["movie:tt_legacy_sub"]),
+        );
+        let decoded: Data = serde_json::from_value(legacy_value).unwrap();
+        assert!(decoded.release_notifications_enabled("movie", "tt_legacy_sub"));
+        assert!(decoded.release_notification_states.is_empty());
     }
 
     #[test]

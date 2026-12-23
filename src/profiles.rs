@@ -1310,6 +1310,7 @@ mod tests {
             library: vec![],
             lists: vec![],
             list_items: vec![],
+            release_notifications: vec![],
         };
 
         let export = build_account_export(&data, Some(cloud), 1_700_000_002_000);

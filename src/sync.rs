@@ -2,7 +2,7 @@ use crate::{
     addon::Meta,
     store::{
         CustomList, Data, Entry, LIST_FOLLOWING, LIST_WATCH_LATER, ListMembership,
-        is_builtin_list_id, library_key, list_item_key,
+        ReleaseNotificationState, is_builtin_list_id, library_key, list_item_key,
     },
 };
 use reqwest::blocking::{Client, RequestBuilder};
@@ -85,12 +85,26 @@ pub struct ListItemRecord {
     pub updated_at_ms: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseNotificationRecord {
+    pub kind: String,
+    pub meta_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub poster: Option<String>,
+    #[serde(default)]
+    pub removed: bool,
+    pub updated_at_ms: i64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PushPayload {
     pub progress: Vec<ProgressRecord>,
     pub library: Vec<LibraryRecord>,
     pub lists: Vec<ListRecord>,
     pub list_items: Vec<ListItemRecord>,
+    pub release_notifications: Vec<ReleaseNotificationRecord>,
 }
 
 impl PushPayload {
@@ -99,6 +113,7 @@ impl PushPayload {
             && self.library.is_empty()
             && self.lists.is_empty()
             && self.list_items.is_empty()
+            && self.release_notifications.is_empty()
     }
 }
 
@@ -140,6 +155,8 @@ pub struct SyncPushResponse {
     pub applied_lists: usize,
     #[serde(default)]
     pub applied_list_items: usize,
+    #[serde(default)]
+    pub applied_release_notifications: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +171,8 @@ pub struct SyncPullResponse {
     pub lists: Vec<ListRecord>,
     #[serde(default)]
     pub list_items: Vec<ListItemRecord>,
+    #[serde(default)]
+    pub release_notifications: Vec<ReleaseNotificationRecord>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,6 +240,8 @@ pub struct CloudAccountExport {
     pub lists: Vec<ListRecord>,
     #[serde(default)]
     pub list_items: Vec<ListItemRecord>,
+    #[serde(default)]
+    pub release_notifications: Vec<ReleaseNotificationRecord>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -232,6 +253,8 @@ pub struct MergeSummary {
     pub lists_updated: usize,
     pub list_items_added: usize,
     pub list_items_removed: usize,
+    pub release_notifications_added: usize,
+    pub release_notifications_removed: usize,
 }
 
 fn is_loopback_host(host: Option<&str>) -> bool {
@@ -511,12 +534,17 @@ pub fn push_batch(
     library: &[LibraryRecord],
     lists: &[ListRecord],
     list_items: &[ListItemRecord],
+    release_notifications: &[ReleaseNotificationRecord],
 ) -> Result<SyncPushResponse, String> {
     let base = normalize_server_url(&account.server_url)?;
     let token = require_token(account)?;
     let client = client_for(&base)?;
     let endpoint = format!("{base}/v1/sync/push");
-    let total = progress.len() + library.len() + lists.len() + list_items.len();
+    let total = progress.len()
+        + library.len()
+        + lists.len()
+        + list_items.len()
+        + release_notifications.len();
 
     if total <= PUSH_BATCH_CHUNK_SIZE {
         let body = serde_json::to_vec(&json!({
@@ -524,6 +552,7 @@ pub fn push_batch(
             "library": library,
             "lists": lists,
             "list_items": list_items,
+            "release_notifications": release_notifications,
         }))
         .map_err(|_| FAILURE.to_owned())?;
         return send_json(
@@ -537,18 +566,14 @@ pub fn push_batch(
 
     let mut list_offset = 0usize;
     let mut list_item_offset = 0usize;
+    let mut release_notification_offset = 0usize;
     let mut library_offset = 0usize;
     let mut progress_offset = 0usize;
-    let mut combined = SyncPushResponse {
-        cursor: 0,
-        applied_progress: 0,
-        applied_library: 0,
-        applied_lists: 0,
-        applied_list_items: 0,
-    };
+    let mut combined = SyncPushResponse::default();
 
     while list_offset < lists.len()
         || list_item_offset < list_items.len()
+        || release_notification_offset < release_notifications.len()
         || library_offset < library.len()
         || progress_offset < progress.len()
     {
@@ -564,6 +589,12 @@ pub fn push_batch(
         list_item_offset += list_item_take;
         remaining -= list_item_take;
 
+        let release_take = remaining.min(release_notifications.len() - release_notification_offset);
+        let release_slice = &release_notifications
+            [release_notification_offset..release_notification_offset + release_take];
+        release_notification_offset += release_take;
+        remaining -= release_take;
+
         let library_take = remaining.min(library.len() - library_offset);
         let library_slice = &library[library_offset..library_offset + library_take];
         library_offset += library_take;
@@ -578,6 +609,7 @@ pub fn push_batch(
             "library": library_slice,
             "lists": list_slice,
             "list_items": list_item_slice,
+            "release_notifications": release_slice,
         }))
         .map_err(|_| FAILURE.to_owned())?;
         let resp: SyncPushResponse = send_json(
@@ -592,6 +624,7 @@ pub fn push_batch(
         combined.applied_library += resp.applied_library;
         combined.applied_lists += resp.applied_lists;
         combined.applied_list_items += resp.applied_list_items;
+        combined.applied_release_notifications += resp.applied_release_notifications;
     }
 
     Ok(combined)
@@ -820,6 +853,63 @@ pub fn build_lists_push_payload(data: &Data) -> (Vec<ListRecord>, Vec<ListItemRe
     (lists, list_items)
 }
 
+fn resolve_title_and_poster(data: &Data, kind: &str, meta_id: &str) -> (String, Option<String>) {
+    if let Some(meta) = data.saved_meta(kind, meta_id) {
+        (meta.name.clone(), meta.poster.clone())
+    } else if let Some(entry) = data
+        .history
+        .iter()
+        .find(|e| e.meta.kind == kind && e.meta.id == meta_id)
+    {
+        (entry.meta.name.clone(), entry.meta.poster.clone())
+    } else {
+        (String::new(), None)
+    }
+}
+
+pub fn build_release_notifications_push_payload(data: &Data) -> Vec<ReleaseNotificationRecord> {
+    let mut records = Vec::new();
+    for state in data.release_notification_states.values() {
+        if state.kind.is_empty() || state.kind == "local" || state.meta_id.is_empty() {
+            continue;
+        }
+        let (title, poster) = if state.removed {
+            (String::new(), None)
+        } else {
+            resolve_title_and_poster(data, &state.kind, &state.meta_id)
+        };
+        records.push(ReleaseNotificationRecord {
+            kind: state.kind.clone(),
+            meta_id: state.meta_id.clone(),
+            title,
+            poster,
+            removed: state.removed,
+            updated_at_ms: state.updated_at_ms,
+        });
+    }
+    for key in &data.release_notifications {
+        if data.release_notification_states.contains_key(key) {
+            continue;
+        }
+        let Some((kind, meta_id)) = key.split_once(':') else {
+            continue;
+        };
+        if kind.is_empty() || kind == "local" || meta_id.is_empty() {
+            continue;
+        }
+        let (title, poster) = resolve_title_and_poster(data, kind, meta_id);
+        records.push(ReleaseNotificationRecord {
+            kind: kind.to_owned(),
+            meta_id: meta_id.to_owned(),
+            title,
+            poster,
+            removed: false,
+            updated_at_ms: 0,
+        });
+    }
+    records
+}
+
 pub fn build_push_payload(data: &Data) -> PushPayload {
     let progress = data
         .history
@@ -882,12 +972,14 @@ pub fn build_push_payload(data: &Data) -> PushPayload {
     }
 
     let (lists, list_items) = build_lists_push_payload(data);
+    let release_notifications = build_release_notifications_push_payload(data);
 
     PushPayload {
         progress,
         library,
         lists,
         list_items,
+        release_notifications,
     }
 }
 
@@ -923,6 +1015,7 @@ pub fn merge_remote(
     library: Vec<LibraryRecord>,
     lists: Vec<ListRecord>,
     list_items: Vec<ListItemRecord>,
+    release_notifications: Vec<ReleaseNotificationRecord>,
 ) -> MergeSummary {
     let mut summary = MergeSummary::default();
     let had_remote_lists_or_items = !lists.is_empty() || !list_items.is_empty();
@@ -1028,6 +1121,69 @@ pub fn merge_remote(
             );
             if !was_active {
                 summary.list_items_added += 1;
+            }
+        }
+    }
+
+    for rec in release_notifications {
+        if rec.kind.is_empty() || rec.kind == "local" || rec.meta_id.is_empty() {
+            continue;
+        }
+        let key = library_key(&rec.kind, &rec.meta_id);
+        if let Some(local) = data.release_notification_states.get(&key)
+            && rec.updated_at_ms <= local.updated_at_ms
+        {
+            continue;
+        }
+        if !data.release_notification_states.contains_key(&key)
+            && data.release_notifications.contains(&key)
+            && rec.updated_at_ms == 0
+            && !rec.removed
+        {
+            ensure_remote_saved_meta(data, &rec.kind, &rec.meta_id, rec.title, rec.poster);
+            data.release_notification_states.insert(
+                key,
+                ReleaseNotificationState {
+                    kind: rec.kind,
+                    meta_id: rec.meta_id,
+                    updated_at_ms: 0,
+                    removed: false,
+                },
+            );
+            continue;
+        }
+
+        if rec.removed {
+            let was_active = data.release_notifications.remove(&key);
+            data.notified_releases.remove(&key);
+            data.release_notification_states.insert(
+                key,
+                ReleaseNotificationState {
+                    kind: rec.kind.clone(),
+                    meta_id: rec.meta_id.clone(),
+                    updated_at_ms: rec.updated_at_ms,
+                    removed: true,
+                },
+            );
+            data.prune_saved_meta_if_orphaned(&rec.kind, &rec.meta_id);
+            if was_active {
+                summary.release_notifications_removed += 1;
+            }
+        } else {
+            ensure_remote_saved_meta(data, &rec.kind, &rec.meta_id, rec.title, rec.poster);
+            let was_active = !data.release_notifications.insert(key.clone());
+            data.notified_releases.remove(&key);
+            data.release_notification_states.insert(
+                key,
+                ReleaseNotificationState {
+                    kind: rec.kind,
+                    meta_id: rec.meta_id,
+                    updated_at_ms: rec.updated_at_ms,
+                    removed: false,
+                },
+            );
+            if !was_active {
+                summary.release_notifications_added += 1;
             }
         }
     }
@@ -1273,7 +1429,7 @@ mod tests {
         assert_eq!(record.updated_at_ms, 1_700_000_000_000);
 
         let mut data = Data::default();
-        let summary = merge_remote(&mut data, vec![record], vec![], vec![], vec![]);
+        let summary = merge_remote(&mut data, vec![record], vec![], vec![], vec![], vec![]);
         assert_eq!(summary.progress_updated, 1);
         assert_eq!(data.history.len(), 1);
         let merged = &data.history[0];
@@ -1334,7 +1490,14 @@ mod tests {
             updated_at_ms: 1_500,
             removed: false,
         };
-        let summary = merge_remote(&mut data, vec![older_remote], vec![], vec![], vec![]);
+        let summary = merge_remote(
+            &mut data,
+            vec![older_remote],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        );
         assert_eq!(summary.progress_updated, 0);
         assert_eq!(data.history[0].position, 600.0);
         assert!(!data.history[0].watched);
@@ -1352,7 +1515,14 @@ mod tests {
             updated_at_ms: 3_000,
             removed: false,
         };
-        let summary = merge_remote(&mut data, vec![newer_remote], vec![], vec![], vec![]);
+        let summary = merge_remote(
+            &mut data,
+            vec![newer_remote],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        );
         assert_eq!(summary.progress_updated, 1);
         let updated = &data.history[0];
         assert_eq!(updated.position, 1770.0);
@@ -1407,7 +1577,7 @@ mod tests {
             removed: false,
             updated_at_ms: 1_000,
         }];
-        let first = merge_remote(&mut data, records, vec![], vec![], list_items);
+        let first = merge_remote(&mut data, records, vec![], vec![], list_items, vec![]);
         assert_eq!(first.progress_updated, 2);
         assert_eq!(first.list_items_added, 1);
         assert_eq!(data.history[0].video_id, "tt2");
@@ -1436,7 +1606,7 @@ mod tests {
             removed: true,
             updated_at_ms: 6_000,
         }];
-        let second = merge_remote(&mut data, remove_prog, vec![], vec![], remove_item);
+        let second = merge_remote(&mut data, remove_prog, vec![], vec![], remove_item, vec![]);
         assert_eq!(second.progress_removed, 1);
         assert_eq!(second.list_items_removed, 1);
         assert_eq!(data.history.len(), 1);
@@ -1530,7 +1700,7 @@ mod tests {
             "POST",
             "/v1/sync/push",
             "200 OK",
-            r#"{"cursor":44,"applied_progress":1,"applied_library":1,"applied_lists":1,"applied_list_items":1}"#,
+            r#"{"cursor":44,"applied_progress":1,"applied_library":1,"applied_lists":1,"applied_list_items":1,"applied_release_notifications":1}"#,
         );
         let batch_acc = SyncAccount {
             server_url: url,
@@ -1560,18 +1730,35 @@ mod tests {
             removed: false,
             updated_at_ms: 9_000,
         };
-        let batch_res =
-            push_batch(&batch_acc, &[rec], &[lib_rec], &[list_rec], &[item_rec]).unwrap();
+        let release_rec = ReleaseNotificationRecord {
+            kind: "movie".into(),
+            meta_id: "tt_release".into(),
+            title: "Upcoming".into(),
+            poster: Some("https://img.example/upcoming.jpg".into()),
+            removed: false,
+            updated_at_ms: 9_100,
+        };
+        let batch_res = push_batch(
+            &batch_acc,
+            &[rec],
+            &[lib_rec],
+            &[list_rec],
+            &[item_rec],
+            &[release_rec],
+        )
+        .unwrap();
         let (_, auth, body) = handle.join().unwrap();
         assert_eq!(auth, "Bearer tok_login");
         assert!(body.contains(r#""progress""#));
         assert!(body.contains(r#""library""#));
         assert!(body.contains(r#""lists""#));
         assert!(body.contains(r#""list_items""#));
+        assert!(body.contains(r#""release_notifications""#));
         assert_eq!(batch_res.applied_progress, 1);
         assert_eq!(batch_res.applied_library, 1);
         assert_eq!(batch_res.applied_lists, 1);
         assert_eq!(batch_res.applied_list_items, 1);
+        assert_eq!(batch_res.applied_release_notifications, 1);
         assert_eq!(batch_res.cursor, 44);
 
         let (url, handle) =
@@ -1837,6 +2024,7 @@ mod tests {
             payload_a.library,
             payload_a.lists,
             payload_a.list_items,
+            payload_a.release_notifications,
         );
         assert_eq!(pull_summary.lists_updated, 1);
         assert_eq!(pull_summary.list_items_added, 2);
@@ -1875,6 +2063,7 @@ mod tests {
                 removed: true,
                 updated_at_ms: 1_000,
             }],
+            vec![],
         );
         assert_eq!(stale.lists_updated, 0);
         assert_eq!(stale.list_items_removed, 0);
@@ -1889,6 +2078,7 @@ mod tests {
             vec![],
             payload_delete.lists,
             payload_delete.list_items,
+            vec![],
         );
         assert_eq!(delete_summary.lists_updated, 1);
         assert!(device_b.custom_list_by_id(&sci_fi.id).is_none());
@@ -1937,6 +2127,7 @@ mod tests {
                     updated_at_ms: 1_700,
                 },
             ],
+            vec![],
             vec![],
             vec![],
         );
@@ -1996,6 +2187,7 @@ mod tests {
             ],
             vec![],
             vec![],
+            vec![],
         );
         assert_eq!(summary_watched.list_items_added, 2);
         assert!(fresh_watched.is_in_favorites("movie", "tt_done_movie"));
@@ -2038,13 +2230,15 @@ mod tests {
                             let lib = parsed["library"].as_array().unwrap().len();
                             let l = parsed["lists"].as_array().unwrap().len();
                             let li = parsed["list_items"].as_array().unwrap().len();
-                            seen.push((l, li, lib, p));
+                            let rn = parsed["release_notifications"].as_array().unwrap().len();
+                            seen.push((l, li, rn, lib, p));
                             let resp_body = serde_json::to_string(&json!({
                                 "cursor": (chunk_idx + 1) * 10,
                                 "applied_progress": p,
                                 "applied_library": lib,
                                 "applied_lists": l,
                                 "applied_list_items": li,
+                                "applied_release_notifications": rn,
                             }))
                             .unwrap();
                             let resp = format!(
@@ -2103,12 +2297,212 @@ mod tests {
             })
             .collect();
 
-        let resp = push_batch(&account, &progress, &[], &lists, &list_items).unwrap();
+        let release_notifications: Vec<ReleaseNotificationRecord> = (0..2)
+            .map(|i| ReleaseNotificationRecord {
+                kind: "movie".into(),
+                meta_id: format!("tt_rel_{i}"),
+                title: format!("Release {i}"),
+                poster: None,
+                removed: false,
+                updated_at_ms: 7_000 + i as i64,
+            })
+            .collect();
+
+        let resp = push_batch(
+            &account,
+            &progress,
+            &[],
+            &lists,
+            &list_items,
+            &release_notifications,
+        )
+        .unwrap();
         let seen = handle.join().unwrap();
         assert_eq!(resp.cursor, 20);
         assert_eq!(resp.applied_progress, 25);
         assert_eq!(resp.applied_lists, 1);
         assert_eq!(resp.applied_list_items, 3);
-        assert_eq!(seen, vec![(1, 3, 0, 16), (0, 0, 0, 9)]);
+        assert_eq!(resp.applied_release_notifications, 2);
+        assert_eq!(seen, vec![(1, 3, 2, 0, 14), (0, 0, 0, 0, 11)]);
+    }
+
+    #[test]
+    fn release_notifications_payload_and_lww_merge_roundtrip() {
+        let mut device_a = Data::default();
+        device_a.upsert_saved_meta(Meta {
+            id: "tt_active".into(),
+            kind: "movie".into(),
+            name: "Active Movie".into(),
+            poster: Some("https://img.example/active.jpg".into()),
+            ..Default::default()
+        });
+        assert!(device_a.toggle_release_notifications_at("movie", "tt_active", 2_000));
+
+        assert!(device_a.toggle_release_notifications_at("movie", "tt_tombstone", 2_100));
+        assert!(!device_a.toggle_release_notifications_at("movie", "tt_tombstone", 2_200));
+
+        device_a.history.push(Entry {
+            meta: Meta {
+                id: "tt_legacy".into(),
+                kind: "movie".into(),
+                name: "Legacy From History".into(),
+                poster: Some("https://img.example/legacy.jpg".into()),
+                ..Default::default()
+            },
+            video_id: "tt_legacy".into(),
+            position: 0.0,
+            duration: 0.0,
+            watched: false,
+            times_watched: 0,
+            last_stream: None,
+            updated_at: 1_000,
+        });
+        device_a
+            .release_notifications
+            .insert(library_key("movie", "tt_legacy"));
+        device_a
+            .release_notifications
+            .insert(library_key("local", "file:///tmp/skip.mkv"));
+
+        let payload = build_push_payload(&device_a);
+        assert!(!payload.is_empty());
+        assert_eq!(payload.release_notifications.len(), 3);
+        let active_rec = payload
+            .release_notifications
+            .iter()
+            .find(|r| r.meta_id == "tt_active")
+            .unwrap();
+        assert_eq!(active_rec.title, "Active Movie");
+        assert_eq!(
+            active_rec.poster.as_deref(),
+            Some("https://img.example/active.jpg")
+        );
+        assert!(!active_rec.removed);
+        assert_eq!(active_rec.updated_at_ms, 2_000);
+
+        let tombstone_rec = payload
+            .release_notifications
+            .iter()
+            .find(|r| r.meta_id == "tt_tombstone")
+            .unwrap();
+        assert!(tombstone_rec.removed);
+        assert!(tombstone_rec.title.is_empty());
+        assert!(tombstone_rec.poster.is_none());
+        assert_eq!(tombstone_rec.updated_at_ms, 2_200);
+
+        let legacy_rec = payload
+            .release_notifications
+            .iter()
+            .find(|r| r.meta_id == "tt_legacy")
+            .unwrap();
+        assert_eq!(legacy_rec.title, "Legacy From History");
+        assert_eq!(
+            legacy_rec.poster.as_deref(),
+            Some("https://img.example/legacy.jpg")
+        );
+        assert!(!legacy_rec.removed);
+        assert_eq!(legacy_rec.updated_at_ms, 0);
+
+        let mut only_release = PushPayload::default();
+        assert!(only_release.is_empty());
+        only_release.release_notifications.push(active_rec.clone());
+        assert!(!only_release.is_empty());
+
+        let mut device_b = Data::default();
+        device_b
+            .release_notifications
+            .insert(library_key("movie", "tt_legacy"));
+        device_b
+            .notified_releases
+            .insert(library_key("movie", "tt_legacy"));
+
+        let summary = merge_remote(
+            &mut device_b,
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            payload.release_notifications.clone(),
+        );
+        assert_eq!(summary.release_notifications_added, 1);
+        assert_eq!(summary.release_notifications_removed, 0);
+        assert!(device_b.release_notifications_enabled("movie", "tt_active"));
+        assert!(!device_b.release_notifications_enabled("movie", "tt_tombstone"));
+        assert!(device_b.release_notifications_enabled("movie", "tt_legacy"));
+        assert!(device_b.release_notified("movie", "tt_legacy"));
+        assert_eq!(
+            device_b
+                .release_notification_metas()
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["tt_active", "tt_legacy"]
+        );
+
+        let stale_disable = merge_remote(
+            &mut device_b,
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![ReleaseNotificationRecord {
+                kind: "movie".into(),
+                meta_id: "tt_active".into(),
+                title: String::new(),
+                poster: None,
+                removed: true,
+                updated_at_ms: 2_000,
+            }],
+        );
+        assert_eq!(stale_disable.release_notifications_removed, 0);
+        assert!(device_b.release_notifications_enabled("movie", "tt_active"));
+
+        device_b
+            .notified_releases
+            .insert(library_key("movie", "tt_active"));
+        let re_enable = merge_remote(
+            &mut device_b,
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![ReleaseNotificationRecord {
+                kind: "movie".into(),
+                meta_id: "tt_active".into(),
+                title: "Active Movie".into(),
+                poster: Some("https://img.example/active.jpg".into()),
+                removed: false,
+                updated_at_ms: 3_000,
+            }],
+        );
+        assert_eq!(re_enable.release_notifications_added, 0);
+        assert!(!device_b.release_notified("movie", "tt_active"));
+        assert_eq!(
+            device_b
+                .release_notification_states
+                .get(&library_key("movie", "tt_active"))
+                .unwrap()
+                .updated_at_ms,
+            3_000
+        );
+
+        let disable = merge_remote(
+            &mut device_b,
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![ReleaseNotificationRecord {
+                kind: "movie".into(),
+                meta_id: "tt_active".into(),
+                title: String::new(),
+                poster: None,
+                removed: true,
+                updated_at_ms: 4_000,
+            }],
+        );
+        assert_eq!(disable.release_notifications_removed, 1);
+        assert!(!device_b.release_notifications_enabled("movie", "tt_active"));
+        assert!(device_b.saved_meta("movie", "tt_active").is_none());
     }
 }
