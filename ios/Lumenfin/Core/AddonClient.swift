@@ -1015,7 +1015,8 @@ public final class AddonClient: Sendable {
             episode: episode,
             released: released,
             description: description,
-            thumbnail: value["thumbnail"]?.httpURL
+            thumbnail: value["thumbnail"]?.httpURL,
+            runtime: value["runtime"]?.nonEmptyString
         )
     }
 

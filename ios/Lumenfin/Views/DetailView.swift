@@ -368,6 +368,10 @@ public struct DetailView: View {
                                 metadataSummaryRow
                             }
 
+                            if let titleStats = store.titleStats(for: fullMeta) {
+                                titleWatchStatsRow(titleStats)
+                            }
+
                             if !fullMeta.directors.isEmpty || !fullMeta.writers.isEmpty {
                                 creditsLinesSection
                             }
@@ -886,6 +890,23 @@ public struct DetailView: View {
 
             Spacer(minLength: 0)
         }
+    }
+
+    private func titleWatchStatsRow(_ stats: TitleStats) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: "chart.bar.xaxis")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(LumenfinTheme.fgSecondary)
+
+            Text(WatchStatsFormatter.detailSummary(stats))
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(LumenfinTheme.fgPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("detail-watch-stats")
     }
 
     private var creditsLinesSection: some View {
@@ -1738,6 +1759,7 @@ public struct DetailView: View {
     ) -> some View {
         let episodeHistory = store.historyEntry(for: fullMeta, episode: episode)
         let watched = episodeHistory?.watched ?? store.isEpisodeWatched(for: fullMeta, episode: episode)
+        let episodeCompletions = episodeHistory?.completions ?? (watched ? 1 : 0)
         let rawProgress = episodeHistory?.progress ?? 0
         let inProgress: Double = (!watched && rawProgress > 0.01) ? rawProgress : 0
         let shouldBlurSpoiler = store.blurUnwatched && !watched
@@ -1787,15 +1809,17 @@ public struct DetailView: View {
                                         )
                                 )
 
-                            if watched {
-                                Text("Watched")
-                                    .font(.caption2.weight(.bold))
+                            if episodeCompletions > 0 {
+                                Text("Watched \(episodeCompletions)×")
+                                    .font(.caption2.weight(.bold).monospacedDigit())
                                     .foregroundStyle(LumenfinTheme.action)
                                     .fixedSize()
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background(Capsule().fill(LumenfinTheme.actionSoft))
-                            } else if inProgress > 0.01 {
+                            }
+
+                            if !watched && inProgress > 0.01 {
                                 Text("\(Int((min(max(inProgress, 0.01), 0.99) * 100).rounded()))%")
                                     .font(.caption2.weight(.bold).monospacedDigit())
                                     .foregroundStyle(LumenfinTheme.accent)
@@ -1803,7 +1827,7 @@ public struct DetailView: View {
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background(Capsule().fill(LumenfinTheme.accentSoft))
-                            } else if isUpcoming {
+                            } else if !watched && isUpcoming {
                                 Text("UPCOMING")
                                     .font(.system(size: 9, weight: .bold))
                                     .foregroundStyle(LumenfinTheme.notice)
@@ -1818,7 +1842,7 @@ public struct DetailView: View {
                                                     .strokeBorder(LumenfinTheme.warningBorder, lineWidth: 1)
                                             )
                                     )
-                            } else if isTBA {
+                            } else if !watched && isTBA {
                                 Text("TBA")
                                     .font(.system(size: 9, weight: .bold))
                                     .foregroundStyle(LumenfinTheme.fgSecondary)

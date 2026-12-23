@@ -10,6 +10,7 @@ public final class AppNavigationRouter {
     public var pendingDiscoverKind: String?
     public var pendingSearchQuery: String?
     public var pendingWatchlistView: WatchlistViewSelection?
+    public var pendingOpenWatchStats: Bool = false
 
     public init() {}
 
@@ -39,6 +40,11 @@ public final class AppNavigationRouter {
 
     public func openSettings() {
         selectedTab = .addons
+    }
+
+    public func openWatchStats() {
+        pendingOpenWatchStats = true
+        selectedTab = .home
     }
 }
 
@@ -347,6 +353,12 @@ public struct ProfileMenuButton: View {
                     } label: {
                         Label("Lock Profile", systemImage: "lock.fill")
                     }
+                }
+
+                Button {
+                    router.openWatchStats()
+                } label: {
+                    Label("Watch Stats", systemImage: "chart.bar.xaxis")
                 }
 
                 Button {

@@ -1,6 +1,10 @@
 import SwiftUI
 
 public struct LibraryView: View {
+    private enum LibraryRoute: Hashable {
+        case watchStats
+    }
+
     private enum LibrarySegment: String, CaseIterable, Identifiable {
         case saved
         case history
@@ -187,6 +191,12 @@ public struct LibraryView: View {
             .navigationDestination(for: DetailRouteTarget.self) { target in
                 DetailView(meta: target.meta, initialEpisodeId: target.initialEpisodeId)
             }
+            .navigationDestination(for: LibraryRoute.self) { route in
+                switch route {
+                case .watchStats:
+                    WatchStatsView()
+                }
+            }
             .sheet(item: $streamPickerTarget) { target in
                 StreamPickerSheet(meta: target.meta, episode: target.episode)
             }
@@ -299,7 +309,7 @@ public struct LibraryView: View {
             if selectedSegment == .saved {
                 watchlistSwitcherRow
 
-                if !activeListMetas.isEmpty || resolvedActiveView == .following || activeCustomList != nil {
+                if !activeListMetas.isEmpty || resolvedActiveView == .following || resolvedActiveView == .watched || activeCustomList != nil {
                     watchlistToolbarRow
                 }
             }
@@ -480,6 +490,13 @@ public struct LibraryView: View {
                         router.openTab(.calendar)
                     } label: {
                         Label("Calendar", systemImage: "calendar")
+                    }
+                    .lumenfinButton(.secondary, size: .small)
+                }
+
+                if resolvedActiveView == .watched {
+                    NavigationLink(value: LibraryRoute.watchStats) {
+                        Label("Watch Stats", systemImage: "chart.bar.xaxis")
                     }
                     .lumenfinButton(.secondary, size: .small)
                 }

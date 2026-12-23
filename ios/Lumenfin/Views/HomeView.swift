@@ -4,6 +4,7 @@ import UIKit
 public struct HomeView: View {
     private enum HomeRoute: Hashable {
         case continueWatching
+        case watchStats
     }
 
     @Environment(AppStore.self) private var store
@@ -111,6 +112,8 @@ public struct HomeView: View {
                     ContinueWatchingListView { meta, episodeId in
                         navigationPath.append(DetailRouteTarget(meta: meta, initialEpisodeId: episodeId))
                     }
+                case .watchStats:
+                    WatchStatsView()
                 }
             }
             .navigationDestination(for: DiscoverCatalogOption.self) { option in
@@ -124,6 +127,7 @@ public struct HomeView: View {
             }
             .onAppear {
                 activatePendingSearchIfNeeded()
+                openPendingWatchStatsIfNeeded()
             }
             .task(id: continueWatchingHydrationKey) {
                 guard !continueWatchingHydrationKey.isEmpty else { return }
@@ -132,7 +136,16 @@ public struct HomeView: View {
             .onChange(of: router.pendingSearchQuery) { _, _ in
                 activatePendingSearchIfNeeded()
             }
+            .onChange(of: router.pendingOpenWatchStats) { _, _ in
+                openPendingWatchStatsIfNeeded()
+            }
         }
+    }
+
+    private func openPendingWatchStatsIfNeeded() {
+        guard router.pendingOpenWatchStats else { return }
+        router.pendingOpenWatchStats = false
+        navigationPath.append(HomeRoute.watchStats)
     }
 
     private func activatePendingSearchIfNeeded() {
