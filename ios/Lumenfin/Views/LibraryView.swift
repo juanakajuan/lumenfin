@@ -54,6 +54,8 @@ public struct LibraryView: View {
     @State private var deletingCustomList: CustomList?
     @State private var streamPickerTarget: StreamPickerTarget?
 
+    private static let savedScrollTopAnchorId = "library-saved-scroll-top"
+
     private let gridColumns: [GridItem] = [
         GridItem(.flexible(), spacing: 12),
         GridItem(.flexible(), spacing: 12),
@@ -560,49 +562,66 @@ public struct LibraryView: View {
                     .padding(.bottom, 20)
             }
         } else {
-            ScrollView(.vertical, showsIndicators: false) {
-                LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 18) {
-                    ForEach(items) { meta in
-                        let watched = store.isMediaWatched(meta)
-                        let entry = store.historyEntry(for: meta)
-                        let progress: Double? = {
-                            guard let entry, !entry.watched, entry.progress > 0.01 else { return nil }
-                            return entry.progress
-                        }()
+            ScrollViewReader { scrollProxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 0) {
+                        Color.clear
+                            .frame(height: 0)
+                            .id(Self.savedScrollTopAnchorId)
 
-                        NavigationLink(value: meta) {
-                            PosterCard(
-                                meta: meta,
-                                showWatchedBadge: watched,
-                                progress: progress
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            Button {
-                                if meta.isSeries {
-                                    store.markSeriesWatched(meta: meta, watched: !watched)
-                                } else {
-                                    store.markWatched(meta: meta, episode: nil, watched: !watched)
+                        LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 18) {
+                            ForEach(items) { meta in
+                                let watched = store.isMediaWatched(meta)
+                                let entry = store.historyEntry(for: meta)
+                                let progress: Double? = {
+                                    guard let entry, !entry.watched, entry.progress > 0.01 else { return nil }
+                                    return entry.progress
+                                }()
+
+                                NavigationLink(value: meta) {
+                                    PosterCard(
+                                        meta: meta,
+                                        showWatchedBadge: watched,
+                                        progress: progress
+                                    )
                                 }
-                            } label: {
-                                Label(
-                                    watched ? "Mark Unwatched" : "Mark Watched",
-                                    systemImage: watched ? "eye.slash" : "checkmark.circle"
-                                )
-                            }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button {
+                                        if meta.isSeries {
+                                            store.markSeriesWatched(meta: meta, watched: !watched)
+                                        } else {
+                                            store.markWatched(meta: meta, episode: nil, watched: !watched)
+                                        }
+                                    } label: {
+                                        Label(
+                                            watched ? "Mark Unwatched" : "Mark Watched",
+                                            systemImage: watched ? "eye.slash" : "checkmark.circle"
+                                        )
+                                    }
 
-                            Button(role: .destructive) {
-                                removeFromActiveList(meta)
-                            } label: {
-                                Label("Remove from \(activeListTitle)", systemImage: "bookmark.slash")
+                                    Button(role: .destructive) {
+                                        removeFromActiveList(meta)
+                                    } label: {
+                                        Label("Remove from \(activeListTitle)", systemImage: "bookmark.slash")
+                                    }
+                                }
                             }
                         }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                        .padding(.bottom, 20)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 20)
+                .onChange(of: resolvedActiveView) { _, _ in
+                    scrollProxy.scrollTo(Self.savedScrollTopAnchorId, anchor: .top)
+                }
+                .onChange(of: effectiveKindFilter) { _, _ in
+                    scrollProxy.scrollTo(Self.savedScrollTopAnchorId, anchor: .top)
+                }
+                .onChange(of: selectedSort) { _, _ in
+                    scrollProxy.scrollTo(Self.savedScrollTopAnchorId, anchor: .top)
+                }
             }
         }
     }

@@ -16,6 +16,8 @@ public struct DiscoverView: View {
     @State private var selectedGenre: String?
     @State private var reloadToken: Int = 0
 
+    private static let scrollTopAnchorId = "discover-scroll-top"
+
     @State private var items: [MediaMeta] = []
     @State private var skip: Int = 0
     @State private var canLoadMore: Bool = false
@@ -25,6 +27,7 @@ public struct DiscoverView: View {
     @State private var loadMoreError: String?
     @State private var requestGeneration: Int = 0
     @State private var loadMoreTask: Task<Void, Never>?
+    @State private var loadState = CatalogQueryLoadState<QueryKey>()
 
     public init() {}
 
@@ -90,69 +93,107 @@ public struct DiscoverView: View {
                 VStack(spacing: 0) {
                     discoverHeader
 
-                    ScrollView(.vertical, showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 18) {
-                            if let errorMessage {
-                                DiscoverErrorBanner(message: errorMessage) {
-                                    reloadToken += 1
-                                }
-                            }
+                    ScrollViewReader { scrollProxy in
+                        ScrollView(.vertical, showsIndicators: false) {
+                            VStack(spacing: 0) {
+                                Color.clear
+                                    .frame(height: 0)
+                                    .id(Self.scrollTopAnchorId)
 
-                            if activeCatalog == nil {
-                                if store.isLoadingBoard {
-                                    DiscoverSkeletonGrid()
-                                } else {
-                                    DiscoverEmptyCard(
-                                        icon: "safari.fill",
-                                        title: "No Catalogs Available",
-                                        subtitle: "Install a catalog add-on or refresh to browse movies and series.",
-                                        actionTitle: "Refresh Catalogs"
-                                    ) {
-                                        Task {
-                                            await store.bootstrap()
+                                VStack(alignment: .leading, spacing: 18) {
+                                    if let errorMessage {
+                                        DiscoverErrorBanner(message: errorMessage) {
                                             reloadToken += 1
                                         }
                                     }
-                                }
-                            } else if isLoadingInitial && items.isEmpty {
-                                DiscoverSkeletonGrid()
-                            } else if items.isEmpty && errorMessage == nil {
-                                DiscoverEmptyCard(
-                                    icon: "film.stack",
-                                    title: "Nothing in This Catalog",
-                                    subtitle: emptyCatalogSubtitle,
-                                    actionTitle: effectiveGenre != nil && !isGenreRequired ? "Show All Genres" : L10n.tr(.downloadsRetry)
-                                ) {
-                                    if effectiveGenre != nil && !isGenreRequired {
-                                        selectedGenre = nil
+
+                                    if activeCatalog == nil {
+                                        if store.isLoadingBoard {
+                                            DiscoverSkeletonGrid()
+                                        } else {
+                                            DiscoverEmptyCard(
+                                                icon: "safari.fill",
+                                                title: "No Catalogs Available",
+                                                subtitle: "Install a catalog add-on or refresh to browse movies and series.",
+                                                actionTitle: "Refresh Catalogs"
+                                            ) {
+                                                Task {
+                                                    await store.bootstrap()
+                                                    reloadToken += 1
+                                                }
+                                            }
+                                        }
+                                    } else if isLoadingInitial && items.isEmpty {
+                                        DiscoverSkeletonGrid()
+                                    } else if items.isEmpty && errorMessage == nil {
+                                        DiscoverEmptyCard(
+                                            icon: "film.stack",
+                                            title: "Nothing in This Catalog",
+                                            subtitle: emptyCatalogSubtitle,
+                                            actionTitle: effectiveGenre != nil && !isGenreRequired ? "Show All Genres" : L10n.tr(.downloadsRetry)
+                                        ) {
+                                            if effectiveGenre != nil && !isGenreRequired {
+                                                selectedGenre = nil
+                                            } else {
+                                                reloadToken += 1
+                                            }
+                                        }
                                     } else {
-                                        reloadToken += 1
+                                        DiscoverPosterGrid(
+                                            items: items,
+                                            canLoadMore: canLoadMore,
+                                            isLoadingMore: isLoadingMore,
+                                            loadMoreError: loadMoreError,
+                                            onItemAppear: { meta in
+                                                triggerPaginationIfNeeded(for: meta)
+                                            },
+                                            onLoadMore: {
+                                                startLoadMore()
+                                            }
+                                        )
                                     }
                                 }
-                            } else {
-                                DiscoverPosterGrid(
-                                    items: items,
-                                    canLoadMore: canLoadMore,
-                                    isLoadingMore: isLoadingMore,
-                                    loadMoreError: loadMoreError,
-                                    onItemAppear: { meta in
-                                        triggerPaginationIfNeeded(for: meta)
-                                    },
-                                    onLoadMore: {
-                                        startLoadMore()
-                                    }
-                                )
+                                .padding(.horizontal, 16)
+                                .padding(.top, 10)
+                                .padding(.bottom, 20)
                             }
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 10)
-                        .padding(.bottom, 20)
-                    }
-                    .refreshable {
-                        if let catalog = activeCatalog {
-                            await loadInitialPage(for: catalog, genre: effectiveGenre, showSkeleton: false)
-                        } else {
-                            await store.refreshBoard()
+                        .refreshable {
+                            if let catalog = activeCatalog {
+                                await loadInitialPage(
+                                    for: catalog,
+                                    genre: effectiveGenre,
+                                    queryKey: queryKey,
+                                    showSkeleton: false
+                                )
+                            } else {
+                                await store.refreshBoard()
+                            }
+                        }
+                        .task(id: queryKey) {
+                            guard let catalog = activeCatalog else {
+                                loadMoreTask?.cancel()
+                                loadState.reset()
+                                items = []
+                                skip = 0
+                                canLoadMore = false
+                                errorMessage = nil
+                                loadMoreError = nil
+                                isLoadingInitial = false
+                                return
+                            }
+                            guard case .load(let resetScrollToTop) = loadState.action(for: queryKey) else {
+                                return
+                            }
+                            if resetScrollToTop {
+                                scrollProxy.scrollTo(Self.scrollTopAnchorId, anchor: .top)
+                            }
+                            await loadInitialPage(
+                                for: catalog,
+                                genre: effectiveGenre,
+                                queryKey: queryKey,
+                                showSkeleton: true
+                            )
                         }
                     }
                 }
@@ -173,19 +214,6 @@ public struct DiscoverView: View {
             }
             .onChange(of: router.pendingDiscoverGenre) { _, _ in
                 consumePendingNavigation()
-            }
-            .task(id: queryKey) {
-                guard let catalog = activeCatalog else {
-                    loadMoreTask?.cancel()
-                    items = []
-                    skip = 0
-                    canLoadMore = false
-                    errorMessage = nil
-                    loadMoreError = nil
-                    isLoadingInitial = false
-                    return
-                }
-                await loadInitialPage(for: catalog, genre: effectiveGenre, showSkeleton: true)
             }
             .onDisappear {
                 loadMoreTask?.cancel()
@@ -373,6 +401,7 @@ public struct DiscoverView: View {
     private func loadInitialPage(
         for option: DiscoverCatalogOption,
         genre: String?,
+        queryKey: QueryKey,
         showSkeleton: Bool
     ) async {
         loadMoreTask?.cancel()
@@ -380,6 +409,7 @@ public struct DiscoverView: View {
         requestGeneration += 1
         let generation = requestGeneration
 
+        loadState.beginLoad(for: queryKey, clearsExistingItems: showSkeleton)
         if showSkeleton {
             items = []
         }
@@ -404,6 +434,7 @@ public struct DiscoverView: View {
                 rawPageCount: page.count,
                 addedCount: unique.count
             )
+            loadState.markLoaded(queryKey)
         } catch is CancellationError {
             if generation == requestGeneration {
                 isLoadingInitial = false
@@ -477,14 +508,15 @@ public struct CatalogGridView: View {
         let reloadToken: Int
     }
 
+    private static let scrollTopAnchorId = "catalog-grid-scroll-top"
+
     @Environment(AppStore.self) private var store
 
     public let option: DiscoverCatalogOption
-    private let initialItems: [MediaMeta]
 
     @State private var selectedGenre: String?
     @State private var reloadToken: Int = 0
-    @State private var hasConsumedInitialSeed: Bool = false
+    @State private var loadState: CatalogQueryLoadState<QueryKey>
 
     @State private var items: [MediaMeta]
     @State private var skip: Int
@@ -502,18 +534,23 @@ public struct CatalogGridView: View {
         let genreRequired = option.catalog.required.contains {
             $0.caseInsensitiveCompare("genre") == .orderedSame
         }
-        self.initialItems = genreRequired ? [] : seeded
-        self._items = State(initialValue: genreRequired ? [] : seeded)
-        self._skip = State(initialValue: genreRequired ? 0 : initialItems.count)
+        let hasInitialSeed = !genreRequired && !seeded.isEmpty
+        self._loadState = State(
+            initialValue: CatalogQueryLoadState(
+                seededKey: hasInitialSeed ? QueryKey(genre: nil, reloadToken: 0) : nil
+            )
+        )
+        self._items = State(initialValue: hasInitialSeed ? seeded : [])
+        self._skip = State(initialValue: hasInitialSeed ? initialItems.count : 0)
         self._canLoadMore = State(
-            initialValue: !genreRequired && !seeded.isEmpty
+            initialValue: hasInitialSeed
                 && DiscoverPagination.shouldOfferNextPage(
                     catalog: option.catalog,
                     rawPageCount: initialItems.count,
                     addedCount: seeded.count
                 )
         )
-        self._isLoadingInitial = State(initialValue: genreRequired || seeded.isEmpty)
+        self._isLoadingInitial = State(initialValue: !hasInitialSeed)
     }
 
     private var genres: [String] {
@@ -550,52 +587,69 @@ public struct CatalogGridView: View {
                     genreFilterRow
                 }
 
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 18) {
-                        if let errorMessage {
-                            DiscoverErrorBanner(message: errorMessage) {
-                                reloadToken += 1
-                            }
-                        }
+                ScrollViewReader { scrollProxy in
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(spacing: 0) {
+                            Color.clear
+                                .frame(height: 0)
+                                .id(Self.scrollTopAnchorId)
 
-                        if isLoadingInitial && items.isEmpty {
-                            DiscoverSkeletonGrid()
-                        } else if items.isEmpty && errorMessage == nil {
-                            DiscoverEmptyCard(
-                                icon: "film.stack",
-                                title: "No Titles Found",
-                                subtitle: effectiveGenre != nil
-                                    ? "No titles matched \(effectiveGenre ?? ""). Try another genre."
-                                    : "This catalog returned no titles right now.",
-                                actionTitle: effectiveGenre != nil && !isGenreRequired ? "Show All" : L10n.tr(.downloadsRetry)
-                            ) {
-                                if effectiveGenre != nil && !isGenreRequired {
-                                    selectedGenre = nil
+                            VStack(alignment: .leading, spacing: 18) {
+                                if let errorMessage {
+                                    DiscoverErrorBanner(message: errorMessage) {
+                                        reloadToken += 1
+                                    }
+                                }
+
+                                if isLoadingInitial && items.isEmpty {
+                                    DiscoverSkeletonGrid()
+                                } else if items.isEmpty && errorMessage == nil {
+                                    DiscoverEmptyCard(
+                                        icon: "film.stack",
+                                        title: "No Titles Found",
+                                        subtitle: effectiveGenre != nil
+                                            ? "No titles matched \(effectiveGenre ?? ""). Try another genre."
+                                            : "This catalog returned no titles right now.",
+                                        actionTitle: effectiveGenre != nil && !isGenreRequired ? "Show All" : L10n.tr(.downloadsRetry)
+                                    ) {
+                                        if effectiveGenre != nil && !isGenreRequired {
+                                            selectedGenre = nil
+                                        } else {
+                                            reloadToken += 1
+                                        }
+                                    }
                                 } else {
-                                    reloadToken += 1
+                                    DiscoverPosterGrid(
+                                        items: items,
+                                        canLoadMore: canLoadMore,
+                                        isLoadingMore: isLoadingMore,
+                                        loadMoreError: loadMoreError,
+                                        onItemAppear: { meta in
+                                            triggerPaginationIfNeeded(for: meta)
+                                        },
+                                        onLoadMore: {
+                                            startLoadMore()
+                                        }
+                                    )
                                 }
                             }
-                        } else {
-                            DiscoverPosterGrid(
-                                items: items,
-                                canLoadMore: canLoadMore,
-                                isLoadingMore: isLoadingMore,
-                                loadMoreError: loadMoreError,
-                                onItemAppear: { meta in
-                                    triggerPaginationIfNeeded(for: meta)
-                                },
-                                onLoadMore: {
-                                    startLoadMore()
-                                }
-                            )
+                            .padding(.horizontal, 16)
+                            .padding(.top, 12)
+                            .padding(.bottom, 20)
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 12)
-                    .padding(.bottom, 20)
-                }
-                .refreshable {
-                    await loadInitialPage(genre: effectiveGenre, showSkeleton: false)
+                    .refreshable {
+                        await loadInitialPage(genre: effectiveGenre, queryKey: queryKey, showSkeleton: false)
+                    }
+                    .task(id: queryKey) {
+                        guard case .load(let resetScrollToTop) = loadState.action(for: queryKey) else {
+                            return
+                        }
+                        if resetScrollToTop {
+                            scrollProxy.scrollTo(Self.scrollTopAnchorId, anchor: .top)
+                        }
+                        await loadInitialPage(genre: effectiveGenre, queryKey: queryKey, showSkeleton: true)
+                    }
                 }
             }
         }
@@ -603,16 +657,6 @@ public struct CatalogGridView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .toolbarColorScheme(LumenfinTheme.preferredColorScheme, for: .navigationBar)
-        .task(id: queryKey) {
-            if !hasConsumedInitialSeed {
-                hasConsumedInitialSeed = true
-                if effectiveGenre == nil && !initialItems.isEmpty {
-                    isLoadingInitial = false
-                    return
-                }
-            }
-            await loadInitialPage(genre: effectiveGenre, showSkeleton: true)
-        }
         .onDisappear {
             loadMoreTask?.cancel()
             loadMoreTask = nil
@@ -646,12 +690,13 @@ public struct CatalogGridView: View {
             .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    private func loadInitialPage(genre: String?, showSkeleton: Bool) async {
+    private func loadInitialPage(genre: String?, queryKey: QueryKey, showSkeleton: Bool) async {
         loadMoreTask?.cancel()
         loadMoreTask = nil
         requestGeneration += 1
         let generation = requestGeneration
 
+        loadState.beginLoad(for: queryKey, clearsExistingItems: showSkeleton)
         if showSkeleton {
             items = []
         }
@@ -676,6 +721,7 @@ public struct CatalogGridView: View {
                 rawPageCount: page.count,
                 addedCount: unique.count
             )
+            loadState.markLoaded(queryKey)
         } catch is CancellationError {
             if generation == requestGeneration {
                 isLoadingInitial = false

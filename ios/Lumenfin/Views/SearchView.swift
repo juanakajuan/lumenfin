@@ -42,6 +42,8 @@ public struct SearchContentView: View {
     private var isSearchFocused: FocusState<Bool>.Binding
     private let submitTrigger: Int
 
+    private static let scrollTopAnchorId = "search-scroll-top"
+
     @State private var submittedQuery: String = ""
     @State private var shelves: [SearchCatalogShelf] = []
     @State private var searchGeneration: Int = 0
@@ -49,6 +51,7 @@ public struct SearchContentView: View {
     @State private var activeSearchTask: Task<Void, Never>?
     @State private var autocompleteItems: [MediaMeta] = []
     @State private var isLoadingSuggestions: Bool = false
+    @State private var suggestionLoadState = CatalogQueryLoadState<SuggestionKey>()
     @State private var addonFeedback: (message: String, isError: Bool)?
     @State private var isResolvingIMDb: Bool = false
 
@@ -83,6 +86,13 @@ public struct SearchContentView: View {
 
     private var trimmedQuery: String {
         store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var suggestionKey: SuggestionKey {
+        SuggestionKey(
+            query: trimmedQuery,
+            kindFilter: store.searchKindFilter
+        )
     }
 
     private var inputAction: SearchInputAction {
@@ -165,46 +175,60 @@ public struct SearchContentView: View {
                     }
                 }
 
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 18) {
-                        if let feedback = addonFeedback {
-                            feedbackBanner(message: feedback.message, isError: feedback.isError)
-                        }
+                ScrollViewReader { scrollProxy in
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(spacing: 0) {
+                            Color.clear
+                                .frame(height: 0)
+                                .id(Self.scrollTopAnchorId)
 
-                        switch inputAction {
-                        case .empty:
-                            emptyPromptState
-
-                        case .addonManifest(let rawURL):
-                            addonInstallCard(rawURL: rawURL)
-
-                        case .streamURL(let url):
-                            directStreamCard(url: url)
-
-                        case .imdbId(let imdbId):
-                            imdbDirectCard(imdbId: imdbId)
-
-                        case .query:
-                            if shouldShowAutocomplete {
-                                autocompleteSection
-                            } else if !hasAnySearchableAddon {
-                                noSearchableAddonsState
-                            } else if shelves.isEmpty {
-                                if !submittedQuery.isEmpty {
-                                    noResultsState
-                                } else {
-                                    autocompleteSection
+                            VStack(alignment: .leading, spacing: 18) {
+                                if let feedback = addonFeedback {
+                                    feedbackBanner(message: feedback.message, isError: feedback.isError)
                                 }
-                            } else {
-                                groupedResultsSection
+
+                                switch inputAction {
+                                case .empty:
+                                    emptyPromptState
+
+                                case .addonManifest(let rawURL):
+                                    addonInstallCard(rawURL: rawURL)
+
+                                case .streamURL(let url):
+                                    directStreamCard(url: url)
+
+                                case .imdbId(let imdbId):
+                                    imdbDirectCard(imdbId: imdbId)
+
+                                case .query:
+                                    if shouldShowAutocomplete {
+                                        autocompleteSection
+                                    } else if !hasAnySearchableAddon {
+                                        noSearchableAddonsState
+                                    } else if shelves.isEmpty {
+                                        if !submittedQuery.isEmpty {
+                                            noResultsState
+                                        } else {
+                                            autocompleteSection
+                                        }
+                                    } else {
+                                        groupedResultsSection
+                                    }
+                                }
                             }
+                            .padding(.horizontal, 16)
+                            .padding(.top, 14)
+                            .padding(.bottom, 20)
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 14)
-                    .padding(.bottom, 20)
+                    .scrollDismissesKeyboard(.interactively)
+                    .onChange(of: store.searchKindFilter) { _, _ in
+                        scrollProxy.scrollTo(Self.scrollTopAnchorId, anchor: .top)
+                    }
+                    .onChange(of: submittedQuery) { _, _ in
+                        scrollProxy.scrollTo(Self.scrollTopAnchorId, anchor: .top)
+                    }
                 }
-                .scrollDismissesKeyboard(.interactively)
             }
         }
         .onAppear {
@@ -223,13 +247,24 @@ public struct SearchContentView: View {
                 shelves = []
                 autocompleteItems = []
                 isLoadingSuggestions = false
+                suggestionLoadState.reset()
             }
         }
-        .task(id: SuggestionKey(
-            query: trimmedQuery,
-            kindFilter: store.searchKindFilter
-        )) {
-            await updateLiveSuggestions()
+        .task(id: suggestionKey) {
+            guard case .query(let query) = inputAction else {
+                suggestionLoadState.reset()
+                autocompleteItems = []
+                isLoadingSuggestions = false
+                return
+            }
+            if submittedQuery.caseInsensitiveCompare(query) == .orderedSame {
+                isLoadingSuggestions = false
+                return
+            }
+            guard case .load = suggestionLoadState.action(for: suggestionKey) else {
+                return
+            }
+            await updateLiveSuggestions(for: suggestionKey, query: query)
         }
         .onDisappear {
             activeSearchTask?.cancel()
@@ -823,15 +858,10 @@ public struct SearchContentView: View {
         }
     }
 
-    private func updateLiveSuggestions() async {
-        guard case .query(let query) = inputAction else {
-            autocompleteItems = []
-            isLoadingSuggestions = false
-            return
-        }
-
+    private func updateLiveSuggestions(for key: SuggestionKey, query: String) async {
         suggestionGeneration &+= 1
         let generation = suggestionGeneration
+        suggestionLoadState.beginLoad(for: key, clearsExistingItems: false)
 
         let localPool = store.allSavedMetas + store.boardRails.flatMap(\.items)
         let localMatches = Self.rankMatches(query: query, candidates: localPool, remote: false, kindFilter: store.searchKindFilter)
@@ -839,12 +869,14 @@ public struct SearchContentView: View {
 
         guard query.count >= 2 else {
             isLoadingSuggestions = false
+            suggestionLoadState.markLoaded(key)
             return
         }
 
         let targets = Array(searchableCatalogTargets.prefix(4))
         guard !targets.isEmpty else {
             isLoadingSuggestions = false
+            suggestionLoadState.markLoaded(key)
             return
         }
 
@@ -890,6 +922,7 @@ public struct SearchContentView: View {
             kindFilter: store.searchKindFilter
         )
         isLoadingSuggestions = false
+        suggestionLoadState.markLoaded(key)
     }
 
     private func runGroupedSearch(for query: String) async {
