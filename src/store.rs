@@ -589,6 +589,10 @@ pub struct ProfilePayload {
     #[serde(default)]
     pub notified_episodes: BTreeSet<String>,
     #[serde(default)]
+    pub release_notifications: BTreeSet<String>,
+    #[serde(default)]
+    pub notified_releases: BTreeSet<String>,
+    #[serde(default)]
     pub player_prefs: PlayerPrefs,
 }
 
@@ -612,6 +616,8 @@ impl Default for ProfilePayload {
             search_history: vec![],
             episode_notifications: BTreeSet::new(),
             notified_episodes: BTreeSet::new(),
+            release_notifications: BTreeSet::new(),
+            notified_releases: BTreeSet::new(),
             player_prefs: PlayerPrefs::default(),
         }
     }
@@ -667,6 +673,10 @@ pub struct Data {
     #[serde(default)]
     pub notified_episodes: BTreeSet<String>,
     #[serde(default)]
+    pub release_notifications: BTreeSet<String>,
+    #[serde(default)]
+    pub notified_releases: BTreeSet<String>,
+    #[serde(default)]
     pub dismissed_server_warning: bool,
     #[serde(default = "default_theme")]
     pub theme_id: String,
@@ -715,6 +725,8 @@ impl Default for Data {
             search_history: vec![],
             episode_notifications: BTreeSet::new(),
             notified_episodes: BTreeSet::new(),
+            release_notifications: BTreeSet::new(),
+            notified_releases: BTreeSet::new(),
             dismissed_server_warning: false,
             theme_id: default_theme(),
             interface_language: crate::i18n::InterfaceLanguage::default(),
@@ -785,6 +797,7 @@ impl SavedStream {
             label: self.label.clone(),
             url: self.url.clone(),
             external: false,
+            informational: false,
             headers: self.headers.clone(),
             subtitles: vec![],
         }
@@ -1152,6 +1165,8 @@ impl Data {
         self.search_history = payload.search_history;
         self.episode_notifications = payload.episode_notifications;
         self.notified_episodes = payload.notified_episodes;
+        self.release_notifications = payload.release_notifications;
+        self.notified_releases = payload.notified_releases;
         self.player_prefs = payload.player_prefs.sanitized();
     }
 
@@ -1166,6 +1181,27 @@ impl Data {
             false
         } else {
             self.episode_notifications.insert(key);
+            true
+        }
+    }
+
+    pub fn release_notifications_enabled(&self, kind: &str, id: &str) -> bool {
+        self.release_notifications.contains(&library_key(kind, id))
+    }
+
+    pub fn release_notified(&self, kind: &str, id: &str) -> bool {
+        self.notified_releases.contains(&library_key(kind, id))
+    }
+
+    pub fn toggle_release_notifications(&mut self, kind: &str, id: &str) -> bool {
+        let key = library_key(kind, id);
+        if self.release_notifications.contains(&key) {
+            self.release_notifications.remove(&key);
+            self.notified_releases.remove(&key);
+            false
+        } else {
+            self.release_notifications.insert(key.clone());
+            self.notified_releases.remove(&key);
             true
         }
     }
@@ -1596,6 +1632,8 @@ impl Data {
             search_history: std::mem::take(&mut self.search_history),
             episode_notifications: std::mem::take(&mut self.episode_notifications),
             notified_episodes: std::mem::take(&mut self.notified_episodes),
+            release_notifications: std::mem::take(&mut self.release_notifications),
+            notified_releases: std::mem::take(&mut self.notified_releases),
             player_prefs: std::mem::take(&mut self.player_prefs),
         }
     }
@@ -1972,6 +2010,7 @@ mod tests {
             label: "[TB] 1080p\nMovie.2025.1080p.mkv".into(),
             url: Url::parse("https://aio.example/resolve/other-token").unwrap(),
             external: false,
+            informational: false,
             headers: BTreeMap::new(),
             subtitles: vec![],
         };
@@ -1982,6 +2021,7 @@ mod tests {
             label: "[TB] 4K HDR\nMovie.2025.2160p.mkv".into(),
             url: Url::parse("https://aio.example/resolve/brand-new-token-999").unwrap(),
             external: false,
+            informational: false,
             headers: BTreeMap::new(),
             subtitles: vec![],
         };
@@ -2005,6 +2045,7 @@ mod tests {
             label: String::new(),
             url: Url::parse(&format!("http://127.0.0.1:44123/torrent/{hash}/2")).unwrap(),
             external: false,
+            informational: false,
             headers: BTreeMap::new(),
             subtitles: vec![],
         };
@@ -3286,5 +3327,53 @@ mod tests {
         assert!(!reserialized.contains("legacy-secret-token"));
         assert!(!reserialized.contains("title_ratings"));
         assert!(!reserialized.contains("\"account\""));
+    }
+
+    #[test]
+    fn release_notifications_toggle_resets_notified_and_survives_profile_switch() {
+        let mut data = Data::default();
+        assert!(!data.release_notifications_enabled("movie", "tt0133093"));
+        assert!(!data.release_notified("movie", "tt0133093"));
+
+        assert!(data.toggle_release_notifications("movie", "tt0133093"));
+        assert!(data.release_notifications_enabled("movie", "tt0133093"));
+        assert!(!data.release_notified("movie", "tt0133093"));
+
+        data.notified_releases
+            .insert(library_key("movie", "tt0133093"));
+        assert!(data.release_notified("movie", "tt0133093"));
+
+        assert!(!data.toggle_release_notifications("movie", "tt0133093"));
+        assert!(!data.release_notifications_enabled("movie", "tt0133093"));
+        assert!(!data.release_notified("movie", "tt0133093"));
+
+        assert!(data.toggle_release_notifications("movie", "tt0133093"));
+        data.notified_releases
+            .insert(library_key("movie", "tt0133093"));
+        assert!(data.release_notified("movie", "tt0133093"));
+
+        let second_id = data
+            .create_profile("Guest", ProfileAvatarColor::Ocean, false)
+            .unwrap()
+            .id;
+        assert!(data.switch_profile(&second_id).unwrap());
+        assert!(!data.release_notifications_enabled("movie", "tt0133093"));
+        assert!(!data.release_notified("movie", "tt0133093"));
+
+        assert!(data.toggle_release_notifications("movie", "tt9999999"));
+        assert!(data.release_notifications_enabled("movie", "tt9999999"));
+
+        let main_id = ProfileId::main();
+        assert!(data.switch_profile(&main_id).unwrap());
+        assert!(data.release_notifications_enabled("movie", "tt0133093"));
+        assert!(data.release_notified("movie", "tt0133093"));
+        assert!(!data.release_notifications_enabled("movie", "tt9999999"));
+
+        let root = tempfile::tempdir().unwrap();
+        data.write(root.path()).unwrap();
+        let reloaded = Data::read(root.path()).unwrap();
+        assert!(reloaded.release_notifications_enabled("movie", "tt0133093"));
+        assert!(reloaded.release_notified("movie", "tt0133093"));
+        assert!(!reloaded.release_notifications_enabled("movie", "tt9999999"));
     }
 }

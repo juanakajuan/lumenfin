@@ -975,18 +975,39 @@ impl Session {
                         },
                     ));
             } else if meta.local.is_none() {
+                let release_notif_enabled = self
+                    .data
+                    .release_notifications_enabled(&meta.kind, &meta.id);
+                let notif_meta = meta.clone();
                 let meta_streams = meta.clone();
                 let vid_streams = meta.video_id().to_owned();
-                list = list.child(details_dropdown_item(
-                    "details-act-choose-stream",
-                    icons::PLAY,
-                    "Choose Stream",
-                    false,
-                    cx,
-                    move |s, _| {
-                        s.fetch_streams(meta_streams.clone(), vid_streams.clone());
-                    },
-                ));
+                list = list
+                    .child(details_dropdown_item(
+                        "details-act-release-notifs",
+                        if release_notif_enabled {
+                            icons::BELL_FILLED
+                        } else {
+                            icons::BELL
+                        },
+                        if release_notif_enabled {
+                            format!("{}: On", tr(TextKey::DetailsDigitalReleaseNotifications))
+                        } else {
+                            format!("{}: Off", tr(TextKey::DetailsDigitalReleaseNotifications))
+                        },
+                        release_notif_enabled,
+                        cx,
+                        move |s, _| s.toggle_release_notifications((*notif_meta).clone()),
+                    ))
+                    .child(details_dropdown_item(
+                        "details-act-choose-stream",
+                        icons::PLAY,
+                        "Choose Stream",
+                        false,
+                        cx,
+                        move |s, _| {
+                            s.fetch_streams(meta_streams.clone(), vid_streams.clone());
+                        },
+                    ));
             }
 
             if meta.local.is_none() && meta.id.starts_with("tt") {
@@ -1047,13 +1068,70 @@ impl Session {
             )
             .children(actions_menu);
 
+        let release_notify_btn = (!is_series && meta.local.is_none()).then(|| {
+            let enabled = self
+                .data
+                .release_notifications_enabled(&meta.kind, &meta.id);
+            let notif_meta = meta.clone();
+            div()
+                .id("details-release-notify-btn")
+                .size(sp(48.))
+                .rounded_full()
+                .bg(if enabled {
+                    ca(ACTION_SOFT)
+                } else {
+                    ca(0xffffff1a)
+                })
+                .border_1()
+                .border_color(if enabled {
+                    ca(ACTION_BORDER)
+                } else {
+                    ca(0xffffff24)
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| {
+                    s.bg(if enabled {
+                        ca(ACTION_BORDER)
+                    } else {
+                        ca(0xffffff2e)
+                    })
+                })
+                .child(icons::icon(
+                    if enabled {
+                        icons::BELL_FILLED
+                    } else {
+                        icons::BELL
+                    },
+                    20.,
+                    if enabled {
+                        ch(ACTION)
+                    } else {
+                        cha(FG_PRIMARY)
+                    },
+                ))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.toggle_release_notifications((*notif_meta).clone());
+                    cx.notify();
+                }))
+                .tip(if enabled {
+                    format!("{}: On", tr(TextKey::DetailsDigitalReleaseNotifications))
+                } else {
+                    "Notify when digital release is available".to_owned()
+                })
+        });
+
         let cta_row = div()
             .pt(sp(8.))
             .flex()
             .items_center()
             .gap(sp(12.))
             .child(primary_cta)
-            .child(more_btn);
+            .child(more_btn)
+            .children(release_notify_btn);
 
         div()
             .w_full()

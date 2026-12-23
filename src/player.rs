@@ -1583,6 +1583,7 @@ mod tests {
                 label: "clip".into(),
                 url: Url::from_file_path(path).unwrap(),
                 external: false,
+                informational: false,
                 headers: Default::default(),
                 subtitles: vec![],
             };
@@ -1621,6 +1622,7 @@ mod tests {
             label: "clip".into(),
             url: Url::from_file_path(path).unwrap(),
             external: false,
+            informational: false,
             headers: Default::default(),
             subtitles: vec![],
         };
@@ -1666,6 +1668,7 @@ mod tests {
             label: "fixture".into(),
             url: Url::parse("https://example.com/?secret=1").unwrap(),
             external: false,
+            informational: false,
             headers: [("X-Test".into(), "abc\r\nSecond: def".into())].into(),
             subtitles: vec![],
         };
@@ -1695,6 +1698,7 @@ mod tests {
             label: "clip".into(),
             url: Url::from_file_path(path).unwrap(),
             external: false,
+            informational: false,
             headers: Default::default(),
             subtitles: vec![],
         };
@@ -1747,6 +1751,7 @@ mod tests {
             label: "fixture".into(),
             url,
             external: false,
+            informational: false,
             headers: [("X-Test".into(), "abc,def".into())].into(),
             subtitles: vec![],
         };
@@ -2007,6 +2012,7 @@ mod tests {
             label: "clip".into(),
             url: Url::from_file_path(path).unwrap(),
             external: false,
+            informational: false,
             headers: Default::default(),
             subtitles: vec![],
         };
@@ -2069,6 +2075,7 @@ mod tests {
             label: "clip".into(),
             url: Url::from_file_path(path).unwrap(),
             external: false,
+            informational: false,
             headers: Default::default(),
             subtitles: vec![],
         };
@@ -2675,6 +2682,7 @@ mod tests {
             label: "clip".into(),
             url: Url::from_file_path(path).unwrap(),
             external: false,
+            informational: false,
             headers: Default::default(),
             subtitles: vec![],
         };
@@ -2732,6 +2740,7 @@ mod tests {
             label: "hang".into(),
             url: Url::parse(&format!("http://{addr}/slow.mp4")).unwrap(),
             external: false,
+            informational: false,
             headers: Default::default(),
             subtitles: vec![],
         };
@@ -2870,6 +2879,7 @@ mod tests {
             label: "hls".into(),
             url: Url::parse(&format!("{base_url}/playlist.m3u8")).unwrap(),
             external: false,
+            informational: false,
             headers: [("X-Test".into(), "abc,def".into())].into(),
             subtitles: vec![Subtitle {
                 lang: "eng".into(),
@@ -3025,6 +3035,7 @@ mod tests {
             label: "clip".into(),
             url: Url::from_file_path(video_path).unwrap(),
             external: false,
+            informational: false,
             headers: Default::default(),
             subtitles: vec![],
         };
@@ -3223,6 +3234,7 @@ mod tests {
             label: "clip".into(),
             url: Url::from_file_path(path).unwrap(),
             external: false,
+            informational: false,
             headers: Default::default(),
             subtitles: vec![],
         };
@@ -3394,6 +3406,7 @@ mod tests {
             label: "clip".into(),
             url: Url::from_file_path(video_path).unwrap(),
             external: false,
+            informational: false,
             headers: Default::default(),
             subtitles: vec![],
         };
@@ -3534,6 +3547,7 @@ mod tests {
             label: "clip".into(),
             url: Url::from_file_path(wav_path).unwrap(),
             external: false,
+            informational: false,
             headers: Default::default(),
             subtitles: vec![],
         };
@@ -3730,6 +3744,7 @@ mod tests {
             label: "chapters".into(),
             url: Url::from_file_path(mkv_path).unwrap(),
             external: false,
+            informational: false,
             headers: Default::default(),
             subtitles: vec![],
         };

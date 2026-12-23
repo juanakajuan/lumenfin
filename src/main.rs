@@ -8,6 +8,7 @@ mod i18n;
 mod mpris;
 mod player;
 mod profiles;
+mod release_notifications;
 mod server;
 mod skip_segments;
 mod store;
@@ -276,6 +277,7 @@ pub(crate) fn resolve_continue_watching_resume(
                     label: entry.meta.name.clone(),
                     url,
                     external: false,
+                    informational: false,
                     headers: Default::default(),
                     subtitles: vec![],
                 },
@@ -1309,6 +1311,7 @@ fn spawn_restarted_app(exe: &std::path::Path) -> std::io::Result<()> {
 
 pub enum Message {
     CalendarLoaded(u64, calendar::CalendarFetchReport),
+    ReleaseAvailabilityLoaded(u64, release_notifications::ReleaseCheckReport),
     SyncAuth(u64, Result<sync::SyncAccount, String>),
     SyncFull(
         u64,
@@ -1655,6 +1658,8 @@ pub struct Session {
     pub calendar_fetched: bool,
     calendar_generation: u64,
     calendar_fetched_series: Vec<(String, String)>,
+    release_check_generation: u64,
+    release_check_in_flight: bool,
     pub screen: Screen,
     pub nav_history: NavigationHistory,
     pub update_watch: UpdateWatchState,
@@ -1981,6 +1986,8 @@ impl Session {
             calendar_fetched: false,
             calendar_generation: 0,
             calendar_fetched_series: vec![],
+            release_check_generation: 0,
+            release_check_in_flight: false,
             screen: Screen::new(Page::Board),
             nav_history: NavigationHistory::default(),
             update_watch: UpdateWatchState::capture_current_exe(),
@@ -2126,6 +2133,25 @@ impl Session {
                 {
                     break;
                 }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(release_notifications::RELEASE_STARTUP_DELAY)
+                .await;
+            loop {
+                if this
+                    .update(cx, |s, _| {
+                        s.check_release_notifications(None);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(release_notifications::RELEASE_POLL_INTERVAL)
+                    .await;
             }
         })
         .detach();
@@ -2869,6 +2895,7 @@ impl Session {
             label: item.title,
             url,
             external: false,
+            informational: false,
             headers: BTreeMap::new(),
             subtitles: vec![],
         });
@@ -2941,6 +2968,49 @@ impl Session {
         };
         self.show_toast(format!("{summary} — {body}"));
         calendar::send_desktop_notification(&summary, &body);
+    }
+
+    pub fn toggle_release_notifications(&mut self, meta: Meta) {
+        let enabled = self.data.toggle_release_notifications(&meta.kind, &meta.id);
+        if enabled && !self.is_in_library(&meta) {
+            self.toggle_library(meta.clone());
+        }
+        self.save();
+        if enabled {
+            self.show_toast(format!(
+                "Digital release alerts enabled for {}.",
+                meta.name
+            ));
+            self.check_release_notifications(Some(store::library_key(&meta.kind, &meta.id)));
+        } else {
+            self.show_toast(format!("Digital release alerts muted for {}.", meta.name));
+        }
+    }
+
+    fn check_release_notifications(&mut self, only_key: Option<String>) {
+        if only_key.is_none() && self.release_check_in_flight {
+            return;
+        }
+        let targets = release_notifications::collect_pending_release_targets(
+            &self.data.library,
+            &self.data.history,
+            &self.data.release_notifications,
+            &self.data.notified_releases,
+            only_key.as_deref(),
+        );
+        if targets.is_empty() {
+            return;
+        }
+        self.release_check_generation = self.release_check_generation.wrapping_add(1);
+        let g = self.release_check_generation;
+        self.release_check_in_flight = true;
+        let addons = self.data.addons.clone();
+        self.task(move || {
+            Message::ReleaseAvailabilityLoaded(
+                g,
+                release_notifications::check_release_availability(targets, &addons),
+            )
+        });
     }
 
     pub fn zoom_in(&mut self) {
@@ -3074,6 +3144,8 @@ impl Session {
         self.stop_playback();
         self.sync_generation = self.sync_generation.wrapping_add(1);
         self.calendar_generation = self.calendar_generation.wrapping_add(1);
+        self.release_check_generation = self.release_check_generation.wrapping_add(1);
+        self.release_check_in_flight = false;
         self.generation = self.generation.wrapping_add(1);
         self.streams_generation = self.streams_generation.wrapping_add(1);
         self.sync_busy = false;
@@ -4800,6 +4872,9 @@ impl Session {
         }
         self.calendar_fetched = false;
         self.fetch_calendar(true);
+        if !self.data.release_notifications.is_empty() {
+            self.check_release_notifications(None);
+        }
     }
 
     pub fn open_calendar_episode(
@@ -4891,6 +4966,7 @@ impl Session {
                 label: url.to_string(),
                 url,
                 external: false,
+                informational: false,
                 headers: Default::default(),
                 subtitles: vec![],
             },
@@ -4987,6 +5063,31 @@ impl Session {
                     self.enqueue_subtitle_download(title, meta_id, meta_kind, poster, sub);
                 } else {
                     self.show_toast("No downloadable external subtitles found for this video.");
+                }
+            }
+            Message::ReleaseAvailabilityLoaded(g, report)
+                if g == self.release_check_generation =>
+            {
+                self.release_check_in_flight = false;
+                let newly_available: Vec<_> = report
+                    .available
+                    .into_iter()
+                    .filter(|item| {
+                        self.data.release_notifications.contains(&item.key)
+                            && !self.data.notified_releases.contains(&item.key)
+                    })
+                    .collect();
+                if !newly_available.is_empty() {
+                    for item in &newly_available {
+                        self.data.notified_releases.insert(item.key.clone());
+                    }
+                    self.save();
+                    if let Some((summary, body)) =
+                        release_notifications::notification_text(&newly_available)
+                    {
+                        self.show_toast(format!("{summary} — {body}"));
+                        calendar::send_desktop_notification(&summary, &body);
+                    }
                 }
             }
             Message::CalendarLoaded(g, report) if g == self.calendar_generation => {
@@ -5954,6 +6055,7 @@ impl Session {
                     label: m.name.clone(),
                     url,
                     external: false,
+                    informational: false,
                     headers: Default::default(),
                     subtitles: vec![],
                 });
@@ -7692,6 +7794,7 @@ mod tests {
             label: label.into(),
             url: url::Url::parse("https://example.com/video.mp4").unwrap(),
             external,
+            informational: false,
             headers: Default::default(),
             subtitles: vec![],
         };

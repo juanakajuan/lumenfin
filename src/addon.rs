@@ -53,7 +53,7 @@ pub struct TrailerItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnail: Option<String>,
 }
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Meta {
     pub id: String,
     pub kind: String,
@@ -99,7 +99,7 @@ pub struct Meta {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub season_posters: BTreeMap<u32, String>,
 }
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Video {
     pub id: String,
     pub title: String,
@@ -123,6 +123,7 @@ pub struct Stream {
     pub label: String,
     pub url: Url,
     pub external: bool,
+    pub informational: bool,
     pub headers: BTreeMap<String, String>,
     pub subtitles: Vec<Subtitle>,
 }
@@ -405,6 +406,18 @@ impl Addon {
         let v = fetch(&url)?;
         Self::parse_manifest(url, &v)
     }
+    pub fn is_aiostreams(&self) -> bool {
+        contains_ascii_ignore_case(&self.name, b"aiostreams")
+            || self
+                .url
+                .host_str()
+                .is_some_and(|h| contains_ascii_ignore_case(h, b"aiostreams"))
+            || self
+                .url
+                .path_segments()
+                .is_some_and(|mut parts| parts.any(|p| contains_ascii_ignore_case(p, b"aiostreams")))
+    }
+
     pub fn supports(&self, resource: &str, kind: &str, id: &str) -> bool {
         if resource == "catalog" {
             return self.catalogs.iter().any(|c| c.kind == kind && c.id == id);
@@ -767,6 +780,10 @@ impl Stream {
                 .path_segments()
                 .is_some_and(|mut parts| parts.any(|p| p.eq_ignore_ascii_case("torbox")))
     }
+    pub fn is_playable_release_stream(&self) -> bool {
+        !self.external && !self.informational
+    }
+
     pub fn can_continue(&self, group: &str) -> bool {
         !self.external
             && !self.url.as_str().starts_with(crate::server::LOCAL)
@@ -799,6 +816,11 @@ impl Stream {
         let description = text(&v["description"])
             .or_else(|| text(&v["title"]))
             .unwrap_or_default();
+        let informational = text(&v["streamData"]["type"]).is_some_and(|kind| {
+            kind.eq_ignore_ascii_case("error")
+                || kind.eq_ignore_ascii_case("statistic")
+                || kind.eq_ignore_ascii_case("info")
+        });
         let label = if description.is_empty() {
             name.clone()
         } else {
@@ -811,6 +833,7 @@ impl Stream {
             label,
             url,
             external,
+            informational,
             headers,
             subtitles: items(&v["subtitles"]).filter_map(Subtitle::parse).collect(),
         })

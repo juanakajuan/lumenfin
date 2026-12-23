@@ -116,6 +116,7 @@ pub enum TextKey {
     DownloadsAddLocal,
     DownloadsOpenLibrary,
     DetailsEpisodeNotifications,
+    DetailsDigitalReleaseNotifications,
     PlayerPip,
     PlayerDownloadVideo,
     PlayerDownloadSubtitles,
@@ -380,6 +381,23 @@ pub fn tr_for(lang: InterfaceLanguage, key: TextKey) -> &'static str {
             "Notificações de episódios"
         }
         (InterfaceLanguage::Ja, TextKey::DetailsEpisodeNotifications) => "エピソード通知",
+
+        (InterfaceLanguage::En, TextKey::DetailsDigitalReleaseNotifications) => {
+            "Digital Release Alerts"
+        }
+        (InterfaceLanguage::Es, TextKey::DetailsDigitalReleaseNotifications) => {
+            "Avisos de estreno digital"
+        }
+        (InterfaceLanguage::Fr, TextKey::DetailsDigitalReleaseNotifications) => {
+            "Alertes de sortie numérique"
+        }
+        (InterfaceLanguage::De, TextKey::DetailsDigitalReleaseNotifications) => {
+            "Digital-Release-Hinweise"
+        }
+        (InterfaceLanguage::Pt, TextKey::DetailsDigitalReleaseNotifications) => {
+            "Alertas de lançamento digital"
+        }
+        (InterfaceLanguage::Ja, TextKey::DetailsDigitalReleaseNotifications) => "デジタル配信通知",
 
         (InterfaceLanguage::En, TextKey::PlayerPip) => "Picture-in-Picture",
         (InterfaceLanguage::Es, TextKey::PlayerPip) => "Imagen en imagen",

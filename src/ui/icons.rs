@@ -50,7 +50,7 @@ const ICON_ENTRIES: [(&str, &[u8]); 43] = [
     ("icons/person.svg", PERSON),
 ];
 
-const EXTRA_ICON_ENTRIES: [(&str, &[u8]); 7] = [
+const EXTRA_ICON_ENTRIES: [(&str, &[u8]); 9] = [
     ("icons/grid.svg", GRID),
     ("icons/lock.svg", LOCK),
     ("icons/refresh.svg", REFRESH),
@@ -58,6 +58,8 @@ const EXTRA_ICON_ENTRIES: [(&str, &[u8]); 7] = [
     ("icons/warning.svg", WARNING),
     ("icons/server.svg", SERVER),
     ("icons/info.svg", INFO),
+    ("icons/bell.svg", BELL),
+    ("icons/bell_filled.svg", BELL_FILLED),
 ];
 
 const COPY_ICON_ENTRY: (&str, &[u8]) = ("icons/copy.svg", COPY);
@@ -178,3 +180,5 @@ pub const TV: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2
 pub const WARNING: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9L1.8 18.5A2 2 0 0 0 3.5 21.5h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><line x1="12" y1="9.5" x2="12" y2="14"/><circle cx="12" cy="17.5" r="0.8" fill="currentColor"/></svg>"#;
 pub const SERVER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><circle cx="7" cy="7.5" r="0.8" fill="currentColor"/><circle cx="7" cy="16.5" r="0.8" fill="currentColor"/></svg>"#;
 pub const COPY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>"#;
+pub const BELL: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>"#;
+pub const BELL_FILLED: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a7 7 0 0 0-7 7c0 4.8-1.6 6.8-2.4 7.6A1 1 0 0 0 3.3 18.3h17.4a1 1 0 0 0 .7-1.7C20.6 15.8 19 13.8 19 9a7 7 0 0 0-7-7zm-2.3 17.8a2.5 2.5 0 0 0 4.6 0H9.7z"/></svg>"#;
