@@ -835,6 +835,16 @@ public struct WatchHistoryEntry: Codable, Hashable, Identifiable, Sendable {
         return meta.background == nil
     }
 
+    public func needsWatchedMetadataHydration(hasSeriesVideos: Bool) -> Bool {
+        if !watched || meta.kind == "local" {
+            return false
+        }
+        if meta.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || meta.poster == nil {
+            return true
+        }
+        return meta.kind == "series" && !hasSeriesVideos
+    }
+
     public var subtitleLabel: String {
         let parsed = Self.parseSeasonEpisode(from: videoId, metaId: meta.id)
         let resolvedSeason = season ?? matchedVideo?.season ?? parsed?.season
@@ -1369,6 +1379,7 @@ public enum WatchlistConstants {
         "watch later",
         "following",
         "favorites",
+        "watched",
         "local files",
     ]
 
@@ -1500,6 +1511,7 @@ public enum WatchlistViewSelection: Hashable, Sendable {
     case watchLater
     case following
     case favorites
+    case watched
     case custom(String)
     case localFiles
 }
@@ -1565,18 +1577,28 @@ public enum LibrarySort: String, CaseIterable, Codable, Identifiable, Hashable, 
         self == .watched || self == .notWatched
     }
 
+    public static let watchedOptions: [LibrarySort] = [.lastWatched, .name, .nameReverse]
+
     public static func availableOptions(for view: WatchlistViewSelection) -> [LibrarySort] {
-        if view == .watchLater {
+        switch view {
+        case .watchLater:
             return [.lastAdded, .name, .nameReverse]
+        case .watched:
+            return watchedOptions
+        case .following, .favorites, .custom, .localFiles:
+            return [.lastAdded, .lastWatched, .name, .nameReverse, .notWatched, .watched]
         }
-        return [.lastAdded, .lastWatched, .name, .nameReverse, .notWatched, .watched]
     }
 
     public func resolved(for view: WatchlistViewSelection) -> LibrarySort {
-        if view == .watchLater && requiresWatchHistory {
+        switch view {
+        case .watchLater where requiresWatchHistory:
             return .lastAdded
+        case .watched where !Self.watchedOptions.contains(self):
+            return .lastWatched
+        default:
+            return self
         }
-        return self
     }
 }
 
