@@ -462,7 +462,7 @@ def _eval_predicate_call(node: ast.Call, env: dict[str, object]) -> object:
 
     if isinstance(node.func, ast.Name):
         func_name = node.func.id
-        if func_name not in ("any", "all", "len"):
+        if func_name not in ("any", "all", "len", "bool"):
             raise ValueError(f"Disallowed function call: {func_name}")
         if len(node.args) != 1:
             raise ValueError(f"{func_name}() requires exactly one argument")
@@ -475,23 +475,33 @@ def _eval_predicate_call(node: ast.Call, env: dict[str, object]) -> object:
             if not isinstance(arg_val, Iterable):
                 raise ValueError("all() argument must be iterable")
             return all(arg_val)
+        if func_name == "bool":
+            return bool(arg_val)
         if not isinstance(arg_val, Sized):
             raise ValueError("len() argument must be sized")
         return len(arg_val)
 
     if isinstance(node.func, ast.Attribute):
-        if node.func.attr != "get":
-            raise ValueError(f"Disallowed attribute call: {node.func.attr}")
         receiver = _eval_predicate_node(node.func.value, env)
         if not isinstance(receiver, dict):
             raise ValueError(
-                f"get() is only allowed on dict, got {type(receiver).__name__}"
+                f"{node.func.attr}() is only allowed on dict, got {type(receiver).__name__}"
             )
-        if len(node.args) not in (1, 2):
-            raise ValueError("dict.get() requires 1 or 2 arguments")
-        key = _eval_predicate_node(node.args[0], env)
-        default = _eval_predicate_node(node.args[1], env) if len(node.args) == 2 else None
-        return receiver.get(key, default)
+        if node.func.attr == "get":
+            if len(node.args) not in (1, 2):
+                raise ValueError("dict.get() requires 1 or 2 arguments")
+            key = _eval_predicate_node(node.args[0], env)
+            default = _eval_predicate_node(node.args[1], env) if len(node.args) == 2 else None
+            return receiver.get(key, default)
+        if node.func.attr in ("values", "keys", "items"):
+            if node.args:
+                raise ValueError(f"dict.{node.func.attr}() takes no arguments")
+            if node.func.attr == "values":
+                return list(receiver.values())
+            if node.func.attr == "keys":
+                return list(receiver.keys())
+            return list(receiver.items())
+        raise ValueError(f"Disallowed attribute call: {node.func.attr}")
 
     raise ValueError(f"Disallowed callable expression: {type(node.func).__name__}")
 
@@ -945,10 +955,17 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         else:
             addons = data.get("addons", [])
             library = data.get("library", [])
+            list_items = data.get("list_items", {})
+            active_list_items = (
+                [v for v in list_items.values() if isinstance(v, dict) and not v.get("removed", False)]
+                if isinstance(list_items, dict)
+                else []
+            )
             history = data.get("history", [])
             checks["profile_summary"] = {
                 "addons": [a.get("name") for a in addons] if isinstance(addons, list) else [],
                 "library_count": len(library) if isinstance(library, list) else 0,
+                "list_item_count": len(active_list_items),
                 "history_count": len(history) if isinstance(history, list) else 0,
                 "ui_scale": data.get("ui_scale"),
                 "nav_style": data.get("nav_style"),
@@ -1056,7 +1073,7 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
 PROFILE_CHECKS: dict[str, str] = {
     "addon-installed": 'any(a.get("name") == "Fixture Nightly" for a in data.get("addons", []))',
     "addon-removed": 'not any(a.get("name") == "Fixture Nightly" for a in data.get("addons", []))',
-    "series-saved": 'any(m.get("id") == "tt0903747" for m in data.get("library", []))',
+    "series-saved": 'any(m.get("id") == "tt0903747" for m in data.get("library", [])) or any(v.get("meta_id") == "tt0903747" and not v.get("removed", False) for v in data.get("list_items", {}).values())',
     "series-watched": 'any(e.get("meta", {}).get("id") == "tt0903747" and e.get("watched") for e in data.get("history", []))',
     "movie-watched": 'any(h.get("video_id") == "tt0133093" and h.get("watched") and h.get("times_watched", 0) >= 1 for h in data.get("history", []))',
     "search-saved": '"matrix" in data.get("search_history", [])',
@@ -1094,6 +1111,21 @@ def cmd_profile(args: argparse.Namespace) -> int:
         print(json.dumps(data, indent=2))
         return 0
     mode = oct(stat.S_IMODE(profile_path.stat().st_mode))
+    list_items_raw = data.get("list_items", {})
+    active_list_items = [
+        {
+            "list_id": item.get("list_id"),
+            "kind": item.get("kind"),
+            "meta_id": item.get("meta_id"),
+        }
+        for item in (list_items_raw.values() if isinstance(list_items_raw, dict) else [])
+        if isinstance(item, dict) and not item.get("removed", False)
+    ]
+    custom_lists = [
+        {"id": item.get("id"), "name": item.get("name")}
+        for item in data.get("custom_lists", [])
+        if isinstance(item, dict) and not item.get("removed", False)
+    ]
     summary = {
         "path": str(profile_path),
         "mode": mode,
@@ -1102,6 +1134,14 @@ def cmd_profile(args: argparse.Namespace) -> int:
             {"id": m.get("id"), "kind": m.get("kind"), "name": m.get("name")}
             for m in data.get("library", [])
         ],
+        "list_items": active_list_items,
+        "custom_lists": custom_lists,
+        "saved_metas_count": len(data.get("saved_metas", {}))
+        if isinstance(data.get("saved_metas"), dict)
+        else 0,
+        "local_files_count": len(data.get("local_files", []))
+        if isinstance(data.get("local_files"), list)
+        else 0,
         "history": [
             {
                 "video_id": h.get("video_id"),
@@ -1110,14 +1150,25 @@ def cmd_profile(args: argparse.Namespace) -> int:
                 "duration": h.get("duration"),
                 "watched": h.get("watched"),
                 "times_watched": h.get("times_watched"),
+                "watch_periods": h.get("watch_periods"),
                 "has_last_stream": bool(h.get("last_stream")),
             }
             for h in data.get("history", [])
         ],
         "search_history": data.get("search_history", []),
+        "release_notifications": data.get("release_notifications", []),
+        "episode_notifications": data.get("episode_notifications", []),
+        "downloads_count": len(data.get("downloads", []))
+        if isinstance(data.get("downloads"), list)
+        else 0,
+        "theme_id": data.get("theme_id"),
+        "interface_language": data.get("interface_language"),
         "ui_scale": data.get("ui_scale"),
         "nav_style": data.get("nav_style"),
+        "autoplay": data.get("autoplay"),
+        "show_spotlight": data.get("show_spotlight"),
         "spotlight_autoplay": data.get("spotlight_autoplay"),
+        "blur_unwatched": data.get("blur_unwatched"),
         "skip_segments_enabled": data.get("skip_segments_enabled"),
         "discord_rich_presence": data.get("discord_rich_presence"),
         "active_profile_id": data.get("active_profile_id"),
