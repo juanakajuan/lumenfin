@@ -70,6 +70,7 @@ pub enum WatchlistView {
     WatchLater,
     Following,
     Favorites,
+    Watched,
     Custom(String),
     LocalFiles,
 }
@@ -118,9 +119,12 @@ impl LibrarySort {
 
     pub const WATCH_LATER: [Self; 3] = [Self::LastAdded, Self::Name, Self::NameReverse];
 
+    pub const WATCHED: [Self; 3] = [Self::LastWatched, Self::Name, Self::NameReverse];
+
     pub fn available_for(view: &WatchlistView) -> &'static [Self] {
         match view {
             WatchlistView::WatchLater => &Self::WATCH_LATER,
+            WatchlistView::Watched => &Self::WATCHED,
             WatchlistView::Following
             | WatchlistView::Favorites
             | WatchlistView::Custom(_)
@@ -137,10 +141,10 @@ impl LibrarySort {
     }
 
     pub fn resolve_for(self, view: &WatchlistView) -> Self {
-        if matches!(view, WatchlistView::WatchLater) && self.requires_watch_history() {
-            Self::LastAdded
-        } else {
-            self
+        match view {
+            WatchlistView::WatchLater if self.requires_watch_history() => Self::LastAdded,
+            WatchlistView::Watched if !Self::WATCHED.contains(&self) => Self::LastWatched,
+            _ => self,
         }
     }
 
@@ -398,6 +402,16 @@ pub(crate) fn enrich_stored_meta(data: &mut Data, fresh: &Meta) -> bool {
         }
     }
     changed
+}
+
+pub(crate) fn entry_needs_watched_meta_hydration(entry: &Entry, has_series_videos: bool) -> bool {
+    if !entry.watched || entry.meta.local.is_some() {
+        return false;
+    }
+    if entry.meta.name.trim().is_empty() || entry.meta.poster.is_none() {
+        return true;
+    }
+    entry.meta.kind == "series" && !has_series_videos
 }
 
 pub(crate) fn entry_needs_continue_watching_meta_hydration(entry: &Entry) -> bool {
@@ -1803,6 +1817,7 @@ pub struct Session {
     pub art: HashMap<String, ArtEntry>,
     art_order: VecDeque<String>,
     hydrated_cw_meta: HashSet<(String, String)>,
+    hydrated_watched_meta: HashSet<(String, String)>,
     pub status: String,
     pub toast: Option<String>,
     toast_seq: u64,
@@ -2136,6 +2151,7 @@ impl Session {
             art: HashMap::new(),
             art_order: VecDeque::new(),
             hydrated_cw_meta: HashSet::new(),
+            hydrated_watched_meta: HashSet::new(),
             status,
             toast: None,
             toast_seq: 0,
@@ -3454,6 +3470,7 @@ impl Session {
         self.calendar_fetched = false;
         self.calendar_fetched_series.clear();
         self.hydrated_cw_meta.clear();
+        self.hydrated_watched_meta.clear();
         self.nav_history.clear();
         self.account_security_form = AccountSecurityFormState::default();
         self.sync_server_input = self
@@ -4197,6 +4214,96 @@ impl Session {
     pub fn loaded_art_chain(&self, candidates: &[Option<&String>]) -> Option<&Arc<RenderImage>> {
         let url = loaded_art_url_in_chain(&self.art, candidates)?;
         self.loaded_art(url)
+    }
+
+    pub(crate) fn hydrate_watched_meta_if_needed(&mut self) {
+        let mut richer_from_saved: Vec<Meta> = Vec::new();
+        {
+            let mut series_with_videos: HashSet<(&str, &str)> = HashSet::new();
+            for m in self.data.saved_metas.values() {
+                if !m.videos.is_empty() {
+                    series_with_videos.insert((m.kind.as_str(), m.id.as_str()));
+                }
+            }
+            for entry in &self.data.history {
+                if !entry.meta.videos.is_empty() {
+                    series_with_videos.insert((entry.meta.kind.as_str(), entry.meta.id.as_str()));
+                }
+            }
+            for entry in &self.data.history {
+                let has_series_videos =
+                    series_with_videos.contains(&(entry.meta.kind.as_str(), entry.meta.id.as_str()));
+                if !entry_needs_watched_meta_hydration(entry, has_series_videos) {
+                    continue;
+                }
+                if let Some(saved) = self.data.saved_meta(&entry.meta.kind, &entry.meta.id) {
+                    let adds_name =
+                        entry.meta.name.trim().is_empty() && !saved.name.trim().is_empty();
+                    let adds_poster = entry.meta.poster.is_none() && saved.poster.is_some();
+                    let adds_videos = saved.videos.len() > entry.meta.videos.len();
+                    if adds_name || adds_poster || adds_videos {
+                        richer_from_saved.push(saved.clone());
+                    }
+                }
+            }
+        }
+        let mut changed = false;
+        for fresh in &richer_from_saved {
+            changed |= enrich_stored_meta(&mut self.data, fresh);
+        }
+        if changed {
+            self.save();
+        }
+
+        let to_fetch: Vec<(String, String)> = {
+            let mut series_with_videos: HashSet<(&str, &str)> = HashSet::new();
+            for m in self.data.saved_metas.values() {
+                if !m.videos.is_empty() {
+                    series_with_videos.insert((m.kind.as_str(), m.id.as_str()));
+                }
+            }
+            for entry in &self.data.history {
+                if !entry.meta.videos.is_empty() {
+                    series_with_videos.insert((entry.meta.kind.as_str(), entry.meta.id.as_str()));
+                }
+            }
+            let mut seen: HashSet<(&str, &str)> = HashSet::new();
+            self.data
+                .history
+                .iter()
+                .filter(|entry| {
+                    let has_series_videos = series_with_videos
+                        .contains(&(entry.meta.kind.as_str(), entry.meta.id.as_str()));
+                    entry_needs_watched_meta_hydration(entry, has_series_videos)
+                })
+                .filter(|entry| seen.insert((entry.meta.kind.as_str(), entry.meta.id.as_str())))
+                .map(|entry| (entry.meta.kind.clone(), entry.meta.id.clone()))
+                .collect()
+        };
+
+        for (kind, id) in to_fetch {
+            if !self
+                .data
+                .addons
+                .iter()
+                .any(|a| a.supports("meta", &kind, &id))
+            {
+                continue;
+            }
+            if !self
+                .hydrated_watched_meta
+                .insert((kind.clone(), id.clone()))
+            {
+                continue;
+            }
+            let addons = self.data.addons.clone();
+            let tx = self.tx.clone();
+            thread::spawn(move || {
+                if let Ok(meta) = fetch_meta_from_addons(&addons, &kind, &id) {
+                    let _ = tx.send_blocking(Message::HistoryMeta(Box::new(meta)));
+                }
+            });
+        }
     }
 
     pub(crate) fn hydrate_continue_watching_meta_if_needed(&mut self) {
@@ -5589,6 +5696,7 @@ impl Session {
                         }
                         if summary.progress_updated > 0 || list_items_pulled > 0 {
                             self.hydrated_cw_meta.clear();
+                            self.hydrated_watched_meta.clear();
                         }
                         self.save();
                         if summary.progress_updated > 0 || list_items_pulled > 0 {
@@ -5652,6 +5760,7 @@ impl Session {
                             self.calendar_fetched = false;
                         }
                         self.hydrated_cw_meta.clear();
+                        self.hydrated_watched_meta.clear();
                         self.save();
                         self.hydrate_continue_watching_meta_if_needed();
                         if summary.release_notifications_added > 0
@@ -5865,6 +5974,7 @@ impl Session {
                         self.data.install(addon);
                         self.calendar_fetched = false;
                         self.hydrated_cw_meta.clear();
+                        self.hydrated_watched_meta.clear();
                         self.nav_history.clear();
                         if initial && self.screen.page == Page::Board {
                             self.navigate_root(Page::Board)
@@ -9061,6 +9171,92 @@ mod tests {
     }
 
     #[test]
+    fn entry_needs_watched_meta_hydration_covers_all_cases() {
+        use super::{Entry, Meta, entry_needs_watched_meta_hydration};
+        use std::path::PathBuf;
+
+        let make_entry = |meta: Meta, watched: bool| Entry {
+            video_id: meta.id.clone(),
+            meta,
+            position: 0.0,
+            duration: 1800.0,
+            watched,
+            times_watched: 1,
+            last_stream: None,
+            updated_at: 100,
+        };
+
+        let local_entry = make_entry(
+            Meta {
+                id: "local-1".into(),
+                kind: "local".into(),
+                local: Some(PathBuf::from("/tmp/movie.mkv")),
+                ..Default::default()
+            },
+            true,
+        );
+        assert!(!entry_needs_watched_meta_hydration(&local_entry, false));
+
+        let unwatched_slim = make_entry(
+            Meta {
+                id: "tt1".into(),
+                kind: "movie".into(),
+                ..Default::default()
+            },
+            false,
+        );
+        assert!(!entry_needs_watched_meta_hydration(&unwatched_slim, false));
+
+        let missing_poster = make_entry(
+            Meta {
+                id: "tt2".into(),
+                kind: "movie".into(),
+                name: "Movie".into(),
+                ..Default::default()
+            },
+            true,
+        );
+        assert!(entry_needs_watched_meta_hydration(&missing_poster, false));
+
+        let empty_name = make_entry(
+            Meta {
+                id: "tt3".into(),
+                kind: "movie".into(),
+                name: "   ".into(),
+                poster: Some("https://img.example/p.jpg".into()),
+                ..Default::default()
+            },
+            true,
+        );
+        assert!(entry_needs_watched_meta_hydration(&empty_name, false));
+
+        let slim_series = make_entry(
+            Meta {
+                id: "tt4".into(),
+                kind: "series".into(),
+                name: "Show".into(),
+                poster: Some("https://img.example/s.jpg".into()),
+                ..Default::default()
+            },
+            true,
+        );
+        assert!(entry_needs_watched_meta_hydration(&slim_series, false));
+        assert!(!entry_needs_watched_meta_hydration(&slim_series, true));
+
+        let complete_movie = make_entry(
+            Meta {
+                id: "tt5".into(),
+                kind: "movie".into(),
+                name: "Complete".into(),
+                poster: Some("https://img.example/c.jpg".into()),
+                ..Default::default()
+            },
+            true,
+        );
+        assert!(!entry_needs_watched_meta_hydration(&complete_movie, false));
+    }
+
+    #[test]
     fn entry_needs_continue_watching_meta_hydration_covers_all_cases() {
         use super::{
             Entry, Meta, entry_needs_continue_watching_meta_hydration, is_richer_meta_for_entry,
@@ -9585,6 +9781,34 @@ mod tests {
             &LibrarySort::ALL
         );
         assert_eq!(
+            LibrarySort::available_for(&WatchlistView::Watched),
+            &[
+                LibrarySort::LastWatched,
+                LibrarySort::Name,
+                LibrarySort::NameReverse,
+            ]
+        );
+        assert_eq!(
+            LibrarySort::LastAdded.resolve_for(&WatchlistView::Watched),
+            LibrarySort::LastWatched
+        );
+        assert_eq!(
+            LibrarySort::Watched.resolve_for(&WatchlistView::Watched),
+            LibrarySort::LastWatched
+        );
+        assert_eq!(
+            LibrarySort::NotWatched.resolve_for(&WatchlistView::Watched),
+            LibrarySort::LastWatched
+        );
+        assert_eq!(
+            LibrarySort::Name.resolve_for(&WatchlistView::Watched),
+            LibrarySort::Name
+        );
+        assert_eq!(
+            LibrarySort::NameReverse.resolve_for(&WatchlistView::Watched),
+            LibrarySort::NameReverse
+        );
+        assert_eq!(
             LibrarySort::Watched.resolve_for(&WatchlistView::WatchLater),
             LibrarySort::LastAdded
         );
@@ -9599,6 +9823,10 @@ mod tests {
         assert_eq!(
             LibrarySort::Watched.resolve_for(&WatchlistView::Favorites),
             LibrarySort::Watched
+        );
+        assert_eq!(
+            resolve_watchlist_view(&data, &WatchlistView::Watched),
+            WatchlistView::Watched
         );
         assert!(LibrarySort::Watched.is_watch_filter());
         assert!(LibrarySort::NotWatched.is_watch_filter());

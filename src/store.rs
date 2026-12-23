@@ -557,7 +557,13 @@ pub const LIST_FOLLOWING: &str = "following";
 pub const LIST_FAVORITES: &str = "favorites";
 pub const CUSTOM_LIST_NAME_MAX_CHARS: usize = 60;
 
-const RESERVED_LIST_NAMES: [&str; 4] = ["watch later", "following", "favorites", "local files"];
+const RESERVED_LIST_NAMES: [&str; 5] = [
+    "watch later",
+    "following",
+    "favorites",
+    "watched",
+    "local files",
+];
 
 pub fn is_builtin_list_id(id: &str) -> bool {
     matches!(id, LIST_WATCH_LATER | LIST_FOLLOWING | LIST_FAVORITES)
@@ -4525,6 +4531,8 @@ mod tests {
         assert!(data.create_custom_list("Watch Later", 1_000).is_err());
         assert!(data.create_custom_list("following", 1_000).is_err());
         assert!(data.create_custom_list("FAVORITES", 1_000).is_err());
+        assert!(data.create_custom_list("watched", 1_000).is_err());
+        assert!(data.create_custom_list("Watched", 1_000).is_err());
         assert!(data.create_custom_list("Local Files", 1_000).is_err());
 
         let weekend = data.create_custom_list("  Weekend Picks  ", 1_000).unwrap();
@@ -4541,6 +4549,14 @@ mod tests {
         );
         assert!(
             data.rename_custom_list(&classics.id, "Favorites", 1_300)
+                .is_err()
+        );
+        assert!(
+            data.rename_custom_list(&classics.id, "watched", 1_300)
+                .is_err()
+        );
+        assert!(
+            data.rename_custom_list(&classics.id, "Watched", 1_300)
                 .is_err()
         );
         data.rename_custom_list(&classics.id, "All-Time Classics", 1_400)
@@ -4611,6 +4627,36 @@ mod tests {
         assert!(data.remove_from_list(LIST_FAVORITES, "movie", "tt_rich", 2_100));
         assert!(data.saved_meta("movie", "tt_rich").is_some());
         assert_eq!(data.release_notification_metas().len(), 1);
+    }
+
+    #[test]
+    fn existing_custom_list_named_watched_remains_readable_listed_and_deletable() {
+        let mut data = Data::default();
+        let legacy = CustomList {
+            id: "list_legacy_watched".into(),
+            name: "Watched".into(),
+            position: 0,
+            updated_at_ms: 1_000,
+            removed: false,
+        };
+        data.custom_lists.push(legacy.clone());
+
+        assert_eq!(
+            data.custom_list_by_id(&legacy.id).map(|l| l.name.as_str()),
+            Some("Watched")
+        );
+        assert_eq!(
+            data.active_custom_lists()
+                .into_iter()
+                .map(|l| l.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["list_legacy_watched"]
+        );
+        assert!(data.create_custom_list("watched", 1_100).is_err());
+        assert!(data.create_custom_list("Watched", 1_100).is_err());
+        assert!(data.delete_custom_list(&legacy.id, 1_200));
+        assert!(data.custom_list_by_id(&legacy.id).is_none());
+        assert!(data.active_custom_lists().is_empty());
     }
 
     #[test]

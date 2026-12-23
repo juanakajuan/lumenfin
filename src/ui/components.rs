@@ -55,6 +55,10 @@ pub struct HistoryIndex<'a> {
 
 impl<'a> HistoryIndex<'a> {
     pub fn build(data: &'a Data) -> Self {
+        Self::build_on(data, chrono::Utc::now().date_naive())
+    }
+
+    pub fn build_on(data: &'a Data, today: chrono::NaiveDate) -> Self {
         let mut watched_videos = HashSet::with_capacity(data.history.len());
         let mut in_progress_videos = HashSet::new();
         let mut title_agg: HashMap<(&'a str, &'a str), TitleHistoryAgg> = HashMap::new();
@@ -88,8 +92,110 @@ impl<'a> HistoryIndex<'a> {
             in_progress_videos,
             library_series,
             title_agg,
-            today: chrono::Utc::now().date_naive(),
+            today,
         }
+    }
+
+    pub fn watched_metas(&self, data: &'a Data) -> Vec<Meta> {
+        struct Candidate<'a> {
+            best_meta: &'a Meta,
+            fallback_name: Option<&'a str>,
+            fallback_poster: Option<&'a str>,
+            fallback_background: Option<&'a str>,
+            has_watched: bool,
+            last_watched_at: i64,
+            first_watched_idx: usize,
+        }
+
+        fn non_blank(s: Option<&str>) -> Option<&str> {
+            s.filter(|v| !v.trim().is_empty())
+        }
+
+        let mut by_title: HashMap<(&'a str, &'a str), Candidate<'a>> = HashMap::new();
+        for (idx, entry) in data.history.iter().enumerate() {
+            let key = (entry.meta.kind.as_str(), entry.meta.id.as_str());
+            let cand = by_title.entry(key).or_insert_with(|| {
+                let saved = data.saved_meta(key.0, key.1);
+                let best_meta = saved.unwrap_or(&entry.meta);
+                let fallback_name = saved
+                    .and_then(|m| non_blank(Some(m.name.as_str())))
+                    .or_else(|| non_blank(Some(entry.meta.name.as_str())));
+                let fallback_poster = saved
+                    .and_then(|m| non_blank(m.poster.as_deref()))
+                    .or_else(|| non_blank(entry.meta.poster.as_deref()));
+                let fallback_background = saved
+                    .and_then(|m| non_blank(m.background.as_deref()))
+                    .or_else(|| non_blank(entry.meta.background.as_deref()));
+                Candidate {
+                    best_meta,
+                    fallback_name,
+                    fallback_poster,
+                    fallback_background,
+                    has_watched: false,
+                    last_watched_at: i64::MIN,
+                    first_watched_idx: usize::MAX,
+                }
+            });
+            if entry.meta.videos.len() > cand.best_meta.videos.len() {
+                cand.best_meta = &entry.meta;
+            }
+            if cand.fallback_name.is_none() {
+                cand.fallback_name = non_blank(Some(entry.meta.name.as_str()));
+            }
+            if cand.fallback_poster.is_none() {
+                cand.fallback_poster = non_blank(entry.meta.poster.as_deref());
+            }
+            if cand.fallback_background.is_none() {
+                cand.fallback_background = non_blank(entry.meta.background.as_deref());
+            }
+            if entry.watched {
+                cand.has_watched = true;
+                if entry.updated_at > cand.last_watched_at {
+                    cand.last_watched_at = entry.updated_at;
+                }
+                if idx < cand.first_watched_idx {
+                    cand.first_watched_idx = idx;
+                }
+            }
+        }
+
+        let mut watched: Vec<(i64, usize, Meta)> = by_title
+            .into_iter()
+            .filter_map(|(key, cand)| {
+                if !cand.has_watched {
+                    return None;
+                }
+                let agg = self.title_agg(key.0, key.1);
+                if agg.progress.is_some() || !self.is_meta_watched(cand.best_meta) {
+                    return None;
+                }
+                let mut meta = cand.best_meta.clone();
+                if meta.name.trim().is_empty()
+                    && let Some(name) = cand.fallback_name
+                {
+                    meta.name = name.to_owned();
+                }
+                if non_blank(meta.poster.as_deref()).is_none()
+                    && let Some(poster) = cand.fallback_poster
+                {
+                    meta.poster = Some(poster.to_owned());
+                }
+                if non_blank(meta.background.as_deref()).is_none()
+                    && let Some(bg) = cand.fallback_background
+                {
+                    meta.background = Some(bg.to_owned());
+                }
+                Some((cand.last_watched_at, cand.first_watched_idx, meta))
+            })
+            .collect();
+
+        watched.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.kind.cmp(&b.2.kind))
+                .then_with(|| a.2.id.cmp(&b.2.id))
+        });
+        watched.into_iter().map(|(_, _, m)| m).collect()
     }
 
     pub fn title_agg(&self, kind: &str, id: &str) -> TitleHistoryAgg {
@@ -2209,5 +2315,275 @@ mod cw_tests {
             continue_watching_episode_info(&movie, "tt0133093"),
             (None, None, None)
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HistoryIndex;
+    use crate::{
+        addon::{Meta, Video},
+        store::{Data, Entry},
+    };
+    use chrono::NaiveDate;
+    use std::path::PathBuf;
+
+    fn make_entry(meta: Meta, video_id: &str, watched: bool, position: f64, duration: f64, updated_at: i64) -> Entry {
+        Entry {
+            meta,
+            video_id: video_id.into(),
+            position,
+            duration,
+            watched,
+            times_watched: u32::from(watched),
+            last_stream: None,
+            updated_at,
+        }
+    }
+
+    fn episode(id: &str, season: u32, ep: u32, released: &str) -> Video {
+        Video {
+            id: id.into(),
+            title: format!("Ep {ep}"),
+            season,
+            episode: ep,
+            released: Some(released.into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn watched_metas_movies_filter_watched_only_without_saved_meta() {
+        let today = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
+        let mut data = Data::default();
+
+        let done = Meta {
+            id: "tt_done".into(),
+            kind: "movie".into(),
+            name: "Done Movie".into(),
+            poster: Some("https://img.example/done.jpg".into()),
+            ..Default::default()
+        };
+        let in_prog = Meta {
+            id: "tt_prog".into(),
+            kind: "movie".into(),
+            name: "In Progress".into(),
+            ..Default::default()
+        };
+        let unwatched = Meta {
+            id: "tt_un".into(),
+            kind: "movie".into(),
+            name: "Unwatched".into(),
+            ..Default::default()
+        };
+        data.history.push(make_entry(done, "tt_done", true, 0.0, 5400.0, 200));
+        data.history.push(make_entry(in_prog, "tt_prog", false, 300.0, 5400.0, 300));
+        data.history.push(make_entry(unwatched, "tt_un", false, 0.0, 5400.0, 400));
+
+        let idx = HistoryIndex::build_on(&data, today);
+        let ids: Vec<String> = idx.watched_metas(&data).into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, vec!["tt_done"]);
+
+        data.history.clear();
+        let idx = HistoryIndex::build_on(&data, today);
+        assert!(idx.watched_metas(&data).is_empty());
+    }
+
+    #[test]
+    fn watched_metas_series_respects_released_and_in_progress_episodes() {
+        let today = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
+        let future_today = NaiveDate::from_ymd_opt(2026, 6, 15).unwrap();
+        let mut data = Data::default();
+
+        let ep1 = episode("tt_s1:1:1", 1, 1, "2026-05-01");
+        let ep2 = episode("tt_s1:1:2", 1, 2, "2026-05-15");
+        let ep3_future = episode("tt_s1:1:3", 1, 3, "2026-06-10");
+        let series_only_in_history = Meta {
+            id: "tt_s1".into(),
+            kind: "series".into(),
+            name: "History Only Series".into(),
+            videos: vec![ep1.clone(), ep2.clone(), ep3_future],
+            ..Default::default()
+        };
+        data.history.push(make_entry(
+            series_only_in_history.clone(),
+            "tt_s1:1:2",
+            true,
+            0.0,
+            1800.0,
+            500,
+        ));
+        data.history.push(make_entry(
+            Meta {
+                id: "tt_s1".into(),
+                kind: "series".into(),
+                ..Default::default()
+            },
+            "tt_s1:1:1",
+            true,
+            0.0,
+            1800.0,
+            100,
+        ));
+
+        let idx = HistoryIndex::build_on(&data, today);
+        let ids: Vec<String> = idx.watched_metas(&data).into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, vec!["tt_s1"]);
+
+        let idx_later = HistoryIndex::build_on(&data, future_today);
+        assert!(idx_later.watched_metas(&data).is_empty());
+
+        let mut incomplete = Data::default();
+        let s2 = Meta {
+            id: "tt_s2".into(),
+            kind: "series".into(),
+            name: "Incomplete".into(),
+            videos: vec![
+                episode("tt_s2:1:1", 1, 1, "2026-05-01"),
+                episode("tt_s2:1:2", 1, 2, "2026-05-10"),
+            ],
+            ..Default::default()
+        };
+        incomplete.upsert_saved_meta(s2.clone());
+        incomplete
+            .history
+            .push(make_entry(s2, "tt_s2:1:1", true, 0.0, 1800.0, 100));
+        let idx = HistoryIndex::build_on(&incomplete, today);
+        assert!(idx.watched_metas(&incomplete).is_empty());
+
+        let mut with_prog = incomplete;
+        let s2_ep2 = with_prog.saved_meta("series", "tt_s2").unwrap().clone();
+        with_prog
+            .history
+            .push(make_entry(s2_ep2, "tt_s2:1:2", false, 120.0, 1800.0, 200));
+        let idx = HistoryIndex::build_on(&with_prog, today);
+        assert!(idx.watched_metas(&with_prog).is_empty());
+
+        let mut done_with_in_prog_future = Data::default();
+        let s3 = Meta {
+            id: "tt_s3".into(),
+            kind: "series".into(),
+            name: "Rewatching".into(),
+            videos: vec![
+                episode("tt_s3:1:1", 1, 1, "2026-05-01"),
+                episode("tt_s3:1:2", 1, 2, "2026-06-20"),
+            ],
+            ..Default::default()
+        };
+        done_with_in_prog_future
+            .history
+            .push(make_entry(s3.clone(), "tt_s3:1:1", true, 0.0, 1800.0, 100));
+        done_with_in_prog_future
+            .history
+            .push(make_entry(s3, "tt_s3:1:2", false, 60.0, 1800.0, 150));
+        let idx = HistoryIndex::build_on(&done_with_in_prog_future, today);
+        assert!(idx.watched_metas(&done_with_in_prog_future).is_empty());
+    }
+
+    #[test]
+    fn watched_metas_orders_by_updated_at_and_falls_back_to_history_order() {
+        let today = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
+        let mut data = Data::default();
+
+        let m = |id: &str| Meta {
+            id: id.into(),
+            kind: "movie".into(),
+            name: id.into(),
+            ..Default::default()
+        };
+        data.history.push(make_entry(m("tt_old_ts"), "tt_old_ts", true, 0.0, 100.0, 100));
+        data.history.push(make_entry(m("tt_new_ts"), "tt_new_ts", true, 0.0, 100.0, 500));
+        data.history.push(make_entry(m("tt_legacy_first"), "tt_legacy_first", true, 0.0, 100.0, 0));
+        data.history.push(make_entry(m("tt_legacy_second"), "tt_legacy_second", true, 0.0, 100.0, 0));
+
+        let idx = HistoryIndex::build_on(&data, today);
+        let ids: Vec<String> = idx.watched_metas(&data).into_iter().map(|m| m.id).collect();
+        assert_eq!(
+            ids,
+            vec!["tt_new_ts", "tt_old_ts", "tt_legacy_first", "tt_legacy_second"]
+        );
+    }
+
+    #[test]
+    fn watched_metas_fills_missing_metadata_and_includes_local_movies() {
+        let today = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
+        let mut data = Data::default();
+
+        data.upsert_saved_meta(Meta {
+            id: "tt_saved".into(),
+            kind: "movie".into(),
+            name: "From Saved".into(),
+            poster: Some("https://img.example/saved.jpg".into()),
+            ..Default::default()
+        });
+        data.history.push(make_entry(
+            Meta {
+                id: "tt_saved".into(),
+                kind: "movie".into(),
+                name: "".into(),
+                poster: None,
+                ..Default::default()
+            },
+            "tt_saved",
+            true,
+            0.0,
+            100.0,
+            300,
+        ));
+
+        data.history.push(make_entry(
+            Meta {
+                id: "tt_sibling".into(),
+                kind: "movie".into(),
+                name: "   ".into(),
+                poster: None,
+                ..Default::default()
+            },
+            "tt_sibling",
+            true,
+            0.0,
+            100.0,
+            200,
+        ));
+        data.history.push(make_entry(
+            Meta {
+                id: "tt_sibling".into(),
+                kind: "movie".into(),
+                name: "From Sibling".into(),
+                poster: Some("https://img.example/sibling.jpg".into()),
+                ..Default::default()
+            },
+            "tt_sibling",
+            false,
+            0.0,
+            0.0,
+            100,
+        ));
+
+        data.history.push(make_entry(
+            Meta {
+                id: "file:///tmp/watched.mkv".into(),
+                kind: "local".into(),
+                name: "watched.mkv".into(),
+                local: Some(PathBuf::from("/tmp/watched.mkv")),
+                ..Default::default()
+            },
+            "file:///tmp/watched.mkv",
+            true,
+            0.0,
+            100.0,
+            100,
+        ));
+
+        let idx = HistoryIndex::build_on(&data, today);
+        let metas = idx.watched_metas(&data);
+        assert_eq!(metas.len(), 3);
+        assert_eq!(metas[0].id, "tt_saved");
+        assert_eq!(metas[0].name, "From Saved");
+        assert_eq!(metas[0].poster.as_deref(), Some("https://img.example/saved.jpg"));
+        assert_eq!(metas[1].id, "tt_sibling");
+        assert_eq!(metas[1].name, "From Sibling");
+        assert_eq!(metas[1].poster.as_deref(), Some("https://img.example/sibling.jpg"));
+        assert_eq!(metas[2].id, "file:///tmp/watched.mkv");
     }
 }
