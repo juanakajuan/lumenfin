@@ -88,7 +88,9 @@ final class ThemeAndI18nTests: XCTestCase {
             }
         }
 
-        XCTAssertEqual(L10n.tr(.navLibrary, language: .es), "Biblioteca")
+        XCTAssertEqual(L10n.tr(.navLibrary, language: .en), "Watchlist")
+        XCTAssertEqual(L10n.tr(.navLibrary, language: .es), "Por ver")
+        XCTAssertEqual(L10n.tr(.downloadsOpenLibrary, language: .en), "Open Watchlist")
         XCTAssertEqual(L10n.tr(.navSettings, language: .ja), "設定")
         XCTAssertEqual(L10n.tr(.settingsTheme, language: .de), "Design")
         XCTAssertEqual(L10n.tr(.downloadsCompleted, language: .fr), "Téléchargés")

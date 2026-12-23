@@ -49,6 +49,7 @@ public struct DetailView: View {
     @State private var streamPickerTarget: StreamPickerTarget?
     @State private var episodeScrollRequest: EpisodeScrollRequest?
     @State private var episodeScrollToken = 0
+    @State private var showSaveToListSheet = false
 
     public init(meta: MediaMeta, initialEpisodeId: String? = nil) {
         self.initialMeta = meta
@@ -60,8 +61,21 @@ public struct DetailView: View {
         store.historyEntry(for: fullMeta)
     }
 
-    private var inLibrary: Bool {
-        store.isInLibrary(fullMeta)
+    private var inWatchLater: Bool {
+        store.isInWatchLater(fullMeta)
+    }
+
+    private var isFollowing: Bool {
+        store.isFollowing(fullMeta)
+    }
+
+    private var isEpisodicTitle: Bool {
+        fullMeta.isCalendarSeries
+    }
+
+    private var isSavedInSecondaryList: Bool {
+        store.isInFavorites(fullMeta)
+            || store.activeCustomLists.contains { store.isInList($0.id, meta: fullMeta) }
     }
 
     private var isMediaWatched: Bool {
@@ -448,13 +462,13 @@ public struct DetailView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         triggerLightHaptic()
-                        store.toggleLibrary(fullMeta)
+                        store.toggleWatchLater(fullMeta)
                     } label: {
-                        Image(systemName: inLibrary ? "checkmark" : "plus")
+                        Image(systemName: inWatchLater ? "bookmark.fill" : "bookmark")
                             .font(.system(size: 16, weight: .semibold))
                     }
-                    .tint(inLibrary ? LumenfinTheme.action : LumenfinTheme.fgPrimary)
-                    .accessibilityLabel(inLibrary ? "Remove from Library" : "Add to Library")
+                    .tint(inWatchLater ? LumenfinTheme.action : LumenfinTheme.fgPrimary)
+                    .accessibilityLabel(inWatchLater ? "Remove from Watch Later" : "Add to Watch Later")
                     .transition(.opacity)
                 }
             }
@@ -462,6 +476,9 @@ public struct DetailView: View {
         .preferredColorScheme(LumenfinTheme.preferredColorScheme)
         .sheet(item: $streamPickerTarget) { target in
             StreamPickerSheet(meta: target.meta, episode: target.episode)
+        }
+        .sheet(isPresented: $showSaveToListSheet) {
+            SaveToListSheet(meta: fullMeta)
         }
         .onAppear {
             applyDefaultSeason(for: fullMeta)
@@ -601,7 +618,7 @@ public struct DetailView: View {
     }
 
     private var primaryActionBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             Button(action: handlePrimaryPlay) {
                 HStack(spacing: 8) {
                     Image(systemName: "play.fill")
@@ -609,11 +626,11 @@ public struct DetailView: View {
                     Text(primaryActionTitle)
                         .font(.system(size: 16, weight: .semibold))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+                        .minimumScaleFactor(0.8)
                 }
                 .foregroundStyle(LumenfinTheme.isLight ? Color.white : Color.black)
                 .frame(maxWidth: .infinity)
-                .frame(height: 50)
+                .frame(height: 48)
                 .background(
                     LumenfinTheme.isLight ? LumenfinTheme.fgPrimary : Color.white,
                     in: Capsule()
@@ -621,6 +638,79 @@ public struct DetailView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(primaryActionTitle)
+
+            if fullMeta.kind != "local" {
+                Button {
+                    triggerLightHaptic()
+                    store.toggleWatchLater(fullMeta)
+                } label: {
+                    Image(systemName: inWatchLater ? "bookmark.fill" : "bookmark")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(inWatchLater ? LumenfinTheme.action : LumenfinTheme.fgPrimary)
+                        .frame(width: 46, height: 46)
+                        .background(
+                            inWatchLater ? LumenfinTheme.actionSoft : LumenfinTheme.surfaceHover,
+                            in: Circle()
+                        )
+                        .overlay(
+                            Circle()
+                                .strokeBorder(
+                                    inWatchLater ? LumenfinTheme.actionBorder : LumenfinTheme.borderSubtle,
+                                    lineWidth: 0.75
+                                )
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(inWatchLater ? "Remove from Watch Later" : "Add to Watch Later")
+
+                if isEpisodicTitle {
+                    Button {
+                        triggerLightHaptic()
+                        store.toggleFollowing(fullMeta)
+                    } label: {
+                        Image(systemName: isFollowing ? "calendar.badge.checkmark" : "calendar")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(isFollowing ? LumenfinTheme.action : LumenfinTheme.fgPrimary)
+                            .frame(width: 46, height: 46)
+                            .background(
+                                isFollowing ? LumenfinTheme.actionSoft : LumenfinTheme.surfaceHover,
+                                in: Circle()
+                            )
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(
+                                        isFollowing ? LumenfinTheme.actionBorder : LumenfinTheme.borderSubtle,
+                                        lineWidth: 0.75
+                                    )
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isFollowing ? "Unfollow" : "Follow")
+                }
+
+                Button {
+                    triggerLightHaptic()
+                    showSaveToListSheet = true
+                } label: {
+                    Image(systemName: isSavedInSecondaryList ? "text.badge.checkmark" : "text.badge.plus")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(isSavedInSecondaryList ? LumenfinTheme.action : LumenfinTheme.fgPrimary)
+                        .frame(width: 46, height: 46)
+                        .background(
+                            isSavedInSecondaryList ? LumenfinTheme.actionSoft : LumenfinTheme.surfaceHover,
+                            in: Circle()
+                        )
+                        .overlay(
+                            Circle()
+                                .strokeBorder(
+                                    isSavedInSecondaryList ? LumenfinTheme.actionBorder : LumenfinTheme.borderSubtle,
+                                    lineWidth: 0.75
+                                )
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Save to List")
+            }
 
             Menu {
                 if let offlineItem = primaryOfflineDownload {
@@ -630,16 +720,6 @@ public struct DetailView: View {
                     } label: {
                         Label(L10n.tr(.downloadsPlayOffline), systemImage: "arrow.down.circle.fill")
                     }
-                }
-
-                Button {
-                    triggerLightHaptic()
-                    store.toggleLibrary(fullMeta)
-                } label: {
-                    Label(
-                        inLibrary ? "Remove from Library" : "Add to Library",
-                        systemImage: inLibrary ? "checkmark.circle.fill" : "plus"
-                    )
                 }
 
                 if fullMeta.isSeries {
@@ -701,7 +781,7 @@ public struct DetailView: View {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .frame(width: 50, height: 50)
+                    .frame(width: 46, height: 46)
                     .background(LumenfinTheme.surfaceHover, in: Circle())
                     .overlay(
                         Circle()
@@ -2273,6 +2353,139 @@ public struct DetailView: View {
             selectedSeason = historySeason
         } else {
             selectedSeason = seasons.first
+        }
+    }
+}
+
+private struct SaveToListSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    let meta: MediaMeta
+
+    @State private var newListName = ""
+    @State private var errorMessage: String?
+
+    private var inFavorites: Bool {
+        store.isInFavorites(meta)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button {
+                        store.toggleFavorites(meta)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: inFavorites ? "heart.fill" : "heart")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(inFavorites ? LumenfinTheme.action : LumenfinTheme.fgSecondary)
+                                .frame(width: 24)
+
+                            Text("Favorites")
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(inFavorites ? LumenfinTheme.action : LumenfinTheme.fgPrimary)
+
+                            Spacer()
+
+                            if inFavorites {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(LumenfinTheme.action)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(inFavorites ? "Remove from Favorites" : "Add to Favorites")
+                }
+
+                if !store.activeCustomLists.isEmpty {
+                    Section("Your Lists") {
+                        ForEach(store.activeCustomLists) { list in
+                            let isMember = store.isInList(list.id, meta: meta)
+                            Button {
+                                store.toggleListItem(list.id, meta: meta)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "list.bullet")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(isMember ? LumenfinTheme.action : LumenfinTheme.fgSecondary)
+                                        .frame(width: 24)
+
+                                    Text(list.name)
+                                        .font(.body.weight(.medium))
+                                        .foregroundStyle(isMember ? LumenfinTheme.action : LumenfinTheme.fgPrimary)
+                                        .lineLimit(1)
+
+                                    Spacer()
+
+                                    if isMember {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 14, weight: .bold))
+                                            .foregroundStyle(LumenfinTheme.action)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                Section {
+                    TextField("New list name", text: $newListName)
+                        .submitLabel(.done)
+                        .onSubmit(createAndAttach)
+                        .accessibilityLabel("New list name")
+
+                    Button {
+                        createAndAttach()
+                    } label: {
+                        Label("Create & Add", systemImage: "plus.circle.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(LumenfinTheme.accent)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(newListName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityLabel("Create and Add List")
+                } header: {
+                    Text("New List")
+                } footer: {
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .foregroundStyle(LumenfinTheme.danger)
+                    } else {
+                        Text("Creates the list and saves \"\(meta.name)\" to it.")
+                    }
+                }
+            }
+            .navigationTitle("Save to List")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func createAndAttach() {
+        do {
+            _ = try store.createCustomList(name: newListName, attachMeta: meta)
+            newListName = ""
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 }

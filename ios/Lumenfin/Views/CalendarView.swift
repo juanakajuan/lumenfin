@@ -143,8 +143,8 @@ public struct CalendarView: View {
         self._selectedDay = State(initialValue: today.day)
     }
 
-    private var hasLibrarySeries: Bool {
-        store.library.contains { $0.isSeries || $0.kind == "series" || $0.kind == "anime" }
+    private var hasCalendarSeries: Bool {
+        !store.calendarSeries().isEmpty
     }
 
     private var totalDaysInMonth: Int {
@@ -192,7 +192,7 @@ public struct CalendarView: View {
                             calendarErrorBanner(error)
                         }
 
-                        if !hasLibrarySeries {
+                        if !hasCalendarSeries {
                             emptyCalendarState
                                 .padding(.top, 40)
                         } else {
@@ -231,7 +231,7 @@ public struct CalendarView: View {
             }
             .navigationTitle(L10n.tr(.navCalendar))
             .toolbar {
-                if hasLibrarySeries {
+                if hasCalendarSeries {
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         Button(L10n.tr(.calendarToday), action: jumpToToday)
                             .tint(LumenfinTheme.fgPrimary)
@@ -253,7 +253,7 @@ public struct CalendarView: View {
                 DetailView(meta: target.meta, initialEpisodeId: target.videoId)
             }
             .task {
-                if hasLibrarySeries && store.calendarLastUpdated == nil && !store.calendarLoading {
+                if hasCalendarSeries && store.calendarLastUpdated == nil && !store.calendarLoading {
                     await store.refreshCalendar()
                 }
             }
@@ -877,17 +877,28 @@ public struct CalendarView: View {
 
     private var emptyCalendarState: some View {
         ContentUnavailableView {
-            Label("No Series in Library", systemImage: "calendar")
+            Label("No Followed or Active Series", systemImage: "calendar")
         } description: {
-            Text("Add series to your library to track upcoming and recently aired episodes on your calendar.")
+            Text("Follow TV series or start watching one in Continue Watching to populate your release calendar.")
         } actions: {
-            Button {
-                router.openDiscover(kind: "series")
-            } label: {
-                Text("Discover Series")
-                    .frame(minWidth: 180)
+            VStack(spacing: 10) {
+                Button {
+                    router.openDiscover(kind: "series")
+                } label: {
+                    Text("Discover Series")
+                        .frame(maxWidth: .infinity)
+                }
+                .lumenfinButton(.primary)
+
+                Button {
+                    router.openWatchlist(.following)
+                } label: {
+                    Text("Open Watchlist")
+                        .frame(maxWidth: .infinity)
+                }
+                .lumenfinButton(.secondary)
             }
-            .lumenfinButton(.primary)
+            .frame(maxWidth: 240)
             .padding(.top, 4)
         }
     }

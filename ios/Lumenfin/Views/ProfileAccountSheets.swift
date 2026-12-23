@@ -245,7 +245,7 @@ public struct DeleteProfileSheet: View {
                             .foregroundStyle(LumenfinTheme.fgSecondary)
 
                         VStack(alignment: .leading, spacing: 6) {
-                            Label("\(counts.libraryCount) library item\(counts.libraryCount == 1 ? "" : "s")", systemImage: "bookmark.fill")
+                            Label("\(counts.libraryCount) saved title\(counts.libraryCount == 1 ? "" : "s")", systemImage: "bookmark.fill")
                             Label("\(counts.historyCount) watch history entr\(counts.historyCount == 1 ? "y" : "ies")", systemImage: "clock.fill")
                             Label("\(counts.addonCount) installed add-on\(counts.addonCount == 1 ? "" : "s")", systemImage: "puzzlepiece.extension.fill")
                         }
@@ -953,7 +953,7 @@ public struct DeleteAccountSheet: View {
                             .foregroundStyle(LumenfinTheme.fgPrimary)
                     }
 
-                    Text("This permanently deletes your cloud sync account, synced library, and synced progress on the server. Local data on this device remains untouched.")
+                    Text("This permanently deletes your cloud sync account, synced lists, and synced progress on the server. Local data on this device remains untouched.")
                         .font(.subheadline)
                         .foregroundStyle(LumenfinTheme.fgSecondary)
                 }

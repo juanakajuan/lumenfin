@@ -1,0 +1,649 @@
+import Foundation
+import XCTest
+
+final class WatchlistAndSyncTests: XCTestCase {
+    private func makeTempProfileURL() -> URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("lumenfin-watchlist-tests-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("profile.json", isDirectory: false)
+    }
+
+    private func makeEpisode(
+        id: String,
+        season: Int,
+        episode: Int,
+        title: String,
+        released: String?
+    ) -> VideoEpisode {
+        VideoEpisode(
+            id: id,
+            title: title,
+            season: season,
+            episode: episode,
+            released: released
+        )
+    }
+
+    private func makeSeries(
+        id: String,
+        kind: String = "series",
+        name: String,
+        videos: [VideoEpisode] = []
+    ) -> MediaMeta {
+        MediaMeta(
+            id: id,
+            kind: kind,
+            name: name,
+            poster: URL(string: "https://img.example/\(id).jpg"),
+            videos: videos
+        )
+    }
+
+    private func makeMovie(id: String, name: String) -> MediaMeta {
+        MediaMeta(
+            id: id,
+            kind: "movie",
+            name: name,
+            poster: URL(string: "https://img.example/\(id).jpg")
+        )
+    }
+
+    private func makeStream() -> StreamSource {
+        StreamSource(
+            addonName: "Test",
+            name: "1080p",
+            description: "Test",
+            label: "1080p",
+            url: URL(string: "https://stream.example/video.mp4")!
+        )
+    }
+
+    @MainActor
+    func testSmartMigrationRoutesLegacyLibraryForActiveAndInactiveProfilesAndIsIdempotent() throws {
+        let profileURL = makeTempProfileURL()
+        defer { try? FileManager.default.removeItem(at: profileURL.deletingLastPathComponent()) }
+
+        let localVideo = MediaMeta(id: "file:///videos/home.mkv", kind: "local", name: "home.mkv")
+        let startedSeries = makeSeries(id: "tt_s_started", name: "Started Show")
+        let notifiedSeries = makeSeries(id: "tt_s_notified", name: "Notified Show")
+        let startedAnime = makeSeries(id: "kitsu:99", kind: "anime", name: "Started Anime")
+        let unwatchedSeries = makeSeries(id: "tt_s_unwatched", name: "Queued Show")
+        let watchedMovie = makeMovie(id: "tt_m_watched", name: "Loved Movie")
+        let unwatchedMovie = makeMovie(id: "tt_m_unwatched", name: "Queued Movie")
+
+        let mainData = ProfileData(
+            library: [
+                localVideo,
+                localVideo,
+                startedSeries,
+                notifiedSeries,
+                startedAnime,
+                unwatchedSeries,
+                watchedMovie,
+                unwatchedMovie,
+            ],
+            history: [
+                WatchHistoryEntry(
+                    meta: startedSeries,
+                    videoId: "tt_s_started:1:1",
+                    positionSeconds: 420,
+                    durationSeconds: 1800,
+                    watched: false,
+                    timesWatched: 0,
+                    updatedAt: Date(timeIntervalSince1970: 4)
+                ),
+                WatchHistoryEntry(
+                    meta: startedAnime,
+                    videoId: "kitsu:99:1",
+                    positionSeconds: 120,
+                    durationSeconds: 1440,
+                    watched: false,
+                    timesWatched: 0,
+                    updatedAt: Date(timeIntervalSince1970: 5)
+                ),
+                WatchHistoryEntry(
+                    meta: watchedMovie,
+                    videoId: "tt_m_watched",
+                    positionSeconds: 7200,
+                    durationSeconds: 7200,
+                    watched: true,
+                    timesWatched: 1,
+                    updatedAt: Date(timeIntervalSince1970: 6)
+                ),
+            ],
+            episodeNotifications: [
+                EpisodeNotificationEngine.libraryKey(kind: "series", id: "tt_s_notified")
+            ],
+            libraryUpdatedAtMs: [
+                "series::tt_s_started": 5_000,
+                "movie::tt_m_watched": 7_000,
+            ],
+            libraryRemovedAtMs: [
+                "movie::tt_old_removed": 3_000,
+            ],
+            libraryMigratedV2: false
+        )
+
+        let guestId = try ProfileId.parse("prof_guest")
+        let guestMovie = makeMovie(id: "tt_guest_m", name: "Guest Movie")
+        let guestData = ProfileData(
+            library: [guestMovie],
+            libraryUpdatedAtMs: ["movie::tt_guest_m": 8_000],
+            libraryMigratedV2: false
+        )
+
+        let multi = MultiProfileStoreData(
+            activeProfileId: .main,
+            profiles: [
+                StoredProfile(meta: .mainDefault(), data: mainData),
+                StoredProfile(
+                    meta: ProfileMeta(id: guestId, name: "Guest", avatarColor: .amber),
+                    data: guestData
+                ),
+            ]
+        )
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try FileManager.default.createDirectory(
+            at: profileURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try encoder.encode(multi).write(to: profileURL, options: .atomic)
+
+        let store = AppStore(profileURL: profileURL)
+
+        XCTAssertTrue(store.libraryMigratedV2)
+        XCTAssertTrue(store.library.isEmpty)
+        XCTAssertEqual(store.localFiles.count, 1)
+        XCTAssertEqual(store.localFiles.first?.id, "file:///videos/home.mkv")
+
+        XCTAssertTrue(store.isFollowing(kind: "series", id: "tt_s_started"))
+        XCTAssertTrue(store.isFollowing(kind: "series", id: "tt_s_notified"))
+        XCTAssertTrue(store.isFollowing(kind: "anime", id: "kitsu:99"))
+        XCTAssertTrue(store.isInWatchLater(kind: "series", id: "tt_s_unwatched"))
+        XCTAssertTrue(store.isInFavorites(kind: "movie", id: "tt_m_watched"))
+        XCTAssertTrue(store.isInWatchLater(kind: "movie", id: "tt_m_unwatched"))
+
+        XCTAssertEqual(
+            store.listItems[WatchlistConstants.listItemKey(listId: WatchlistConstants.followingId, kind: "series", id: "tt_s_started")]?.addedAtMs,
+            5_000
+        )
+        XCTAssertEqual(
+            store.listItems[WatchlistConstants.listItemKey(listId: WatchlistConstants.favoritesId, kind: "movie", id: "tt_m_watched")]?.addedAtMs,
+            7_000
+        )
+        XCTAssertFalse(store.migrateLegacyLibraryToLists(nowMs: 10_000))
+
+        let guestStored = store.profiles.first(where: { $0.id == guestId })?.data
+        XCTAssertEqual(guestStored?.libraryMigratedV2, true)
+        XCTAssertEqual(guestStored?.library.isEmpty, true)
+        let guestItemKey = WatchlistConstants.listItemKey(
+            listId: WatchlistConstants.watchLaterId,
+            kind: "movie",
+            id: "tt_guest_m"
+        )
+        XCTAssertEqual(guestStored?.listItems[guestItemKey]?.removed, false)
+        XCTAssertEqual(guestStored?.listItems[guestItemKey]?.addedAtMs, 8_000)
+    }
+
+    @MainActor
+    func testCustomListCRUDValidationMonotonicLWWAndOrphanPruning() throws {
+        let profileURL = makeTempProfileURL()
+        defer { try? FileManager.default.removeItem(at: profileURL.deletingLastPathComponent()) }
+        let store = AppStore(profileURL: profileURL)
+
+        XCTAssertThrowsError(try store.createCustomList(name: "   ")) { error in
+            XCTAssertEqual(error as? CustomListError, .emptyName)
+        }
+        XCTAssertThrowsError(try store.createCustomList(name: String(repeating: "a", count: 61))) { error in
+            XCTAssertEqual(error as? CustomListError, .nameTooLong(60))
+        }
+        XCTAssertThrowsError(try store.createCustomList(name: "Watch Later")) { error in
+            XCTAssertEqual(error as? CustomListError, .reservedName)
+        }
+        XCTAssertThrowsError(try store.createCustomList(name: "favorites")) { error in
+            XCTAssertEqual(error as? CustomListError, .reservedName)
+        }
+
+        let dune = makeMovie(id: "tt_dune", name: "Dune")
+        let sciFi = try store.createCustomList(name: "  Sci-Fi  ", attachMeta: dune, nowMs: 1_000)
+        XCTAssertEqual(sciFi.name, "Sci-Fi")
+        XCTAssertTrue(sciFi.id.hasPrefix("list_"))
+        XCTAssertTrue(store.isInList(sciFi.id, meta: dune))
+        XCTAssertNotNil(store.savedMeta(kind: "movie", id: "tt_dune"))
+
+        XCTAssertThrowsError(try store.createCustomList(name: "sci-fi")) { error in
+            XCTAssertEqual(error as? CustomListError, .duplicateName)
+        }
+        XCTAssertThrowsError(try store.renameCustomList(id: WatchlistConstants.watchLaterId, newName: "Queue")) { error in
+            XCTAssertEqual(error as? CustomListError, .builtinCannotBeRenamed)
+        }
+
+        try store.renameCustomList(id: sciFi.id, newName: "Space Epics", nowMs: 900)
+        let renamed = store.customList(byId: sciFi.id)
+        XCTAssertEqual(renamed?.name, "Space Epics")
+        XCTAssertEqual(renamed?.updatedAtMs, 1_001)
+
+        XCTAssertTrue(store.removeFromList(sciFi.id, kind: "movie", id: "tt_dune", nowMs: 900))
+        let itemKey = WatchlistConstants.listItemKey(listId: sciFi.id, kind: "movie", id: "tt_dune")
+        XCTAssertEqual(store.listItems[itemKey]?.removed, true)
+        XCTAssertEqual(store.listItems[itemKey]?.updatedAtMs, 1_001)
+        XCTAssertNil(store.savedMeta(kind: "movie", id: "tt_dune"))
+
+        XCTAssertTrue(store.addToList(sciFi.id, meta: dune, nowMs: 1_000))
+        XCTAssertEqual(store.listItems[itemKey]?.removed, false)
+        XCTAssertEqual(store.listItems[itemKey]?.updatedAtMs, 1_002)
+
+        let matrix = makeMovie(id: "tt_matrix", name: "The Matrix")
+        XCTAssertTrue(store.addToList(sciFi.id, meta: matrix, nowMs: 1_500))
+        XCTAssertTrue(store.addToList(WatchlistConstants.favoritesId, meta: matrix, nowMs: 1_500))
+
+        XCTAssertEqual(store.resolveWatchlistView(.custom(sciFi.id)), .custom(sciFi.id))
+        XCTAssertTrue(store.deleteCustomList(id: sciFi.id, nowMs: 1_000))
+        XCTAssertEqual(store.resolveWatchlistView(.custom(sciFi.id)), .watchLater)
+        XCTAssertNil(store.customList(byId: sciFi.id))
+        XCTAssertNil(store.savedMeta(kind: "movie", id: "tt_dune"))
+        XCTAssertNotNil(store.savedMeta(kind: "movie", id: "tt_matrix"))
+        XCTAssertTrue(store.isInFavorites(matrix))
+    }
+
+    @MainActor
+    func testWatchLaterAutoTransitionsForMovieSeriesAndAnime() {
+        let profileURL = makeTempProfileURL()
+        defer { try? FileManager.default.removeItem(at: profileURL.deletingLastPathComponent()) }
+        let store = AppStore(profileURL: profileURL)
+
+        let movie = makeMovie(id: "tt_m1", name: "Arrival")
+        store.addToList(WatchlistConstants.watchLaterId, meta: movie, nowMs: 1_000)
+
+        store.recordProgress(
+            meta: movie,
+            episode: nil,
+            stream: makeStream(),
+            positionSeconds: 300,
+            durationSeconds: 7000,
+            watched: false
+        )
+        XCTAssertTrue(store.isInWatchLater(movie))
+
+        store.markWatched(meta: movie, episode: nil, watched: true)
+        XCTAssertFalse(store.isInWatchLater(movie))
+
+        let richEp = makeEpisode(id: "tt_s1:1:1", season: 1, episode: 1, title: "Pilot", released: "2026-06-16")
+        let series = makeSeries(id: "tt_s1", name: "Severance", videos: [richEp])
+        store.addToList(WatchlistConstants.watchLaterId, meta: series, nowMs: 2_000)
+        store.recordProgress(
+            meta: series,
+            episode: richEp,
+            stream: makeStream(),
+            positionSeconds: 120,
+            durationSeconds: 3000,
+            watched: false
+        )
+        XCTAssertFalse(store.isInWatchLater(series))
+        XCTAssertTrue(store.isFollowing(series))
+        XCTAssertEqual(store.savedMeta(kind: "series", id: "tt_s1")?.videos.count, 1)
+
+        let anime = makeSeries(id: "kitsu:42", kind: "anime", name: "Frieren")
+        store.addToList(WatchlistConstants.watchLaterId, meta: anime, nowMs: 3_000)
+        store.markWatched(meta: anime, episode: nil, watched: true)
+        XCTAssertFalse(store.isInWatchLater(anime))
+        XCTAssertTrue(store.isFollowing(anime))
+    }
+
+    @MainActor
+    func testCalendarUsesFollowingAndContinueWatchingExcludingWatchLaterAndFavorites() async {
+        let profileURL = makeTempProfileURL()
+        defer { try? FileManager.default.removeItem(at: profileURL.deletingLastPathComponent()) }
+        let store = AppStore(profileURL: profileURL)
+
+        let followed = makeSeries(
+            id: "tt_cal_follow",
+            name: "Followed Show",
+            videos: [makeEpisode(id: "tt_cal_follow:1:1", season: 1, episode: 1, title: "Followed Ep", released: "2026-06-16")]
+        )
+        let cwEp1 = makeEpisode(id: "tt_cal_cw:1:1", season: 1, episode: 1, title: "CW Ep 1", released: "2026-06-10")
+        let cwEp2 = makeEpisode(id: "tt_cal_cw:1:2", season: 1, episode: 2, title: "CW Ep 2", released: "2026-06-17")
+        let cwShow = makeSeries(id: "tt_cal_cw", name: "Continue Watching Show", videos: [cwEp1, cwEp2])
+        let wlShow = makeSeries(
+            id: "tt_cal_wl",
+            name: "Watch Later Show",
+            videos: [makeEpisode(id: "tt_cal_wl:1:1", season: 1, episode: 1, title: "WL Ep", released: "2026-06-16")]
+        )
+        let favShow = makeSeries(
+            id: "tt_cal_fav",
+            name: "Favorite Show",
+            videos: [makeEpisode(id: "tt_cal_fav:1:1", season: 1, episode: 1, title: "Fav Ep", released: "2026-06-16")]
+        )
+
+        store.addToList(WatchlistConstants.followingId, meta: followed, nowMs: 1_000)
+        store.addToList(WatchlistConstants.watchLaterId, meta: wlShow, nowMs: 1_100)
+        store.addToList(WatchlistConstants.favoritesId, meta: favShow, nowMs: 1_200)
+        store.recordProgress(
+            meta: cwShow,
+            episode: cwEp1,
+            stream: makeStream(),
+            positionSeconds: 200,
+            durationSeconds: 1800,
+            watched: false
+        )
+
+        let seriesIds = Set(store.calendarSeries().map(\.id))
+        XCTAssertEqual(seriesIds, Set(["tt_cal_follow", "tt_cal_cw"]))
+
+        let month = store.monthCalendarEpisodes(year: 2026, month: 6)
+        XCTAssertEqual(month[16]?.map(\.meta.id), ["tt_cal_follow"])
+
+        let notifSeries = makeSeries(id: "tt_ep_notif", name: "Alert Show")
+        _ = await store.toggleEpisodeNotifications(for: notifSeries)
+        XCTAssertTrue(store.isFollowing(notifSeries))
+
+        let notifMovie = makeMovie(id: "tt_rel_notif", name: "Upcoming Film")
+        _ = await store.toggleReleaseNotifications(for: notifMovie)
+        XCTAssertTrue(store.isInWatchLater(notifMovie))
+    }
+
+    @MainActor
+    func testSyncRoundTripLegacyCloudMigrationAndClearHistoryPreservesLists() async throws {
+        let urlA = makeTempProfileURL()
+        let urlB = makeTempProfileURL()
+        defer {
+            try? FileManager.default.removeItem(at: urlA.deletingLastPathComponent())
+            try? FileManager.default.removeItem(at: urlB.deletingLastPathComponent())
+        }
+
+        let deviceA = AppStore(profileURL: urlA)
+        let deviceB = AppStore(profileURL: urlB)
+
+        let dune = makeMovie(id: "tt_dune", name: "Dune")
+        let sciFi = try deviceA.createCustomList(name: "Sci-Fi", attachMeta: dune, nowMs: 1_000)
+        deviceA.addToList(WatchlistConstants.watchLaterId, meta: dune, nowMs: 1_100)
+
+        let payload1 = deviceA.buildPushPayload()
+        XCTAssertEqual(payload1.lists.count, 1)
+        XCTAssertEqual(payload1.listItems.count, 2)
+
+        let pullSummary1 = deviceB.applySyncPull(
+            SyncPullResponse(
+                cursor: 5,
+                progress: payload1.progress,
+                library: payload1.library,
+                lists: payload1.lists,
+                listItems: payload1.listItems
+            )
+        )
+        XCTAssertEqual(pullSummary1.listsUpdated, 1)
+        XCTAssertEqual(pullSummary1.listItemsAdded, 2)
+        XCTAssertTrue(deviceB.isInList(sciFi.id, meta: dune))
+        XCTAssertTrue(deviceB.isInWatchLater(dune))
+        XCTAssertEqual(deviceB.currentSyncCursorForTesting, 5)
+
+        let stalePull = deviceB.applySyncPull(
+            SyncPullResponse(
+                cursor: 2,
+                lists: [
+                    SyncListRecord(id: sciFi.id, name: "Stale Name", position: 0, removed: false, updatedAtMs: 500)
+                ],
+                listItems: [
+                    SyncListItemRecord(
+                        listId: WatchlistConstants.watchLaterId,
+                        kind: "movie",
+                        metaId: "tt_dune",
+                        title: "",
+                        poster: nil,
+                        removed: true,
+                        updatedAtMs: 500
+                    )
+                ]
+            )
+        )
+        XCTAssertEqual(stalePull.listsUpdated, 0)
+        XCTAssertEqual(stalePull.listItemsRemoved, 0)
+        XCTAssertEqual(deviceB.customList(byId: sciFi.id)?.name, "Sci-Fi")
+        XCTAssertTrue(deviceB.isInWatchLater(dune))
+        XCTAssertEqual(deviceB.currentSyncCursorForTesting, 5)
+
+        XCTAssertTrue(deviceA.deleteCustomList(id: sciFi.id, nowMs: 3_000))
+        let payloadDelete = deviceA.buildPushPayload()
+        let deleteSummary = deviceB.applySyncPull(
+            SyncPullResponse(
+                cursor: 8,
+                lists: payloadDelete.lists,
+                listItems: payloadDelete.listItems
+            )
+        )
+        XCTAssertEqual(deleteSummary.listsUpdated, 1)
+        XCTAssertNil(deviceB.customList(byId: sciFi.id))
+        XCTAssertFalse(deviceB.isInList(sciFi.id, meta: dune))
+        XCTAssertTrue(deviceB.isInWatchLater(dune))
+
+        let urlFresh = makeTempProfileURL()
+        defer { try? FileManager.default.removeItem(at: urlFresh.deletingLastPathComponent()) }
+        let fresh = AppStore(profileURL: urlFresh)
+        let legacySummary = fresh.applySyncPull(
+            SyncPullResponse(
+                cursor: 3,
+                progress: [
+                    SyncProgressRecord(
+                        kind: "movie",
+                        metaId: "tt_done_movie",
+                        videoId: "tt_done_movie",
+                        title: "Done Movie",
+                        positionMs: 5_000,
+                        durationMs: 5_000,
+                        watched: true,
+                        timesWatched: 1,
+                        updatedAtMs: 2_000,
+                        removed: false
+                    ),
+                    SyncProgressRecord(
+                        kind: "anime",
+                        metaId: "kitsu:99",
+                        videoId: "kitsu:99:1",
+                        title: "Legacy Anime",
+                        positionMs: 60_000,
+                        durationMs: 1_400_000,
+                        watched: false,
+                        timesWatched: 0,
+                        updatedAtMs: 2_100,
+                        removed: false
+                    ),
+                ],
+                library: [
+                    SyncLibraryRecord(kind: "movie", metaId: "tt_done_movie", title: "Done Movie", removed: false, updatedAtMs: 2_200),
+                    SyncLibraryRecord(kind: "anime", metaId: "kitsu:99", title: "Legacy Anime", removed: false, updatedAtMs: 2_300),
+                    SyncLibraryRecord(kind: "movie", metaId: "tt_unwatched", title: "Queued Movie", removed: false, updatedAtMs: 2_400),
+                    SyncLibraryRecord(kind: "movie", metaId: "tt_removed", title: "", removed: true, updatedAtMs: 2_500),
+                ]
+            )
+        )
+        XCTAssertEqual(legacySummary.listItemsAdded, 3)
+        XCTAssertTrue(fresh.isInFavorites(kind: "movie", id: "tt_done_movie"))
+        XCTAssertTrue(fresh.isFollowing(kind: "anime", id: "kitsu:99"))
+        XCTAssertTrue(fresh.isInWatchLater(kind: "movie", id: "tt_unwatched"))
+        XCTAssertFalse(fresh.isInWatchLater(kind: "movie", id: "tt_removed"))
+    }
+
+    @MainActor
+    func testInitialSyncPullsBeforePushAndClearCloudHistoryPreservesCursorAndLists() async throws {
+        let profileURL = makeTempProfileURL()
+        defer { try? FileManager.default.removeItem(at: profileURL.deletingLastPathComponent()) }
+        let store = AppStore(profileURL: profileURL)
+
+        let localMovie = makeMovie(id: "tt_local", name: "Local Queue")
+        store.addToList(WatchlistConstants.watchLaterId, meta: localMovie, nowMs: 1_000)
+
+        let recorder = MockSyncURLProtocol.RequestRecorder()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockSyncURLProtocol.self]
+        MockSyncURLProtocol.setHandler(recorder.handle)
+        defer { MockSyncURLProtocol.setHandler(nil) }
+
+        let session = URLSession(configuration: config)
+        let baseURL = URL(string: "http://127.0.0.1:8787")!
+        let client = LumenfinSyncClient(baseURL: baseURL, authToken: "tok_test", session: session)
+        store.configureSyncSessionForTesting(
+            serverURL: baseURL.absoluteString,
+            token: "tok_test",
+            cursor: 0,
+            client: client
+        )
+
+        await store.syncNow()
+
+        let methods = recorder.recordedEndpoints()
+        XCTAssertEqual(methods.first, "GET /v1/sync/pull?since=0")
+        XCTAssertTrue(store.isInWatchLater(kind: "movie", id: "tt_legacy_cloud"))
+        XCTAssertTrue(store.isInWatchLater(kind: "movie", id: "tt_local"))
+        XCTAssertGreaterThanOrEqual(store.currentSyncCursorForTesting, 4)
+
+        let cursorBeforeClear = store.currentSyncCursorForTesting
+        store.markWatched(meta: localMovie, episode: nil, watched: false)
+        _ = try await store.clearCloudHistory()
+        XCTAssertEqual(store.currentSyncCursorForTesting, cursorBeforeClear)
+        XCTAssertTrue(store.history.isEmpty)
+        XCTAssertTrue(store.isInWatchLater(kind: "movie", id: "tt_legacy_cloud"))
+        XCTAssertTrue(store.isInWatchLater(kind: "movie", id: "tt_local"))
+    }
+
+    func testSyncWireEncodingIncludesExplicitNullPosterAndListsFields() throws {
+        let record = SyncListItemRecord(
+            listId: WatchlistConstants.watchLaterId,
+            kind: "movie",
+            metaId: "tt123",
+            title: "Test Film",
+            poster: nil,
+            removed: false,
+            updatedAtMs: 9_999
+        )
+        let data = try JSONEncoder().encode(record)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(json["list_id"] as? String, "watch_later")
+        XCTAssertEqual(json["meta_id"] as? String, "tt123")
+        XCTAssertTrue(json["poster"] is NSNull)
+        XCTAssertEqual(json["updated_at_ms"] as? Int64, 9_999)
+
+        let exportJSON = """
+        {
+          "exported_at_ms": 1000,
+          "account": { "id": "acc_1", "email": "a@b.com", "created_at_ms": 500 },
+          "cursor": 7,
+          "active_sessions": 1,
+          "progress": [],
+          "library": [],
+          "lists": [{ "id": "list_1", "name": "Cozy", "position": 0, "removed": false, "updated_at_ms": 900 }],
+          "list_items": [{ "list_id": "list_1", "kind": "movie", "meta_id": "tt1", "title": "Cozy Film", "poster": null, "removed": false, "updated_at_ms": 950 }]
+        }
+        """
+        let decoded = try JSONDecoder().decode(CloudAccountExport.self, from: Data(exportJSON.utf8))
+        XCTAssertEqual(decoded.lists.count, 1)
+        XCTAssertEqual(decoded.listItems.count, 1)
+        XCTAssertEqual(decoded.listItems.first?.listId, "list_1")
+    }
+}
+
+private final class MockSyncURLProtocol: URLProtocol, @unchecked Sendable {
+    final class RequestRecorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var endpoints: [String] = []
+
+        func recordedEndpoints() -> [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            return endpoints
+        }
+
+        func handle(_ request: URLRequest) -> (Int, Data) {
+            let method = request.httpMethod ?? "GET"
+            let path = request.url?.path ?? ""
+            let query = request.url?.query.map { "?\($0)" } ?? ""
+            let key = "\(method) \(path)\(query)"
+            lock.lock()
+            endpoints.append(key)
+            lock.unlock()
+
+            if path == "/v1/sync/pull" {
+                let body = """
+                {
+                  "cursor": 4,
+                  "progress": [],
+                  "library": [
+                    { "kind": "movie", "meta_id": "tt_legacy_cloud", "title": "Legacy Cloud", "poster": null, "removed": false, "updated_at_ms": 900 }
+                  ],
+                  "lists": [],
+                  "list_items": []
+                }
+                """
+                return (200, Data(body.utf8))
+            }
+            if path == "/v1/sync/push" {
+                let body = """
+                {
+                  "cursor": 9,
+                  "applied_progress": 0,
+                  "applied_library": 0,
+                  "applied_lists": 0,
+                  "applied_list_items": 2
+                }
+                """
+                return (200, Data(body.utf8))
+            }
+            if path == "/v1/sync/history/clear" {
+                let body = """
+                { "ok": true, "cleared": 1, "cursor": 10 }
+                """
+                return (200, Data(body.utf8))
+            }
+            return (404, Data("{}".utf8))
+        }
+    }
+
+    private final class HandlerBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var handler: (@Sendable (URLRequest) -> (Int, Data))?
+
+        func set(_ newHandler: (@Sendable (URLRequest) -> (Int, Data))?) {
+            lock.lock()
+            handler = newHandler
+            lock.unlock()
+        }
+
+        func get() -> (@Sendable (URLRequest) -> (Int, Data))? {
+            lock.lock()
+            defer { lock.unlock() }
+            return handler
+        }
+    }
+
+    private static let handlerBox = HandlerBox()
+
+    static func setHandler(_ newHandler: (@Sendable (URLRequest) -> (Int, Data))?) {
+        handlerBox.set(newHandler)
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        true
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        let activeHandler = Self.handlerBox.get()
+
+        let (status, data) = activeHandler?(request) ?? (500, Data())
+        let response = HTTPURLResponse(
+            url: request.url!,
+            statusCode: status,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "application/json"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}

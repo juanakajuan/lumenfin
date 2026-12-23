@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 public struct DiscoverView: View {
     private struct QueryKey: Hashable, Sendable {
@@ -813,20 +814,65 @@ private struct DiscoverPosterGrid: View {
         VStack(spacing: 18) {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
                 ForEach(items) { meta in
-                    let inLibrary = store.isInLibrary(meta)
+                    let inWatchLater = store.isInWatchLater(meta)
+                    let isFollowing = store.isFollowing(meta)
+                    let inFavorites = store.isInFavorites(meta)
                     let isWatched = store.isMediaWatched(meta)
 
-                    NavigationLink(value: meta) {
-                        PosterCard(meta: meta, showWatchedBadge: isWatched)
+                    ZStack(alignment: .topTrailing) {
+                        NavigationLink(value: meta) {
+                            PosterCard(meta: meta, showWatchedBadge: isWatched)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            store.toggleWatchLater(meta)
+                        } label: {
+                            Image(systemName: inWatchLater ? "bookmark.fill" : "bookmark")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(inWatchLater ? LumenfinTheme.action : Color.white)
+                                .frame(width: 26, height: 26)
+                                .background(
+                                    Circle()
+                                        .fill(Color.black.opacity(0.62))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .padding(6)
+                        .accessibilityLabel(
+                            inWatchLater
+                                ? "Remove \(meta.name) from Watch Later"
+                                : "Add \(meta.name) to Watch Later"
+                        )
                     }
-                    .buttonStyle(.plain)
                     .contextMenu {
                         Button {
-                            store.toggleLibrary(meta)
+                            store.toggleWatchLater(meta)
                         } label: {
                             Label(
-                                inLibrary ? "Remove from Library" : "Add to Library",
-                                systemImage: inLibrary ? "bookmark.slash" : "bookmark.fill"
+                                inWatchLater ? "Remove from Watch Later" : "Add to Watch Later",
+                                systemImage: inWatchLater ? "bookmark.slash" : "bookmark.fill"
+                            )
+                        }
+
+                        if meta.isCalendarSeries {
+                            Button {
+                                store.toggleFollowing(meta)
+                            } label: {
+                                Label(
+                                    isFollowing ? "Unfollow" : "Follow",
+                                    systemImage: isFollowing ? "calendar.badge.minus" : "calendar.badge.plus"
+                                )
+                            }
+                        }
+
+                        Button {
+                            store.toggleFavorites(meta)
+                        } label: {
+                            Label(
+                                inFavorites ? "Remove from Favorites" : "Add to Favorites",
+                                systemImage: inFavorites ? "heart.slash" : "heart"
                             )
                         }
 

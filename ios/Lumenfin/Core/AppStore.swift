@@ -53,11 +53,12 @@ public final class AppStore {
             discoverCacheDirty = true
         }
     }
-    public private(set) var library: [MediaMeta] = [] {
-        didSet {
-            libraryIndexDirty = true
-        }
-    }
+    public private(set) var library: [MediaMeta] = []
+    public private(set) var customLists: [CustomList] = []
+    public private(set) var listItems: [String: ListMembership] = [:]
+    public private(set) var savedMetas: [String: MediaMeta] = [:]
+    public private(set) var localFiles: [MediaMeta] = []
+    public private(set) var libraryMigratedV2: Bool = true
     public private(set) var history: [WatchHistoryEntry] = [] {
         didSet {
             historyIndexDirty = true
@@ -311,6 +312,7 @@ public final class AppStore {
     private var syncToken: String?
     private var syncAccountId: String?
     private var syncCursor: Int64 = 0
+    private var calendarEpisodeCache: [String: [VideoEpisode]] = [:]
 
     @ObservationIgnored internal let addonClient: AddonClient
     @ObservationIgnored private let profileURL: URL
@@ -320,6 +322,9 @@ public final class AppStore {
     @ObservationIgnored private var syncPollTask: Task<Void, Never>?
     @ObservationIgnored private var pendingSaveTask: Task<Void, Never>?
     @ObservationIgnored private var syncGeneration: UInt64 = 0
+    @ObservationIgnored private var syncPending: Bool = false
+    @ObservationIgnored private var syncPendingBackgroundPoll: Bool = true
+    @ObservationIgnored private var syncPendingPushLocal: Bool = false
     @ObservationIgnored private var lastProgressPushTimes: [String: Date] = [:]
     @ObservationIgnored private var pendingRemovedProgress: [String: SyncProgressRecord] = [:]
     @ObservationIgnored private var libraryUpdatedAtMs: [String: Int64] = [:]
@@ -329,8 +334,6 @@ public final class AppStore {
     @ObservationIgnored private var isCheckingReleaseNotifications: Bool = false
     @ObservationIgnored private var releaseCheckGeneration: UInt64 = 0
 
-    @ObservationIgnored private var libraryIndexDirty: Bool = true
-    @ObservationIgnored private var cachedLibraryKeySet: Set<String> = []
     @ObservationIgnored private var historyIndexDirty: Bool = true
     @ObservationIgnored private var cachedHistoryByVideoKey: [String: WatchHistoryEntry] = [:]
     @ObservationIgnored private var cachedLatestHistoryByMediaKey: [String: WatchHistoryEntry] = [:]
@@ -489,7 +492,7 @@ public final class AppStore {
     public func profileCounts(for id: ProfileId) -> ProfileCounts {
         if id == activeProfileId {
             return ProfileCounts(
-                libraryCount: library.count,
+                libraryCount: totalSavedTitlesCount,
                 historyCount: history.count,
                 addonCount: addons.count
             )
@@ -498,7 +501,11 @@ public final class AppStore {
             return ProfileCounts(libraryCount: 0, historyCount: 0, addonCount: 0)
         }
         return ProfileCounts(
-            libraryCount: stored.data.library.count,
+            libraryCount: Self.countSavedTitles(
+                customLists: stored.data.customLists,
+                listItems: stored.data.listItems,
+                localFiles: stored.data.localFiles
+            ),
             historyCount: stored.data.history.count,
             addonCount: stored.data.addons.count
         )
@@ -895,6 +902,7 @@ public final class AppStore {
             }
         }
         if let resolved = primary {
+            enrichStoredMeta(with: resolved)
             enrichHistoryMetadata(with: resolved)
             return resolved
         }
@@ -946,23 +954,19 @@ public final class AppStore {
         let entries = continueWatchingEntries
         guard !entries.isEmpty else { return }
 
-        let libraryByKey = Dictionary(
-            library.map { (Self.libraryKey(kind: $0.kind, id: $0.id), $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        var libraryMetasToApply: [MediaMeta] = []
-        var seenLibraryKeys = Set<String>()
+        var savedMetasToApply: [MediaMeta] = []
+        var seenSavedKeys = Set<String>()
         for entry in entries where entry.needsContinueWatchingMetadataHydration {
-            let key = Self.libraryKey(kind: entry.meta.kind, id: entry.meta.id)
-            if seenLibraryKeys.insert(key).inserted,
-               let libMeta = libraryByKey[key],
-               !libMeta.videos.isEmpty || libMeta.background != nil
+            let key = WatchlistConstants.savedMetaKey(kind: entry.meta.kind, id: entry.meta.id)
+            if seenSavedKeys.insert(key).inserted,
+               let saved = savedMetas[key],
+               !saved.videos.isEmpty || saved.background != nil
             {
-                libraryMetasToApply.append(libMeta)
+                savedMetasToApply.append(saved)
             }
         }
-        if !libraryMetasToApply.isEmpty {
-            enrichHistoryMetadata(with: libraryMetasToApply)
+        if !savedMetasToApply.isEmpty {
+            enrichHistoryMetadata(with: savedMetasToApply)
         }
 
         let remainingEntries = continueWatchingEntries
@@ -1228,25 +1232,23 @@ public final class AppStore {
         defer { calendarLoading = false }
 
         let report = await CalendarEngine.fetchLibrarySeriesMetas(
-            library: library,
+            library: calendarSeries(),
             addons: addons,
             client: addonClient
         )
 
-        var updatedLibrary = library
-        var didUpdate = false
+        var didUpdateSaved = false
         for item in report.updated {
-            if let idx = updatedLibrary.firstIndex(where: { $0.kind == item.kind && $0.id == item.id }) {
-                let current = updatedLibrary[idx]
-                if current.videos != item.videos {
-                    updatedLibrary[idx] = Self.replacingVideos(on: current, with: item.videos)
-                    didUpdate = true
-                }
+            guard !item.videos.isEmpty else { continue }
+            let key = WatchlistConstants.savedMetaKey(kind: item.kind, id: item.id)
+            calendarEpisodeCache[key] = item.videos
+            if let current = savedMetas[key], current.videos != item.videos {
+                savedMetas[key] = Self.replacingVideos(on: current, with: item.videos)
+                didUpdateSaved = true
             }
         }
 
-        if didUpdate {
-            library = updatedLibrary
+        if didUpdateSaved {
             scheduleSave()
         }
 
@@ -1277,15 +1279,22 @@ public final class AppStore {
         let key = EpisodeNotificationEngine.libraryKey(kind: meta.kind, id: meta.id)
         if episodeNotifications.contains(key) {
             episodeNotifications.remove(key)
+            pruneSavedMetaIfOrphaned(kind: meta.kind, id: meta.id)
             scheduleSave()
             await evaluateEpisodeNotifications()
             return false
         }
         episodeNotifications.insert(key)
-        if !isInLibrary(meta) {
-            toggleLibrary(meta)
+        var addedToFollowing = false
+        if !isFollowing(kind: meta.kind, id: meta.id) {
+            addedToFollowing = addToList(WatchlistConstants.followingId, meta: meta, sync: false)
+        } else {
+            upsertSavedMeta(meta)
         }
         scheduleSave()
+        if addedToFollowing {
+            requestListSync()
+        }
         #if canImport(UserNotifications)
         _ = await EpisodeNotificationScheduler.shared.requestAuthorizationIfNeeded()
         #endif
@@ -1295,8 +1304,22 @@ public final class AppStore {
 
     public func evaluateEpisodeNotifications() async {
         let today = CalendarYMD.today()
+        var candidates = calendarSeries()
+        for key in episodeNotifications {
+            let meta: MediaMeta?
+            if let parsed = Self.splitNotificationKey(key) {
+                meta = savedMeta(kind: parsed.kind, id: parsed.id)
+            } else {
+                meta = nil
+            }
+            if let meta,
+               !candidates.contains(where: { $0.kind == meta.kind && $0.id == meta.id })
+            {
+                candidates.append(meta)
+            }
+        }
         let alerts = EpisodeNotificationEngine.collectNewEpisodeAlerts(
-            library: library,
+            library: candidates,
             history: history,
             subscribedKeys: episodeNotifications,
             alreadyNotifiedVideoIds: notifiedEpisodes,
@@ -1304,7 +1327,7 @@ public final class AppStore {
             windowDays: 7
         )
         let upcoming = EpisodeNotificationEngine.collectUpcomingEpisodeAlerts(
-            library: library,
+            library: candidates,
             history: history,
             subscribedKeys: episodeNotifications,
             today: today,
@@ -1341,11 +1364,20 @@ public final class AppStore {
         return notifiedReleases.contains(key)
     }
 
+    public func releaseNotificationMetas() -> [MediaMeta] {
+        Self.releaseNotificationMetas(
+            releaseNotifications: releaseNotifications,
+            savedMetas: savedMetas,
+            legacyLibrary: library,
+            history: history
+        )
+    }
+
     public func pendingReleaseTargets(
         onlyKey: String? = nil
     ) -> [DigitalReleaseNotificationEngine.ReleaseTarget] {
         DigitalReleaseNotificationEngine.collectPendingTargets(
-            library: library,
+            library: releaseNotificationMetas(),
             history: history,
             subscribedKeys: releaseNotifications,
             alreadyNotifiedKeys: notifiedReleases,
@@ -1359,16 +1391,23 @@ public final class AppStore {
         if releaseNotifications.contains(key) {
             releaseNotifications.remove(key)
             notifiedReleases.remove(key)
+            pruneSavedMetaIfOrphaned(kind: meta.kind, id: meta.id)
             scheduleSave()
             updateReleaseBackgroundRefreshSchedule()
             return false
         }
         releaseNotifications.insert(key)
         notifiedReleases.remove(key)
-        if !isInLibrary(meta) {
-            toggleLibrary(meta)
+        var addedToWatchLater = false
+        if !isInWatchLater(kind: meta.kind, id: meta.id) {
+            addedToWatchLater = addToList(WatchlistConstants.watchLaterId, meta: meta, sync: false)
+        } else {
+            upsertSavedMeta(meta)
         }
         scheduleSave()
+        if addedToWatchLater {
+            requestListSync()
+        }
         #if canImport(UserNotifications)
         _ = await DigitalReleaseNotificationScheduler.shared.requestAuthorizationIfNeeded()
         #endif
@@ -1492,8 +1531,14 @@ public final class AppStore {
         }
 
         let activeData = activeProfile.data
+        let releaseMetas = Self.releaseNotificationMetas(
+            releaseNotifications: activeData.releaseNotifications,
+            savedMetas: activeData.savedMetas,
+            legacyLibrary: activeData.library,
+            history: activeData.history
+        )
         let targets = DigitalReleaseNotificationEngine.collectPendingTargets(
-            library: activeData.library,
+            library: releaseMetas,
             history: activeData.history,
             subscribedKeys: activeData.releaseNotifications,
             alreadyNotifiedKeys: activeData.notifiedReleases
@@ -1534,8 +1579,14 @@ public final class AppStore {
                         }
                         Self.writeProfile(updatedStore, to: resolvedURL)
                         let refreshed = updatedStore.profiles[index].data
+                        let refreshedMetas = Self.releaseNotificationMetas(
+                            releaseNotifications: refreshed.releaseNotifications,
+                            savedMetas: refreshed.savedMetas,
+                            legacyLibrary: refreshed.library,
+                            history: refreshed.history
+                        )
                         let remaining = DigitalReleaseNotificationEngine.collectPendingTargets(
-                            library: refreshed.library,
+                            library: refreshedMetas,
                             history: refreshed.history,
                             subscribedKeys: refreshed.releaseNotifications,
                             alreadyNotifiedKeys: refreshed.notifiedReleases
@@ -1578,7 +1629,7 @@ public final class AppStore {
             headers: baseStream.headers,
             subtitles: localSubs
         )
-        let meta = library.first(where: { $0.id == item.metaId && $0.kind == item.metaKind }) ?? item.asMediaMeta()
+        let meta = savedMeta(kind: item.metaKind, id: item.metaId) ?? item.asMediaMeta()
         let episode = item.asEpisode()
         startPlayback(meta: meta, episode: episode, stream: stream)
         return true
@@ -1586,7 +1637,7 @@ public final class AppStore {
 
     public func monthCalendarEpisodes(year: Int, month: Int) -> [Int: [CalendarEpisode]] {
         CalendarEngine.collectMonthEpisodes(
-            library: library,
+            library: calendarSeries(),
             history: history,
             year: year,
             month: month
@@ -1597,79 +1648,501 @@ public final class AppStore {
         windowDays: Int = 14
     ) -> (upcoming: [CalendarEpisode], recent: [CalendarEpisode]) {
         CalendarEngine.collectUpcomingAndRecent(
-            library: library,
+            library: calendarSeries(),
             history: history,
             windowDays: windowDays
         )
     }
 
-    private func ensureLibraryIndex() {
-        let currentLibrary = library
-        guard libraryIndexDirty else { return }
-        libraryIndexDirty = false
-        var keys = Set<String>()
-        keys.reserveCapacity(currentLibrary.count)
-        for meta in currentLibrary {
-            keys.insert(Self.libraryKey(kind: meta.kind, id: meta.id))
+    public func isActiveListId(_ listId: String) -> Bool {
+        Self.isActiveListId(listId, customLists: customLists)
+    }
+
+    public func isInList(_ listId: String, kind: String, id: String) -> Bool {
+        guard isActiveListId(listId) else { return false }
+        let key = WatchlistConstants.listItemKey(listId: listId, kind: kind, id: id)
+        return listItems[key]?.removed == false
+    }
+
+    public func isInList(_ listId: String, meta: MediaMeta) -> Bool {
+        isInList(listId, kind: meta.kind, id: meta.id)
+    }
+
+    public func isInWatchLater(kind: String, id: String) -> Bool {
+        isInList(WatchlistConstants.watchLaterId, kind: kind, id: id)
+    }
+
+    public func isInWatchLater(_ meta: MediaMeta) -> Bool {
+        isInWatchLater(kind: meta.kind, id: meta.id)
+    }
+
+    public func isFollowing(kind: String, id: String) -> Bool {
+        isInList(WatchlistConstants.followingId, kind: kind, id: id)
+    }
+
+    public func isFollowing(_ meta: MediaMeta) -> Bool {
+        isFollowing(kind: meta.kind, id: meta.id)
+    }
+
+    public func isInFavorites(kind: String, id: String) -> Bool {
+        isInList(WatchlistConstants.favoritesId, kind: kind, id: id)
+    }
+
+    public func isInFavorites(_ meta: MediaMeta) -> Bool {
+        isInFavorites(kind: meta.kind, id: meta.id)
+    }
+
+    public func listsContaining(kind: String, id: String) -> [String] {
+        var result: [String] = []
+        for builtin in [WatchlistConstants.watchLaterId, WatchlistConstants.followingId, WatchlistConstants.favoritesId] {
+            if isInList(builtin, kind: kind, id: id) {
+                result.append(builtin)
+            }
         }
-        cachedLibraryKeySet = keys
+        for custom in activeCustomLists where isInList(custom.id, kind: kind, id: id) {
+            result.append(custom.id)
+        }
+        return result
     }
 
-    public func isInLibrary(_ meta: MediaMeta) -> Bool {
-        ensureLibraryIndex()
-        return cachedLibraryKeySet.contains(Self.libraryKey(kind: meta.kind, id: meta.id))
+    public func listsContaining(_ meta: MediaMeta) -> [String] {
+        listsContaining(kind: meta.kind, id: meta.id)
     }
 
-    public func toggleLibrary(_ meta: MediaMeta) {
-        let key = Self.libraryKey(kind: meta.kind, id: meta.id)
-        let nowMs = Self.epochMilliseconds(Date())
-        let removed: Bool
-        if let index = library.firstIndex(where: { $0.kind == meta.kind && $0.id == meta.id }) {
-            library.remove(at: index)
-            libraryUpdatedAtMs.removeValue(forKey: key)
-            libraryRemovedAtMs[key] = nowMs
-            removed = true
+    public var activeCustomLists: [CustomList] {
+        customLists
+            .filter { !$0.removed }
+            .sorted { lhs, rhs in
+                if lhs.position != rhs.position {
+                    return lhs.position < rhs.position
+                }
+                let nameOrder = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
+                if nameOrder != .orderedSame {
+                    return nameOrder == .orderedAscending
+                }
+                return lhs.id < rhs.id
+            }
+    }
+
+    public func customList(byId id: String) -> CustomList? {
+        customLists.first { $0.id == id && !$0.removed }
+    }
+
+    public func savedMeta(kind: String, id: String) -> MediaMeta? {
+        savedMetas[WatchlistConstants.savedMetaKey(kind: kind, id: id)]
+    }
+
+    public var allSavedMetas: [MediaMeta] {
+        Array(savedMetas.values) + localFiles
+    }
+
+    public func upsertSavedMeta(_ meta: MediaMeta) {
+        Self.upsertMetaIntoMap(&savedMetas, meta: meta)
+    }
+
+    public func enrichStoredMeta(with fresh: MediaMeta) {
+        let key = WatchlistConstants.savedMetaKey(kind: fresh.kind, id: fresh.id)
+        var didChange = false
+        if let existing = savedMetas[key] {
+            let merged = existing.mergedPreservingRicher(with: fresh)
+            if merged != existing {
+                savedMetas[key] = merged
+                didChange = true
+            }
+        }
+        for index in localFiles.indices where localFiles[index].kind == fresh.kind && localFiles[index].id == fresh.id {
+            let merged = localFiles[index].mergedPreservingRicher(with: fresh)
+            if merged != localFiles[index] {
+                localFiles[index] = merged
+                didChange = true
+            }
+        }
+        if didChange {
+            scheduleSave()
+        }
+    }
+
+    public func pruneSavedMetaIfOrphaned(kind: String, id: String) {
+        let stillInList = listItems.values.contains { item in
+            !item.removed
+                && item.kind == kind
+                && item.metaId == id
+                && isActiveListId(item.listId)
+        }
+        if stillInList {
+            return
+        }
+        let colonKey = WatchlistConstants.savedMetaKey(kind: kind, id: id)
+        let doubleColonKey = Self.libraryKey(kind: kind, id: id)
+        if episodeNotifications.contains(doubleColonKey)
+            || episodeNotifications.contains(colonKey)
+            || releaseNotifications.contains(doubleColonKey)
+            || releaseNotifications.contains(colonKey)
+        {
+            return
+        }
+        savedMetas.removeValue(forKey: colonKey)
+    }
+
+    public func listMetas(for listId: String) -> [(meta: MediaMeta, addedAtMs: Int64)] {
+        guard isActiveListId(listId) else { return [] }
+        var items: [(meta: MediaMeta, addedAtMs: Int64)] = []
+        for item in listItems.values where !item.removed && item.listId == listId {
+            let resolvedMeta: MediaMeta
+            if let saved = savedMeta(kind: item.kind, id: item.metaId) {
+                resolvedMeta = saved
+            } else if let hist = history.first(where: { $0.meta.kind == item.kind && $0.meta.id == item.metaId }) {
+                resolvedMeta = hist.meta
+            } else {
+                resolvedMeta = MediaMeta(id: item.metaId, kind: item.kind, name: item.metaId)
+            }
+            items.append((meta: resolvedMeta, addedAtMs: item.addedAtMs))
+        }
+        items.sort { lhs, rhs in
+            if lhs.addedAtMs != rhs.addedAtMs {
+                return lhs.addedAtMs > rhs.addedAtMs
+            }
+            if lhs.meta.id != rhs.meta.id {
+                return lhs.meta.id < rhs.meta.id
+            }
+            return lhs.meta.kind < rhs.meta.kind
+        }
+        return items
+    }
+
+    public func listItemCount(for listId: String) -> Int {
+        guard isActiveListId(listId) else { return 0 }
+        return listItems.values.reduce(into: 0) { count, item in
+            if !item.removed && item.listId == listId {
+                count += 1
+            }
+        }
+    }
+
+    public var totalSavedTitlesCount: Int {
+        Self.countSavedTitles(customLists: customLists, listItems: listItems, localFiles: localFiles)
+    }
+
+    public func resolveWatchlistView(_ view: WatchlistViewSelection) -> WatchlistViewSelection {
+        switch view {
+        case .custom(let id):
+            return customList(byId: id) == nil ? .watchLater : view
+        case .localFiles:
+            return localFiles.isEmpty ? .watchLater : view
+        default:
+            return view
+        }
+    }
+
+    @discardableResult
+    public func addToList(
+        _ listId: String,
+        meta: MediaMeta,
+        nowMs: Int64? = nil,
+        sync: Bool = true
+    ) -> Bool {
+        guard isActiveListId(listId) else { return false }
+        guard !meta.kind.isEmpty, meta.kind != "local", !meta.id.isEmpty else { return false }
+
+        let ts = Self.resolvedTimestampMs(nowMs)
+        upsertSavedMeta(meta)
+        let key = WatchlistConstants.listItemKey(listId: listId, kind: meta.kind, id: meta.id)
+        let prevUpdated: Int64
+        if let existing = listItems[key] {
+            if !existing.removed {
+                return false
+            }
+            prevUpdated = existing.updatedAtMs
         } else {
-            library.insert(meta, at: 0)
-            libraryUpdatedAtMs[key] = nowMs
-            libraryRemovedAtMs.removeValue(forKey: key)
-            removed = false
+            prevUpdated = 0
         }
-        saveProfile()
-
-        guard isSyncSignedIn else { return }
-        let record = SyncLibraryRecord(
+        let updatedTs = max(ts, prevUpdated &+ 1)
+        listItems[key] = ListMembership(
+            listId: listId,
             kind: meta.kind,
             metaId: meta.id,
-            title: meta.name,
-            poster: meta.poster?.absoluteString,
-            removed: removed,
-            updatedAtMs: nowMs
+            addedAtMs: ts,
+            updatedAtMs: updatedTs,
+            removed: false
         )
-        pushLibraryRecordsInBackground([record])
+        if listId == WatchlistConstants.followingId {
+            calendarLastUpdated = nil
+        }
+        saveProfile()
+        if sync {
+            requestListSync()
+        }
+        return true
     }
 
-    public func sortedLibrary(kindFilter: String?, sort: LibrarySort) -> [MediaMeta] {
-        let trimmedFilter = kindFilter?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let filtered: [MediaMeta]
-        if let trimmedFilter, !trimmedFilter.isEmpty, trimmedFilter.lowercased() != "all" {
-            filtered = library.filter { $0.kind == trimmedFilter }
-        } else {
-            filtered = library
+    @discardableResult
+    public func removeFromList(
+        _ listId: String,
+        kind: String,
+        id: String,
+        nowMs: Int64? = nil,
+        sync: Bool = true
+    ) -> Bool {
+        let key = WatchlistConstants.listItemKey(listId: listId, kind: kind, id: id)
+        guard var existing = listItems[key], !existing.removed else { return false }
+        let ts = Self.resolvedTimestampMs(nowMs)
+        existing.removed = true
+        existing.updatedAtMs = max(ts, existing.updatedAtMs &+ 1)
+        listItems[key] = existing
+        pruneSavedMetaIfOrphaned(kind: kind, id: id)
+        if listId == WatchlistConstants.followingId {
+            calendarLastUpdated = nil
+        }
+        saveProfile()
+        if sync {
+            requestListSync()
+        }
+        return true
+    }
+
+    @discardableResult
+    public func toggleListItem(
+        _ listId: String,
+        meta: MediaMeta,
+        nowMs: Int64? = nil
+    ) -> Bool {
+        if isInList(listId, kind: meta.kind, id: meta.id) {
+            removeFromList(listId, kind: meta.kind, id: meta.id, nowMs: nowMs)
+            return false
+        }
+        return addToList(listId, meta: meta, nowMs: nowMs)
+    }
+
+    @discardableResult
+    public func toggleWatchLater(_ meta: MediaMeta, nowMs: Int64? = nil) -> Bool {
+        toggleListItem(WatchlistConstants.watchLaterId, meta: meta, nowMs: nowMs)
+    }
+
+    @discardableResult
+    public func toggleFollowing(_ meta: MediaMeta, nowMs: Int64? = nil) -> Bool {
+        toggleListItem(WatchlistConstants.followingId, meta: meta, nowMs: nowMs)
+    }
+
+    @discardableResult
+    public func toggleFavorites(_ meta: MediaMeta, nowMs: Int64? = nil) -> Bool {
+        toggleListItem(WatchlistConstants.favoritesId, meta: meta, nowMs: nowMs)
+    }
+
+    @discardableResult
+    public func createCustomList(
+        name: String,
+        attachMeta: MediaMeta? = nil,
+        nowMs: Int64? = nil
+    ) throws -> CustomList {
+        let cleanName = try Self.validateCustomListName(name, customLists: customLists, excludeId: nil)
+        let ts = Self.resolvedTimestampMs(nowMs)
+        var newId = ProfileId.generateRandomHexId(prefix: "list")
+        while WatchlistConstants.isBuiltinListId(newId) || customLists.contains(where: { $0.id == newId }) {
+            newId = ProfileId.generateRandomHexId(prefix: "list")
+        }
+        let nextPosition = (customLists.filter { !$0.removed }.map(\.position).max().map { $0 &+ 1 }) ?? 0
+        let list = CustomList(
+            id: newId,
+            name: cleanName,
+            position: nextPosition,
+            updatedAtMs: ts,
+            removed: false
+        )
+        customLists.append(list)
+        if let attachMeta {
+            _ = addToList(list.id, meta: attachMeta, nowMs: ts, sync: false)
+        }
+        saveProfile()
+        requestListSync()
+        return list
+    }
+
+    public func renameCustomList(
+        id: String,
+        newName: String,
+        nowMs: Int64? = nil
+    ) throws {
+        guard !WatchlistConstants.isBuiltinListId(id) else {
+            throw CustomListError.builtinCannotBeRenamed
+        }
+        let cleanName = try Self.validateCustomListName(newName, customLists: customLists, excludeId: id)
+        guard let index = customLists.firstIndex(where: { $0.id == id && !$0.removed }) else {
+            throw CustomListError.listNotFound
+        }
+        let ts = Self.resolvedTimestampMs(nowMs)
+        customLists[index].name = cleanName
+        customLists[index].updatedAtMs = max(ts, customLists[index].updatedAtMs &+ 1)
+        saveProfile()
+        requestListSync()
+    }
+
+    @discardableResult
+    public func deleteCustomList(
+        id: String,
+        nowMs: Int64? = nil
+    ) -> Bool {
+        guard !WatchlistConstants.isBuiltinListId(id) else { return false }
+        guard let index = customLists.firstIndex(where: { $0.id == id && !$0.removed }) else {
+            return false
+        }
+        let ts = Self.resolvedTimestampMs(nowMs)
+        customLists[index].removed = true
+        customLists[index].updatedAtMs = max(ts, customLists[index].updatedAtMs &+ 1)
+
+        var affected: [(kind: String, id: String)] = []
+        for (key, var item) in listItems where item.listId == id && !item.removed {
+            item.removed = true
+            item.updatedAtMs = max(ts, item.updatedAtMs &+ 1)
+            listItems[key] = item
+            affected.append((kind: item.kind, id: item.metaId))
+        }
+        for pair in affected {
+            pruneSavedMetaIfOrphaned(kind: pair.kind, id: pair.id)
+        }
+        saveProfile()
+        requestListSync()
+        return true
+    }
+
+    public func addLocalFile(_ meta: MediaMeta) {
+        localFiles.removeAll { $0.kind == meta.kind && $0.id == meta.id }
+        localFiles.insert(meta, at: 0)
+        saveProfile()
+    }
+
+    @discardableResult
+    public func removeLocalFile(kind: String, id: String) -> Bool {
+        let before = localFiles.count
+        localFiles.removeAll { $0.kind == kind && $0.id == id }
+        let removed = localFiles.count < before
+        if removed {
+            saveProfile()
+        }
+        return removed
+    }
+
+    @discardableResult
+    public func applyWatchLaterAutoTransition(
+        meta: MediaMeta,
+        startedOrWatched: Bool,
+        watched: Bool,
+        nowMs: Int64? = nil
+    ) -> WatchLaterTransition {
+        guard isInWatchLater(kind: meta.kind, id: meta.id) else {
+            return .none
+        }
+        let ts = Self.resolvedTimestampMs(nowMs)
+        if meta.isCalendarSeries && startedOrWatched {
+            _ = addToList(WatchlistConstants.followingId, meta: meta, nowMs: ts, sync: false)
+            _ = removeFromList(WatchlistConstants.watchLaterId, kind: meta.kind, id: meta.id, nowMs: ts, sync: false)
+            calendarLastUpdated = nil
+            return .movedSeriesToFollowing
+        }
+        if !meta.isCalendarSeries && watched {
+            _ = removeFromList(WatchlistConstants.watchLaterId, kind: meta.kind, id: meta.id, nowMs: ts, sync: false)
+            return .removedCompletedMovie
+        }
+        return .none
+    }
+
+    public func calendarSeries() -> [MediaMeta] {
+        var order: [String] = []
+        var best: [String: (meta: MediaMeta, fromSaved: Bool)] = [:]
+
+        func consider(_ rawMeta: MediaMeta, fromSaved: Bool) {
+            guard rawMeta.isCalendarSeries else { return }
+            let key = WatchlistConstants.savedMetaKey(kind: rawMeta.kind, id: rawMeta.id)
+            var candidate = rawMeta
+            if candidate.videos.isEmpty, let cachedVideos = calendarEpisodeCache[key], !cachedVideos.isEmpty {
+                candidate = Self.replacingVideos(on: candidate, with: cachedVideos)
+            }
+            if let existing = best[key] {
+                let isBetter = candidate.videos.count > existing.meta.videos.count
+                    || (candidate.videos.count == existing.meta.videos.count && fromSaved && !existing.fromSaved)
+                if isBetter {
+                    best[key] = (meta: candidate, fromSaved: fromSaved)
+                }
+            } else {
+                order.append(key)
+                best[key] = (meta: candidate, fromSaved: fromSaved)
+            }
         }
 
-        guard filtered.count > 1 else { return filtered }
+        for (meta, _) in listMetas(for: WatchlistConstants.followingId) {
+            consider(meta, fromSaved: true)
+        }
+        for entry in history where !entry.watched && entry.meta.isCalendarSeries {
+            consider(entry.meta, fromSaved: false)
+            if let saved = savedMeta(kind: entry.meta.kind, id: entry.meta.id) {
+                consider(saved, fromSaved: true)
+            }
+        }
+
+        return order.compactMap { best[$0]?.meta }
+    }
+
+    @discardableResult
+    public func migrateLegacyLibraryToLists(nowMs: Int64 = 0) -> Bool {
+        var snapshot = currentProfileData()
+        let migrated = Self.migrateLegacyLibraryFields(&snapshot, nowMs: nowMs)
+        if migrated {
+            library = snapshot.library
+            libraryUpdatedAtMs = snapshot.libraryUpdatedAtMs
+            libraryRemovedAtMs = snapshot.libraryRemovedAtMs
+            customLists = snapshot.customLists
+            listItems = snapshot.listItems
+            savedMetas = snapshot.savedMetas
+            localFiles = snapshot.localFiles
+            libraryMigratedV2 = snapshot.libraryMigratedV2
+            saveProfile()
+        }
+        return migrated
+    }
+
+    public func sortedListMetas(
+        for view: WatchlistViewSelection,
+        kindFilter: String?,
+        sort: LibrarySort
+    ) -> [MediaMeta] {
+        let resolvedView = resolveWatchlistView(view)
+        let baseEntries: [(meta: MediaMeta, addedAtMs: Int64)]
+        switch resolvedView {
+        case .watchLater:
+            baseEntries = listMetas(for: WatchlistConstants.watchLaterId)
+        case .following:
+            baseEntries = listMetas(for: WatchlistConstants.followingId)
+        case .favorites:
+            baseEntries = listMetas(for: WatchlistConstants.favoritesId)
+        case .custom(let listId):
+            baseEntries = listMetas(for: listId)
+        case .localFiles:
+            baseEntries = localFiles.enumerated().map { idx, meta in
+                (meta: meta, addedAtMs: Int64(localFiles.count - idx))
+            }
+        }
+
+        let trimmedFilter = kindFilter?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered: [(meta: MediaMeta, addedAtMs: Int64)]
+        if let trimmedFilter, !trimmedFilter.isEmpty, trimmedFilter.lowercased() != "all" {
+            filtered = baseEntries.filter { $0.meta.kind == trimmedFilter }
+        } else {
+            filtered = baseEntries
+        }
+
+        guard filtered.count > 1 else { return filtered.map(\.meta) }
 
         switch sort {
+        case .lastAdded:
+            return filtered.sorted { lhs, rhs in
+                if lhs.addedAtMs != rhs.addedAtMs {
+                    return lhs.addedAtMs > rhs.addedAtMs
+                }
+                return lhs.meta.name.localizedCaseInsensitiveCompare(rhs.meta.name) == .orderedAscending
+            }.map(\.meta)
+
         case .name, .nameReverse:
             let order: ComparisonResult = sort == .name ? .orderedAscending : .orderedDescending
-            return filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == order }
-
-        case .lastAdded:
-            return filtered.map { meta in
-                let key = Self.libraryKey(kind: meta.kind, id: meta.id)
-                return (meta: meta, added: libraryUpdatedAtMs[key] ?? 0)
-            }.sorted { $0.added > $1.added }.map(\.meta)
+            return filtered.map(\.meta).sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == order }
 
         case .timesWatched:
             var counts: [String: Int] = [:]
@@ -1677,9 +2150,9 @@ public final class AppStore {
                 let key = Self.libraryKey(kind: entry.meta.kind, id: entry.meta.id)
                 counts[key, default: 0] += entry.timesWatched
             }
-            return filtered.map { meta in
-                let key = Self.libraryKey(kind: meta.kind, id: meta.id)
-                return (meta: meta, times: counts[key] ?? 0)
+            return filtered.map { item in
+                let key = Self.libraryKey(kind: item.meta.kind, id: item.meta.id)
+                return (meta: item.meta, times: counts[key] ?? 0)
             }.sorted { lhs, rhs in
                 if lhs.times != rhs.times { return lhs.times > rhs.times }
                 return lhs.meta.name.localizedCaseInsensitiveCompare(rhs.meta.name) == .orderedAscending
@@ -1705,9 +2178,9 @@ public final class AppStore {
                 return true
             }
 
-            return filtered.map { meta in
-                let key = Self.libraryKey(kind: meta.kind, id: meta.id)
-                return (meta: meta, date: latest[key] ?? .distantPast, watched: watched(meta))
+            return filtered.map { item in
+                let key = Self.libraryKey(kind: item.meta.kind, id: item.meta.id)
+                return (meta: item.meta, date: latest[key] ?? .distantPast, watched: watched(item.meta))
             }.sorted { lhs, rhs in
                 if lhs.watched != rhs.watched { return sort == .watched ? lhs.watched : rhs.watched }
                 if lhs.date != rhs.date { return lhs.date > rhs.date }
@@ -1936,13 +2409,24 @@ public final class AppStore {
         updatedHistory.insert(entry, at: 0)
         history = updatedHistory
         pendingRemovedProgress.removeValue(forKey: entry.id)
-        if immediateSync {
+
+        let startedOrWatched = resolvedWatched || sanitizedPosition > 0
+        let transition = applyWatchLaterAutoTransition(
+            meta: meta,
+            startedOrWatched: startedOrWatched,
+            watched: resolvedWatched
+        )
+        if immediateSync || transition != .none {
             saveProfile()
         } else {
             scheduleSave()
         }
 
-        pushProgressIfNeeded(for: entry, immediate: immediateSync)
+        if transition != .none {
+            requestListSync()
+        } else {
+            pushProgressIfNeeded(for: entry, immediate: immediateSync)
+        }
     }
 
     public func markWatched(meta: MediaMeta, episode: VideoEpisode?, watched: Bool) {
@@ -1990,9 +2474,17 @@ public final class AppStore {
         updatedHistory.insert(entry, at: 0)
         history = updatedHistory
         pendingRemovedProgress.removeValue(forKey: entry.id)
-        scheduleSave()
 
-        pushProgressIfNeeded(for: entry, immediate: true)
+        let transition: WatchLaterTransition = watched
+            ? applyWatchLaterAutoTransition(meta: meta, startedOrWatched: true, watched: true)
+            : .none
+        if transition != .none {
+            saveProfile()
+            requestListSync()
+        } else {
+            scheduleSave()
+            pushProgressIfNeeded(for: entry, immediate: true)
+        }
     }
 
     public func markSeriesWatched(meta: MediaMeta, watched: Bool) {
@@ -2082,10 +2574,18 @@ public final class AppStore {
         updatedHistory.insert(contentsOf: newEntries, at: 0)
         updatedHistory.sort { $0.updatedAt > $1.updatedAt }
         history = updatedHistory
-        scheduleSave()
 
-        if isSyncSignedIn && !syncRecords.isEmpty {
-            pushProgressBatchInBackground(syncRecords)
+        let transition: WatchLaterTransition = watched
+            ? applyWatchLaterAutoTransition(meta: meta, startedOrWatched: true, watched: true)
+            : .none
+        if transition != .none {
+            saveProfile()
+            requestListSync()
+        } else {
+            scheduleSave()
+            if isSyncSignedIn && !syncRecords.isEmpty {
+                pushProgressBatchInBackground(syncRecords)
+            }
         }
     }
 
@@ -2308,72 +2808,154 @@ public final class AppStore {
         }
     }
 
-    public func syncNow(backgroundPoll: Bool = false) async {
+    public struct SyncPushPayload: Equatable, Sendable {
+        public let progress: [SyncProgressRecord]
+        public let library: [SyncLibraryRecord]
+        public let lists: [SyncListRecord]
+        public let listItems: [SyncListItemRecord]
+
+        public var isEmpty: Bool {
+            progress.isEmpty && library.isEmpty && lists.isEmpty && listItems.isEmpty
+        }
+    }
+
+    public struct SyncMergeSummary: Equatable, Sendable {
+        public var progressUpdated: Int = 0
+        public var progressRemoved: Int = 0
+        public var listsUpdated: Int = 0
+        public var listItemsAdded: Int = 0
+        public var listItemsRemoved: Int = 0
+    }
+
+    public func syncNow(backgroundPoll: Bool = false, pushLocal: Bool = true) async {
         guard isSyncSignedIn, let token = syncToken else { return }
-        guard !isSyncing else { return }
+        if isSyncing {
+            syncPending = true
+            if !backgroundPoll {
+                syncPendingBackgroundPoll = false
+            }
+            if pushLocal {
+                syncPendingPushLocal = true
+            }
+            return
+        }
 
         let generation = syncGeneration
+        isSyncing = true
+        syncPending = false
+        syncPendingBackgroundPoll = true
+        syncPendingPushLocal = false
         if !backgroundPoll {
-            isSyncing = true
             syncErrorMessage = nil
         }
-        defer {
-            if !backgroundPoll && syncGeneration == generation {
-                isSyncing = false
-            }
-        }
+
+        var needsFollowupPush = false
+        var shouldDrainFollowup = false
 
         do {
             let client = try resolvedSyncClient(for: syncServerURL)
             await client.setAuthToken(token)
 
             let initialCursor = syncCursor
-            var didPushInitial = false
+            let payload = buildPushPayload()
+            var didPush = false
+            var resolvedDelta: SyncPullResponse
+
             if initialCursor == 0 {
-                let localProgress = localProgressRecords()
-                let localLibrary = localLibraryRecords()
-                if !localProgress.isEmpty || !localLibrary.isEmpty {
-                    _ = try await client.pushBatch(progress: localProgress, library: localLibrary)
+                let initialPull = try await client.pull(since: 0)
+                guard syncGeneration == generation else { return }
+
+                if initialPull.cursor == 0 && !payload.isEmpty {
+                    _ = try await client.pushBatch(
+                        progress: payload.progress,
+                        library: payload.library,
+                        lists: payload.lists,
+                        listItems: payload.listItems
+                    )
                     guard syncGeneration == generation else { return }
-                    didPushInitial = true
+                    didPush = true
+                    resolvedDelta = try await client.pull(since: 0)
+                    guard syncGeneration == generation else { return }
+                } else {
+                    resolvedDelta = initialPull
+                    needsFollowupPush = !payload.isEmpty
+                        || (initialPull.lists.isEmpty
+                            && initialPull.listItems.isEmpty
+                            && !initialPull.library.isEmpty)
+                }
+            } else {
+                if pushLocal && !payload.isEmpty {
+                    _ = try await client.pushBatch(
+                        progress: payload.progress,
+                        library: payload.library,
+                        lists: payload.lists,
+                        listItems: payload.listItems
+                    )
+                    guard syncGeneration == generation else { return }
+                    didPush = true
+                }
+                resolvedDelta = try await client.pull(since: initialCursor)
+                guard syncGeneration == generation else { return }
+            }
+
+            let hadChanges = !resolvedDelta.progress.isEmpty
+                || !resolvedDelta.library.isEmpty
+                || !resolvedDelta.lists.isEmpty
+                || !resolvedDelta.listItems.isEmpty
+            let cursorAdvanced = resolvedDelta.cursor > syncCursor
+            let summary = applySyncPull(resolvedDelta)
+            let listsChanged = summary.listsUpdated > 0
+                || summary.listItemsAdded > 0
+                || summary.listItemsRemoved > 0
+            if listsChanged {
+                calendarLastUpdated = nil
+            }
+
+            if syncGeneration == generation {
+                isSyncing = false
+                shouldDrainFollowup = true
+            }
+
+            if !(backgroundPoll && !hadChanges && !cursorAdvanced && !didPush) {
+                let now = Date()
+                lastSyncDate = now
+                lastSyncedAtMs = Self.epochMilliseconds(now)
+                syncErrorMessage = nil
+                if hadChanges || cursorAdvanced || didPush {
+                    scheduleSave()
+                }
+                if !backgroundPoll {
+                    syncStatusMessage = "Synced."
                 }
             }
-
-            let delta = try await client.pull(since: initialCursor)
-            guard syncGeneration == generation else { return }
-
-            let hasRemoteChanges = !delta.progress.isEmpty || !delta.library.isEmpty
-            let cursorAdvanced = delta.cursor > syncCursor
-
-            if !delta.progress.isEmpty {
-                applyRemoteProgress(delta.progress)
-            }
-            if !delta.library.isEmpty {
-                applyRemoteLibrary(delta.library)
-            }
-            if cursorAdvanced {
-                syncCursor = delta.cursor
-            }
-
-            if backgroundPoll && !hasRemoteChanges && !cursorAdvanced && !didPushInitial {
-                return
-            }
-
-            let now = Date()
-            lastSyncDate = now
-            lastSyncedAtMs = Self.epochMilliseconds(now)
-            syncErrorMessage = nil
-            if hasRemoteChanges || cursorAdvanced || didPushInitial {
-                scheduleSave()
-            }
-            if !backgroundPoll {
-                syncStatusMessage = "Synced."
-            }
         } catch is CancellationError {
+            if syncGeneration == generation {
+                isSyncing = false
+            }
             return
         } catch {
             guard syncGeneration == generation else { return }
+            isSyncing = false
             syncErrorMessage = error.localizedDescription
+            shouldDrainFollowup = syncPending
+        }
+
+        if shouldDrainFollowup && syncGeneration == generation && (syncPending || needsFollowupPush) {
+            let nextBackground = syncPending ? syncPendingBackgroundPoll : true
+            let nextPush = syncPending ? (syncPendingPushLocal || needsFollowupPush) : true
+            syncPending = false
+            syncPendingBackgroundPoll = true
+            syncPendingPushLocal = false
+            Task { @MainActor [weak self] in
+                await self?.syncNow(backgroundPoll: nextBackground, pushLocal: nextPush)
+            }
+        }
+    }
+
+    private func requestListSync() {
+        guard isSyncSignedIn else { return }
+        Task { @MainActor [weak self] in
+            await self?.syncNow(backgroundPoll: true, pushLocal: true)
         }
     }
 
@@ -2446,6 +3028,9 @@ public final class AppStore {
         syncGeneration &+= 1
         let generation = syncGeneration
         isSyncing = true
+        syncPending = false
+        syncPendingBackgroundPoll = true
+        syncPendingPushLocal = false
         defer {
             if syncGeneration == generation {
                 isSyncing = false
@@ -2488,6 +3073,7 @@ public final class AppStore {
             } else {
                 syncSummary = nil
             }
+            let exportedSavedMetas = Array(stored.data.savedMetas.values) + stored.data.localFiles
             return ExportProfileSummary(
                 id: stored.meta.id,
                 name: stored.meta.name,
@@ -2497,7 +3083,9 @@ public final class AppStore {
                 lockTimeout: stored.meta.lockTimeout,
                 syncAccount: syncSummary,
                 addons: stored.data.addons,
-                library: stored.data.library,
+                library: exportedSavedMetas.isEmpty ? stored.data.library : exportedSavedMetas,
+                customLists: stored.data.customLists.filter { !$0.removed },
+                listItems: stored.data.listItems.values.filter { !$0.removed },
                 history: stored.data.history,
                 searchHistory: stored.data.searchHistory
             )
@@ -2573,7 +3161,7 @@ public final class AppStore {
                 if self.activePlayback != nil {
                     continue
                 }
-                await self.syncNow(backgroundPoll: true)
+                await self.syncNow(backgroundPoll: true, pushLocal: false)
             }
         }
     }
@@ -2592,6 +3180,9 @@ public final class AppStore {
         syncAccountId = nil
         syncCursor = 0
         isSyncing = false
+        syncPending = false
+        syncPendingBackgroundPoll = true
+        syncPendingPushLocal = false
         lastSyncDate = nil
         lastSyncedAtMs = nil
         syncStatusMessage = nil
@@ -2616,6 +3207,9 @@ public final class AppStore {
         syncEmail = Self.normalizedOptionalString(session.account.email)
         syncAccountId = Self.normalizedOptionalString(session.account.id)
         syncCursor = 0
+        syncPending = false
+        syncPendingBackgroundPoll = true
+        syncPendingPushLocal = false
         lastProgressPushTimes = [:]
         cachedSyncClient = client
         cachedSyncClientURL = serverURL
@@ -2631,6 +3225,15 @@ public final class AppStore {
         cachedSyncClient = client
         cachedSyncClientURL = parsed.normalized
         return client
+    }
+
+    public func buildPushPayload() -> SyncPushPayload {
+        SyncPushPayload(
+            progress: localProgressRecords(),
+            library: localLibraryRecords(),
+            lists: localListRecords(),
+            listItems: localListItemRecords()
+        )
     }
 
     private func localProgressRecords() -> [SyncProgressRecord] {
@@ -2657,6 +3260,7 @@ public final class AppStore {
     }
 
     private func localLibraryRecords() -> [SyncLibraryRecord] {
+        guard !libraryMigratedV2 else { return [] }
         var records: [SyncLibraryRecord] = []
         var liveKeys = Set<String>()
 
@@ -2704,6 +3308,255 @@ public final class AppStore {
         return records
     }
 
+    private func localListRecords() -> [SyncListRecord] {
+        customLists
+            .filter { !$0.id.isEmpty && !WatchlistConstants.isBuiltinListId($0.id) }
+            .map { list in
+                SyncListRecord(
+                    id: list.id,
+                    name: list.name,
+                    position: list.position,
+                    removed: list.removed,
+                    updatedAtMs: list.updatedAtMs
+                )
+            }
+    }
+
+    private func localListItemRecords() -> [SyncListItemRecord] {
+        listItems.values
+            .filter { item in
+                !item.listId.isEmpty
+                    && !item.kind.isEmpty
+                    && item.kind != "local"
+                    && !item.metaId.isEmpty
+            }
+            .map { item in
+                let title: String
+                let poster: String?
+                if item.removed {
+                    title = ""
+                    poster = nil
+                } else if let meta = savedMeta(kind: item.kind, id: item.metaId) {
+                    title = meta.name
+                    poster = meta.poster?.absoluteString
+                } else if let entry = history.first(where: { $0.meta.kind == item.kind && $0.meta.id == item.metaId }) {
+                    title = entry.meta.name
+                    poster = entry.meta.poster?.absoluteString
+                } else {
+                    title = ""
+                    poster = nil
+                }
+                return SyncListItemRecord(
+                    listId: item.listId,
+                    kind: item.kind,
+                    metaId: item.metaId,
+                    title: title,
+                    poster: poster,
+                    removed: item.removed,
+                    updatedAtMs: item.updatedAtMs
+                )
+            }
+    }
+
+    @discardableResult
+    public func applySyncPull(_ delta: SyncPullResponse) -> SyncMergeSummary {
+        var summary = SyncMergeSummary()
+        let hadRemoteListsOrItems = !delta.lists.isEmpty || !delta.listItems.isEmpty
+
+        for rec in delta.lists {
+            guard !rec.id.isEmpty, !WatchlistConstants.isBuiltinListId(rec.id) else {
+                continue
+            }
+            if let index = customLists.firstIndex(where: { $0.id == rec.id }) {
+                if rec.updatedAtMs > customLists[index].updatedAtMs {
+                    customLists[index].name = rec.name
+                    customLists[index].position = rec.position
+                    customLists[index].removed = rec.removed
+                    customLists[index].updatedAtMs = rec.updatedAtMs
+                    summary.listsUpdated += 1
+                    if rec.removed {
+                        var affected: [(kind: String, id: String)] = []
+                        for (key, var item) in listItems where item.listId == rec.id && !item.removed && item.updatedAtMs <= rec.updatedAtMs {
+                            item.removed = true
+                            item.updatedAtMs = rec.updatedAtMs
+                            listItems[key] = item
+                            affected.append((kind: item.kind, id: item.metaId))
+                        }
+                        for pair in affected {
+                            pruneSavedMetaIfOrphaned(kind: pair.kind, id: pair.id)
+                        }
+                    }
+                }
+            } else {
+                customLists.append(
+                    CustomList(
+                        id: rec.id,
+                        name: rec.name,
+                        position: rec.position,
+                        updatedAtMs: rec.updatedAtMs,
+                        removed: rec.removed
+                    )
+                )
+                if !rec.removed {
+                    summary.listsUpdated += 1
+                }
+            }
+        }
+
+        for rec in delta.listItems {
+            guard !rec.listId.isEmpty,
+                  !rec.kind.isEmpty,
+                  rec.kind != "local",
+                  !rec.metaId.isEmpty
+            else {
+                continue
+            }
+            let key = WatchlistConstants.listItemKey(listId: rec.listId, kind: rec.kind, id: rec.metaId)
+            let existing = listItems[key]
+            if let local = existing, rec.updatedAtMs <= local.updatedAtMs {
+                continue
+            }
+            let wasActive = existing?.removed == false
+
+            if rec.removed {
+                let addedAt = existing?.addedAtMs ?? rec.updatedAtMs
+                listItems[key] = ListMembership(
+                    listId: rec.listId,
+                    kind: rec.kind,
+                    metaId: rec.metaId,
+                    addedAtMs: addedAt,
+                    updatedAtMs: rec.updatedAtMs,
+                    removed: true
+                )
+                pruneSavedMetaIfOrphaned(kind: rec.kind, id: rec.metaId)
+                if wasActive {
+                    summary.listItemsRemoved += 1
+                }
+            } else {
+                ensureRemoteSavedMeta(kind: rec.kind, metaId: rec.metaId, title: rec.title, poster: rec.poster)
+                let addedAt: Int64
+                if let local = existing, !local.removed, local.addedAtMs > 0 {
+                    addedAt = local.addedAtMs
+                } else {
+                    addedAt = rec.updatedAtMs
+                }
+                listItems[key] = ListMembership(
+                    listId: rec.listId,
+                    kind: rec.kind,
+                    metaId: rec.metaId,
+                    addedAtMs: addedAt,
+                    updatedAtMs: rec.updatedAtMs,
+                    removed: false
+                )
+                if !wasActive {
+                    summary.listItemsAdded += 1
+                }
+            }
+        }
+
+        if !delta.progress.isEmpty {
+            let progressResult = applyRemoteProgress(delta.progress)
+            summary.progressUpdated = progressResult.updated
+            summary.progressRemoved = progressResult.removed
+        }
+
+        if !hadRemoteListsOrItems {
+            for rec in delta.library {
+                guard !rec.removed,
+                      !rec.kind.isEmpty,
+                      rec.kind != "local",
+                      !rec.metaId.isEmpty
+                else {
+                    continue
+                }
+                let hasLocalItem = listItems.values.contains {
+                    $0.kind == rec.kind && $0.metaId == rec.metaId
+                }
+                if hasLocalItem {
+                    continue
+                }
+                let isSeries = rec.kind == "series" || rec.kind == "anime"
+                let colonKey = WatchlistConstants.savedMetaKey(kind: rec.kind, id: rec.metaId)
+                let doubleColonKey = Self.libraryKey(kind: rec.kind, id: rec.metaId)
+                let targetList: String
+                if isSeries
+                    && (history.contains { $0.meta.kind == rec.kind && $0.meta.id == rec.metaId }
+                        || episodeNotifications.contains(doubleColonKey)
+                        || episodeNotifications.contains(colonKey))
+                {
+                    targetList = WatchlistConstants.followingId
+                } else if !isSeries
+                    && history.contains(where: {
+                        $0.watched
+                            && $0.meta.kind == rec.kind
+                            && ($0.videoId == rec.metaId || $0.meta.id == rec.metaId)
+                    })
+                {
+                    targetList = WatchlistConstants.favoritesId
+                } else {
+                    targetList = WatchlistConstants.watchLaterId
+                }
+                ensureRemoteSavedMeta(kind: rec.kind, metaId: rec.metaId, title: rec.title, poster: rec.poster)
+                let key = WatchlistConstants.listItemKey(listId: targetList, kind: rec.kind, id: rec.metaId)
+                listItems[key] = ListMembership(
+                    listId: targetList,
+                    kind: rec.kind,
+                    metaId: rec.metaId,
+                    addedAtMs: rec.updatedAtMs,
+                    updatedAtMs: rec.updatedAtMs,
+                    removed: false
+                )
+                summary.listItemsAdded += 1
+            }
+        }
+
+        if delta.cursor > syncCursor {
+            syncCursor = delta.cursor
+        }
+
+        return summary
+    }
+
+    private func ensureRemoteSavedMeta(kind: String, metaId: String, title: String, poster: String?) {
+        let key = WatchlistConstants.savedMetaKey(kind: kind, id: metaId)
+        if let existing = savedMetas[key] {
+            let merged = Self.mergeMeta(existing: existing, title: title, poster: poster)
+            if merged != existing {
+                savedMetas[key] = merged
+            }
+        } else {
+            upsertSavedMeta(
+                MediaMeta(
+                    id: metaId,
+                    kind: kind,
+                    name: title.isEmpty ? metaId : title,
+                    poster: Self.sanitizedPosterURL(poster)
+                )
+            )
+        }
+    }
+
+    internal var currentSyncCursorForTesting: Int64 {
+        syncCursor
+    }
+
+    internal func configureSyncSessionForTesting(
+        serverURL: String,
+        token: String,
+        email: String = "test@example.com",
+        accountId: String = "acc_test",
+        cursor: Int64 = 0,
+        client: LumenfinSyncClient? = nil
+    ) {
+        syncServerURL = serverURL
+        syncToken = token
+        syncEmail = email
+        syncAccountId = accountId
+        syncCursor = cursor
+        cachedSyncClient = client
+        cachedSyncClientURL = (try? Self.parseSyncBaseURL(serverURL).normalized) ?? serverURL
+    }
+
     private func makeSyncProgressRecord(
         from entry: WatchHistoryEntry,
         removed: Bool
@@ -2723,14 +3576,15 @@ public final class AppStore {
         )
     }
 
-    private func applyRemoteProgress(_ remote: [SyncProgressRecord]) {
-        guard !remote.isEmpty else { return }
+    @discardableResult
+    private func applyRemoteProgress(_ remote: [SyncProgressRecord]) -> (updated: Int, removed: Int) {
+        guard !remote.isEmpty else { return (0, 0) }
 
         var existingByKey: [String: WatchHistoryEntry] = [:]
         existingByKey.reserveCapacity(history.count)
         var richMetaByKey: [String: MediaMeta] = [:]
 
-        for meta in library {
+        for meta in savedMetas.values {
             richMetaByKey[Self.libraryKey(kind: meta.kind, id: meta.id)] = meta
         }
         for entry in history {
@@ -2752,10 +3606,15 @@ public final class AppStore {
 
         var rebuilt: [WatchHistoryEntry] = []
         rebuilt.reserveCapacity(merged.count)
+        var updatedCount = 0
+        var removedCount = 0
 
         for record in merged {
             if record.removed {
                 pendingRemovedProgress[record.progressKey] = record
+                if existingByKey[record.progressKey] != nil {
+                    removedCount += 1
+                }
                 continue
             }
             pendingRemovedProgress.removeValue(forKey: record.progressKey)
@@ -2803,6 +3662,7 @@ public final class AppStore {
                 existing.season = existing.season ?? matchedVideo?.season ?? parsedEpisode?.season
                 existing.episode = existing.episode ?? matchedVideo?.episode ?? parsedEpisode?.episode
                 rebuilt.append(existing)
+                updatedCount += 1
             } else {
                 let metaKey = Self.libraryKey(kind: record.kind, id: record.metaId)
                 let meta: MediaMeta
@@ -2840,65 +3700,13 @@ public final class AppStore {
                         bingeGroup: nil
                     )
                 )
+                updatedCount += 1
             }
         }
 
         rebuilt.sort { $0.updatedAt > $1.updatedAt }
         history = rebuilt
-    }
-
-    private func applyRemoteLibrary(_ remote: [SyncLibraryRecord]) {
-        guard !remote.isEmpty else { return }
-
-        var existingByKey: [String: MediaMeta] = [:]
-        existingByKey.reserveCapacity(library.count)
-        for meta in library {
-            existingByKey[Self.libraryKey(kind: meta.kind, id: meta.id)] = meta
-        }
-
-        let merged = LumenfinSyncLogic.mergeLibrary(
-            local: localLibraryRecords(),
-            remote: remote
-        )
-
-        var rebuilt: [MediaMeta] = []
-        rebuilt.reserveCapacity(merged.count)
-
-        for record in merged {
-            guard !record.kind.isEmpty, record.kind != "local", !record.metaId.isEmpty else {
-                continue
-            }
-
-            if record.removed {
-                libraryUpdatedAtMs.removeValue(forKey: record.libraryKey)
-                libraryRemovedAtMs[record.libraryKey] = record.updatedAtMs
-                continue
-            }
-
-            libraryUpdatedAtMs[record.libraryKey] = record.updatedAtMs
-            libraryRemovedAtMs.removeValue(forKey: record.libraryKey)
-
-            if let existing = existingByKey[record.libraryKey] {
-                rebuilt.append(
-                    Self.mergeMeta(
-                        existing: existing,
-                        title: record.title,
-                        poster: record.poster
-                    )
-                )
-            } else {
-                rebuilt.append(
-                    MediaMeta(
-                        id: record.metaId,
-                        kind: record.kind,
-                        name: record.title.isEmpty ? record.metaId : record.title,
-                        poster: Self.sanitizedPosterURL(record.poster)
-                    )
-                )
-            }
-        }
-
-        library = rebuilt
+        return (updatedCount, removedCount)
     }
 
     private func pushProgressIfNeeded(for entry: WatchHistoryEntry, immediate: Bool) {
@@ -2954,7 +3762,7 @@ public final class AppStore {
             do {
                 let client = try self.resolvedSyncClient(for: serverURL)
                 await client.setAuthToken(token)
-                _ = try await client.pushBatch(progress: records, library: [])
+                _ = try await client.pushBatch(progress: records, library: [], lists: [], listItems: [])
                 guard self.syncGeneration == generation else { return }
                 let now = Date()
                 self.lastSyncDate = now
@@ -2970,30 +3778,167 @@ public final class AppStore {
         }
     }
 
-    private func pushLibraryRecordsInBackground(_ records: [SyncLibraryRecord]) {
-        guard isSyncSignedIn, let token = syncToken, !records.isEmpty else { return }
-        let generation = syncGeneration
-        let serverURL = syncServerURL
+    private static func isActiveListId(_ listId: String, customLists: [CustomList]) -> Bool {
+        WatchlistConstants.isBuiltinListId(listId)
+            || customLists.contains { $0.id == listId && !$0.removed }
+    }
 
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let client = try self.resolvedSyncClient(for: serverURL)
-                await client.setAuthToken(token)
-                _ = try await client.pushBatch(progress: [], library: records)
-                guard self.syncGeneration == generation else { return }
-                let now = Date()
-                self.lastSyncDate = now
-                self.lastSyncedAtMs = Self.epochMilliseconds(now)
-                self.syncErrorMessage = nil
-                self.scheduleSave()
-            } catch is CancellationError {
-                return
-            } catch {
-                guard self.syncGeneration == generation else { return }
-                self.syncErrorMessage = error.localizedDescription
+    nonisolated private static func upsertMetaIntoMap(_ savedMetas: inout [String: MediaMeta], meta: MediaMeta) {
+        guard !meta.kind.isEmpty, meta.kind != "local", !meta.id.isEmpty else { return }
+        let key = WatchlistConstants.savedMetaKey(kind: meta.kind, id: meta.id)
+        if let existing = savedMetas[key] {
+            savedMetas[key] = existing.mergedPreservingRicher(with: meta)
+        } else {
+            savedMetas[key] = meta
+        }
+    }
+
+    private static func countSavedTitles(
+        customLists: [CustomList],
+        listItems: [String: ListMembership],
+        localFiles: [MediaMeta]
+    ) -> Int {
+        var distinct = Set<String>()
+        for item in listItems.values where !item.removed && isActiveListId(item.listId, customLists: customLists) {
+            distinct.insert(WatchlistConstants.savedMetaKey(kind: item.kind, id: item.metaId))
+        }
+        return distinct.count + localFiles.count
+    }
+
+    public static func validateCustomListName(
+        _ raw: String,
+        customLists: [CustomList],
+        excludeId: String?
+    ) throws -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw CustomListError.emptyName
+        }
+        if trimmed.count > WatchlistConstants.customListNameMaxChars {
+            throw CustomListError.nameTooLong(WatchlistConstants.customListNameMaxChars)
+        }
+        if trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
+            throw CustomListError.controlCharacters
+        }
+        let lower = trimmed.lowercased()
+        if WatchlistConstants.reservedListNames.contains(lower) {
+            throw CustomListError.reservedName
+        }
+        let hasDuplicate = customLists.contains { list in
+            !list.removed
+                && (excludeId == nil || list.id != excludeId)
+                && list.name.lowercased() == lower
+        }
+        if hasDuplicate {
+            throw CustomListError.duplicateName
+        }
+        return trimmed
+    }
+
+    @discardableResult
+    nonisolated public static func migrateLegacyLibraryFields(
+        _ data: inout ProfileData,
+        nowMs: Int64 = 0
+    ) -> Bool {
+        if data.libraryMigratedV2 && data.library.isEmpty {
+            return false
+        }
+        let fallbackTs = nowMs > 0 ? nowMs : max(1, epochMilliseconds(Date()))
+        let legacyItems = data.library
+        data.library = []
+
+        for meta in legacyItems {
+            if meta.kind == "local" {
+                if !data.localFiles.contains(where: { $0.kind == meta.kind && $0.id == meta.id }) {
+                    data.localFiles.append(meta)
+                }
+                continue
+            }
+            guard !meta.kind.isEmpty, !meta.id.isEmpty else { continue }
+            let doubleColonKey = libraryKey(kind: meta.kind, id: meta.id)
+            let colonKey = WatchlistConstants.savedMetaKey(kind: meta.kind, id: meta.id)
+            let storedTs = data.libraryUpdatedAtMs[doubleColonKey] ?? data.libraryUpdatedAtMs[colonKey] ?? 0
+            let ts = storedTs > 0 ? storedTs : fallbackTs
+
+            let isSeries = meta.isCalendarSeries
+            let targetList: String
+            if isSeries
+                && (data.history.contains { $0.meta.kind == meta.kind && $0.meta.id == meta.id }
+                    || data.episodeNotifications.contains(doubleColonKey)
+                    || data.episodeNotifications.contains(colonKey))
+            {
+                targetList = WatchlistConstants.followingId
+            } else if !isSeries
+                && data.history.contains(where: {
+                    $0.watched
+                        && $0.meta.kind == meta.kind
+                        && ($0.videoId == meta.primaryVideoId || $0.meta.id == meta.id)
+                })
+            {
+                targetList = WatchlistConstants.favoritesId
+            } else {
+                targetList = WatchlistConstants.watchLaterId
+            }
+
+            upsertMetaIntoMap(&data.savedMetas, meta: meta)
+            let itemKey = WatchlistConstants.listItemKey(listId: targetList, kind: meta.kind, id: meta.id)
+            if let existing = data.listItems[itemKey], existing.updatedAtMs >= ts {
+                continue
+            }
+            data.listItems[itemKey] = ListMembership(
+                listId: targetList,
+                kind: meta.kind,
+                metaId: meta.id,
+                addedAtMs: ts,
+                updatedAtMs: ts,
+                removed: false
+            )
+        }
+
+        data.libraryUpdatedAtMs = [:]
+        data.libraryRemovedAtMs = [:]
+        data.libraryMigratedV2 = true
+        return true
+    }
+
+    private static func resolvedTimestampMs(_ nowMs: Int64?) -> Int64 {
+        if let nowMs, nowMs > 0 {
+            return nowMs
+        }
+        return max(1, epochMilliseconds(Date()))
+    }
+
+    nonisolated private static func splitNotificationKey(_ key: String) -> (kind: String, id: String)? {
+        if let range = key.range(of: "::") {
+            return (String(key[..<range.lowerBound]), String(key[range.upperBound...]))
+        }
+        if let idx = key.firstIndex(of: ":") {
+            return (String(key[..<idx]), String(key[key.index(after: idx)...]))
+        }
+        return nil
+    }
+
+    nonisolated private static func releaseNotificationMetas(
+        releaseNotifications: Set<String>,
+        savedMetas: [String: MediaMeta],
+        legacyLibrary: [MediaMeta],
+        history: [WatchHistoryEntry]
+    ) -> [MediaMeta] {
+        var metas: [MediaMeta] = []
+        var seen = Set<String>()
+        for key in releaseNotifications {
+            guard let parsed = splitNotificationKey(key) else { continue }
+            let colonKey = WatchlistConstants.savedMetaKey(kind: parsed.kind, id: parsed.id)
+            guard seen.insert(colonKey).inserted else { continue }
+            if let saved = savedMetas[colonKey] {
+                metas.append(saved)
+            } else if let legacy = legacyLibrary.first(where: { $0.kind == parsed.kind && $0.id == parsed.id }) {
+                metas.append(legacy)
+            } else if let entry = history.first(where: { $0.meta.kind == parsed.kind && $0.meta.id == parsed.id }) {
+                metas.append(entry.meta)
             }
         }
+        return metas
     }
 
     private static func releasedEpisodes(for meta: MediaMeta) -> [VideoEpisode] {
@@ -3065,7 +4010,7 @@ public final class AppStore {
         )
     }
 
-    private static func libraryKey(kind: String, id: String) -> String {
+    nonisolated private static func libraryKey(kind: String, id: String) -> String {
         "\(kind)::\(id)"
     }
 
@@ -3209,7 +4154,7 @@ public final class AppStore {
         return Int64(ms)
     }
 
-    private static func epochMilliseconds(_ date: Date) -> Int64 {
+    nonisolated private static func epochMilliseconds(_ date: Date) -> Int64 {
         let ms = (date.timeIntervalSince1970 * 1000.0).rounded()
         guard ms.isFinite, ms > 0 else { return 0 }
         return Int64(min(ms, Double(Int64.max)))
@@ -3272,6 +4217,9 @@ public final class AppStore {
         syncPollTask?.cancel()
         syncPollTask = nil
         isSyncing = false
+        syncPending = false
+        syncPendingBackgroundPoll = true
+        syncPendingPushLocal = false
         syncStatusMessage = nil
         syncErrorMessage = nil
         lastProgressPushTimes = [:]
@@ -3283,6 +4231,7 @@ public final class AppStore {
         calendarLoading = false
         calendarError = nil
         calendarLastUpdated = nil
+        calendarEpisodeCache = [:]
         attemptedContinueWatchingHydrationKeys.removeAll()
     }
 
@@ -3352,6 +4301,11 @@ public final class AppStore {
             notifiedReleases: notifiedReleases,
             libraryUpdatedAtMs: libraryUpdatedAtMs,
             libraryRemovedAtMs: libraryRemovedAtMs,
+            customLists: customLists,
+            listItems: listItems,
+            savedMetas: savedMetas,
+            localFiles: localFiles,
+            libraryMigratedV2: libraryMigratedV2,
             lastSyncedAtMs: lastSyncedAtMs
         )
     }
@@ -3374,6 +4328,11 @@ public final class AppStore {
 
         addons = profile.addons
         library = profile.library
+        customLists = profile.customLists
+        listItems = profile.listItems
+        savedMetas = profile.savedMetas
+        localFiles = profile.localFiles
+        libraryMigratedV2 = profile.libraryMigratedV2
         var sanitizedHistory = Self.sanitizeHistory(profile.history).sorted { $0.updatedAt > $1.updatedAt }
         for index in sanitizedHistory.indices {
             let entry = sanitizedHistory[index]
@@ -3477,12 +4436,17 @@ public final class AppStore {
         if let multi = try? decoder.decode(MultiProfileStoreData.self, from: data) {
             var loadedProfiles: [StoredProfile] = []
             var seenIds = Set<ProfileId>()
+            let migrationNowMs = max(1, Self.epochMilliseconds(Date()))
+            var didMigrateAny = false
             for var stored in multi.profiles {
                 guard seenIds.insert(stored.meta.id).inserted else { continue }
                 if let hash = stored.meta.pinHash, (try? hash.validateFormat()) == nil {
                     stored.meta.pinHash = nil
                 }
                 stored.data.history = Self.sanitizeHistory(stored.data.history)
+                if Self.migrateLegacyLibraryFields(&stored.data, nowMs: migrationNowMs) {
+                    didMigrateAny = true
+                }
                 loadedProfiles.append(stored)
             }
             if loadedProfiles.isEmpty {
@@ -3505,15 +4469,24 @@ public final class AppStore {
             interfaceLanguage = multi.interfaceLanguage
             spotlightAutoplay = multi.spotlightAutoplay
             lockState = ProfileLockState.initial(for: activeStored.meta)
+            if didMigrateAny {
+                saveProfile()
+            }
             return
         }
 
-        if let legacy = try? decoder.decode(ProfileData.self, from: data) {
+        if var legacy = try? decoder.decode(ProfileData.self, from: data) {
+            let migrationNowMs = max(1, Self.epochMilliseconds(Date()))
+            legacy.history = Self.sanitizeHistory(legacy.history)
+            let didMigrate = Self.migrateLegacyLibraryFields(&legacy, nowMs: migrationNowMs)
             let migrated = StoredProfile(meta: .mainDefault(), data: legacy)
             profiles = [migrated]
             activeProfileId = .main
             applyProfileData(legacy)
             lockState = ProfileLockState.initial(for: migrated.meta)
+            if didMigrate {
+                saveProfile()
+            }
             return
         }
 

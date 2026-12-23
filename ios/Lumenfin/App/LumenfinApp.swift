@@ -9,6 +9,7 @@ public final class AppNavigationRouter {
     public var pendingDiscoverGenre: String?
     public var pendingDiscoverKind: String?
     public var pendingSearchQuery: String?
+    public var pendingWatchlistView: WatchlistViewSelection?
 
     public init() {}
 
@@ -18,6 +19,11 @@ public final class AppNavigationRouter {
         } else {
             selectedTab = tab
         }
+    }
+
+    public func openWatchlist(_ view: WatchlistViewSelection = .watchLater) {
+        pendingWatchlistView = view
+        selectedTab = .library
     }
 
     public func openDiscover(kind: String? = nil, genre: String? = nil) {
@@ -80,7 +86,7 @@ public struct RootTabView: View {
                 Tab(AppTab.discover.localizedTitle, systemImage: "safari", value: AppTab.discover) {
                     DiscoverView()
                 }
-                Tab(AppTab.library.localizedTitle, systemImage: "rectangle.stack", value: AppTab.library) {
+                Tab(AppTab.library.localizedTitle, systemImage: "bookmark", value: AppTab.library) {
                     LibraryView()
                 }
                 Tab(AppTab.calendar.localizedTitle, systemImage: "calendar", value: AppTab.calendar) {
@@ -551,7 +557,7 @@ private struct VerifyLaunchOptions: Sendable {
                         tab = .home
                     case "discover":
                         tab = .discover
-                    case "library":
+                    case "library", "watchlist":
                         tab = .library
                     case "calendar":
                         tab = .calendar

@@ -239,6 +239,61 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
         kind == "series" || videos.contains { $0.season > 0 || $0.episode > 0 }
     }
 
+    public var isCalendarSeries: Bool {
+        kind != "local" && (kind == "series" || kind == "anime" || (kind != "movie" && !videos.isEmpty))
+    }
+
+    public func mergedPreservingRicher(with incoming: MediaMeta) -> MediaMeta {
+        func mergeOptionalString(_ current: String?, _ next: String?) -> String? {
+            if let next, !next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return next
+            }
+            return current
+        }
+
+        let resolvedName = incoming.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? name
+            : incoming.name
+        let resolvedVideos = (!incoming.videos.isEmpty && incoming.videos.count >= videos.count)
+            ? incoming.videos
+            : videos
+        let resolvedGenres = incoming.genres.isEmpty ? genres : incoming.genres
+        let resolvedCast = incoming.cast.isEmpty ? cast : incoming.cast
+        let resolvedCastMembers = incoming.castMembers.isEmpty ? castMembers : incoming.castMembers
+        let resolvedDirectors = incoming.directors.isEmpty ? directors : incoming.directors
+        let resolvedWriters = incoming.writers.isEmpty ? writers : incoming.writers
+        let resolvedTrailers = incoming.trailers.isEmpty ? trailers : incoming.trailers
+
+        return MediaMeta(
+            id: id,
+            kind: kind,
+            name: resolvedName,
+            poster: incoming.poster ?? poster,
+            background: incoming.background ?? background,
+            logo: incoming.logo ?? logo,
+            description: mergeOptionalString(description, incoming.description),
+            year: mergeOptionalString(year, incoming.year),
+            rating: mergeOptionalString(rating, incoming.rating),
+            genres: resolvedGenres,
+            videos: resolvedVideos,
+            defaultVideo: mergeOptionalString(defaultVideo, incoming.defaultVideo),
+            runtime: mergeOptionalString(runtime, incoming.runtime),
+            cast: resolvedCast,
+            castMembers: resolvedCastMembers,
+            directors: resolvedDirectors,
+            posterShape: mergeOptionalString(posterShape, incoming.posterShape),
+            writers: resolvedWriters,
+            awards: mergeOptionalString(awards, incoming.awards),
+            trailer: incoming.trailer ?? trailer,
+            trailers: resolvedTrailers,
+            status: mergeOptionalString(status, incoming.status),
+            released: mergeOptionalString(released, incoming.released),
+            certification: mergeOptionalString(certification, incoming.certification),
+            country: mergeOptionalString(country, incoming.country),
+            originalLanguage: mergeOptionalString(originalLanguage, incoming.originalLanguage)
+        )
+    }
+
     public static func deduplicatedArtworkURLs(_ candidates: [URL?]) -> [URL] {
         var urls: [URL] = []
         urls.reserveCapacity(candidates.count)
@@ -1305,26 +1360,168 @@ public enum AudioChannels: String, CaseIterable, Codable, Identifiable, Hashable
     }
 }
 
+public enum WatchlistConstants {
+    public static let watchLaterId = "watch_later"
+    public static let followingId = "following"
+    public static let favoritesId = "favorites"
+    public static let customListNameMaxChars = 60
+    public static let reservedListNames: Set<String> = [
+        "watch later",
+        "following",
+        "favorites",
+        "local files",
+    ]
+
+    public static func isBuiltinListId(_ id: String) -> Bool {
+        id == watchLaterId || id == followingId || id == favoritesId
+    }
+
+    public static func listItemKey(listId: String, kind: String, id: String) -> String {
+        "\(listId)|\(kind):\(id)"
+    }
+
+    public static func savedMetaKey(kind: String, id: String) -> String {
+        "\(kind):\(id)"
+    }
+}
+
+public struct CustomList: Codable, Hashable, Identifiable, Sendable {
+    public let id: String
+    public var name: String
+    public var position: Int64
+    public var updatedAtMs: Int64
+    public var removed: Bool
+
+    public init(
+        id: String,
+        name: String,
+        position: Int64 = 0,
+        updatedAtMs: Int64 = 0,
+        removed: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.position = position
+        self.updatedAtMs = updatedAtMs
+        self.removed = removed
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, position, updatedAtMs, removed
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.position = try c.decodeIfPresent(Int64.self, forKey: .position) ?? 0
+        self.updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
+        self.removed = try c.decodeIfPresent(Bool.self, forKey: .removed) ?? false
+    }
+}
+
+public struct ListMembership: Codable, Hashable, Sendable {
+    public let listId: String
+    public let kind: String
+    public let metaId: String
+    public var addedAtMs: Int64
+    public var updatedAtMs: Int64
+    public var removed: Bool
+
+    public init(
+        listId: String,
+        kind: String,
+        metaId: String,
+        addedAtMs: Int64 = 0,
+        updatedAtMs: Int64 = 0,
+        removed: Bool = false
+    ) {
+        self.listId = listId
+        self.kind = kind
+        self.metaId = metaId
+        self.addedAtMs = addedAtMs
+        self.updatedAtMs = updatedAtMs
+        self.removed = removed
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case listId, kind, metaId, addedAtMs, updatedAtMs, removed
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.listId = try c.decode(String.self, forKey: .listId)
+        self.kind = try c.decode(String.self, forKey: .kind)
+        self.metaId = try c.decode(String.self, forKey: .metaId)
+        self.addedAtMs = try c.decodeIfPresent(Int64.self, forKey: .addedAtMs) ?? 0
+        self.updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
+        self.removed = try c.decodeIfPresent(Bool.self, forKey: .removed) ?? false
+    }
+}
+
+public enum WatchLaterTransition: Equatable, Sendable {
+    case none
+    case removedCompletedMovie
+    case movedSeriesToFollowing
+}
+
+public enum WatchlistViewSelection: Hashable, Sendable {
+    case watchLater
+    case following
+    case favorites
+    case custom(String)
+    case localFiles
+}
+
+public enum CustomListError: LocalizedError, Equatable, Sendable {
+    case emptyName
+    case nameTooLong(Int)
+    case controlCharacters
+    case reservedName
+    case duplicateName
+    case builtinCannotBeRenamed
+    case listNotFound
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptyName:
+            return "List name cannot be empty."
+        case .nameTooLong(let maxChars):
+            return "List name must be at most \(maxChars) characters."
+        case .controlCharacters:
+            return "List name cannot contain control characters."
+        case .reservedName:
+            return "That name is reserved for a built-in list."
+        case .duplicateName:
+            return "A list with that name already exists."
+        case .builtinCannotBeRenamed:
+            return "Built-in lists cannot be renamed."
+        case .listNotFound:
+            return "List not found."
+        }
+    }
+}
+
 public enum LibrarySort: String, CaseIterable, Codable, Identifiable, Hashable, Sendable {
+    case lastAdded
     case lastWatched
     case name
     case nameReverse
     case timesWatched
     case notWatched
     case watched
-    case lastAdded
 
     public var id: String { rawValue }
 
     public var label: String {
         switch self {
+        case .lastAdded: return "Last Added"
         case .lastWatched: return "Last Watched"
         case .name: return "Name"
         case .nameReverse: return "Name Z–A"
         case .timesWatched: return "Times Watched"
         case .notWatched: return "Not Watched"
         case .watched: return "Watched"
-        case .lastAdded: return "Last Added"
         }
     }
 }
@@ -1618,6 +1815,11 @@ public struct ProfileData: Codable, Equatable, Sendable {
     public var notifiedReleases: Set<String>
     public var libraryUpdatedAtMs: [String: Int64]
     public var libraryRemovedAtMs: [String: Int64]
+    public var customLists: [CustomList]
+    public var listItems: [String: ListMembership]
+    public var savedMetas: [String: MediaMeta]
+    public var localFiles: [MediaMeta]
+    public var libraryMigratedV2: Bool
     public var lastSyncedAtMs: Int64?
 
     public init(
@@ -1662,6 +1864,11 @@ public struct ProfileData: Codable, Equatable, Sendable {
         notifiedReleases: Set<String> = [],
         libraryUpdatedAtMs: [String: Int64] = [:],
         libraryRemovedAtMs: [String: Int64] = [:],
+        customLists: [CustomList] = [],
+        listItems: [String: ListMembership] = [:],
+        savedMetas: [String: MediaMeta] = [:],
+        localFiles: [MediaMeta] = [],
+        libraryMigratedV2: Bool = true,
         lastSyncedAtMs: Int64? = nil
     ) {
         self.addons = addons
@@ -1705,6 +1912,11 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.notifiedReleases = notifiedReleases
         self.libraryUpdatedAtMs = libraryUpdatedAtMs
         self.libraryRemovedAtMs = libraryRemovedAtMs
+        self.customLists = customLists
+        self.listItems = listItems
+        self.savedMetas = savedMetas
+        self.localFiles = localFiles
+        self.libraryMigratedV2 = libraryMigratedV2
         self.lastSyncedAtMs = lastSyncedAtMs
     }
 
@@ -1720,7 +1932,9 @@ public struct ProfileData: Codable, Equatable, Sendable {
         case subtitleBackgroundColor, subtitleOutlineColor, searchHistory
         case episodeNotifications, notifiedEpisodes
         case releaseNotifications, notifiedReleases
-        case libraryUpdatedAtMs, libraryRemovedAtMs, lastSyncedAtMs
+        case libraryUpdatedAtMs, libraryRemovedAtMs
+        case customLists, listItems, savedMetas, localFiles, libraryMigratedV2
+        case lastSyncedAtMs
     }
 
     public init(from decoder: Decoder) throws {
@@ -1766,6 +1980,11 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.notifiedReleases = try c.decodeIfPresent(Set<String>.self, forKey: .notifiedReleases) ?? []
         self.libraryUpdatedAtMs = try c.decodeIfPresent([String: Int64].self, forKey: .libraryUpdatedAtMs) ?? [:]
         self.libraryRemovedAtMs = try c.decodeIfPresent([String: Int64].self, forKey: .libraryRemovedAtMs) ?? [:]
+        self.customLists = try c.decodeIfPresent([CustomList].self, forKey: .customLists) ?? []
+        self.listItems = try c.decodeIfPresent([String: ListMembership].self, forKey: .listItems) ?? [:]
+        self.savedMetas = try c.decodeIfPresent([String: MediaMeta].self, forKey: .savedMetas) ?? [:]
+        self.localFiles = try c.decodeIfPresent([MediaMeta].self, forKey: .localFiles) ?? []
+        self.libraryMigratedV2 = try c.decodeIfPresent(Bool.self, forKey: .libraryMigratedV2) ?? false
         self.lastSyncedAtMs = try c.decodeIfPresent(Int64.self, forKey: .lastSyncedAtMs)
     }
 }
@@ -1913,7 +2132,7 @@ public enum AppTab: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .home: return "Board"
         case .discover: return "Discover"
-        case .library: return "Library"
+        case .library: return "Watchlist"
         case .calendar: return "Calendar"
         case .search: return "Search"
         case .addons: return "Settings"

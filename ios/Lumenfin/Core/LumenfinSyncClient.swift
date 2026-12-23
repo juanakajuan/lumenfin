@@ -208,6 +208,111 @@ public struct SyncLibraryRecord: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
+public struct SyncListRecord: Codable, Hashable, Identifiable, Sendable {
+    public let id: String
+    public let name: String
+    public let position: Int64
+    public let removed: Bool
+    public let updatedAtMs: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case position
+        case removed
+        case updatedAtMs = "updated_at_ms"
+    }
+
+    public init(
+        id: String,
+        name: String,
+        position: Int64 = 0,
+        removed: Bool = false,
+        updatedAtMs: Int64
+    ) {
+        self.id = id
+        self.name = name
+        self.position = position
+        self.removed = removed
+        self.updatedAtMs = max(0, updatedAtMs)
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.position = try container.decodeIfPresent(Int64.self, forKey: .position) ?? 0
+        self.removed = try container.decodeIfPresent(Bool.self, forKey: .removed) ?? false
+        self.updatedAtMs = try container.decode(Int64.self, forKey: .updatedAtMs)
+    }
+}
+
+public struct SyncListItemRecord: Codable, Hashable, Identifiable, Sendable {
+    public var id: String { listItemKey }
+
+    public var listItemKey: String {
+        WatchlistConstants.listItemKey(listId: listId, kind: kind, id: metaId)
+    }
+
+    public let listId: String
+    public let kind: String
+    public let metaId: String
+    public let title: String
+    public let poster: String?
+    public let removed: Bool
+    public let updatedAtMs: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case listId = "list_id"
+        case kind
+        case metaId = "meta_id"
+        case title
+        case poster
+        case removed
+        case updatedAtMs = "updated_at_ms"
+    }
+
+    public init(
+        listId: String,
+        kind: String,
+        metaId: String,
+        title: String,
+        poster: String? = nil,
+        removed: Bool = false,
+        updatedAtMs: Int64
+    ) {
+        self.listId = listId
+        self.kind = kind
+        self.metaId = metaId
+        self.title = title
+        self.poster = poster
+        self.removed = removed
+        self.updatedAtMs = max(0, updatedAtMs)
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.listId = try container.decode(String.self, forKey: .listId)
+        self.kind = try container.decode(String.self, forKey: .kind)
+        self.metaId = try container.decode(String.self, forKey: .metaId)
+        self.title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.poster = try container.decodeIfPresent(String.self, forKey: .poster)
+        self.removed = try container.decodeIfPresent(Bool.self, forKey: .removed) ?? false
+        self.updatedAtMs = try container.decode(Int64.self, forKey: .updatedAtMs)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(listId, forKey: .listId)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(metaId, forKey: .metaId)
+        try container.encode(title, forKey: .title)
+        try container.encode(poster, forKey: .poster)
+        try container.encode(removed, forKey: .removed)
+        try container.encode(updatedAtMs, forKey: .updatedAtMs)
+    }
+}
+
 public struct SyncProgressPutResponse: Codable, Hashable, Sendable {
     public let applied: Bool
     public let cursor: Int64
@@ -379,6 +484,8 @@ public struct CloudAccountExport: Codable, Hashable, Sendable {
     public let activeSessions: Int
     public let progress: [SyncProgressRecord]
     public let library: [SyncLibraryRecord]
+    public let lists: [SyncListRecord]
+    public let listItems: [SyncListItemRecord]
 
     enum CodingKeys: String, CodingKey {
         case exportedAtMs = "exported_at_ms"
@@ -387,6 +494,8 @@ public struct CloudAccountExport: Codable, Hashable, Sendable {
         case activeSessions = "active_sessions"
         case progress
         case library
+        case lists
+        case listItems = "list_items"
     }
 
     public init(
@@ -395,7 +504,9 @@ public struct CloudAccountExport: Codable, Hashable, Sendable {
         cursor: Int64 = 0,
         activeSessions: Int = 0,
         progress: [SyncProgressRecord] = [],
-        library: [SyncLibraryRecord] = []
+        library: [SyncLibraryRecord] = [],
+        lists: [SyncListRecord] = [],
+        listItems: [SyncListItemRecord] = []
     ) {
         self.exportedAtMs = exportedAtMs
         self.account = account
@@ -403,6 +514,8 @@ public struct CloudAccountExport: Codable, Hashable, Sendable {
         self.activeSessions = activeSessions
         self.progress = progress
         self.library = library
+        self.lists = lists
+        self.listItems = listItems
     }
 
     public init(from decoder: any Decoder) throws {
@@ -413,24 +526,47 @@ public struct CloudAccountExport: Codable, Hashable, Sendable {
         self.activeSessions = try container.decodeIfPresent(Int.self, forKey: .activeSessions) ?? 0
         self.progress = try container.decodeIfPresent([SyncProgressRecord].self, forKey: .progress) ?? []
         self.library = try container.decodeIfPresent([SyncLibraryRecord].self, forKey: .library) ?? []
+        self.lists = try container.decodeIfPresent([SyncListRecord].self, forKey: .lists) ?? []
+        self.listItems = try container.decodeIfPresent([SyncListItemRecord].self, forKey: .listItems) ?? []
     }
 }
 
 public struct SyncPushResponse: Codable, Hashable, Sendable {
     public let appliedProgress: Int
     public let appliedLibrary: Int
+    public let appliedLists: Int
+    public let appliedListItems: Int
     public let cursor: Int64
 
     enum CodingKeys: String, CodingKey {
         case appliedProgress = "applied_progress"
         case appliedLibrary = "applied_library"
+        case appliedLists = "applied_lists"
+        case appliedListItems = "applied_list_items"
         case cursor
     }
 
-    public init(appliedProgress: Int, appliedLibrary: Int, cursor: Int64) {
+    public init(
+        appliedProgress: Int,
+        appliedLibrary: Int,
+        appliedLists: Int = 0,
+        appliedListItems: Int = 0,
+        cursor: Int64
+    ) {
         self.appliedProgress = appliedProgress
         self.appliedLibrary = appliedLibrary
+        self.appliedLists = appliedLists
+        self.appliedListItems = appliedListItems
         self.cursor = cursor
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.appliedProgress = try container.decodeIfPresent(Int.self, forKey: .appliedProgress) ?? 0
+        self.appliedLibrary = try container.decodeIfPresent(Int.self, forKey: .appliedLibrary) ?? 0
+        self.appliedLists = try container.decodeIfPresent(Int.self, forKey: .appliedLists) ?? 0
+        self.appliedListItems = try container.decodeIfPresent(Int.self, forKey: .appliedListItems) ?? 0
+        self.cursor = try container.decodeIfPresent(Int64.self, forKey: .cursor) ?? 0
     }
 }
 
@@ -438,21 +574,38 @@ public struct SyncPullResponse: Codable, Hashable, Sendable {
     public let cursor: Int64
     public let progress: [SyncProgressRecord]
     public let library: [SyncLibraryRecord]
+    public let lists: [SyncListRecord]
+    public let listItems: [SyncListItemRecord]
 
     enum CodingKeys: String, CodingKey {
         case cursor
         case progress
         case library
+        case lists
+        case listItems = "list_items"
     }
 
     public init(
         cursor: Int64,
-        progress: [SyncProgressRecord],
-        library: [SyncLibraryRecord]
+        progress: [SyncProgressRecord] = [],
+        library: [SyncLibraryRecord] = [],
+        lists: [SyncListRecord] = [],
+        listItems: [SyncListItemRecord] = []
     ) {
         self.cursor = cursor
         self.progress = progress
         self.library = library
+        self.lists = lists
+        self.listItems = listItems
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.cursor = try container.decodeIfPresent(Int64.self, forKey: .cursor) ?? 0
+        self.progress = try container.decodeIfPresent([SyncProgressRecord].self, forKey: .progress) ?? []
+        self.library = try container.decodeIfPresent([SyncLibraryRecord].self, forKey: .library) ?? []
+        self.lists = try container.decodeIfPresent([SyncListRecord].self, forKey: .lists) ?? []
+        self.listItems = try container.decodeIfPresent([SyncListItemRecord].self, forKey: .listItems) ?? []
     }
 }
 
@@ -703,9 +856,16 @@ public actor LumenfinSyncClient {
 
     public func pushBatch(
         progress: [SyncProgressRecord],
-        library: [SyncLibraryRecord]
+        library: [SyncLibraryRecord],
+        lists: [SyncListRecord] = [],
+        listItems: [SyncListItemRecord] = []
     ) async throws -> SyncPushResponse {
-        let payload = PushBatchRequest(progress: progress, library: library)
+        let payload = PushBatchRequest(
+            progress: progress,
+            library: library,
+            lists: lists,
+            listItems: listItems
+        )
         let url = try makeURL(path: "/v1/sync/push")
         return try await send(
             method: "POST",
@@ -858,10 +1018,14 @@ public actor LumenfinSyncClient {
     private struct PushBatchRequest: Encodable, Sendable {
         let progress: [SyncProgressRecord]
         let library: [SyncLibraryRecord]
+        let lists: [SyncListRecord]
+        let listItems: [SyncListItemRecord]
 
         enum CodingKeys: String, CodingKey {
             case progress
             case library
+            case lists
+            case listItems = "list_items"
         }
     }
 

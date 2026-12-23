@@ -334,7 +334,12 @@ public final class DigitalReleaseNotificationScheduler: Sendable {
 
     public init() {}
 
+    private static var canUseNotificationCenter: Bool {
+        Bundle.main.bundleURL.pathExtension == "app"
+    }
+
     public func requestAuthorizationIfNeeded() async -> Bool {
+        guard Self.canUseNotificationCenter else { return false }
         let center = UNUserNotificationCenter.current()
         let settings = await center.notificationSettings()
         switch settings.authorizationStatus {
@@ -348,7 +353,7 @@ public final class DigitalReleaseNotificationScheduler: Sendable {
     }
 
     public func deliverAlerts(_ alerts: [DigitalReleaseNotificationEngine.ReleaseAvailability]) async -> [String] {
-        guard !alerts.isEmpty else {
+        guard Self.canUseNotificationCenter, !alerts.isEmpty else {
             return []
         }
 
@@ -429,6 +434,7 @@ public enum DigitalReleaseBackgroundRefresh: Sendable {
         hasPendingTargets: Bool,
         earliestInterval: TimeInterval = 30 * 60
     ) {
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
         let identifier = DigitalReleaseNotificationEngine.backgroundTaskIdentifier
         guard hasPendingTargets else {
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)

@@ -427,7 +427,7 @@ public struct AddonsSettingsView: View {
                     }
                 }
 
-                Text("\(counts.libraryCount) library · \(counts.historyCount) history · \(counts.addonCount) add-ons")
+                Text("\(counts.libraryCount) saved · \(counts.historyCount) history · \(counts.addonCount) add-ons")
                     .font(.caption2)
                     .foregroundStyle(LumenfinTheme.fgTertiary)
             }
@@ -1547,7 +1547,7 @@ public struct AddonsSettingsView: View {
                     }
                 }
             } else {
-                Text("Keep exact playback positions and your library synced across desktop and iOS.")
+                Text("Keep exact playback positions and your lists synced across desktop and iOS.")
                     .font(.caption)
                     .foregroundStyle(LumenfinTheme.fgSecondary)
 
@@ -1647,7 +1647,7 @@ public struct AddonsSettingsView: View {
     private var accountSummaryRow: some View {
         HStack(spacing: 8) {
             summaryStatCell(title: "Profiles", value: "\(store.profiles.count)")
-            summaryStatCell(title: "Library", value: "\(store.library.count)")
+            summaryStatCell(title: "Saved", value: "\(store.totalSavedTitlesCount)")
             summaryStatCell(title: "History", value: "\(store.history.count)")
             summaryStatCell(title: "Add-ons", value: "\(store.addons.count)")
         }
@@ -1900,7 +1900,7 @@ public struct AddonsSettingsView: View {
         Device: \(deviceModel) · iOS \(iosVersion)
         Player Engine: KSPlayer (Preferred: \(store.preferredPlayer.label))
         Profiles: \(store.profiles.count) (Active: \(store.activeProfile.name))
-        Add-ons: \(store.addons.count) · Library: \(store.library.count) · History: \(store.history.count)
+        Add-ons: \(store.addons.count) · Saved: \(store.totalSavedTitlesCount) · History: \(store.history.count)
         Cloud Sync: \(store.isSyncSignedIn ? "Connected" : "Signed Out")
         """
         UIPasteboard.general.string = info

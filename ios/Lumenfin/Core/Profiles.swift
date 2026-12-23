@@ -51,6 +51,10 @@ public struct ProfileId: Hashable, Codable, Sendable, Identifiable, CustomString
     }
 
     public static func generate() -> ProfileId {
+        ProfileId(unchecked: generateRandomHexId(prefix: "prof"))
+    }
+
+    public static func generateRandomHexId(prefix: String) -> String {
         var bytes = [UInt8](repeating: 0, count: 8)
         let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
         if status != errSecSuccess {
@@ -59,7 +63,7 @@ public struct ProfileId: Hashable, Codable, Sendable, Identifiable, CustomString
                 bytes[index] = UInt8.random(in: 0...UInt8.max, using: &rng)
             }
         }
-        return ProfileId(unchecked: "prof_\(ProfileCrypto.bytesToHex(bytes))")
+        return "\(prefix)_\(ProfileCrypto.bytesToHex(bytes))"
     }
 
     private static func validate(_ raw: String) throws {
@@ -455,6 +459,8 @@ public struct ExportProfileSummary: Codable, Sendable, Equatable {
     public let syncAccount: ExportSyncSummary?
     public let addons: [Addon]
     public let library: [MediaMeta]
+    public let customLists: [CustomList]
+    public let listItems: [ListMembership]
     public let history: [WatchHistoryEntry]
     public let searchHistory: [String]
 
@@ -468,6 +474,8 @@ public struct ExportProfileSummary: Codable, Sendable, Equatable {
         syncAccount: ExportSyncSummary?,
         addons: [Addon],
         library: [MediaMeta],
+        customLists: [CustomList] = [],
+        listItems: [ListMembership] = [],
         history: [WatchHistoryEntry],
         searchHistory: [String]
     ) {
@@ -480,6 +488,8 @@ public struct ExportProfileSummary: Codable, Sendable, Equatable {
         self.syncAccount = syncAccount
         self.addons = addons
         self.library = library
+        self.customLists = customLists
+        self.listItems = listItems
         self.history = history
         self.searchHistory = searchHistory
     }

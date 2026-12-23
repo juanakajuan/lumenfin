@@ -193,7 +193,12 @@ public final class EpisodeNotificationScheduler: Sendable {
 
     public init() {}
 
+    private static var canUseNotificationCenter: Bool {
+        Bundle.main.bundleURL.pathExtension == "app"
+    }
+
     public func requestAuthorizationIfNeeded() async -> Bool {
+        guard Self.canUseNotificationCenter else { return false }
         let center = UNUserNotificationCenter.current()
         let settings = await center.notificationSettings()
         switch settings.authorizationStatus {
@@ -207,7 +212,7 @@ public final class EpisodeNotificationScheduler: Sendable {
     }
 
     public func deliverNewAlerts(_ alerts: [CalendarEpisode]) async -> [String] {
-        guard !alerts.isEmpty else {
+        guard Self.canUseNotificationCenter, !alerts.isEmpty else {
             return []
         }
 
@@ -243,6 +248,7 @@ public final class EpisodeNotificationScheduler: Sendable {
     }
 
     public func syncUpcomingNotifications(for upcoming: [CalendarEpisode]) async {
+        guard Self.canUseNotificationCenter else { return }
         let center = UNUserNotificationCenter.current()
         let pending = await center.pendingNotificationRequests()
         let staleIdentifiers = pending
@@ -290,6 +296,7 @@ public final class EpisodeNotificationScheduler: Sendable {
     }
 
     public func removeAllPendingEpisodeNotifications() async {
+        guard Self.canUseNotificationCenter else { return }
         let center = UNUserNotificationCenter.current()
         let pending = await center.pendingNotificationRequests()
         let identifiers = pending

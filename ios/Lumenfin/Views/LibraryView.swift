@@ -18,6 +18,18 @@ public struct LibraryView: View {
         }
     }
 
+    private enum ListSheetMode: Identifiable {
+        case create
+        case rename(CustomList)
+
+        var id: String {
+            switch self {
+            case .create: return "create"
+            case .rename(let list): return "rename::\(list.id)"
+            }
+        }
+    }
+
     private struct EpisodeTarget: Hashable {
         let meta: MediaMeta
         let initialEpisodeId: String?
@@ -34,9 +46,12 @@ public struct LibraryView: View {
 
     @State private var navigationPath = NavigationPath()
     @State private var selectedSegment: LibrarySegment = .saved
+    @State private var activeView: WatchlistViewSelection = .watchLater
     @State private var selectedKindFilter: String = "all"
-    @State private var selectedSort: LibrarySort = .lastWatched
+    @State private var selectedSort: LibrarySort = .lastAdded
     @State private var showClearConfirmation = false
+    @State private var listSheetMode: ListSheetMode?
+    @State private var deletingCustomList: CustomList?
     @State private var streamPickerTarget: StreamPickerTarget?
 
     private let gridColumns: [GridItem] = [
@@ -47,10 +62,29 @@ public struct LibraryView: View {
 
     public init() {}
 
+    private var resolvedActiveView: WatchlistViewSelection {
+        store.resolveWatchlistView(activeView)
+    }
+
+    private var activeListMetas: [MediaMeta] {
+        switch resolvedActiveView {
+        case .watchLater:
+            return store.listMetas(for: WatchlistConstants.watchLaterId).map(\.meta)
+        case .following:
+            return store.listMetas(for: WatchlistConstants.followingId).map(\.meta)
+        case .favorites:
+            return store.listMetas(for: WatchlistConstants.favoritesId).map(\.meta)
+        case .custom(let listId):
+            return store.listMetas(for: listId).map(\.meta)
+        case .localFiles:
+            return store.localFiles
+        }
+    }
+
     private var availableKindFilters: [String] {
-        var kinds = ["all", "movie", "series"]
+        var kinds = ["all"]
         var seen = Set(kinds)
-        let extras = store.library
+        let extras = activeListMetas
             .map { $0.kind.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty && seen.insert($0).inserted }
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
@@ -58,11 +92,36 @@ public struct LibraryView: View {
         return kinds
     }
 
-    private var filteredLibrary: [MediaMeta] {
-        store.sortedLibrary(
-            kindFilter: selectedKindFilter == "all" ? nil : selectedKindFilter,
+    private var effectiveKindFilter: String {
+        availableKindFilters.contains(selectedKindFilter) ? selectedKindFilter : "all"
+    }
+
+    private var filteredListItems: [MediaMeta] {
+        store.sortedListMetas(
+            for: resolvedActiveView,
+            kindFilter: effectiveKindFilter == "all" ? nil : effectiveKindFilter,
             sort: selectedSort
         )
+    }
+
+    private var activeListTitle: String {
+        switch resolvedActiveView {
+        case .watchLater:
+            return "Watch Later"
+        case .following:
+            return "Following"
+        case .favorites:
+            return "Favorites"
+        case .custom(let listId):
+            return store.customList(byId: listId)?.name ?? "List"
+        case .localFiles:
+            return "Local Files"
+        }
+    }
+
+    private var activeCustomList: CustomList? {
+        guard case .custom(let listId) = resolvedActiveView else { return nil }
+        return store.customList(byId: listId)
     }
 
     private var continueWatchingEntries: [WatchHistoryEntry] {
@@ -117,9 +176,52 @@ public struct LibraryView: View {
             .sheet(item: $streamPickerTarget) { target in
                 StreamPickerSheet(meta: target.meta, episode: target.episode)
             }
-            .task(id: continueWatchingHydrationKey) {
-                guard !continueWatchingHydrationKey.isEmpty else { return }
-                await store.hydrateContinueWatchingMetadataIfNeeded()
+            .sheet(item: $listSheetMode) { mode in
+                switch mode {
+                case .create:
+                    ListEditorSheet(
+                        title: "New List",
+                        confirmLabel: "Create List",
+                        initialName: ""
+                    ) { name in
+                        let created = try store.createCustomList(name: name)
+                        activeView = .custom(created.id)
+                        selectedKindFilter = "all"
+                    }
+                case .rename(let list):
+                    ListEditorSheet(
+                        title: "Rename List",
+                        confirmLabel: "Save Name",
+                        initialName: list.name
+                    ) { name in
+                        try store.renameCustomList(id: list.id, newName: name)
+                    }
+                }
+            }
+            .confirmationDialog(
+                "Delete \"\(deletingCustomList?.name ?? "List")\"?",
+                isPresented: Binding(
+                    get: { deletingCustomList != nil },
+                    set: { if !$0 { deletingCustomList = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("Delete List", role: .destructive) {
+                    if let target = deletingCustomList {
+                        let wasViewing = activeView == .custom(target.id)
+                        store.deleteCustomList(id: target.id)
+                        if wasViewing {
+                            activeView = .watchLater
+                            selectedKindFilter = "all"
+                        }
+                    }
+                    deletingCustomList = nil
+                }
+                Button("Cancel", role: .cancel) {
+                    deletingCustomList = nil
+                }
+            } message: {
+                Text("Titles in this list will only be removed from this list. Memberships in Watch Later, Following, Favorites, and other lists are kept.")
             }
             .confirmationDialog(
                 "Clear Watch History?",
@@ -131,15 +233,33 @@ public struct LibraryView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This removes all Continue Watching items and playback progress from your library.")
+                Text("This removes all Continue Watching items and playback progress from your watch history.")
+            }
+            .onAppear {
+                consumePendingWatchlistView()
+            }
+            .onChange(of: router.pendingWatchlistView) { _, _ in
+                consumePendingWatchlistView()
+            }
+            .task(id: continueWatchingHydrationKey) {
+                guard !continueWatchingHydrationKey.isEmpty else { return }
+                await store.hydrateContinueWatchingMetadataIfNeeded()
             }
         }
+    }
+
+    private func consumePendingWatchlistView() {
+        guard let pending = router.pendingWatchlistView else { return }
+        selectedSegment = .saved
+        activeView = store.resolveWatchlistView(pending)
+        selectedKindFilter = "all"
+        router.pendingWatchlistView = nil
     }
 
     private func count(for segment: LibrarySegment) -> Int {
         switch segment {
         case .saved:
-            return store.library.count
+            return store.totalSavedTitlesCount
         case .history:
             return continueWatchingEntries.count
         case .downloads:
@@ -148,7 +268,7 @@ public struct LibraryView: View {
     }
 
     private var libraryHeader: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             Picker(L10n.tr(.navLibrary), selection: $selectedSegment) {
                 ForEach(LibrarySegment.allCases) { segment in
                     Text("\(segment.title) (\(count(for: segment)))").tag(segment)
@@ -156,19 +276,202 @@ public struct LibraryView: View {
             }
             .pickerStyle(.segmented)
 
-            if selectedSegment == .saved && !store.library.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        typeFilterMenu
-                        sortMenu
-                    }
-                    .padding(.vertical, 1)
+            if selectedSegment == .saved {
+                watchlistSwitcherRow
+
+                if !activeListMetas.isEmpty || resolvedActiveView == .following || activeCustomList != nil {
+                    watchlistToolbarRow
                 }
             }
         }
         .padding(.horizontal, 16)
         .padding(.top, 12)
         .padding(.bottom, 12)
+    }
+
+    private var watchlistSwitcherRow: some View {
+        let currentView = resolvedActiveView
+        let wlCount = store.listItemCount(for: WatchlistConstants.watchLaterId)
+        let folCount = store.listItemCount(for: WatchlistConstants.followingId)
+        let favCount = store.listItemCount(for: WatchlistConstants.favoritesId)
+        let customLists = store.activeCustomLists
+        let localCount = store.localFiles.count
+
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                watchlistPill(
+                    title: "Watch Later",
+                    count: wlCount,
+                    systemImage: currentView == .watchLater ? "bookmark.fill" : "bookmark",
+                    isSelected: currentView == .watchLater
+                ) {
+                    selectWatchlistView(.watchLater)
+                }
+
+                watchlistPill(
+                    title: "Following",
+                    count: folCount,
+                    systemImage: "calendar",
+                    isSelected: currentView == .following
+                ) {
+                    selectWatchlistView(.following)
+                }
+
+                watchlistPill(
+                    title: "Favorites",
+                    count: favCount,
+                    systemImage: currentView == .favorites ? "heart.fill" : "heart",
+                    isSelected: currentView == .favorites
+                ) {
+                    selectWatchlistView(.favorites)
+                }
+
+                ForEach(customLists) { list in
+                    let isSelected = currentView == .custom(list.id)
+                    let listCount = store.listItemCount(for: list.id)
+                    watchlistPill(
+                        title: list.name,
+                        count: listCount,
+                        systemImage: "list.bullet",
+                        isSelected: isSelected
+                    ) {
+                        selectWatchlistView(.custom(list.id))
+                    }
+                    .contextMenu {
+                        Button {
+                            listSheetMode = .rename(list)
+                        } label: {
+                            Label("Rename List", systemImage: "pencil")
+                        }
+
+                        Button(role: .destructive) {
+                            deletingCustomList = list
+                        } label: {
+                            Label("Delete List", systemImage: "trash")
+                        }
+                    }
+                }
+
+                if localCount > 0 {
+                    watchlistPill(
+                        title: "Local Files",
+                        count: localCount,
+                        systemImage: "folder",
+                        isSelected: currentView == .localFiles
+                    ) {
+                        selectWatchlistView(.localFiles)
+                    }
+                }
+
+                Button {
+                    listSheetMode = .create
+                } label: {
+                    Label("New List", systemImage: "plus")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(LumenfinTheme.fgPrimary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(LumenfinTheme.surface)
+                                .overlay(
+                                    Capsule(style: .continuous)
+                                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
+                                )
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("New List")
+            }
+            .padding(.vertical, 1)
+        }
+    }
+
+    private func selectWatchlistView(_ next: WatchlistViewSelection) {
+        activeView = next
+        selectedKindFilter = "all"
+    }
+
+    private func watchlistPill(
+        title: String,
+        count: Int,
+        systemImage: String,
+        isSelected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 12, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                Text("\(count)")
+                    .font(.system(size: 11.5, weight: .bold).monospacedDigit())
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(isSelected ? Color.white.opacity(0.22) : LumenfinTheme.surfaceHover)
+                    )
+            }
+            .foregroundStyle(isSelected ? Color.white : LumenfinTheme.fgPrimary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(isSelected ? LumenfinTheme.accent : LumenfinTheme.surface)
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(
+                                isSelected ? LumenfinTheme.accent : LumenfinTheme.borderSubtle,
+                                lineWidth: 1
+                            )
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title), \(count)")
+    }
+
+    private var watchlistToolbarRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                if !activeListMetas.isEmpty {
+                    if availableKindFilters.count > 2 {
+                        typeFilterMenu
+                    }
+                    sortMenu
+                }
+
+                if resolvedActiveView == .following {
+                    Button {
+                        router.openTab(.calendar)
+                    } label: {
+                        Label("Calendar", systemImage: "calendar")
+                    }
+                    .lumenfinButton(.secondary, size: .small)
+                }
+
+                if let custom = activeCustomList {
+                    Button {
+                        listSheetMode = .rename(custom)
+                    } label: {
+                        Label("Rename", systemImage: "pencil")
+                    }
+                    .lumenfinButton(.secondary, size: .small)
+
+                    Button(role: .destructive) {
+                        deletingCustomList = custom
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
+                    .lumenfinButton(.secondary, size: .small)
+                    .tint(LumenfinTheme.danger)
+                }
+            }
+            .padding(.vertical, 1)
+        }
     }
 
     private var typeFilterMenu: some View {
@@ -179,9 +482,12 @@ public struct LibraryView: View {
                 }
             }
         } label: {
-            Label(Self.kindLabel(for: selectedKindFilter), systemImage: selectedKindFilter == "series" ? "tv" : "film")
+            Label(
+                Self.kindLabel(for: effectiveKindFilter),
+                systemImage: effectiveKindFilter == "series" ? "tv" : "film"
+            )
         }
-        .lumenfinButton(selectedKindFilter == "all" ? .secondary : .primary, size: .small)
+        .lumenfinButton(effectiveKindFilter == "all" ? .secondary : .primary, size: .small)
     }
 
     private var sortMenu: some View {
@@ -199,10 +505,10 @@ public struct LibraryView: View {
 
     @ViewBuilder
     private var savedTabContent: some View {
-        let items = filteredLibrary
-        if store.library.isEmpty {
+        let items = filteredListItems
+        if activeListMetas.isEmpty {
             ScrollView(.vertical, showsIndicators: false) {
-                emptySavedLibraryCard
+                emptyActiveListCard
                     .padding(.horizontal, 16)
                     .padding(.top, 16)
                     .padding(.bottom, 20)
@@ -248,9 +554,9 @@ public struct LibraryView: View {
                             }
 
                             Button(role: .destructive) {
-                                store.toggleLibrary(meta)
+                                removeFromActiveList(meta)
                             } label: {
-                                Label("Remove from Library", systemImage: "bookmark.slash")
+                                Label("Remove from \(activeListTitle)", systemImage: "bookmark.slash")
                             }
                         }
                     }
@@ -259,6 +565,21 @@ public struct LibraryView: View {
                 .padding(.top, 8)
                 .padding(.bottom, 20)
             }
+        }
+    }
+
+    private func removeFromActiveList(_ meta: MediaMeta) {
+        switch resolvedActiveView {
+        case .watchLater:
+            store.removeFromList(WatchlistConstants.watchLaterId, kind: meta.kind, id: meta.id)
+        case .following:
+            store.removeFromList(WatchlistConstants.followingId, kind: meta.kind, id: meta.id)
+        case .favorites:
+            store.removeFromList(WatchlistConstants.favoritesId, kind: meta.kind, id: meta.id)
+        case .custom(let listId):
+            store.removeFromList(listId, kind: meta.kind, id: meta.id)
+        case .localFiles:
+            store.removeLocalFile(kind: meta.kind, id: meta.id)
         }
     }
 
@@ -326,39 +647,115 @@ public struct LibraryView: View {
         }
     }
 
-    private var emptySavedLibraryCard: some View {
-        ContentUnavailableView {
-            Label("Your Library is Empty", systemImage: "bookmark.fill")
-        } description: {
-            Text("Save movies and series from Discover, or sign in to Cloud Sync in Settings to sync your library.")
-        } actions: {
-            VStack(spacing: 10) {
+    @ViewBuilder
+    private var emptyActiveListCard: some View {
+        switch resolvedActiveView {
+        case .watchLater:
+            ContentUnavailableView {
+                Label("Your Watch Later Queue is Empty", systemImage: "bookmark")
+            } description: {
+                Text(
+                    store.isSyncSignedIn
+                        ? "Bookmark movies and series from Discover or any title page to queue them up for later."
+                        : "Bookmark movies and series from Discover or sign in to Cloud Sync in Settings."
+                )
+            } actions: {
+                VStack(spacing: 10) {
+                    Button {
+                        router.openTab(.discover)
+                    } label: {
+                        Text("Open Discover")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .lumenfinButton(.primary)
+
+                    if !store.isSyncSignedIn {
+                        Button {
+                            router.openSettings()
+                        } label: {
+                            Text("Cloud Sync Settings")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .lumenfinButton(.secondary)
+                    }
+                }
+                .frame(maxWidth: 240)
+                .padding(.top, 4)
+            }
+
+        case .following:
+            ContentUnavailableView {
+                Label("Not Following Any Series Yet", systemImage: "calendar")
+            } description: {
+                Text("Follow TV series to track upcoming episodes on your Calendar. Series you start watching from Watch Later move here automatically.")
+            } actions: {
+                VStack(spacing: 10) {
+                    Button {
+                        router.openDiscover(kind: "series")
+                    } label: {
+                        Text("Discover Series")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .lumenfinButton(.primary)
+
+                    Button {
+                        router.openTab(.calendar)
+                    } label: {
+                        Text("Open Calendar")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .lumenfinButton(.secondary)
+                }
+                .frame(maxWidth: 240)
+                .padding(.top, 4)
+            }
+
+        case .favorites:
+            ContentUnavailableView {
+                Label("No Favorites Yet", systemImage: "heart")
+            } description: {
+                Text("Save titles you love to Favorites from any title page using the Save to List button.")
+            } actions: {
                 Button {
                     router.openTab(.discover)
                 } label: {
                     Text("Open Discover")
-                        .frame(maxWidth: .infinity)
+                        .frame(minWidth: 180)
                 }
                 .lumenfinButton(.primary)
-
-                Button {
-                    router.openSettings()
-                } label: {
-                    Text("Cloud Sync Settings")
-                        .frame(maxWidth: .infinity)
-                }
-                .lumenfinButton(.secondary)
+                .padding(.top, 4)
             }
-            .frame(maxWidth: 240)
-            .padding(.top, 4)
+
+        case .custom:
+            ContentUnavailableView {
+                Label("\"\(activeListTitle)\" is Empty", systemImage: "text.badge.plus")
+            } description: {
+                Text("Open any movie or series and use Save to List to add titles here.")
+            } actions: {
+                Button {
+                    router.openTab(.discover)
+                } label: {
+                    Text("Open Discover")
+                        .frame(minWidth: 180)
+                }
+                .lumenfinButton(.primary)
+                .padding(.top, 4)
+            }
+
+        case .localFiles:
+            ContentUnavailableView {
+                Label("No Local Files Added", systemImage: "folder")
+            } description: {
+                Text("Local video files imported on this device appear here.")
+            }
         }
     }
 
     private var emptyFilteredLibraryCard: some View {
         ContentUnavailableView {
-            Label("No \(Self.kindLabel(for: selectedKindFilter)) Titles", systemImage: "line.3.horizontal.decrease.circle")
+            Label("No \(Self.kindLabel(for: effectiveKindFilter)) Titles", systemImage: "line.3.horizontal.decrease.circle")
         } description: {
-            Text("None of your saved titles match the current filter.")
+            Text("No titles in \(activeListTitle) match the active type filter.")
         } actions: {
             Button("Show All") {
                 selectedKindFilter = "all"
@@ -390,9 +787,84 @@ public struct LibraryView: View {
         case "all": return "All"
         case "movie": return "Movie"
         case "series": return "Series"
+        case "anime": return "Anime"
         case "tv": return "TV"
         case "channel": return "Channel"
         default: return kind.capitalized
+        }
+    }
+}
+
+private struct ListEditorSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let title: String
+    let confirmLabel: String
+    let onSubmit: (String) throws -> Void
+
+    @State private var name: String
+    @State private var errorMessage: String?
+    @FocusState private var isFocused: Bool
+
+    init(
+        title: String,
+        confirmLabel: String,
+        initialName: String,
+        onSubmit: @escaping (String) throws -> Void
+    ) {
+        self.title = title
+        self.confirmLabel = confirmLabel
+        self.onSubmit = onSubmit
+        self._name = State(initialValue: initialName)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("List name", text: $name)
+                        .focused($isFocused)
+                        .submitLabel(.done)
+                        .onSubmit(submit)
+                        .accessibilityLabel("List name")
+                } footer: {
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .foregroundStyle(LumenfinTheme.danger)
+                    } else {
+                        Text("Up to \(WatchlistConstants.customListNameMaxChars) characters.")
+                    }
+                }
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        dismiss()
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(confirmLabel) {
+                        submit()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+            .onAppear {
+                isFocused = true
+            }
+        }
+        .presentationDetents([.height(240), .medium])
+    }
+
+    private func submit() {
+        do {
+            try onSubmit(name)
+            errorMessage = nil
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 }

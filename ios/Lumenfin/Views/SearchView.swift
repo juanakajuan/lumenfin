@@ -833,7 +833,7 @@ public struct SearchContentView: View {
         suggestionGeneration &+= 1
         let generation = suggestionGeneration
 
-        let localPool = store.library + store.boardRails.flatMap(\.items)
+        let localPool = store.allSavedMetas + store.boardRails.flatMap(\.items)
         let localMatches = Self.rankMatches(query: query, candidates: localPool, remote: false, kindFilter: store.searchKindFilter)
         autocompleteItems = localMatches
 

@@ -220,7 +220,7 @@ final class PlayerTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5))
-        for title in ["Discover", "Library", "Calendar", "Settings"] {
+        for title in ["Discover", "Watchlist", "Calendar", "Settings"] {
             let tab = app.tabBars.buttons[title].firstMatch
             XCTAssertTrue(tab.waitForExistence(timeout: 5))
             tab.tap()
