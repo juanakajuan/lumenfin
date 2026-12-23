@@ -146,7 +146,10 @@ test("auth lifecycle: register, duplicate, mismatch, login, wrong password, me, 
     token: login.json.token,
   });
   assert.equal(me.status, 200);
-  assert.deepEqual(me.json, { account: reg.json.account });
+  assert.deepEqual(me.json, {
+    account: reg.json.account,
+    expires_at_ms: login.json.expires_at_ms,
+  });
 
   const logout = await harness.request("POST", "/v1/auth/logout", {
     token: login.json.token,
@@ -2217,4 +2220,430 @@ test("atomic batch transactions protect lists and list_items LWW and concurrent 
   assert.equal(allItems.length, 1);
   assert.equal(allItems[0].title, "Newer Item");
   assert.equal(allItems[0].removed, false);
+});
+
+test("GET /v1/auth/me returns per-session expires_at_ms", async (t) => {
+  const startMs = 1_700_000_000_000;
+  const harness = createTestHarness(startMs);
+  t.after(() => harness.close());
+
+  const reg = await harness.request("POST", "/v1/auth/register", {
+    body: {
+      email: "me-expiry@example.com",
+      password: "password123",
+      confirm_password: "password123",
+    },
+  });
+  harness.advanceTime(60_000);
+  const login = await harness.request("POST", "/v1/auth/login", {
+    body: {
+      email: "me-expiry@example.com",
+      password: "password123",
+    },
+  });
+
+  const me1 = await harness.request("GET", "/v1/auth/me", {
+    token: reg.json.token,
+  });
+  const me2 = await harness.request("GET", "/v1/auth/me", {
+    token: login.json.token,
+  });
+
+  assert.equal(me1.status, 200);
+  assert.equal(me2.status, 200);
+  assert.equal(me1.json.expires_at_ms, reg.json.expires_at_ms);
+  assert.equal(me2.json.expires_at_ms, login.json.expires_at_ms);
+  assert.equal(me2.json.expires_at_ms - me1.json.expires_at_ms, 60_000);
+});
+
+test("omitted poster field is accepted as null across progress, library, and list_items", async (t) => {
+  const harness = createTestHarness();
+  t.after(() => harness.close());
+
+  const reg = await harness.request("POST", "/v1/auth/register", {
+    body: {
+      email: "omitted-poster@example.com",
+      password: "password123",
+      confirm_password: "password123",
+    },
+  });
+  const token = reg.json.token;
+
+  const putRes = await harness.request("PUT", "/v1/sync/progress", {
+    token,
+    body: {
+      kind: "movie",
+      meta_id: "tt301",
+      video_id: "tt301",
+      title: "No Poster Progress",
+      position_ms: 1000,
+      duration_ms: 5000,
+      watched: false,
+      times_watched: 0,
+      updated_at_ms: 10_000,
+      removed: false,
+    },
+  });
+  assert.equal(putRes.status, 200);
+  assert.equal(putRes.json.record.poster, null);
+
+  const pushRes = await harness.request("POST", "/v1/sync/push", {
+    token,
+    body: {
+      progress: [
+        {
+          kind: "movie",
+          meta_id: "tt302",
+          video_id: "tt302",
+          title: "Batch No Poster",
+          position_ms: 2000,
+          duration_ms: 6000,
+          watched: false,
+          times_watched: 0,
+          updated_at_ms: 10_001,
+          removed: false,
+        },
+      ],
+      library: [
+        {
+          kind: "movie",
+          meta_id: "tt302",
+          title: "Library No Poster",
+          removed: false,
+          updated_at_ms: 10_002,
+        },
+      ],
+      list_items: [
+        {
+          list_id: "watch_later",
+          kind: "movie",
+          meta_id: "tt302",
+          title: "List Item No Poster",
+          removed: false,
+          updated_at_ms: 10_003,
+        },
+      ],
+    },
+  });
+  assert.equal(pushRes.status, 200);
+  assert.equal(pushRes.json.applied_progress, 1);
+  assert.equal(pushRes.json.applied_library, 1);
+  assert.equal(pushRes.json.applied_list_items, 1);
+
+  const pullRes = await harness.request("GET", "/v1/sync/pull?since=0", {
+    token,
+  });
+  assert.equal(pullRes.status, 200);
+  assert.equal(pullRes.json.progress[0].poster, null);
+  assert.equal(pullRes.json.progress[1].poster, null);
+  assert.equal(pullRes.json.library[0].poster, null);
+  assert.equal(pullRes.json.list_items[0].poster, null);
+
+  const badPoster = await harness.request("PUT", "/v1/sync/progress", {
+    token,
+    body: {
+      kind: "movie",
+      meta_id: "tt303",
+      video_id: "tt303",
+      title: "Bad Poster",
+      poster: 12345,
+      position_ms: 1000,
+      duration_ms: 5000,
+      watched: false,
+      times_watched: 0,
+      updated_at_ms: 10_004,
+      removed: false,
+    },
+  });
+  assert.equal(badPoster.status, 400);
+});
+
+test("dev-server createSqliteD1 bind() is immutable when reusing a prepared statement in batch()", async (t) => {
+  const { d1, close } = createSqliteD1(":memory:");
+  t.after(() => close());
+
+  const insertAccount = d1.prepare(
+    `INSERT INTO accounts (id, email, password_hash, created_at_ms, sync_cursor)
+     VALUES (?, ?, ?, ?, 0)`,
+  );
+  const firstBound = insertAccount.bind("acc-1", "one@example.com", "h1", 100);
+  const secondBound = insertAccount.bind("acc-2", "two@example.com", "h2", 200);
+  assert.notEqual(firstBound, secondBound);
+
+  await d1.batch([firstBound, secondBound]);
+
+  const rows = await d1
+    .prepare(`SELECT id, email FROM accounts ORDER BY id ASC`)
+    .all();
+  assert.deepEqual(rows.results, [
+    { id: "acc-1", email: "one@example.com" },
+    { id: "acc-2", email: "two@example.com" },
+  ]);
+});
+
+test("nested and empty /v1/auth/sessions paths return 404 instead of 400", async (t) => {
+  const harness = createTestHarness();
+  t.after(() => harness.close());
+
+  const reg = await harness.request("POST", "/v1/auth/register", {
+    body: {
+      email: "nested-sessions@example.com",
+      password: "password123",
+      confirm_password: "password123",
+    },
+  });
+  const token = reg.json.token;
+
+  for (const method of ["DELETE", "GET"]) {
+    const nested = await harness.request(
+      method,
+      "/v1/auth/sessions/foo/bar",
+      { token },
+    );
+    assert.equal(nested.status, 404);
+    assert.deepEqual(nested.json, { error: "Not found" });
+
+    const trailingSlash = await harness.request(
+      method,
+      "/v1/auth/sessions/",
+      { token },
+    );
+    assert.equal(trailingSlash.status, 404);
+    assert.deepEqual(trailingSlash.json, { error: "Not found" });
+  }
+});
+
+test("oversized request bodies (> 16 MiB) return 413 in router and dev-server", async (t) => {
+  const { d1, close } = createSqliteD1(":memory:");
+  t.after(() => close());
+  const db = new D1SyncDatabase(d1);
+  const router = createRouter(db);
+
+  const overLimitBytes = 16 * 1024 * 1024 + 1;
+
+  const headerLimitReq = new Request("https://sync.lumenfin.test/v1/auth/login", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Content-Length": String(overLimitBytes),
+    },
+    body: "{}",
+  });
+  const headerLimitRes = await router(headerLimitReq);
+  assert.equal(headerLimitRes.status, 413);
+  assert.deepEqual(await headerLimitRes.json(), { error: "Payload too large" });
+
+  const chunkSize = 1024 * 1024;
+  let emittedBytes = 0;
+  const oversizedStream = new ReadableStream({
+    pull(controller) {
+      if (emittedBytes >= overLimitBytes) {
+        controller.close();
+        return;
+      }
+      const nextSize = Math.min(chunkSize, overLimitBytes - emittedBytes);
+      controller.enqueue(new Uint8Array(nextSize).fill(0x61));
+      emittedBytes += nextSize;
+    },
+  });
+  const streamLimitReq = new Request("https://sync.lumenfin.test/v1/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: oversizedStream,
+    duplex: "half",
+  });
+  const streamLimitRes = await router(streamLimitReq);
+  assert.equal(streamLimitRes.status, 413);
+  assert.deepEqual(await streamLimitRes.json(), { error: "Payload too large" });
+
+  const server = await startDevServer({ port: 0, host: "127.0.0.1" });
+  t.after(() => server.close());
+
+  const oversizedPayload = "x".repeat(overLimitBytes);
+  const liveRes = await fetch(`${server.baseUrl}/v1/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: oversizedPayload,
+  });
+  assert.equal(liveRes.status, 413);
+  assert.deepEqual(await liveRes.json(), { error: "Payload too large" });
+});
+
+test("pushBatch, exportAccountData, deleteOtherSessions, and deleteAccount execute atomically in D1 batch()", async (t) => {
+  const { d1, close } = createSqliteD1(":memory:");
+  t.after(() => close());
+
+  const counts = { batch: 0, first: 0, all: 0, run: 0 };
+  const resetCounts = () => {
+    counts.batch = 0;
+    counts.first = 0;
+    counts.all = 0;
+    counts.run = 0;
+  };
+
+  const wrapStmt = (inner) => ({
+    bind(...values) {
+      return wrapStmt(inner.bind(...values));
+    },
+    async first() {
+      counts.first += 1;
+      return inner.first();
+    },
+    async all() {
+      counts.all += 1;
+      return inner.all();
+    },
+    async run() {
+      counts.run += 1;
+      return inner.run();
+    },
+    _inner: inner,
+  });
+
+  const spyD1 = {
+    prepare(query) {
+      return wrapStmt(d1.prepare(query));
+    },
+    async batch(statements) {
+      counts.batch += 1;
+      return d1.batch(statements.map((s) => s._inner ?? s));
+    },
+  };
+
+  const db = new D1SyncDatabase(spyD1);
+  await db.createAccount({
+    id: "acc_spy",
+    email: "spy@example.com",
+    passwordHash: "hash",
+    createdAtMs: 1_000,
+  });
+  await db.createSession({
+    tokenHash: "tok_keep",
+    accountId: "acc_spy",
+    createdAtMs: 1_000,
+    expiresAtMs: 100_000,
+  });
+  await db.createSession({
+    tokenHash: "tok_other",
+    accountId: "acc_spy",
+    createdAtMs: 1_001,
+    expiresAtMs: 100_000,
+  });
+  await db.createSession({
+    tokenHash: "tok_expired",
+    accountId: "acc_spy",
+    createdAtMs: 500,
+    expiresAtMs: 1_500,
+  });
+
+  resetCounts();
+  const pushRes = await db.pushBatch(
+    "acc_spy",
+    [
+      {
+        kind: "movie",
+        meta_id: "tt1",
+        video_id: "tt1",
+        title: "M1",
+        poster: null,
+        position_ms: 100,
+        duration_ms: 200,
+        watched: false,
+        times_watched: 0,
+        updated_at_ms: 2_000,
+        removed: false,
+      },
+      {
+        kind: "movie",
+        meta_id: "tt2",
+        video_id: "tt2",
+        title: "M2",
+        poster: null,
+        position_ms: 150,
+        duration_ms: 300,
+        watched: true,
+        times_watched: 1,
+        updated_at_ms: 2_001,
+        removed: false,
+      },
+    ],
+    [
+      {
+        kind: "movie",
+        meta_id: "tt1",
+        title: "M1",
+        poster: null,
+        removed: false,
+        updated_at_ms: 2_002,
+      },
+    ],
+    [
+      {
+        id: "favs",
+        name: "Favs",
+        position: 0,
+        removed: false,
+        updated_at_ms: 2_003,
+      },
+    ],
+    [
+      {
+        list_id: "favs",
+        kind: "movie",
+        meta_id: "tt1",
+        title: "M1",
+        poster: null,
+        removed: false,
+        updated_at_ms: 2_004,
+      },
+    ],
+  );
+  assert.deepEqual(counts, { batch: 1, first: 0, all: 0, run: 0 });
+  assert.deepEqual(pushRes, {
+    cursor: 5,
+    applied_progress: 2,
+    applied_library: 1,
+    applied_lists: 1,
+    applied_list_items: 1,
+  });
+
+  const manyProgress = Array.from({ length: 45 }, (_, index) => ({
+    kind: "movie",
+    meta_id: `tt_chunk_${index}`,
+    video_id: `tt_chunk_${index}`,
+    title: `Chunk ${index}`,
+    poster: null,
+    position_ms: index * 100,
+    duration_ms: 10_000,
+    watched: false,
+    times_watched: 0,
+    updated_at_ms: 3_000 + index,
+    removed: false,
+  }));
+  resetCounts();
+  const chunkedPush = await db.pushBatch("acc_spy", manyProgress, []);
+  assert.deepEqual(counts, { batch: 2, first: 0, all: 0, run: 0 });
+  assert.equal(chunkedPush.applied_progress, 45);
+  assert.equal(chunkedPush.cursor, 50);
+
+  resetCounts();
+  const revoked = await db.deleteOtherSessions("acc_spy", "tok_keep", 2_000);
+  assert.deepEqual(counts, { batch: 1, first: 0, all: 0, run: 0 });
+  assert.equal(revoked, 1);
+
+  resetCounts();
+  const exported = await db.exportAccountData("acc_spy", 2_000);
+  assert.deepEqual(counts, { batch: 1, first: 0, all: 0, run: 0 });
+  assert.equal(exported.cursor, 50);
+  assert.equal(exported.active_sessions, 1);
+  assert.equal(exported.progress.length, 47);
+  assert.equal(exported.library.length, 1);
+  assert.equal(exported.lists.length, 1);
+  assert.equal(exported.list_items.length, 1);
+
+  resetCounts();
+  await db.deleteAccount("acc_spy");
+  assert.deepEqual(counts, { batch: 1, first: 0, all: 0, run: 0 });
+
+  assert.equal(await db.findAccountById("acc_spy"), null);
 });

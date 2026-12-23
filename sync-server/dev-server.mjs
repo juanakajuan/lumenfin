@@ -5,10 +5,16 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { D1SyncDatabase } from "./src/db.ts";
-import { createRouter } from "./src/index.ts";
+import { CORS_HEADERS, MAX_BODY_BYTES, createRouter } from "./src/index.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCHEMA_SQL = readFileSync(join(__dirname, "schema.sql"), "utf8");
+
+class PayloadTooLargeError extends Error {
+  constructor() {
+    super("Payload too large");
+  }
+}
 
 export function createSqliteD1(dbPath = ":memory:") {
   const sqlite = new DatabaseSync(dbPath);
@@ -16,33 +22,36 @@ export function createSqliteD1(dbPath = ":memory:") {
 
   const d1 = {
     prepare(query) {
-      let boundValues = [];
-      const execAllSync = () => {
-        const prepared = sqlite.prepare(query);
-        const rows = prepared.all(...boundValues).map((row) => ({ ...row }));
-        return { results: rows, success: true };
-      };
-      const stmt = {
-        bind(...values) {
-          boundValues = values;
-          return stmt;
-        },
-        async first() {
+      const makeStatement = (boundValues) => {
+        const capturedValues = [...boundValues];
+        const execAllSync = () => {
           const prepared = sqlite.prepare(query);
-          const row = prepared.get(...boundValues);
-          return row === undefined ? null : { ...row };
-        },
-        async all() {
-          return execAllSync();
-        },
-        async run() {
-          const prepared = sqlite.prepare(query);
-          prepared.run(...boundValues);
-          return { results: [], success: true };
-        },
-        _execInTransaction: execAllSync,
+          const rows = prepared
+            .all(...capturedValues)
+            .map((row) => ({ ...row }));
+          return { results: rows, success: true };
+        };
+        return {
+          bind(...values) {
+            return makeStatement(values);
+          },
+          async first() {
+            const prepared = sqlite.prepare(query);
+            const row = prepared.get(...capturedValues);
+            return row === undefined ? null : { ...row };
+          },
+          async all() {
+            return execAllSync();
+          },
+          async run() {
+            const prepared = sqlite.prepare(query);
+            prepared.run(...capturedValues);
+            return { results: [], success: true };
+          },
+          _execInTransaction: execAllSync,
+        };
       };
-      return stmt;
+      return makeStatement([]);
     },
     async batch(statements) {
       sqlite.exec("BEGIN IMMEDIATE");
@@ -70,10 +79,27 @@ export function createSqliteD1(dbPath = ":memory:") {
   };
 }
 
-async function readNodeRequestBody(req) {
+async function readNodeRequestBody(req, maxBytes = MAX_BODY_BYTES) {
+  const contentLengthHeader = req.headers["content-length"];
+  const rawLength = Array.isArray(contentLengthHeader)
+    ? contentLengthHeader[0]
+    : contentLengthHeader;
+  if (rawLength !== undefined) {
+    const contentLength = Number(rawLength);
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      throw new PayloadTooLargeError();
+    }
+  }
+
   const chunks = [];
+  let totalBytes = 0;
   for await (const chunk of req) {
-    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+    const buffer = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+    totalBytes += buffer.length;
+    if (totalBytes > maxBytes) {
+      throw new PayloadTooLargeError();
+    }
+    chunks.push(buffer);
   }
   return Buffer.concat(chunks);
 }
@@ -119,6 +145,16 @@ export async function startDevServer({
       const responseBuffer = Buffer.from(await webResponse.arrayBuffer());
       res.end(responseBuffer);
     } catch (error) {
+      if (error instanceof PayloadTooLargeError) {
+        res.statusCode = 413;
+        res.setHeader("Content-Type", "application/json");
+        res.setHeader("Connection", "close");
+        for (const [key, value] of Object.entries(CORS_HEADERS)) {
+          res.setHeader(key, value);
+        }
+        res.end(JSON.stringify({ error: "Payload too large" }));
+        return;
+      }
       res.statusCode = 500;
       res.setHeader("Content-Type", "application/json");
       res.end(

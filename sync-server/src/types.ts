@@ -12,6 +12,11 @@ export interface AccountWithHash extends AccountPublic {
   readonly password_hash: string;
 }
 
+export interface SessionAccount {
+  readonly account: AccountPublic;
+  readonly expires_at_ms: number;
+}
+
 export interface AuthSessionResponse {
   readonly account: AccountPublic;
   readonly token: string;
@@ -55,11 +60,6 @@ export interface SessionInfo {
 
 export interface SessionsListResponse {
   readonly sessions: readonly SessionInfo[];
-}
-
-export interface ChangePasswordResponse {
-  readonly ok: true;
-  readonly revoked_sessions: number;
 }
 
 export interface RevokeSessionsResponse {
@@ -111,14 +111,6 @@ export interface LibraryRecord {
   readonly removed: boolean;
   readonly updated_at_ms: number;
 }
-
-export const BUILTIN_LIST_IDS = [
-  "watch_later",
-  "following",
-  "favorites",
-] as const;
-
-export type BuiltinListId = (typeof BUILTIN_LIST_IDS)[number];
 
 export interface ListRecord {
   readonly id: string;
@@ -230,6 +222,40 @@ function parseEmail(raw: unknown): ParseResult<string> {
   return ok(normalized);
 }
 
+function parseNewPassword(
+  obj: Record<string, unknown>,
+  field: string,
+): ParseResult<string> {
+  const value = obj[field];
+  if (typeof value !== "string") {
+    return fail(`${field} must be a string`);
+  }
+  if (value.length < MIN_PASSWORD_LENGTH) {
+    return fail(`${field} must be at least ${MIN_PASSWORD_LENGTH} characters`);
+  }
+  if (value.length > MAX_PASSWORD_LENGTH) {
+    return fail(`${field} must be at most ${MAX_PASSWORD_LENGTH} characters`);
+  }
+  return ok(value);
+}
+
+function parseExistingPassword(
+  obj: Record<string, unknown>,
+  field: string,
+): ParseResult<string> {
+  const value = obj[field];
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value.length > MAX_PASSWORD_LENGTH
+  ) {
+    return fail(
+      `${field} must be a non-empty string of at most ${MAX_PASSWORD_LENGTH} characters`,
+    );
+  }
+  return ok(value);
+}
+
 function parseNonEmptyString(
   obj: Record<string, unknown>,
   field: string,
@@ -257,7 +283,7 @@ function parseNullableString(
   field: string,
 ): ParseResult<string | null> {
   const value = obj[field];
-  if (value === null) {
+  if (value === null || value === undefined) {
     return ok(null);
   }
   if (typeof value === "string") {
@@ -298,9 +324,7 @@ function parseListId(
 ): ParseResult<string> {
   const value = obj[field];
   if (typeof value !== "string" || !LIST_ID_PATTERN.test(value)) {
-    return fail(
-      `${field} must be 1-64 characters matching [a-zA-Z0-9_-]`,
-    );
+    return fail(`${field} must be 1-64 characters matching [a-zA-Z0-9_-]`);
   }
   return ok(value);
 }
@@ -316,6 +340,30 @@ function parseBoolean(
   return ok(value);
 }
 
+function parseArrayField<T>(
+  obj: Record<string, unknown>,
+  field: string,
+  parseItem: (item: unknown) => ParseResult<T>,
+  required: boolean,
+): ParseResult<readonly T[]> {
+  const raw = obj[field];
+  if (raw === undefined && !required) {
+    return ok([]);
+  }
+  if (!Array.isArray(raw)) {
+    return fail(`${field} must be an array`);
+  }
+  const items: T[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const parsed = parseItem(raw[i]);
+    if (!parsed.ok) {
+      return fail(`${field}[${i}]: ${parsed.error}`);
+    }
+    items.push(parsed.value);
+  }
+  return ok(items);
+}
+
 export function parseRegisterRequest(
   input: unknown,
 ): ParseResult<RegisterRequest> {
@@ -326,27 +374,21 @@ export function parseRegisterRequest(
   if (!email.ok) {
     return email;
   }
-  const password = input["password"];
-  if (typeof password !== "string") {
-    return fail("password must be a string");
+  const password = parseNewPassword(input, "password");
+  if (!password.ok) {
+    return password;
   }
-  if (password.length < MIN_PASSWORD_LENGTH) {
-    return fail(`password must be at least ${MIN_PASSWORD_LENGTH} characters`);
+  const confirmPassword = parseString(input, "confirm_password");
+  if (!confirmPassword.ok) {
+    return confirmPassword;
   }
-  if (password.length > MAX_PASSWORD_LENGTH) {
-    return fail(`password must be at most ${MAX_PASSWORD_LENGTH} characters`);
-  }
-  const confirmPassword = input["confirm_password"];
-  if (typeof confirmPassword !== "string") {
-    return fail("confirm_password must be a string");
-  }
-  if (password !== confirmPassword) {
+  if (password.value !== confirmPassword.value) {
     return fail("password and confirm_password do not match");
   }
   return ok({
     email: email.value,
-    password,
-    confirm_password: confirmPassword,
+    password: password.value,
+    confirm_password: confirmPassword.value,
   });
 }
 
@@ -358,17 +400,13 @@ export function parseLoginRequest(input: unknown): ParseResult<LoginRequest> {
   if (!email.ok) {
     return email;
   }
-  const password = input["password"];
-  if (
-    typeof password !== "string" ||
-    password.length === 0 ||
-    password.length > MAX_PASSWORD_LENGTH
-  ) {
-    return fail("password must be a non-empty string");
+  const password = parseExistingPassword(input, "password");
+  if (!password.ok) {
+    return password;
   }
   return ok({
     email: email.value,
-    password,
+    password: password.value,
   });
 }
 
@@ -378,38 +416,22 @@ export function parseChangePasswordRequest(
   if (!isRecord(input)) {
     return fail("request body must be a JSON object");
   }
-  const currentPassword = input["current_password"];
-  if (
-    typeof currentPassword !== "string" ||
-    currentPassword.length === 0 ||
-    currentPassword.length > MAX_PASSWORD_LENGTH
-  ) {
-    return fail(
-      `current_password must be a non-empty string of at most ${MAX_PASSWORD_LENGTH} characters`,
-    );
+  const currentPassword = parseExistingPassword(input, "current_password");
+  if (!currentPassword.ok) {
+    return currentPassword;
   }
-  const newPassword = input["new_password"];
-  if (typeof newPassword !== "string") {
-    return fail("new_password must be a string");
+  const newPassword = parseNewPassword(input, "new_password");
+  if (!newPassword.ok) {
+    return newPassword;
   }
-  if (newPassword.length < MIN_PASSWORD_LENGTH) {
-    return fail(
-      `new_password must be at least ${MIN_PASSWORD_LENGTH} characters`,
-    );
+  const confirmPassword = parseString(input, "confirm_password");
+  if (!confirmPassword.ok) {
+    return confirmPassword;
   }
-  if (newPassword.length > MAX_PASSWORD_LENGTH) {
-    return fail(
-      `new_password must be at most ${MAX_PASSWORD_LENGTH} characters`,
-    );
-  }
-  const confirmPassword = input["confirm_password"];
-  if (typeof confirmPassword !== "string") {
-    return fail("confirm_password must be a string");
-  }
-  if (confirmPassword !== newPassword) {
+  if (confirmPassword.value !== newPassword.value) {
     return fail("new_password and confirm_password do not match");
   }
-  if (newPassword === currentPassword) {
+  if (newPassword.value === currentPassword.value) {
     return fail("new_password must differ from current_password");
   }
   const rawRevokeOther = input["revoke_other_sessions"];
@@ -421,9 +443,9 @@ export function parseChangePasswordRequest(
     revokeOtherSessions = rawRevokeOther;
   }
   return ok({
-    current_password: currentPassword,
-    new_password: newPassword,
-    confirm_password: confirmPassword,
+    current_password: currentPassword.value,
+    new_password: newPassword.value,
+    confirm_password: confirmPassword.value,
     revoke_other_sessions: revokeOtherSessions,
   });
 }
@@ -434,17 +456,11 @@ export function parseDeleteAccountRequest(
   if (!isRecord(input)) {
     return fail("request body must be a JSON object");
   }
-  const password = input["password"];
-  if (
-    typeof password !== "string" ||
-    password.length === 0 ||
-    password.length > MAX_PASSWORD_LENGTH
-  ) {
-    return fail(
-      `password must be a non-empty string of at most ${MAX_PASSWORD_LENGTH} characters`,
-    );
+  const password = parseExistingPassword(input, "password");
+  if (!password.ok) {
+    return password;
   }
-  return ok({ password });
+  return ok({ password: password.value });
 }
 
 export function parseSessionId(raw: string): ParseResult<string> {
@@ -589,64 +605,31 @@ export function parsePushRequest(input: unknown): ParseResult<PushRequest> {
   if (!isRecord(input)) {
     return fail("request body must be a JSON object");
   }
-  const rawProgress = input["progress"];
-  const rawLibrary = input["library"];
-  const rawLists = input["lists"];
-  const rawListItems = input["list_items"];
-  if (!Array.isArray(rawProgress)) {
-    return fail("progress must be an array");
-  }
-  if (!Array.isArray(rawLibrary)) {
-    return fail("library must be an array");
-  }
-  if (rawLists !== undefined && !Array.isArray(rawLists)) {
-    return fail("lists must be an array");
-  }
-  if (rawListItems !== undefined && !Array.isArray(rawListItems)) {
-    return fail("list_items must be an array");
-  }
+  const progress = parseArrayField(
+    input,
+    "progress",
+    parseProgressRecord,
+    true,
+  );
+  if (!progress.ok) return progress;
+  const library = parseArrayField(input, "library", parseLibraryRecord, true);
+  if (!library.ok) return library;
+  const lists = parseArrayField(input, "lists", parseListRecord, false);
+  if (!lists.ok) return lists;
+  const listItems = parseArrayField(
+    input,
+    "list_items",
+    parseListItemRecord,
+    false,
+  );
+  if (!listItems.ok) return listItems;
 
-  const progress: ProgressRecord[] = [];
-  for (let i = 0; i < rawProgress.length; i++) {
-    const parsed = parseProgressRecord(rawProgress[i]);
-    if (!parsed.ok) {
-      return fail(`progress[${i}]: ${parsed.error}`);
-    }
-    progress.push(parsed.value);
-  }
-
-  const library: LibraryRecord[] = [];
-  for (let i = 0; i < rawLibrary.length; i++) {
-    const parsed = parseLibraryRecord(rawLibrary[i]);
-    if (!parsed.ok) {
-      return fail(`library[${i}]: ${parsed.error}`);
-    }
-    library.push(parsed.value);
-  }
-
-  const lists: ListRecord[] = [];
-  if (rawLists !== undefined) {
-    for (let i = 0; i < rawLists.length; i++) {
-      const parsed = parseListRecord(rawLists[i]);
-      if (!parsed.ok) {
-        return fail(`lists[${i}]: ${parsed.error}`);
-      }
-      lists.push(parsed.value);
-    }
-  }
-
-  const listItems: ListItemRecord[] = [];
-  if (rawListItems !== undefined) {
-    for (let i = 0; i < rawListItems.length; i++) {
-      const parsed = parseListItemRecord(rawListItems[i]);
-      if (!parsed.ok) {
-        return fail(`list_items[${i}]: ${parsed.error}`);
-      }
-      listItems.push(parsed.value);
-    }
-  }
-
-  return ok({ progress, library, lists, list_items: listItems });
+  return ok({
+    progress: progress.value,
+    library: library.value,
+    lists: lists.value,
+    list_items: listItems.value,
+  });
 }
 
 export function parseSinceCursor(raw: string | null): ParseResult<number> {
