@@ -1,10 +1,11 @@
 use crate::{
     addon::{Addon, Meta},
-    store::{Data, Entry, PlayerPrefs, ProfilePayload},
+    store::{CustomList, Data, Entry, ListMembership, PlayerPrefs, ProfilePayload},
     sync::{CloudAccountExport, SyncAccount},
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fmt,
     fs::{self, File},
     hint::black_box,
@@ -421,16 +422,20 @@ impl ProfileId {
     }
 
     pub fn generate() -> Self {
-        let mut raw = [0u8; 8];
-        if fill_os_random(&mut raw).is_err() {
-            raw = fallback_random_8();
-        }
-        Self(format!("prof_{}", bytes_to_hex(&raw)))
+        Self(generate_random_hex_id("prof"))
     }
 
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+pub(crate) fn generate_random_hex_id(prefix: &str) -> String {
+    let mut raw = [0u8; 8];
+    if fill_os_random(&mut raw).is_err() {
+        raw = fallback_random_8();
+    }
+    format!("{prefix}_{}", bytes_to_hex(&raw))
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -799,6 +804,12 @@ pub struct ExportProfileSummary {
     pub sync_account: Option<ExportSyncSummary>,
     pub addons: Vec<Addon>,
     pub library: Vec<Meta>,
+    #[serde(default)]
+    pub custom_lists: Vec<CustomList>,
+    #[serde(default)]
+    pub list_items: BTreeMap<String, ListMembership>,
+    #[serde(default)]
+    pub local_files: Vec<Meta>,
     pub history: Vec<Entry>,
     pub search_history: Vec<String>,
     pub language: String,
@@ -831,7 +842,10 @@ fn export_active_profile(meta: &ProfileMeta, data: &Data) -> ExportProfileSummar
         lock_timeout: meta.lock_timeout,
         sync_account: data.sync_account.as_ref().map(ExportSyncSummary::from),
         addons: data.addons.clone(),
-        library: data.library.clone(),
+        library: data.all_saved_metas().cloned().collect(),
+        custom_lists: data.custom_lists.clone(),
+        list_items: data.list_items.clone(),
+        local_files: data.local_files.clone(),
         history: data.history.clone(),
         search_history: data.search_history.clone(),
         language: data.language.clone(),
@@ -867,7 +881,15 @@ fn export_inactive_profile(
         lock_timeout: meta.lock_timeout,
         sync_account: payload.sync_account.as_ref().map(ExportSyncSummary::from),
         addons: payload.addons.clone(),
-        library: payload.library.clone(),
+        library: payload
+            .saved_metas
+            .values()
+            .chain(payload.local_files.iter())
+            .cloned()
+            .collect(),
+        custom_lists: payload.custom_lists.clone(),
+        list_items: payload.list_items.clone(),
+        local_files: payload.local_files.clone(),
         history: payload.history.clone(),
         search_history: payload.search_history.clone(),
         language: payload.language.clone(),
@@ -1286,6 +1308,8 @@ mod tests {
             active_sessions: 2,
             progress: vec![],
             library: vec![],
+            lists: vec![],
+            list_items: vec![],
         };
 
         let export = build_account_export(&data, Some(cloud), 1_700_000_002_000);

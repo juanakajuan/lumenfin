@@ -1,6 +1,9 @@
 use crate::{
     addon::Meta,
-    store::{Data, Entry, library_key},
+    store::{
+        CustomList, Data, Entry, LIST_FOLLOWING, LIST_WATCH_LATER, ListMembership,
+        is_builtin_list_id, library_key, list_item_key,
+    },
 };
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -58,6 +61,48 @@ pub struct LibraryRecord {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListRecord {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub position: i64,
+    #[serde(default)]
+    pub removed: bool,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListItemRecord {
+    pub list_id: String,
+    pub kind: String,
+    pub meta_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub poster: Option<String>,
+    #[serde(default)]
+    pub removed: bool,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PushPayload {
+    pub progress: Vec<ProgressRecord>,
+    pub library: Vec<LibraryRecord>,
+    pub lists: Vec<ListRecord>,
+    pub list_items: Vec<ListItemRecord>,
+}
+
+impl PushPayload {
+    pub fn is_empty(&self) -> bool {
+        self.progress.is_empty()
+            && self.library.is_empty()
+            && self.lists.is_empty()
+            && self.list_items.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountPublic {
     pub id: String,
     pub email: String,
@@ -91,6 +136,10 @@ pub struct SyncPushResponse {
     pub applied_progress: usize,
     #[serde(default)]
     pub applied_library: usize,
+    #[serde(default)]
+    pub applied_lists: usize,
+    #[serde(default)]
+    pub applied_list_items: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +150,10 @@ pub struct SyncPullResponse {
     pub progress: Vec<ProgressRecord>,
     #[serde(default)]
     pub library: Vec<LibraryRecord>,
+    #[serde(default)]
+    pub lists: Vec<ListRecord>,
+    #[serde(default)]
+    pub list_items: Vec<ListItemRecord>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,6 +217,10 @@ pub struct CloudAccountExport {
     pub progress: Vec<ProgressRecord>,
     #[serde(default)]
     pub library: Vec<LibraryRecord>,
+    #[serde(default)]
+    pub lists: Vec<ListRecord>,
+    #[serde(default)]
+    pub list_items: Vec<ListItemRecord>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -172,6 +229,9 @@ pub struct MergeSummary {
     pub progress_removed: usize,
     pub library_added: usize,
     pub library_removed: usize,
+    pub lists_updated: usize,
+    pub list_items_added: usize,
+    pub list_items_removed: usize,
 }
 
 fn is_loopback_host(host: Option<&str>) -> bool {
@@ -447,12 +507,16 @@ pub fn push_batch(
     account: &SyncAccount,
     progress: &[ProgressRecord],
     library: &[LibraryRecord],
+    lists: &[ListRecord],
+    list_items: &[ListItemRecord],
 ) -> Result<SyncPushResponse, String> {
     let base = normalize_server_url(&account.server_url)?;
     let token = require_token(account)?;
     let body = serde_json::to_vec(&json!({
         "progress": progress,
         "library": library,
+        "lists": lists,
+        "list_items": list_items,
     }))
     .map_err(|_| FAILURE.to_owned())?;
     send_json(
@@ -635,7 +699,7 @@ pub fn entry_to_record(entry: &Entry) -> ProgressRecord {
     }
 }
 
-pub fn build_push_payload(data: &Data) -> (Vec<ProgressRecord>, Vec<LibraryRecord>) {
+pub fn build_push_payload(data: &Data) -> PushPayload {
     let progress = data
         .history
         .iter()
@@ -649,112 +713,247 @@ pub fn build_push_payload(data: &Data) -> (Vec<ProgressRecord>, Vec<LibraryRecor
         .collect();
 
     let mut library = Vec::new();
-    for meta in &data.library {
-        if meta.local.is_some()
-            || meta.kind.is_empty()
-            || meta.kind == "local"
-            || meta.id.is_empty()
-        {
-            continue;
+    if !data.library_migrated_v2 {
+        for meta in &data.library {
+            if meta.local.is_some()
+                || meta.kind.is_empty()
+                || meta.kind == "local"
+                || meta.id.is_empty()
+            {
+                continue;
+            }
+            let key = library_key(&meta.kind, &meta.id);
+            let updated_at_ms = data.library_updated_at.get(&key).copied().unwrap_or(0);
+            library.push(LibraryRecord {
+                kind: meta.kind.clone(),
+                meta_id: meta.id.clone(),
+                title: meta.name.clone(),
+                poster: meta.poster.clone(),
+                removed: false,
+                updated_at_ms,
+            });
         }
-        let key = library_key(&meta.kind, &meta.id);
-        let updated_at_ms = data.library_updated_at.get(&key).copied().unwrap_or(0);
-        library.push(LibraryRecord {
-            kind: meta.kind.clone(),
-            meta_id: meta.id.clone(),
-            title: meta.name.clone(),
-            poster: meta.poster.clone(),
-            removed: false,
-            updated_at_ms,
-        });
+
+        for (key, &removed_at_ms) in &data.library_removed {
+            let Some((kind, meta_id)) = key.split_once(':') else {
+                continue;
+            };
+            if kind.is_empty() || kind == "local" || meta_id.is_empty() {
+                continue;
+            }
+            let has_newer_live = data
+                .library
+                .iter()
+                .any(|m| m.kind == kind && m.id == meta_id)
+                && data.library_updated_at.get(key).copied().unwrap_or(0) >= removed_at_ms;
+            if has_newer_live {
+                continue;
+            }
+            library.push(LibraryRecord {
+                kind: kind.to_owned(),
+                meta_id: meta_id.to_owned(),
+                title: String::new(),
+                poster: None,
+                removed: true,
+                updated_at_ms: removed_at_ms,
+            });
+        }
     }
 
-    for (key, &removed_at_ms) in &data.library_removed {
-        let Some((kind, meta_id)) = key.split_once(':') else {
-            continue;
-        };
-        if kind.is_empty() || kind == "local" || meta_id.is_empty() {
-            continue;
+    let lists = data
+        .custom_lists
+        .iter()
+        .filter(|list| !list.id.is_empty() && !is_builtin_list_id(&list.id))
+        .map(|list| ListRecord {
+            id: list.id.clone(),
+            name: list.name.clone(),
+            position: list.position,
+            removed: list.removed,
+            updated_at_ms: list.updated_at_ms,
+        })
+        .collect();
+
+    let list_items = data
+        .list_items
+        .values()
+        .filter(|item| {
+            !item.list_id.is_empty()
+                && !item.kind.is_empty()
+                && item.kind != "local"
+                && !item.meta_id.is_empty()
+        })
+        .map(|item| {
+            let (title, poster) = if item.removed {
+                (String::new(), None)
+            } else if let Some(meta) = data.saved_meta(&item.kind, &item.meta_id) {
+                (meta.name.clone(), meta.poster.clone())
+            } else if let Some(entry) = data
+                .history
+                .iter()
+                .find(|e| e.meta.kind == item.kind && e.meta.id == item.meta_id)
+            {
+                (entry.meta.name.clone(), entry.meta.poster.clone())
+            } else {
+                (String::new(), None)
+            };
+            ListItemRecord {
+                list_id: item.list_id.clone(),
+                kind: item.kind.clone(),
+                meta_id: item.meta_id.clone(),
+                title,
+                poster,
+                removed: item.removed,
+                updated_at_ms: item.updated_at_ms,
+            }
+        })
+        .collect();
+
+    PushPayload {
+        progress,
+        library,
+        lists,
+        list_items,
+    }
+}
+
+fn ensure_remote_saved_meta(
+    data: &mut Data,
+    kind: &str,
+    meta_id: &str,
+    title: String,
+    poster: Option<String>,
+) {
+    let clean_poster = sanitize_poster(poster);
+    if let Some(existing) = data.saved_meta_mut(kind, meta_id) {
+        if existing.name.is_empty() && !title.is_empty() {
+            existing.name = title;
         }
-        let has_newer_live = data
-            .library
-            .iter()
-            .any(|m| m.kind == kind && m.id == meta_id)
-            && data.library_updated_at.get(key).copied().unwrap_or(0) >= removed_at_ms;
-        if has_newer_live {
-            continue;
+        if existing.poster.is_none() {
+            existing.poster = clean_poster;
         }
-        library.push(LibraryRecord {
+    } else {
+        data.upsert_saved_meta(Meta {
+            id: meta_id.to_owned(),
             kind: kind.to_owned(),
-            meta_id: meta_id.to_owned(),
-            title: String::new(),
-            poster: None,
-            removed: true,
-            updated_at_ms: removed_at_ms,
+            name: title,
+            poster: clean_poster,
+            ..Default::default()
         });
     }
-
-    (progress, library)
 }
 
 pub fn merge_remote(
     data: &mut Data,
     progress: Vec<ProgressRecord>,
     library: Vec<LibraryRecord>,
+    lists: Vec<ListRecord>,
+    list_items: Vec<ListItemRecord>,
 ) -> MergeSummary {
     let mut summary = MergeSummary::default();
+    let had_remote_lists_or_items = !lists.is_empty() || !list_items.is_empty();
 
-    for rec in library {
-        if rec.kind.is_empty() || rec.kind == "local" || rec.meta_id.is_empty() {
+    for rec in lists {
+        if rec.id.is_empty() || is_builtin_list_id(&rec.id) {
             continue;
         }
-        let key = library_key(&rec.kind, &rec.meta_id);
-        let local_added = data.library_updated_at.get(&key).copied().unwrap_or(0);
-        let local_removed = data.library_removed.get(&key).copied().unwrap_or(0);
-        let local_ts = local_added.max(local_removed);
+        if let Some(existing) = data.custom_lists.iter_mut().find(|l| l.id == rec.id) {
+            if rec.updated_at_ms > existing.updated_at_ms {
+                let became_removed = rec.removed;
+                let removed_ts = rec.updated_at_ms;
+                let list_id = rec.id.clone();
+                existing.name = rec.name;
+                existing.position = rec.position;
+                existing.removed = rec.removed;
+                existing.updated_at_ms = rec.updated_at_ms;
+                summary.lists_updated += 1;
+                if became_removed {
+                    let mut affected = Vec::new();
+                    for item in data.list_items.values_mut() {
+                        if item.list_id == list_id
+                            && !item.removed
+                            && item.updated_at_ms <= removed_ts
+                        {
+                            item.removed = true;
+                            item.updated_at_ms = removed_ts;
+                            affected.push((item.kind.clone(), item.meta_id.clone()));
+                        }
+                    }
+                    for (kind, meta_id) in affected {
+                        data.prune_saved_meta_if_orphaned(&kind, &meta_id);
+                    }
+                }
+            }
+        } else {
+            let active = !rec.removed;
+            data.custom_lists.push(CustomList {
+                id: rec.id,
+                name: rec.name,
+                position: rec.position,
+                updated_at_ms: rec.updated_at_ms,
+                removed: rec.removed,
+            });
+            if active {
+                summary.lists_updated += 1;
+            }
+        }
+    }
+
+    for rec in list_items {
+        if rec.list_id.is_empty()
+            || rec.kind.is_empty()
+            || rec.kind == "local"
+            || rec.meta_id.is_empty()
+        {
+            continue;
+        }
+        let key = list_item_key(&rec.list_id, &rec.kind, &rec.meta_id);
+        let existing = data.list_items.get(&key).cloned();
+        if let Some(local) = &existing
+            && rec.updated_at_ms <= local.updated_at_ms
+        {
+            continue;
+        }
+        let was_active = existing.as_ref().is_some_and(|m| !m.removed);
 
         if rec.removed {
-            if rec.updated_at_ms > local_ts {
-                let before = data.library.len();
-                data.library
-                    .retain(|m| m.kind != rec.kind || m.id != rec.meta_id);
-                data.library_updated_at.remove(&key);
-                data.library_removed.insert(key, rec.updated_at_ms);
-                if data.library.len() < before {
-                    summary.library_removed += 1;
-                }
+            let added_at_ms = existing
+                .as_ref()
+                .map_or(rec.updated_at_ms, |m| m.added_at_ms);
+            data.list_items.insert(
+                key,
+                ListMembership {
+                    list_id: rec.list_id,
+                    kind: rec.kind.clone(),
+                    meta_id: rec.meta_id.clone(),
+                    added_at_ms,
+                    updated_at_ms: rec.updated_at_ms,
+                    removed: true,
+                },
+            );
+            data.prune_saved_meta_if_orphaned(&rec.kind, &rec.meta_id);
+            if was_active {
+                summary.list_items_removed += 1;
             }
-            continue;
-        }
-
-        if let Some(existing) = data
-            .library
-            .iter_mut()
-            .find(|m| m.kind == rec.kind && m.id == rec.meta_id)
-        {
-            if rec.updated_at_ms > local_ts {
-                if existing.name.is_empty() && !rec.title.is_empty() {
-                    existing.name = rec.title;
-                }
-                if existing.poster.is_none() {
-                    existing.poster = sanitize_poster(rec.poster);
-                }
-                data.library_updated_at
-                    .insert(key.clone(), rec.updated_at_ms);
-                data.library_removed.remove(&key);
+        } else {
+            ensure_remote_saved_meta(data, &rec.kind, &rec.meta_id, rec.title, rec.poster);
+            let added_at_ms = existing
+                .as_ref()
+                .filter(|m| !m.removed && m.added_at_ms > 0)
+                .map_or(rec.updated_at_ms, |m| m.added_at_ms);
+            data.list_items.insert(
+                key,
+                ListMembership {
+                    list_id: rec.list_id,
+                    kind: rec.kind,
+                    meta_id: rec.meta_id,
+                    added_at_ms,
+                    updated_at_ms: rec.updated_at_ms,
+                    removed: false,
+                },
+            );
+            if !was_active {
+                summary.list_items_added += 1;
             }
-        } else if local_removed == 0 || rec.updated_at_ms > local_removed {
-            data.library.push(Meta {
-                id: rec.meta_id,
-                kind: rec.kind,
-                name: rec.title,
-                poster: sanitize_poster(rec.poster),
-                ..Default::default()
-            });
-            data.library_updated_at
-                .insert(key.clone(), rec.updated_at_ms);
-            data.library_removed.remove(&key);
-            summary.library_added += 1;
         }
     }
 
@@ -809,9 +1008,7 @@ pub fn merge_remote(
             summary.progress_updated += 1;
         } else {
             let meta = data
-                .library
-                .iter()
-                .find(|m| m.kind == rec.kind && m.id == rec.meta_id)
+                .saved_meta(&rec.kind, &rec.meta_id)
                 .cloned()
                 .unwrap_or_else(|| Meta {
                     id: rec.meta_id,
@@ -831,6 +1028,45 @@ pub fn merge_remote(
                 updated_at: rec.updated_at_ms,
             });
             summary.progress_updated += 1;
+        }
+    }
+
+    if !had_remote_lists_or_items {
+        for rec in library {
+            if rec.removed || rec.kind.is_empty() || rec.kind == "local" || rec.meta_id.is_empty() {
+                continue;
+            }
+            let has_local_item = data
+                .list_items
+                .values()
+                .any(|item| item.kind == rec.kind && item.meta_id == rec.meta_id);
+            if has_local_item {
+                continue;
+            }
+            let target_list = if rec.kind == "series"
+                && data
+                    .history
+                    .iter()
+                    .any(|entry| entry.meta.kind == rec.kind && entry.meta.id == rec.meta_id)
+            {
+                LIST_FOLLOWING
+            } else {
+                LIST_WATCH_LATER
+            };
+            ensure_remote_saved_meta(data, &rec.kind, &rec.meta_id, rec.title, rec.poster);
+            let key = list_item_key(target_list, &rec.kind, &rec.meta_id);
+            data.list_items.insert(
+                key,
+                ListMembership {
+                    list_id: target_list.to_owned(),
+                    kind: rec.kind,
+                    meta_id: rec.meta_id,
+                    added_at_ms: rec.updated_at_ms,
+                    updated_at_ms: rec.updated_at_ms,
+                    removed: false,
+                },
+            );
+            summary.list_items_added += 1;
         }
     }
 
@@ -950,7 +1186,7 @@ mod tests {
         assert_eq!(record.updated_at_ms, 1_700_000_000_000);
 
         let mut data = Data::default();
-        let summary = merge_remote(&mut data, vec![record], vec![]);
+        let summary = merge_remote(&mut data, vec![record], vec![], vec![], vec![]);
         assert_eq!(summary.progress_updated, 1);
         assert_eq!(data.history.len(), 1);
         let merged = &data.history[0];
@@ -1011,7 +1247,7 @@ mod tests {
             updated_at_ms: 1_500,
             removed: false,
         };
-        let summary = merge_remote(&mut data, vec![older_remote], vec![]);
+        let summary = merge_remote(&mut data, vec![older_remote], vec![], vec![], vec![]);
         assert_eq!(summary.progress_updated, 0);
         assert_eq!(data.history[0].position, 600.0);
         assert!(!data.history[0].watched);
@@ -1029,7 +1265,7 @@ mod tests {
             updated_at_ms: 3_000,
             removed: false,
         };
-        let summary = merge_remote(&mut data, vec![newer_remote], vec![]);
+        let summary = merge_remote(&mut data, vec![newer_remote], vec![], vec![], vec![]);
         assert_eq!(summary.progress_updated, 1);
         let updated = &data.history[0];
         assert_eq!(updated.position, 1770.0);
@@ -1075,7 +1311,8 @@ mod tests {
                 removed: false,
             },
         ];
-        let lib = vec![LibraryRecord {
+        let list_items = vec![ListItemRecord {
+            list_id: LIST_WATCH_LATER.into(),
             kind: "movie".into(),
             meta_id: "tt1".into(),
             title: "Older".into(),
@@ -1083,12 +1320,12 @@ mod tests {
             removed: false,
             updated_at_ms: 1_000,
         }];
-        let first = merge_remote(&mut data, records, lib);
+        let first = merge_remote(&mut data, records, vec![], vec![], list_items);
         assert_eq!(first.progress_updated, 2);
-        assert_eq!(first.library_added, 1);
+        assert_eq!(first.list_items_added, 1);
         assert_eq!(data.history[0].video_id, "tt2");
         assert_eq!(data.history[1].video_id, "tt1");
-        assert_eq!(data.library.len(), 1);
+        assert!(data.is_in_watch_later("movie", "tt1"));
 
         let remove_prog = vec![ProgressRecord {
             kind: "movie".into(),
@@ -1103,7 +1340,8 @@ mod tests {
             updated_at_ms: 6_000,
             removed: true,
         }];
-        let remove_lib = vec![LibraryRecord {
+        let remove_item = vec![ListItemRecord {
+            list_id: LIST_WATCH_LATER.into(),
             kind: "movie".into(),
             meta_id: "tt1".into(),
             title: String::new(),
@@ -1111,20 +1349,21 @@ mod tests {
             removed: true,
             updated_at_ms: 6_000,
         }];
-        let second = merge_remote(&mut data, remove_prog, remove_lib);
+        let second = merge_remote(&mut data, remove_prog, vec![], vec![], remove_item);
         assert_eq!(second.progress_removed, 1);
-        assert_eq!(second.library_removed, 1);
+        assert_eq!(second.list_items_removed, 1);
         assert_eq!(data.history.len(), 1);
         assert_eq!(data.history[0].video_id, "tt2");
-        assert!(data.library.is_empty());
-        assert_eq!(data.library_removed.get("movie:tt1"), Some(&6_000));
+        assert!(!data.is_in_watch_later("movie", "tt1"));
+        assert!(data.saved_meta("movie", "tt1").is_none());
 
-        let (push_prog, push_lib) = build_push_payload(&data);
-        assert_eq!(push_prog.len(), 1);
-        assert_eq!(push_prog[0].video_id, "tt2");
-        assert_eq!(push_lib.len(), 1);
-        assert!(push_lib[0].removed);
-        assert_eq!(push_lib[0].updated_at_ms, 6_000);
+        let payload = build_push_payload(&data);
+        assert_eq!(payload.progress.len(), 1);
+        assert_eq!(payload.progress[0].video_id, "tt2");
+        assert!(payload.library.is_empty());
+        assert_eq!(payload.list_items.len(), 1);
+        assert!(payload.list_items[0].removed);
+        assert_eq!(payload.list_items[0].updated_at_ms, 6_000);
     }
 
     #[test]
@@ -1204,7 +1443,7 @@ mod tests {
             "POST",
             "/v1/sync/push",
             "200 OK",
-            r#"{"cursor":44,"applied_progress":1,"applied_library":1}"#,
+            r#"{"cursor":44,"applied_progress":1,"applied_library":1,"applied_lists":1,"applied_list_items":1}"#,
         );
         let batch_acc = SyncAccount {
             server_url: url,
@@ -1218,13 +1457,34 @@ mod tests {
             removed: false,
             updated_at_ms: 9_000,
         };
-        let batch_res = push_batch(&batch_acc, &[rec], &[lib_rec]).unwrap();
+        let list_rec = ListRecord {
+            id: "list_abc".into(),
+            name: "Sci-Fi".into(),
+            position: 0,
+            removed: false,
+            updated_at_ms: 9_000,
+        };
+        let item_rec = ListItemRecord {
+            list_id: "list_abc".into(),
+            kind: "series".into(),
+            meta_id: "tt999".into(),
+            title: "Show".into(),
+            poster: None,
+            removed: false,
+            updated_at_ms: 9_000,
+        };
+        let batch_res =
+            push_batch(&batch_acc, &[rec], &[lib_rec], &[list_rec], &[item_rec]).unwrap();
         let (_, auth, body) = handle.join().unwrap();
         assert_eq!(auth, "Bearer tok_login");
         assert!(body.contains(r#""progress""#));
         assert!(body.contains(r#""library""#));
+        assert!(body.contains(r#""lists""#));
+        assert!(body.contains(r#""list_items""#));
         assert_eq!(batch_res.applied_progress, 1);
         assert_eq!(batch_res.applied_library, 1);
+        assert_eq!(batch_res.applied_lists, 1);
+        assert_eq!(batch_res.applied_list_items, 1);
         assert_eq!(batch_res.cursor, 44);
 
         let (url, handle) =
@@ -1436,5 +1696,166 @@ mod tests {
         let err = delete_account(&base_account(url), "wrongpass").unwrap_err();
         handle.join().unwrap();
         assert_eq!(err, "Invalid password");
+    }
+
+    #[test]
+    fn lists_and_list_items_lww_roundtrip_and_legacy_library_fallback() {
+        let mut device_a = Data::default();
+        let sci_fi = device_a.create_custom_list("Sci-Fi", 1_000).unwrap();
+        let rich_movie = Meta {
+            id: "tt_dune".into(),
+            kind: "movie".into(),
+            name: "Dune".into(),
+            poster: Some("https://img.example/dune.jpg".into()),
+            description: Some("Desert planet".into()),
+            ..Default::default()
+        };
+        assert!(device_a.add_to_list(&sci_fi.id, rich_movie, 1_100));
+        assert!(device_a.add_to_list(
+            LIST_FOLLOWING,
+            Meta {
+                id: "tt_andor".into(),
+                kind: "series".into(),
+                name: "Andor".into(),
+                ..Default::default()
+            },
+            1_200,
+        ));
+        device_a.add_local_file(Meta {
+            id: "file:///tmp/local.mkv".into(),
+            kind: "local".into(),
+            name: "local.mkv".into(),
+            local: Some(std::path::PathBuf::from("/tmp/local.mkv")),
+            ..Default::default()
+        });
+
+        let payload_a = build_push_payload(&device_a);
+        assert!(payload_a.library.is_empty());
+        assert_eq!(payload_a.lists.len(), 1);
+        assert_eq!(payload_a.lists[0].name, "Sci-Fi");
+        assert_eq!(payload_a.list_items.len(), 2);
+
+        let mut device_b = Data::default();
+        device_b.upsert_saved_meta(Meta {
+            id: "tt_dune".into(),
+            kind: "movie".into(),
+            name: "Dune".into(),
+            poster: Some("https://img.example/local-hd.jpg".into()),
+            description: Some("Local full description".into()),
+            ..Default::default()
+        });
+        let pull_summary = merge_remote(
+            &mut device_b,
+            payload_a.progress,
+            payload_a.library,
+            payload_a.lists,
+            payload_a.list_items,
+        );
+        assert_eq!(pull_summary.lists_updated, 1);
+        assert_eq!(pull_summary.list_items_added, 2);
+        assert!(device_b.is_in_list(&sci_fi.id, "movie", "tt_dune"));
+        assert!(device_b.is_following("series", "tt_andor"));
+        assert_eq!(
+            device_b
+                .saved_meta("movie", "tt_dune")
+                .and_then(|m| m.description.as_deref()),
+            Some("Local full description")
+        );
+        assert_eq!(
+            device_b
+                .saved_meta("movie", "tt_dune")
+                .and_then(|m| m.poster.as_deref()),
+            Some("https://img.example/local-hd.jpg")
+        );
+
+        let stale = merge_remote(
+            &mut device_b,
+            vec![],
+            vec![],
+            vec![ListRecord {
+                id: sci_fi.id.clone(),
+                name: "Stale Name".into(),
+                position: 0,
+                removed: false,
+                updated_at_ms: 900,
+            }],
+            vec![ListItemRecord {
+                list_id: sci_fi.id.clone(),
+                kind: "movie".into(),
+                meta_id: "tt_dune".into(),
+                title: String::new(),
+                poster: None,
+                removed: true,
+                updated_at_ms: 1_000,
+            }],
+        );
+        assert_eq!(stale.lists_updated, 0);
+        assert_eq!(stale.list_items_removed, 0);
+        assert_eq!(device_b.custom_list_by_id(&sci_fi.id).unwrap().name, "Sci-Fi");
+        assert!(device_b.is_in_list(&sci_fi.id, "movie", "tt_dune"));
+
+        assert!(device_a.delete_custom_list(&sci_fi.id, 3_000));
+        let payload_delete = build_push_payload(&device_a);
+        let delete_summary = merge_remote(
+            &mut device_b,
+            vec![],
+            vec![],
+            payload_delete.lists,
+            payload_delete.list_items,
+        );
+        assert_eq!(delete_summary.lists_updated, 1);
+        assert!(device_b.custom_list_by_id(&sci_fi.id).is_none());
+        assert!(!device_b.is_in_list(&sci_fi.id, "movie", "tt_dune"));
+        assert!(device_b.saved_meta("movie", "tt_dune").is_none());
+
+        let mut fresh = Data::default();
+        let legacy_summary = merge_remote(
+            &mut fresh,
+            vec![ProgressRecord {
+                kind: "series".into(),
+                meta_id: "tt_legacy_show".into(),
+                video_id: "tt_legacy_show:1:1".into(),
+                title: "Legacy Show".into(),
+                poster: None,
+                position_ms: 300_000,
+                duration_ms: 1_800_000,
+                watched: false,
+                times_watched: 0,
+                updated_at_ms: 2_000,
+                removed: false,
+            }],
+            vec![
+                LibraryRecord {
+                    kind: "series".into(),
+                    meta_id: "tt_legacy_show".into(),
+                    title: "Legacy Show".into(),
+                    poster: None,
+                    removed: false,
+                    updated_at_ms: 1_500,
+                },
+                LibraryRecord {
+                    kind: "movie".into(),
+                    meta_id: "tt_legacy_movie".into(),
+                    title: "Legacy Movie".into(),
+                    poster: Some("https://img.example/legacy.jpg".into()),
+                    removed: false,
+                    updated_at_ms: 1_600,
+                },
+                LibraryRecord {
+                    kind: "movie".into(),
+                    meta_id: "tt_removed_legacy".into(),
+                    title: String::new(),
+                    poster: None,
+                    removed: true,
+                    updated_at_ms: 1_700,
+                },
+            ],
+            vec![],
+            vec![],
+        );
+        assert_eq!(legacy_summary.list_items_added, 2);
+        assert!(fresh.is_following("series", "tt_legacy_show"));
+        assert!(fresh.is_in_watch_later("movie", "tt_legacy_movie"));
+        assert!(!fresh.is_in_watch_later("movie", "tt_removed_legacy"));
     }
 }

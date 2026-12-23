@@ -743,4 +743,73 @@ mod tests {
         assert_eq!(alerts.len(), 1);
         assert_eq!(alerts[0].video_id, "tt555:1:4");
     }
+
+    #[test]
+    fn calendar_uses_following_and_continue_watching_excluding_watch_later_and_favorites() {
+        use crate::store::{Data, LIST_FAVORITES, LIST_FOLLOWING, LIST_WATCH_LATER};
+
+        let today = NaiveDate::from_ymd_opt(2026, 6, 15).unwrap();
+        let following = sample_series(
+            "tt_cal_follow",
+            "Followed Show",
+            vec![sample_video(
+                "tt_cal_follow:1:1",
+                1,
+                1,
+                "Followed Ep",
+                Some("2026-06-16"),
+            )],
+        );
+        let cw = sample_series(
+            "tt_cal_cw",
+            "Continue Watching Show",
+            vec![sample_video(
+                "tt_cal_cw:1:2",
+                1,
+                2,
+                "CW Ep",
+                Some("2026-06-17"),
+            )],
+        );
+        let watch_later = sample_series(
+            "tt_cal_wl",
+            "Watch Later Show",
+            vec![sample_video(
+                "tt_cal_wl:1:1",
+                1,
+                1,
+                "WL Ep",
+                Some("2026-06-16"),
+            )],
+        );
+        let favorites = sample_series(
+            "tt_cal_fav",
+            "Favorite Show",
+            vec![sample_video(
+                "tt_cal_fav:1:1",
+                1,
+                1,
+                "Fav Ep",
+                Some("2026-06-16"),
+            )],
+        );
+
+        let mut data = Data::default();
+        data.add_to_list(LIST_FOLLOWING, following, 1_000);
+        data.add_to_list(LIST_WATCH_LATER, watch_later, 1_100);
+        data.add_to_list(LIST_FAVORITES, favorites, 1_200);
+        data.record(watched_entry(&cw, "tt_cal_cw:1:1", false));
+
+        let series = data.calendar_series();
+        let month = collect_month_episodes(&series, &data.history, 2026, 6);
+        assert_eq!(month.keys().copied().collect::<Vec<_>>(), vec![16, 17]);
+        assert_eq!(month[&16].len(), 1);
+        assert_eq!(month[&16][0].meta.id, "tt_cal_follow");
+        assert_eq!(month[&17].len(), 1);
+        assert_eq!(month[&17][0].meta.id, "tt_cal_cw");
+
+        let (upcoming, recent) = collect_upcoming_and_recent(&series, &data.history, today, 14);
+        assert_eq!(upcoming.len(), 2);
+        assert!(recent.is_empty());
+    }
 }

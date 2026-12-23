@@ -995,6 +995,43 @@ impl Session {
     ) -> Div {
         let mut header_left = row().flex_wrap().gap(sp(10.));
 
+        let saved_titles: Vec<Meta> = if continue_only {
+            Vec::new()
+        } else {
+            let mut seen = std::collections::HashSet::new();
+            let mut titles = Vec::new();
+            for list_id in [
+                crate::store::LIST_WATCH_LATER,
+                crate::store::LIST_FOLLOWING,
+                crate::store::LIST_FAVORITES,
+            ] {
+                for (m, _) in self.data.list_metas(list_id) {
+                    if seen.insert((m.kind.clone(), m.id.clone())) {
+                        titles.push(m);
+                    }
+                }
+            }
+            let custom_ids: Vec<String> = self
+                .data
+                .active_custom_lists()
+                .into_iter()
+                .map(|l| l.id.clone())
+                .collect();
+            for list_id in custom_ids {
+                for (m, _) in self.data.list_metas(&list_id) {
+                    if seen.insert((m.kind.clone(), m.id.clone())) {
+                        titles.push(m);
+                    }
+                }
+            }
+            for m in &self.data.local_files {
+                if seen.insert((m.kind.clone(), m.id.clone())) {
+                    titles.push(m.clone());
+                }
+            }
+            titles
+        };
+
         if continue_only {
             header_left = header_left
                 .gap(sp(16.))
@@ -1011,7 +1048,7 @@ impl Session {
                 );
         } else {
             let mut kinds: Vec<String> = Vec::new();
-            for m in &self.data.library {
+            for m in &saved_titles {
                 if !kinds.contains(&m.kind) {
                     kinds.push(m.kind.clone());
                 }
@@ -1180,7 +1217,7 @@ impl Session {
             let sort = self.screen.library_sort;
 
             let mut missing_art = Vec::new();
-            for m in &self.data.library {
+            for m in &saved_titles {
                 if type_filter.as_deref().is_none_or(|wanted| m.kind == wanted)
                     && let Some(url) =
                         self.next_art_to_request(&[m.poster.as_ref(), m.background.as_ref()])
@@ -1193,9 +1230,7 @@ impl Session {
             }
 
             let history_index = HistoryIndex::build(&self.data);
-            let mut items: Vec<LibraryRow> = self
-                .data
-                .library
+            let mut items: Vec<LibraryRow> = saved_titles
                 .iter()
                 .enumerate()
                 .filter(|(_, m)| type_filter.as_deref().is_none_or(|wanted| m.kind == wanted))
@@ -1223,17 +1258,21 @@ impl Session {
                     });
                 }
                 LibrarySort::Name => {
-                    let library = &self.data.library;
                     items.sort_by(|a, b| {
-                        cmp_ignore_case(&library[a.orig_idx].name, &library[b.orig_idx].name)
-                            .then_with(|| a.orig_idx.cmp(&b.orig_idx))
+                        cmp_ignore_case(
+                            &saved_titles[a.orig_idx].name,
+                            &saved_titles[b.orig_idx].name,
+                        )
+                        .then_with(|| a.orig_idx.cmp(&b.orig_idx))
                     });
                 }
                 LibrarySort::NameReverse => {
-                    let library = &self.data.library;
                     items.sort_by(|a, b| {
-                        cmp_ignore_case(&library[b.orig_idx].name, &library[a.orig_idx].name)
-                            .then_with(|| a.orig_idx.cmp(&b.orig_idx))
+                        cmp_ignore_case(
+                            &saved_titles[b.orig_idx].name,
+                            &saved_titles[a.orig_idx].name,
+                        )
+                        .then_with(|| a.orig_idx.cmp(&b.orig_idx))
                     });
                 }
                 LibrarySort::TimesWatched => {
@@ -1256,7 +1295,7 @@ impl Session {
 
             if items.is_empty() {
                 let filtered_empty =
-                    !self.data.library.is_empty() && self.screen.library_type.is_some();
+                    !saved_titles.is_empty() && self.screen.library_type.is_some();
                 let (title, subtitle) = if filtered_empty {
                     (
                         "No matching titles in your library",
@@ -1287,11 +1326,11 @@ impl Session {
                     .grid_cols(layout.cols as u16)
                     .gap(sp(16.));
                 for (idx, item) in items.into_iter().enumerate() {
-                    let meta = &self.data.library[item.orig_idx];
-                    let click_id = meta.id.clone();
-                    let click_kind = meta.kind.clone();
-                    let dismiss_id = click_id.clone();
-                    let dismiss_kind = click_kind.clone();
+                    let meta = &saved_titles[item.orig_idx];
+                    let click_meta = meta.clone();
+                    let dismiss_id = meta.id.clone();
+                    let dismiss_kind = meta.kind.clone();
+                    let is_local = meta.kind == "local" || meta.local.is_some();
                     let card = self.poster_card(
                         ("lib-card", idx),
                         meta,
@@ -1304,26 +1343,33 @@ impl Session {
                         },
                         cx,
                         move |s, _| {
-                            if let Some(m) = s
-                                .data
-                                .library
-                                .iter()
-                                .find(|m| m.id == click_id && m.kind == click_kind)
-                                .cloned()
-                            {
-                                s.details(m);
-                            }
+                            s.details(click_meta.clone());
                         },
                         Some(Box::new(move |s, _| {
-                            s.data
-                                .library
-                                .retain(|m| !(m.id == dismiss_id && m.kind == dismiss_kind));
+                            if is_local {
+                                s.data.remove_local_file(&dismiss_kind, &dismiss_id);
+                            } else {
+                                let now = chrono::Utc::now().timestamp_millis();
+                                let lists = s.data.lists_containing(&dismiss_kind, &dismiss_id);
+                                for list_id in lists {
+                                    s.data.remove_from_list(
+                                        &list_id,
+                                        &dismiss_kind,
+                                        &dismiss_id,
+                                        now,
+                                    );
+                                }
+                                s.calendar_fetched = false;
+                            }
                             if let Some(wanted) = s.screen.library_type.as_deref()
-                                && !s.data.library.iter().any(|m| m.kind == wanted)
+                                && !s.data.all_saved_metas().any(|m| m.kind == wanted)
                             {
                                 s.screen.library_type = None;
                             }
                             s.save();
+                            if !is_local {
+                                s.sync_now(true);
+                            }
                             s.show_toast("Removed from Library.");
                         })),
                     );
@@ -1437,11 +1483,12 @@ impl Session {
         let leading_blanks = first_date.weekday().num_days_from_monday() as usize;
 
         let selected_date = NaiveDate::from_ymd_opt(year, month, selected_day);
-        let has_library_series = self.data.library.iter().any(|m| m.kind == "series");
+        let calendar_series = self.data.calendar_series();
+        let has_library_series = !calendar_series.is_empty();
         let episodes_by_day =
-            calendar::collect_month_episodes(&self.data.library, &self.data.history, year, month);
+            calendar::collect_month_episodes(&calendar_series, &self.data.history, year, month);
         let (upcoming_all, recent_all) = calendar::collect_upcoming_and_recent(
-            &self.data.library,
+            &calendar_series,
             &self.data.history,
             today,
             14,

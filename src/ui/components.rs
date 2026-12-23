@@ -85,7 +85,7 @@ impl<'a> HistoryIndex<'a> {
             }
         }
         let mut library_series = HashMap::new();
-        for m in &data.library {
+        for m in data.saved_metas.values() {
             if !m.videos.is_empty() {
                 library_series
                     .entry((m.kind.as_str(), m.id.as_str()))
@@ -1346,11 +1346,24 @@ impl Session {
         self.art_cover_chain_loaded(candidates)
     }
 
+    pub fn is_in_list(&self, list_id: &str, m: &Meta) -> bool {
+        self.data.is_in_list(list_id, &m.kind, &m.id)
+    }
+
+    pub fn is_in_watch_later(&self, m: &Meta) -> bool {
+        self.data.is_in_watch_later(&m.kind, &m.id)
+    }
+
+    pub fn is_following(&self, m: &Meta) -> bool {
+        self.data.is_following(&m.kind, &m.id)
+    }
+
+    pub fn is_in_favorites(&self, m: &Meta) -> bool {
+        self.data.is_in_favorites(&m.kind, &m.id)
+    }
+
     pub fn is_in_library(&self, m: &Meta) -> bool {
-        self.data
-            .library
-            .iter()
-            .any(|v| v.id == m.id && v.kind == m.kind)
+        self.is_in_watch_later(m)
     }
 
     pub fn is_video_watched(&self, kind: &str, video_id: &str) -> bool {
@@ -1380,9 +1393,8 @@ impl Session {
         if meta.kind == "series" {
             if let Some(saved) = self
                 .data
-                .library
-                .iter()
-                .find(|m| m.kind == meta.kind && m.id == meta.id && !m.videos.is_empty())
+                .saved_meta(&meta.kind, &meta.id)
+                .filter(|m| !m.videos.is_empty())
             {
                 return self.is_meta_watched_on(saved, today);
             }
@@ -1391,24 +1403,45 @@ impl Session {
         self.data.is_video_watched(&meta.kind, meta.video_id())
     }
 
-    pub fn toggle_library(&mut self, meta: Meta) {
+    pub fn toggle_list_item(&mut self, list_id: &str, meta: Meta) {
         let now = chrono::Utc::now().timestamp_millis();
-        let key = crate::store::library_key(&meta.kind, &meta.id);
-        if self.is_in_library(&meta) {
-            self.data
-                .library
-                .retain(|v| v.kind != meta.kind || v.id != meta.id);
-            self.data.library_updated_at.remove(&key);
-            self.data.library_removed.insert(key, now);
-            self.show_toast("Removed from Library.");
-        } else {
-            self.data.library.insert(0, meta);
-            self.data.library_removed.remove(&key);
-            self.data.library_updated_at.insert(key, now);
-            self.show_toast("Added to Library.");
+        let list_name = match list_id {
+            crate::store::LIST_WATCH_LATER => "Watch Later".to_owned(),
+            crate::store::LIST_FOLLOWING => "Following".to_owned(),
+            crate::store::LIST_FAVORITES => "Favorites".to_owned(),
+            other => self
+                .data
+                .custom_list_by_id(other)
+                .map(|l| l.name.clone())
+                .unwrap_or_else(|| "List".to_owned()),
+        };
+        let added = self.data.toggle_list_item(list_id, meta, now);
+        if list_id == crate::store::LIST_FOLLOWING {
+            self.calendar_fetched = false;
         }
+        self.show_toast(if added {
+            format!("Added to {list_name}.")
+        } else {
+            format!("Removed from {list_name}.")
+        });
         self.save();
         self.sync_now(true);
+    }
+
+    pub fn toggle_watch_later(&mut self, meta: Meta) {
+        self.toggle_list_item(crate::store::LIST_WATCH_LATER, meta);
+    }
+
+    pub fn toggle_following(&mut self, meta: Meta) {
+        self.toggle_list_item(crate::store::LIST_FOLLOWING, meta);
+    }
+
+    pub fn toggle_favorites(&mut self, meta: Meta) {
+        self.toggle_list_item(crate::store::LIST_FAVORITES, meta);
+    }
+
+    pub fn toggle_library(&mut self, meta: Meta) {
+        self.toggle_watch_later(meta);
     }
 
     fn sync_playing_watched(&mut self, kind: &str, video_ids: &[String], watched: bool) {
@@ -1426,7 +1459,20 @@ impl Session {
         let ids = [video_id];
         let records = self.data.set_videos_watched(&meta, &ids, watched, now);
         self.sync_playing_watched(&meta.kind, &ids, watched);
-        self.push_records_to_sync(records);
+        let transition = if watched {
+            self.data
+                .apply_watch_later_auto_transition(&meta, true, true, now)
+        } else {
+            crate::store::WatchLaterTransition::None
+        };
+        if transition == crate::store::WatchLaterTransition::MovedSeriesToFollowing {
+            self.calendar_fetched = false;
+        }
+        if transition != crate::store::WatchLaterTransition::None {
+            self.sync_now(true);
+        } else {
+            self.push_records_to_sync(records);
+        }
         self.show_toast(if watched {
             "Marked as watched."
         } else {
@@ -1457,6 +1503,14 @@ impl Session {
         let now = chrono::Utc::now().timestamp_millis();
         let records = self.data.set_videos_watched(&meta, &released, watched, now);
         self.sync_playing_watched(&meta.kind, &released, watched);
+        if watched
+            && self
+                .data
+                .apply_watch_later_auto_transition(&meta, true, true, now)
+                == crate::store::WatchLaterTransition::MovedSeriesToFollowing
+        {
+            self.calendar_fetched = false;
+        }
         self.push_records_to_sync(records);
         let label = if season == 0 {
             "Specials".to_owned()
@@ -1477,9 +1531,8 @@ impl Session {
             meta.videos.clone()
         } else if let Some(saved) = self
             .data
-            .library
-            .iter()
-            .find(|m| m.kind == meta.kind && m.id == meta.id && !m.videos.is_empty())
+            .saved_meta(&meta.kind, &meta.id)
+            .filter(|m| !m.videos.is_empty())
         {
             saved.videos.clone()
         } else {
@@ -1502,6 +1555,14 @@ impl Session {
         let now = chrono::Utc::now().timestamp_millis();
         let records = self.data.set_videos_watched(&meta, &released, watched, now);
         self.sync_playing_watched(&meta.kind, &released, watched);
+        if watched
+            && self
+                .data
+                .apply_watch_later_auto_transition(&meta, true, true, now)
+                == crate::store::WatchLaterTransition::MovedSeriesToFollowing
+        {
+            self.calendar_fetched = false;
+        }
         self.push_records_to_sync(records);
         self.show_toast(if watched {
             "Marked all episodes as watched."

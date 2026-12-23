@@ -170,7 +170,7 @@ impl Session {
             return;
         }
         self.dropdown = Dropdown::SearchDropdown;
-        let candidates = self.data.library.iter().chain(
+        let candidates = self.data.all_saved_metas().chain(
             std::iter::once(&self.screen)
                 .chain(self.nav_history.back_screens().iter().rev())
                 .flat_map(|screen| &screen.shelves)

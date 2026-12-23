@@ -3,7 +3,7 @@ use crate::{
     profiles::{
         CloneAddonsMode, CloneAddonsResult, MAIN_PROFILE_ID, PROFILE_NAME_MAX_CHARS, PinCode,
         PinHash, ProfileAvatarColor, ProfileId, ProfileLockTimeout, ProfileMeta,
-        validate_profile_name,
+        generate_random_hex_id, validate_profile_name,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -552,6 +552,53 @@ fn default_profiles() -> Vec<StoredProfile> {
     }]
 }
 
+pub const LIST_WATCH_LATER: &str = "watch_later";
+pub const LIST_FOLLOWING: &str = "following";
+pub const LIST_FAVORITES: &str = "favorites";
+pub const CUSTOM_LIST_NAME_MAX_CHARS: usize = 60;
+
+const RESERVED_LIST_NAMES: [&str; 4] = ["watch later", "following", "favorites", "local files"];
+
+pub fn is_builtin_list_id(id: &str) -> bool {
+    matches!(id, LIST_WATCH_LATER | LIST_FOLLOWING | LIST_FAVORITES)
+}
+
+pub fn list_item_key(list_id: &str, kind: &str, id: &str) -> String {
+    format!("{list_id}|{kind}:{id}")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomList {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub position: i64,
+    #[serde(default)]
+    pub updated_at_ms: i64,
+    #[serde(default)]
+    pub removed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListMembership {
+    pub list_id: String,
+    pub kind: String,
+    pub meta_id: String,
+    #[serde(default)]
+    pub added_at_ms: i64,
+    #[serde(default)]
+    pub updated_at_ms: i64,
+    #[serde(default)]
+    pub removed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatchLaterTransition {
+    None,
+    RemovedCompletedMovie,
+    MovedSeriesToFollowing,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ProfilePayload {
     #[serde(default)]
@@ -564,6 +611,16 @@ pub struct ProfilePayload {
     pub library_updated_at: BTreeMap<String, i64>,
     #[serde(default)]
     pub library_removed: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub custom_lists: Vec<CustomList>,
+    #[serde(default)]
+    pub list_items: BTreeMap<String, ListMembership>,
+    #[serde(default)]
+    pub saved_metas: BTreeMap<String, Meta>,
+    #[serde(default)]
+    pub local_files: Vec<Meta>,
+    #[serde(default)]
+    pub library_migrated_v2: bool,
     #[serde(default)]
     pub history: Vec<Entry>,
     #[serde(default)]
@@ -604,6 +661,11 @@ impl Default for ProfilePayload {
             library: vec![],
             library_updated_at: BTreeMap::new(),
             library_removed: BTreeMap::new(),
+            custom_lists: vec![],
+            list_items: BTreeMap::new(),
+            saved_metas: BTreeMap::new(),
+            local_files: vec![],
+            library_migrated_v2: true,
             history: vec![],
             language: String::new(),
             autoplay: false,
@@ -640,11 +702,22 @@ pub struct Data {
     #[serde(default)]
     pub sync_account: Option<crate::sync::SyncAccount>,
     pub addons: Vec<Addon>,
+    #[serde(default)]
     pub library: Vec<Meta>,
     #[serde(default)]
     pub library_updated_at: BTreeMap<String, i64>,
     #[serde(default)]
     pub library_removed: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub custom_lists: Vec<CustomList>,
+    #[serde(default)]
+    pub list_items: BTreeMap<String, ListMembership>,
+    #[serde(default)]
+    pub saved_metas: BTreeMap<String, Meta>,
+    #[serde(default)]
+    pub local_files: Vec<Meta>,
+    #[serde(default)]
+    pub library_migrated_v2: bool,
     pub history: Vec<Entry>,
     pub language: String,
     pub autoplay: bool,
@@ -710,6 +783,11 @@ impl Default for Data {
             library: vec![],
             library_updated_at: BTreeMap::new(),
             library_removed: BTreeMap::new(),
+            custom_lists: vec![],
+            list_items: BTreeMap::new(),
+            saved_metas: BTreeMap::new(),
+            local_files: vec![],
+            library_migrated_v2: true,
             history: vec![],
             language: String::new(),
             autoplay: false,
@@ -1058,7 +1136,253 @@ fn validate_history_entries(entries: &[Entry]) -> Result<(), String> {
     Ok(())
 }
 
+fn merge_opt_string(target: &mut Option<String>, incoming: Option<String>) {
+    if let Some(val) = incoming
+        && !val.trim().is_empty()
+    {
+        *target = Some(val);
+    }
+}
+
+pub(crate) fn merge_meta_preserve_richer(existing: &mut Meta, incoming: Meta) -> bool {
+    let before = existing.clone();
+    if !incoming.name.trim().is_empty() {
+        existing.name = incoming.name;
+    }
+    if incoming.local.is_some() {
+        existing.local = incoming.local;
+    }
+    merge_opt_string(&mut existing.poster, incoming.poster);
+    merge_opt_string(&mut existing.background, incoming.background);
+    merge_opt_string(&mut existing.logo, incoming.logo);
+    merge_opt_string(&mut existing.poster_shape, incoming.poster_shape);
+    merge_opt_string(&mut existing.description, incoming.description);
+    merge_opt_string(&mut existing.year, incoming.year);
+    merge_opt_string(&mut existing.rating, incoming.rating);
+    if !incoming.genres.is_empty() {
+        existing.genres = incoming.genres;
+    }
+    if !incoming.videos.is_empty() && incoming.videos.len() >= existing.videos.len() {
+        existing.videos = incoming.videos;
+    }
+    merge_opt_string(&mut existing.default_video, incoming.default_video);
+    merge_opt_string(&mut existing.runtime, incoming.runtime);
+    if !incoming.cast.is_empty() {
+        existing.cast = incoming.cast;
+    }
+    if !incoming.directors.is_empty() {
+        existing.directors = incoming.directors;
+    }
+    if !incoming.writers.is_empty() {
+        existing.writers = incoming.writers;
+    }
+    merge_opt_string(&mut existing.awards, incoming.awards);
+    if incoming.trailer.is_some() {
+        existing.trailer = incoming.trailer;
+    }
+    merge_opt_string(&mut existing.status, incoming.status);
+    merge_opt_string(&mut existing.certification, incoming.certification);
+    merge_opt_string(&mut existing.country, incoming.country);
+    merge_opt_string(&mut existing.language, incoming.language);
+    merge_opt_string(&mut existing.imdb_id, incoming.imdb_id);
+    if !incoming.cast_members.is_empty() {
+        existing.cast_members = incoming.cast_members;
+    }
+    if !incoming.trailers.is_empty() {
+        existing.trailers = incoming.trailers;
+    }
+    for (season, url) in incoming.season_posters {
+        if !url.trim().is_empty() {
+            existing.season_posters.insert(season, url);
+        }
+    }
+    *existing != before
+}
+
+fn upsert_meta_into_map(saved_metas: &mut BTreeMap<String, Meta>, meta: Meta) {
+    if meta.kind.is_empty() || meta.id.is_empty() || meta.kind == "local" || meta.local.is_some() {
+        return;
+    }
+    let key = library_key(&meta.kind, &meta.id);
+    match saved_metas.entry(key) {
+        std::collections::btree_map::Entry::Vacant(slot) => {
+            slot.insert(meta);
+        }
+        std::collections::btree_map::Entry::Occupied(mut slot) => {
+            merge_meta_preserve_richer(slot.get_mut(), meta);
+        }
+    }
+}
+
+fn is_active_list_id(custom_lists: &[CustomList], list_id: &str) -> bool {
+    is_builtin_list_id(list_id)
+        || custom_lists
+            .iter()
+            .any(|list| list.id == list_id && !list.removed)
+}
+
+fn count_saved_titles(
+    custom_lists: &[CustomList],
+    list_items: &BTreeMap<String, ListMembership>,
+    local_files: &[Meta],
+) -> usize {
+    let mut distinct: HashSet<(&str, &str)> = HashSet::new();
+    for item in list_items.values() {
+        if !item.removed && is_active_list_id(custom_lists, &item.list_id) {
+            distinct.insert((item.kind.as_str(), item.meta_id.as_str()));
+        }
+    }
+    distinct.len() + local_files.len()
+}
+
+fn validate_custom_list_name(
+    raw: &str,
+    custom_lists: &[CustomList],
+    exclude_id: Option<&str>,
+) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("List name cannot be empty.".to_owned());
+    }
+    if trimmed.chars().count() > CUSTOM_LIST_NAME_MAX_CHARS {
+        return Err(format!(
+            "List name must be at most {CUSTOM_LIST_NAME_MAX_CHARS} characters."
+        ));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("List name cannot contain control characters.".to_owned());
+    }
+    let lower = trimmed.to_lowercase();
+    if RESERVED_LIST_NAMES.contains(&lower.as_str()) {
+        return Err("That name is reserved for a built-in list.".to_owned());
+    }
+    if custom_lists.iter().any(|list| {
+        !list.removed
+            && exclude_id.is_none_or(|id| list.id != id)
+            && list.name.to_lowercase() == lower
+    }) {
+        return Err("A list with that name already exists.".to_owned());
+    }
+    Ok(trimmed.to_owned())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared migration helper across active Data and inactive ProfilePayload"
+)]
+fn migrate_legacy_library_fields(
+    library: &mut Vec<Meta>,
+    library_updated_at: &mut BTreeMap<String, i64>,
+    library_removed: &mut BTreeMap<String, i64>,
+    list_items: &mut BTreeMap<String, ListMembership>,
+    saved_metas: &mut BTreeMap<String, Meta>,
+    local_files: &mut Vec<Meta>,
+    library_migrated_v2: &mut bool,
+    history: &[Entry],
+    episode_notifications: &BTreeSet<String>,
+    now_ms: i64,
+) -> bool {
+    if *library_migrated_v2 && library.is_empty() {
+        return false;
+    }
+    let fallback_ts = if now_ms > 0 {
+        now_ms
+    } else {
+        chrono::Utc::now().timestamp_millis().max(1)
+    };
+    for meta in std::mem::take(library) {
+        if meta.kind == "local" || meta.local.is_some() {
+            if !local_files
+                .iter()
+                .any(|existing| existing.kind == meta.kind && existing.id == meta.id)
+            {
+                local_files.push(meta);
+            }
+            continue;
+        }
+        if meta.kind.is_empty() || meta.id.is_empty() {
+            continue;
+        }
+        let key = library_key(&meta.kind, &meta.id);
+        let ts = library_updated_at
+            .get(&key)
+            .copied()
+            .filter(|&t| t > 0)
+            .unwrap_or(fallback_ts);
+        let target_list = if meta.kind == "series"
+            && (history
+                .iter()
+                .any(|entry| entry.meta.kind == meta.kind && entry.meta.id == meta.id)
+                || episode_notifications.contains(&key))
+        {
+            LIST_FOLLOWING
+        } else if meta.kind != "series"
+            && history.iter().any(|entry| {
+                entry.watched && entry.meta.kind == meta.kind && entry.video_id == meta.video_id()
+            })
+        {
+            LIST_FAVORITES
+        } else {
+            LIST_WATCH_LATER
+        };
+        let kind = meta.kind.clone();
+        let meta_id = meta.id.clone();
+        upsert_meta_into_map(saved_metas, meta);
+        let item_key = list_item_key(target_list, &kind, &meta_id);
+        match list_items.get(&item_key) {
+            Some(existing) if existing.updated_at_ms >= ts => {}
+            _ => {
+                list_items.insert(
+                    item_key,
+                    ListMembership {
+                        list_id: target_list.to_owned(),
+                        kind,
+                        meta_id,
+                        added_at_ms: ts,
+                        updated_at_ms: ts,
+                        removed: false,
+                    },
+                );
+            }
+        }
+    }
+    library_updated_at.clear();
+    library_removed.clear();
+    *library_migrated_v2 = true;
+    true
+}
+
+fn is_calendar_series_meta(meta: &Meta) -> bool {
+    meta.local.is_none()
+        && (meta.kind == "series"
+            || meta.kind == "anime"
+            || (meta.kind != "movie" && !meta.videos.is_empty()))
+}
+
+fn resolved_timestamp(now_ms: i64) -> i64 {
+    if now_ms > 0 {
+        now_ms
+    } else {
+        chrono::Utc::now().timestamp_millis()
+    }
+}
+
 impl Data {
+    pub fn migrate_legacy_library_to_lists(&mut self, now_ms: i64) -> bool {
+        migrate_legacy_library_fields(
+            &mut self.library,
+            &mut self.library_updated_at,
+            &mut self.library_removed,
+            &mut self.list_items,
+            &mut self.saved_metas,
+            &mut self.local_files,
+            &mut self.library_migrated_v2,
+            &self.history,
+            &self.episode_notifications,
+            now_ms,
+        )
+    }
+
     pub fn normalize_profiles(&mut self) {
         let mut seen = HashSet::new();
         let mut normalized = Vec::new();
@@ -1106,12 +1430,17 @@ impl Data {
             let top_level_empty = self.sync_account.is_none()
                 && self.addons.is_empty()
                 && self.library.is_empty()
+                && self.list_items.is_empty()
+                && self.custom_lists.is_empty()
+                && self.local_files.is_empty()
                 && self.history.is_empty();
             if top_level_empty && let Some(payload) = normalized[fallback_idx].payload.take() {
                 self.apply_active_payload(payload);
             }
         }
 
+        let migration_now_ms = chrono::Utc::now().timestamp_millis().max(1);
+        self.migrate_legacy_library_to_lists(migration_now_ms);
         self.player_prefs = self.player_prefs.sanitized();
         if self.seek_seconds <= 0 {
             self.seek_seconds = default_seek();
@@ -1122,6 +1451,18 @@ impl Data {
                 profile.payload = None;
             } else {
                 let payload = profile.payload.get_or_insert_with(ProfilePayload::default);
+                migrate_legacy_library_fields(
+                    &mut payload.library,
+                    &mut payload.library_updated_at,
+                    &mut payload.library_removed,
+                    &mut payload.list_items,
+                    &mut payload.saved_metas,
+                    &mut payload.local_files,
+                    &mut payload.library_migrated_v2,
+                    &payload.history,
+                    &payload.episode_notifications,
+                    migration_now_ms,
+                );
                 payload.player_prefs = payload.player_prefs.sanitized();
                 if payload.seek_seconds <= 0 {
                     payload.seek_seconds = default_seek();
@@ -1149,6 +1490,11 @@ impl Data {
         self.library = payload.library;
         self.library_updated_at = payload.library_updated_at;
         self.library_removed = payload.library_removed;
+        self.custom_lists = payload.custom_lists;
+        self.list_items = payload.list_items;
+        self.saved_metas = payload.saved_metas;
+        self.local_files = payload.local_files;
+        self.library_migrated_v2 = payload.library_migrated_v2;
         self.history = payload.history;
         self.language = payload.language;
         self.autoplay = payload.autoplay;
@@ -1170,6 +1516,374 @@ impl Data {
         self.player_prefs = payload.player_prefs.sanitized();
     }
 
+    pub fn is_in_list(&self, list_id: &str, kind: &str, id: &str) -> bool {
+        if !is_active_list_id(&self.custom_lists, list_id) {
+            return false;
+        }
+        self.list_items
+            .get(&list_item_key(list_id, kind, id))
+            .is_some_and(|item| !item.removed)
+    }
+
+    pub fn is_in_watch_later(&self, kind: &str, id: &str) -> bool {
+        self.is_in_list(LIST_WATCH_LATER, kind, id)
+    }
+
+    pub fn is_following(&self, kind: &str, id: &str) -> bool {
+        self.is_in_list(LIST_FOLLOWING, kind, id)
+    }
+
+    pub fn is_in_favorites(&self, kind: &str, id: &str) -> bool {
+        self.is_in_list(LIST_FAVORITES, kind, id)
+    }
+
+    pub fn lists_containing(&self, kind: &str, id: &str) -> Vec<String> {
+        let mut lists = Vec::new();
+        for builtin in [LIST_WATCH_LATER, LIST_FOLLOWING, LIST_FAVORITES] {
+            if self.is_in_list(builtin, kind, id) {
+                lists.push(builtin.to_owned());
+            }
+        }
+        for custom in self.active_custom_lists() {
+            if self.is_in_list(&custom.id, kind, id) {
+                lists.push(custom.id.clone());
+            }
+        }
+        lists
+    }
+
+    pub fn active_custom_lists(&self) -> Vec<&CustomList> {
+        let mut lists: Vec<&CustomList> = self
+            .custom_lists
+            .iter()
+            .filter(|list| !list.removed)
+            .collect();
+        lists.sort_by(|a, b| {
+            a.position
+                .cmp(&b.position)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        lists
+    }
+
+    pub fn custom_list_by_id(&self, id: &str) -> Option<&CustomList> {
+        self.custom_lists
+            .iter()
+            .find(|list| list.id == id && !list.removed)
+    }
+
+    pub fn list_metas(&self, list_id: &str) -> Vec<(Meta, i64)> {
+        if !is_active_list_id(&self.custom_lists, list_id) {
+            return Vec::new();
+        }
+        let mut items: Vec<(Meta, i64)> = self
+            .list_items
+            .values()
+            .filter(|item| !item.removed && item.list_id == list_id)
+            .map(|item| {
+                let meta = self
+                    .saved_meta(&item.kind, &item.meta_id)
+                    .cloned()
+                    .or_else(|| {
+                        self.history
+                            .iter()
+                            .find(|e| e.meta.kind == item.kind && e.meta.id == item.meta_id)
+                            .map(|e| e.meta.clone())
+                    })
+                    .unwrap_or_else(|| Meta {
+                        id: item.meta_id.clone(),
+                        kind: item.kind.clone(),
+                        ..Default::default()
+                    });
+                (meta, item.added_at_ms)
+            })
+            .collect();
+        items.sort_by(|(meta_a, added_a), (meta_b, added_b)| {
+            added_b
+                .cmp(added_a)
+                .then_with(|| meta_a.id.cmp(&meta_b.id))
+                .then_with(|| meta_a.kind.cmp(&meta_b.kind))
+        });
+        items
+    }
+
+    pub fn list_item_count(&self, list_id: &str) -> usize {
+        if !is_active_list_id(&self.custom_lists, list_id) {
+            return 0;
+        }
+        self.list_items
+            .values()
+            .filter(|item| !item.removed && item.list_id == list_id)
+            .count()
+    }
+
+    pub fn total_saved_titles_count(&self) -> usize {
+        count_saved_titles(&self.custom_lists, &self.list_items, &self.local_files)
+    }
+
+    pub fn saved_meta(&self, kind: &str, id: &str) -> Option<&Meta> {
+        self.saved_metas.get(&library_key(kind, id))
+    }
+
+    pub fn saved_meta_mut(&mut self, kind: &str, id: &str) -> Option<&mut Meta> {
+        self.saved_metas.get_mut(&library_key(kind, id))
+    }
+
+    pub fn upsert_saved_meta(&mut self, meta: Meta) {
+        upsert_meta_into_map(&mut self.saved_metas, meta);
+    }
+
+    pub(crate) fn prune_saved_meta_if_orphaned(&mut self, kind: &str, id: &str) {
+        let still_in_list = self.list_items.values().any(|item| {
+            !item.removed
+                && item.kind == kind
+                && item.meta_id == id
+                && is_active_list_id(&self.custom_lists, &item.list_id)
+        });
+        if still_in_list {
+            return;
+        }
+        let key = library_key(kind, id);
+        if self.release_notifications.contains(&key) || self.episode_notifications.contains(&key) {
+            return;
+        }
+        self.saved_metas.remove(&key);
+    }
+
+    pub fn add_to_list(&mut self, list_id: &str, meta: Meta, now_ms: i64) -> bool {
+        if !is_active_list_id(&self.custom_lists, list_id) {
+            return false;
+        }
+        if meta.kind.is_empty()
+            || meta.id.is_empty()
+            || meta.kind == "local"
+            || meta.local.is_some()
+        {
+            return false;
+        }
+        let ts = resolved_timestamp(now_ms);
+        let kind = meta.kind.clone();
+        let meta_id = meta.id.clone();
+        self.upsert_saved_meta(meta);
+        let key = list_item_key(list_id, &kind, &meta_id);
+        if self.list_items.get(&key).is_some_and(|item| !item.removed) {
+            return false;
+        }
+        self.list_items.insert(
+            key,
+            ListMembership {
+                list_id: list_id.to_owned(),
+                kind,
+                meta_id,
+                added_at_ms: ts,
+                updated_at_ms: ts,
+                removed: false,
+            },
+        );
+        true
+    }
+
+    pub fn remove_from_list(&mut self, list_id: &str, kind: &str, id: &str, now_ms: i64) -> bool {
+        let key = list_item_key(list_id, kind, id);
+        let Some(existing) = self.list_items.get_mut(&key) else {
+            return false;
+        };
+        if existing.removed {
+            return false;
+        }
+        let ts = resolved_timestamp(now_ms);
+        existing.removed = true;
+        existing.updated_at_ms = ts;
+        self.prune_saved_meta_if_orphaned(kind, id);
+        true
+    }
+
+    pub fn toggle_list_item(&mut self, list_id: &str, meta: Meta, now_ms: i64) -> bool {
+        if self.is_in_list(list_id, &meta.kind, &meta.id) {
+            self.remove_from_list(list_id, &meta.kind, &meta.id, now_ms);
+            false
+        } else {
+            self.add_to_list(list_id, meta, now_ms)
+        }
+    }
+
+    pub fn create_custom_list(&mut self, name: &str, now_ms: i64) -> Result<CustomList, String> {
+        let clean_name = validate_custom_list_name(name, &self.custom_lists, None)?;
+        let ts = resolved_timestamp(now_ms);
+        let mut id = generate_random_hex_id("list");
+        while is_builtin_list_id(&id) || self.custom_lists.iter().any(|list| list.id == id) {
+            id = generate_random_hex_id("list");
+        }
+        let position = self
+            .custom_lists
+            .iter()
+            .filter(|list| !list.removed)
+            .map(|list| list.position)
+            .max()
+            .map_or(0, |pos| pos.saturating_add(1));
+        let list = CustomList {
+            id,
+            name: clean_name,
+            position,
+            updated_at_ms: ts,
+            removed: false,
+        };
+        self.custom_lists.push(list.clone());
+        Ok(list)
+    }
+
+    pub fn rename_custom_list(
+        &mut self,
+        id: &str,
+        new_name: &str,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        if is_builtin_list_id(id) {
+            return Err("Built-in lists cannot be renamed.".to_owned());
+        }
+        let clean_name = validate_custom_list_name(new_name, &self.custom_lists, Some(id))?;
+        let ts = resolved_timestamp(now_ms);
+        let list = self
+            .custom_lists
+            .iter_mut()
+            .find(|list| list.id == id && !list.removed)
+            .ok_or_else(|| "List not found.".to_owned())?;
+        list.name = clean_name;
+        list.updated_at_ms = ts;
+        Ok(())
+    }
+
+    pub fn delete_custom_list(&mut self, id: &str, now_ms: i64) -> bool {
+        if is_builtin_list_id(id) {
+            return false;
+        }
+        let Some(list) = self
+            .custom_lists
+            .iter_mut()
+            .find(|list| list.id == id && !list.removed)
+        else {
+            return false;
+        };
+        let ts = resolved_timestamp(now_ms);
+        list.removed = true;
+        list.updated_at_ms = ts;
+
+        let mut affected = Vec::new();
+        for item in self.list_items.values_mut() {
+            if item.list_id == id && !item.removed {
+                item.removed = true;
+                item.updated_at_ms = ts;
+                affected.push((item.kind.clone(), item.meta_id.clone()));
+            }
+        }
+        for (kind, meta_id) in affected {
+            self.prune_saved_meta_if_orphaned(&kind, &meta_id);
+        }
+        true
+    }
+
+    pub fn add_local_file(&mut self, meta: Meta) {
+        self.local_files
+            .retain(|existing| !(existing.kind == meta.kind && existing.id == meta.id));
+        self.local_files.insert(0, meta);
+    }
+
+    pub fn remove_local_file(&mut self, kind: &str, id: &str) -> bool {
+        let before = self.local_files.len();
+        self.local_files
+            .retain(|existing| !(existing.kind == kind && existing.id == id));
+        self.local_files.len() < before
+    }
+
+    pub fn apply_watch_later_auto_transition(
+        &mut self,
+        meta: &Meta,
+        started_or_watched: bool,
+        watched: bool,
+        now_ms: i64,
+    ) -> WatchLaterTransition {
+        if !self.is_in_watch_later(&meta.kind, &meta.id) {
+            return WatchLaterTransition::None;
+        }
+        if meta.kind == "series" && started_or_watched {
+            self.add_to_list(LIST_FOLLOWING, meta.clone(), now_ms);
+            self.remove_from_list(LIST_WATCH_LATER, &meta.kind, &meta.id, now_ms);
+            WatchLaterTransition::MovedSeriesToFollowing
+        } else if meta.kind != "series" && watched {
+            self.remove_from_list(LIST_WATCH_LATER, &meta.kind, &meta.id, now_ms);
+            WatchLaterTransition::RemovedCompletedMovie
+        } else {
+            WatchLaterTransition::None
+        }
+    }
+
+    pub fn calendar_series(&self) -> Vec<Meta> {
+        let mut order: Vec<(String, String)> = Vec::new();
+        let mut best: HashMap<(String, String), (Meta, bool)> = HashMap::new();
+
+        let mut consider = |meta: Meta, from_saved: bool| {
+            if !is_calendar_series_meta(&meta) {
+                return;
+            }
+            let key = (meta.kind.clone(), meta.id.clone());
+            match best.get_mut(&key) {
+                None => {
+                    order.push(key.clone());
+                    best.insert(key, (meta, from_saved));
+                }
+                Some((existing, existing_from_saved)) => {
+                    let is_better = meta.videos.len() > existing.videos.len()
+                        || (meta.videos.len() == existing.videos.len()
+                            && from_saved
+                            && !*existing_from_saved);
+                    if is_better {
+                        *existing = meta;
+                        *existing_from_saved = from_saved;
+                    }
+                }
+            }
+        };
+
+        for (meta, _) in self.list_metas(LIST_FOLLOWING) {
+            consider(meta, true);
+        }
+        for entry in &self.history {
+            if entry.watched || !is_calendar_series_meta(&entry.meta) {
+                continue;
+            }
+            consider(entry.meta.clone(), false);
+            if let Some(saved) = self.saved_meta(&entry.meta.kind, &entry.meta.id) {
+                consider(saved.clone(), true);
+            }
+        }
+
+        order
+            .into_iter()
+            .filter_map(|key| best.remove(&key).map(|(meta, _)| meta))
+            .collect()
+    }
+
+    pub fn release_notification_metas(&self) -> Vec<Meta> {
+        let mut metas = Vec::new();
+        for key in &self.release_notifications {
+            if let Some(meta) = self.saved_metas.get(key) {
+                metas.push(meta.clone());
+            } else if let Some(entry) = self
+                .history
+                .iter()
+                .find(|entry| library_key(&entry.meta.kind, &entry.meta.id) == *key)
+            {
+                metas.push(entry.meta.clone());
+            }
+        }
+        metas
+    }
+
+    pub fn all_saved_metas(&self) -> impl Iterator<Item = &Meta> {
+        self.saved_metas.values().chain(self.local_files.iter())
+    }
+
     pub fn episode_notifications_enabled(&self, kind: &str, id: &str) -> bool {
         self.episode_notifications.contains(&library_key(kind, id))
     }
@@ -1178,6 +1892,7 @@ impl Data {
         let key = library_key(kind, id);
         if self.episode_notifications.contains(&key) {
             self.episode_notifications.remove(&key);
+            self.prune_saved_meta_if_orphaned(kind, id);
             false
         } else {
             self.episode_notifications.insert(key);
@@ -1198,6 +1913,7 @@ impl Data {
         if self.release_notifications.contains(&key) {
             self.release_notifications.remove(&key);
             self.notified_releases.remove(&key);
+            self.prune_saved_meta_if_orphaned(kind, id);
             false
         } else {
             self.release_notifications.insert(key.clone());
@@ -1620,6 +2336,11 @@ impl Data {
             library: std::mem::take(&mut self.library),
             library_updated_at: std::mem::take(&mut self.library_updated_at),
             library_removed: std::mem::take(&mut self.library_removed),
+            custom_lists: std::mem::take(&mut self.custom_lists),
+            list_items: std::mem::take(&mut self.list_items),
+            saved_metas: std::mem::take(&mut self.saved_metas),
+            local_files: std::mem::take(&mut self.local_files),
+            library_migrated_v2: std::mem::replace(&mut self.library_migrated_v2, true),
             history: std::mem::take(&mut self.history),
             language: std::mem::take(&mut self.language),
             autoplay: std::mem::take(&mut self.autoplay),
@@ -1660,11 +2381,19 @@ impl Data {
             return (0, 0, 0);
         };
         if stored.meta.id == self.active_profile_id {
-            (self.library.len(), self.history.len(), self.addons.len())
+            (
+                self.total_saved_titles_count(),
+                self.history.len(),
+                self.addons.len(),
+            )
         } else {
             stored.payload.as_ref().map_or((0, 0, 0), |payload| {
                 (
-                    payload.library.len(),
+                    count_saved_titles(
+                        &payload.custom_lists,
+                        &payload.list_items,
+                        &payload.local_files,
+                    ),
                     payload.history.len(),
                     payload.addons.len(),
                 )
@@ -2653,8 +3382,13 @@ mod tests {
         assert_eq!(loaded.active_profile().name, "Main Profile");
         assert!(loaded.active_profile().is_admin);
         assert!(loaded.profiles[0].payload.is_none());
-        assert_eq!(loaded.library.len(), 1);
-        assert_eq!(loaded.library[0].id, "tt100");
+        assert!(loaded.library_migrated_v2);
+        assert!(loaded.library.is_empty());
+        assert!(loaded.is_in_watch_later("movie", "tt100"));
+        assert_eq!(
+            loaded.saved_meta("movie", "tt100").map(|m| m.name.as_str()),
+            Some("Legacy Film")
+        );
         assert!(loaded.autoplay);
         assert_eq!(loaded.seek_seconds, 10);
         assert_eq!(loaded.ui_scale, 130);
@@ -2734,10 +3468,20 @@ mod tests {
         let extra = sample_addon("Custom Addon", "https://addons.example/manifest.json");
         data.install(cinemeta.clone());
         data.install(extra.clone());
-        data.library.push(Meta {
+        let sci_fi = data.create_custom_list("Sci-Fi", 1_000).unwrap();
+        let main_movie = Meta {
             id: "tt1".into(),
             kind: "movie".into(),
             name: "Main Movie".into(),
+            ..Default::default()
+        };
+        assert!(data.add_to_list(LIST_WATCH_LATER, main_movie.clone(), 1_100));
+        assert!(data.add_to_list(&sci_fi.id, main_movie, 1_200));
+        data.add_local_file(Meta {
+            id: "file:///tmp/main.mkv".into(),
+            kind: "local".into(),
+            name: "main.mkv".into(),
+            local: Some(PathBuf::from("/tmp/main.mkv")),
             ..Default::default()
         });
         data.record(entry("tt1", 120.0));
@@ -2770,7 +3514,7 @@ mod tests {
             data.create_profile("kids", ProfileAvatarColor::Amber, false)
                 .is_err()
         );
-        assert_eq!(data.profile_counts(&ProfileId::main()), (1, 1, 2));
+        assert_eq!(data.profile_counts(&ProfileId::main()), (2, 1, 2));
         assert_eq!(data.profile_counts(&kids.id), (0, 0, 1));
         assert_eq!(data.profile_counts(&partner.id), (0, 0, 2));
 
@@ -2791,7 +3535,11 @@ mod tests {
         assert_eq!(data.active_profile_id, kids.id);
         assert_eq!(data.addons.len(), 1);
         assert_eq!(data.addons[0].url.as_str(), crate::CINEMA);
-        assert!(data.library.is_empty());
+        assert!(data.list_items.is_empty());
+        assert!(data.custom_lists.is_empty());
+        assert!(data.saved_metas.is_empty());
+        assert!(data.local_files.is_empty());
+        assert!(data.library_migrated_v2);
         assert!(data.history.is_empty());
         assert!(data.sync_account.is_none());
         assert_eq!(data.player_prefs.volume, VOLUME_DEFAULT);
@@ -2799,12 +3547,17 @@ mod tests {
         assert_eq!(data.nav_style, NavStyle::Standard);
         assert!(data.window.maximized);
 
-        data.library.push(Meta {
-            id: "tt_kids".into(),
-            kind: "movie".into(),
-            name: "Cartoon".into(),
-            ..Default::default()
-        });
+        let cartoons = data.create_custom_list("Cartoons", 2_000).unwrap();
+        assert!(data.add_to_list(
+            &cartoons.id,
+            Meta {
+                id: "tt_kids".into(),
+                kind: "movie".into(),
+                name: "Cartoon".into(),
+                ..Default::default()
+            },
+            2_100,
+        ));
         data.language = "spa".into();
         data.player_prefs.volume = 50.0;
         data.ui_scale = 140;
@@ -2813,15 +3566,18 @@ mod tests {
         data.write(dir.path()).unwrap();
         let mut reloaded = Data::read(dir.path()).unwrap();
         assert_eq!(reloaded.active_profile_id, kids.id);
-        assert_eq!(reloaded.library.len(), 1);
-        assert_eq!(reloaded.library[0].id, "tt_kids");
+        assert_eq!(reloaded.active_custom_lists().len(), 1);
+        assert!(reloaded.is_in_list(&cartoons.id, "movie", "tt_kids"));
+        assert_eq!(reloaded.total_saved_titles_count(), 1);
         assert_eq!(reloaded.language, "spa");
         assert_eq!(reloaded.player_prefs.volume, 50.0);
         assert_eq!(reloaded.ui_scale, 140);
 
         assert!(reloaded.switch_profile(&ProfileId::main()).unwrap());
-        assert_eq!(reloaded.library.len(), 1);
-        assert_eq!(reloaded.library[0].id, "tt1");
+        assert!(reloaded.is_in_watch_later("movie", "tt1"));
+        assert!(reloaded.is_in_list(&sci_fi.id, "movie", "tt1"));
+        assert_eq!(reloaded.local_files.len(), 1);
+        assert_eq!(reloaded.total_saved_titles_count(), 2);
         assert_eq!(reloaded.history.len(), 1);
         assert_eq!(reloaded.addons.len(), 2);
         assert_eq!(reloaded.language, "eng");
@@ -3375,5 +4131,412 @@ mod tests {
         assert!(reloaded.release_notifications_enabled("movie", "tt0133093"));
         assert!(reloaded.release_notified("movie", "tt0133093"));
         assert!(!reloaded.release_notifications_enabled("movie", "tt9999999"));
+    }
+
+    #[test]
+    fn smart_migration_routes_legacy_library_to_lists_and_local_files_and_is_idempotent() {
+        let mut data = Data {
+            library_migrated_v2: false,
+            ..Data::default()
+        };
+        let local_video = Meta {
+            id: "file:///videos/home.mkv".into(),
+            kind: "local".into(),
+            name: "home.mkv".into(),
+            local: Some(PathBuf::from("/videos/home.mkv")),
+            ..Default::default()
+        };
+        let started_series = Meta {
+            id: "tt_s_started".into(),
+            kind: "series".into(),
+            name: "Started Show".into(),
+            ..Default::default()
+        };
+        let notified_series = Meta {
+            id: "tt_s_notified".into(),
+            kind: "series".into(),
+            name: "Notified Show".into(),
+            ..Default::default()
+        };
+        let unwatched_series = Meta {
+            id: "tt_s_unwatched".into(),
+            kind: "series".into(),
+            name: "Queued Show".into(),
+            ..Default::default()
+        };
+        let watched_movie = Meta {
+            id: "tt_m_watched".into(),
+            kind: "movie".into(),
+            name: "Loved Movie".into(),
+            ..Default::default()
+        };
+        let unwatched_movie = Meta {
+            id: "tt_m_unwatched".into(),
+            kind: "movie".into(),
+            name: "Queued Movie".into(),
+            ..Default::default()
+        };
+
+        data.library = vec![
+            local_video.clone(),
+            local_video,
+            started_series.clone(),
+            notified_series.clone(),
+            unwatched_series,
+            watched_movie.clone(),
+            unwatched_movie,
+        ];
+        data.library_updated_at
+            .insert(library_key("series", "tt_s_started"), 5_000);
+        data.library_updated_at
+            .insert(library_key("movie", "tt_m_watched"), 7_000);
+        data.library_removed
+            .insert(library_key("movie", "tt_old_removed"), 3_000);
+        data.episode_notifications
+            .insert(library_key("series", "tt_s_notified"));
+
+        data.record(Entry {
+            meta: started_series,
+            video_id: "tt_s_started:1:1".into(),
+            position: 420.0,
+            duration: 1800.0,
+            watched: false,
+            times_watched: 0,
+            last_stream: None,
+            updated_at: 4_000,
+        });
+        data.record(Entry {
+            meta: watched_movie,
+            video_id: "tt_m_watched".into(),
+            position: 7200.0,
+            duration: 7200.0,
+            watched: true,
+            times_watched: 1,
+            last_stream: None,
+            updated_at: 6_000,
+        });
+
+        assert!(data.migrate_legacy_library_to_lists(9_000));
+        assert!(data.library_migrated_v2);
+        assert!(data.library.is_empty());
+        assert!(data.library_updated_at.is_empty());
+        assert!(data.library_removed.is_empty());
+
+        assert_eq!(data.local_files.len(), 1);
+        assert_eq!(data.local_files[0].id, "file:///videos/home.mkv");
+
+        assert!(data.is_following("series", "tt_s_started"));
+        assert!(data.is_following("series", "tt_s_notified"));
+        assert!(data.is_in_watch_later("series", "tt_s_unwatched"));
+        assert!(data.is_in_favorites("movie", "tt_m_watched"));
+        assert!(data.is_in_watch_later("movie", "tt_m_unwatched"));
+
+        assert_eq!(
+            data.list_items
+                .get(&list_item_key(LIST_FOLLOWING, "series", "tt_s_started"))
+                .map(|m| m.added_at_ms),
+            Some(5_000)
+        );
+        assert_eq!(
+            data.list_items
+                .get(&list_item_key(LIST_FAVORITES, "movie", "tt_m_watched"))
+                .map(|m| m.added_at_ms),
+            Some(7_000)
+        );
+        assert_eq!(
+            data.list_items
+                .get(&list_item_key(LIST_WATCH_LATER, "movie", "tt_m_unwatched"))
+                .map(|m| m.added_at_ms),
+            Some(9_000)
+        );
+        assert!(!data.migrate_legacy_library_to_lists(10_000));
+
+        let guest_id = data
+            .create_profile("Guest", ProfileAvatarColor::Amber, false)
+            .unwrap()
+            .id;
+        let guest_slot = data
+            .profiles
+            .iter_mut()
+            .find(|p| p.meta.id == guest_id)
+            .unwrap();
+        let guest_payload = guest_slot.payload.as_mut().unwrap();
+        guest_payload.library_migrated_v2 = false;
+        guest_payload.library.push(Meta {
+            id: "tt_guest".into(),
+            kind: "movie".into(),
+            name: "Guest Film".into(),
+            ..Default::default()
+        });
+        data.normalize_profiles();
+        data.switch_profile(&guest_id).unwrap();
+        assert!(data.library_migrated_v2);
+        assert!(data.library.is_empty());
+        assert!(data.is_in_watch_later("movie", "tt_guest"));
+    }
+
+    #[test]
+    fn custom_list_crud_validation_cascade_and_saved_meta_pruning() {
+        let mut data = Data::default();
+
+        assert!(data.create_custom_list("   ", 1_000).is_err());
+        assert!(
+            data.create_custom_list(&"x".repeat(CUSTOM_LIST_NAME_MAX_CHARS + 1), 1_000)
+                .is_err()
+        );
+        assert!(data.create_custom_list("Bad\nName", 1_000).is_err());
+        assert!(data.create_custom_list("Watch Later", 1_000).is_err());
+        assert!(data.create_custom_list("following", 1_000).is_err());
+        assert!(data.create_custom_list("FAVORITES", 1_000).is_err());
+        assert!(data.create_custom_list("Local Files", 1_000).is_err());
+
+        let weekend = data.create_custom_list("  Weekend Picks  ", 1_000).unwrap();
+        assert!(weekend.id.starts_with("list_"));
+        assert_eq!(weekend.name, "Weekend Picks");
+        assert_eq!(weekend.position, 0);
+        assert!(data.create_custom_list("weekend picks", 1_100).is_err());
+
+        let classics = data.create_custom_list("Classics", 1_200).unwrap();
+        assert_eq!(classics.position, 1);
+        assert!(
+            data.rename_custom_list(&classics.id, "WEEKEND PICKS", 1_300)
+                .is_err()
+        );
+        assert!(
+            data.rename_custom_list(&classics.id, "Favorites", 1_300)
+                .is_err()
+        );
+        data.rename_custom_list(&classics.id, "All-Time Classics", 1_400)
+            .unwrap();
+        assert_eq!(
+            data.custom_list_by_id(&classics.id).unwrap().name,
+            "All-Time Classics"
+        );
+
+        let local = Meta {
+            id: "file:///tmp/a.mkv".into(),
+            kind: "local".into(),
+            name: "a.mkv".into(),
+            local: Some(PathBuf::from("/tmp/a.mkv")),
+            ..Default::default()
+        };
+        assert!(!data.add_to_list(&weekend.id, local, 1_500));
+
+        let rich = Meta {
+            id: "tt_rich".into(),
+            kind: "movie".into(),
+            name: "Rich Movie".into(),
+            poster: Some("https://img.example/poster.jpg".into()),
+            background: Some("https://img.example/bg.jpg".into()),
+            description: Some("Full synopsis".into()),
+            ..Default::default()
+        };
+        let slim = Meta {
+            id: "tt_rich".into(),
+            kind: "movie".into(),
+            name: "Rich Movie".into(),
+            ..Default::default()
+        };
+        let exclusive = Meta {
+            id: "tt_only_weekend".into(),
+            kind: "movie".into(),
+            name: "Only Weekend".into(),
+            ..Default::default()
+        };
+        assert!(data.add_to_list(&weekend.id, rich, 1_600));
+        assert!(data.add_to_list(LIST_FAVORITES, slim, 1_700));
+        assert!(data.add_to_list(&weekend.id, exclusive, 1_800));
+        let saved = data.saved_meta("movie", "tt_rich").unwrap();
+        assert_eq!(saved.description.as_deref(), Some("Full synopsis"));
+        assert_eq!(
+            saved.background.as_deref(),
+            Some("https://img.example/bg.jpg")
+        );
+        assert_eq!(
+            data.lists_containing("movie", "tt_rich"),
+            vec![LIST_FAVORITES.to_owned(), weekend.id.clone()]
+        );
+
+        assert!(!data.delete_custom_list(LIST_WATCH_LATER, 2_000));
+        assert!(data.delete_custom_list(&weekend.id, 2_000));
+        assert!(data.custom_list_by_id(&weekend.id).is_none());
+        assert!(!data.is_in_list(&weekend.id, "movie", "tt_only_weekend"));
+        assert!(data.saved_meta("movie", "tt_only_weekend").is_none());
+        assert!(data.saved_meta("movie", "tt_rich").is_some());
+        assert!(data.is_in_favorites("movie", "tt_rich"));
+        assert!(
+            data.list_items
+                .get(&list_item_key(&weekend.id, "movie", "tt_only_weekend"))
+                .is_some_and(|m| m.removed && m.updated_at_ms == 2_000)
+        );
+
+        assert!(data.toggle_release_notifications("movie", "tt_rich"));
+        assert!(data.remove_from_list(LIST_FAVORITES, "movie", "tt_rich", 2_100));
+        assert!(data.saved_meta("movie", "tt_rich").is_some());
+        assert_eq!(data.release_notification_metas().len(), 1);
+    }
+
+    #[test]
+    fn watch_later_auto_transitions_handle_movies_series_and_unlisted_titles() {
+        let mut data = Data::default();
+        let movie = Meta {
+            id: "tt_m1".into(),
+            kind: "movie".into(),
+            name: "Movie One".into(),
+            ..Default::default()
+        };
+        let series_rich = Meta {
+            id: "tt_s1".into(),
+            kind: "series".into(),
+            name: "Series One".into(),
+            description: Some("Rich description".into()),
+            ..Default::default()
+        };
+        let series_slim = Meta {
+            id: "tt_s1".into(),
+            kind: "series".into(),
+            name: "Series One".into(),
+            ..Default::default()
+        };
+        let unlisted_series = Meta {
+            id: "tt_s2".into(),
+            kind: "series".into(),
+            name: "Unlisted Show".into(),
+            ..Default::default()
+        };
+
+        data.add_to_list(LIST_WATCH_LATER, movie.clone(), 1_000);
+        data.add_to_list(LIST_WATCH_LATER, series_rich, 1_100);
+
+        assert_eq!(
+            data.apply_watch_later_auto_transition(&movie, true, false, 2_000),
+            WatchLaterTransition::None
+        );
+        assert!(data.is_in_watch_later("movie", "tt_m1"));
+
+        assert_eq!(
+            data.apply_watch_later_auto_transition(&movie, true, true, 2_100),
+            WatchLaterTransition::RemovedCompletedMovie
+        );
+        assert!(!data.is_in_watch_later("movie", "tt_m1"));
+        assert!(data.saved_meta("movie", "tt_m1").is_none());
+
+        assert_eq!(
+            data.apply_watch_later_auto_transition(&series_slim, true, false, 2_200),
+            WatchLaterTransition::MovedSeriesToFollowing
+        );
+        assert!(!data.is_in_watch_later("series", "tt_s1"));
+        assert!(data.is_following("series", "tt_s1"));
+        assert_eq!(
+            data.saved_meta("series", "tt_s1")
+                .and_then(|m| m.description.as_deref()),
+            Some("Rich description")
+        );
+
+        assert_eq!(
+            data.apply_watch_later_auto_transition(&unlisted_series, true, true, 2_300),
+            WatchLaterTransition::None
+        );
+        assert!(!data.is_following("series", "tt_s2"));
+    }
+
+    #[test]
+    fn calendar_series_combines_following_and_continue_watching_without_duplicates() {
+        let mut data = Data::default();
+        let make_vid = |id: &str| Video {
+            id: id.into(),
+            title: "Ep".into(),
+            season: 1,
+            episode: 1,
+            ..Default::default()
+        };
+
+        let following_slim = Meta {
+            id: "tt_shared".into(),
+            kind: "series".into(),
+            name: "Shared Show (Saved)".into(),
+            videos: vec![make_vid("tt_shared:1:1")],
+            ..Default::default()
+        };
+        let following_history_richer = Meta {
+            id: "tt_shared".into(),
+            kind: "series".into(),
+            name: "Shared Show (History)".into(),
+            videos: vec![make_vid("tt_shared:1:1"), make_vid("tt_shared:1:2")],
+            ..Default::default()
+        };
+        let following_only = Meta {
+            id: "tt_following".into(),
+            kind: "series".into(),
+            name: "Following Only".into(),
+            ..Default::default()
+        };
+        let cw_only = Meta {
+            id: "tt_cw".into(),
+            kind: "series".into(),
+            name: "Continue Watching Only".into(),
+            videos: vec![make_vid("tt_cw:1:1")],
+            ..Default::default()
+        };
+        let wl_only = Meta {
+            id: "tt_wl".into(),
+            kind: "series".into(),
+            name: "Watch Later Only".into(),
+            ..Default::default()
+        };
+        let fav_watched = Meta {
+            id: "tt_fav".into(),
+            kind: "series".into(),
+            name: "Favorites Watched".into(),
+            ..Default::default()
+        };
+
+        data.add_to_list(LIST_FOLLOWING, following_slim, 1_000);
+        data.add_to_list(LIST_FOLLOWING, following_only, 1_100);
+        data.add_to_list(LIST_WATCH_LATER, wl_only, 1_200);
+        data.add_to_list(LIST_FAVORITES, fav_watched.clone(), 1_300);
+
+        data.record(Entry {
+            meta: following_history_richer,
+            video_id: "tt_shared:1:1".into(),
+            position: 100.0,
+            duration: 1800.0,
+            watched: false,
+            times_watched: 0,
+            last_stream: None,
+            updated_at: 2_000,
+        });
+        data.record(Entry {
+            meta: cw_only,
+            video_id: "tt_cw:1:1".into(),
+            position: 300.0,
+            duration: 1800.0,
+            watched: false,
+            times_watched: 0,
+            last_stream: None,
+            updated_at: 2_100,
+        });
+        data.record(Entry {
+            meta: fav_watched,
+            video_id: "tt_fav:1:1".into(),
+            position: 1800.0,
+            duration: 1800.0,
+            watched: true,
+            times_watched: 1,
+            last_stream: None,
+            updated_at: 2_200,
+        });
+
+        let series = data.calendar_series();
+        let ids: Vec<&str> = series.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids.len(), 3);
+        assert!(ids.contains(&"tt_shared"));
+        assert!(ids.contains(&"tt_following"));
+        assert!(ids.contains(&"tt_cw"));
+        assert!(!ids.contains(&"tt_wl"));
+        assert!(!ids.contains(&"tt_fav"));
+
+        let shared = series.iter().find(|m| m.id == "tt_shared").unwrap();
+        assert_eq!(shared.videos.len(), 2);
     }
 }

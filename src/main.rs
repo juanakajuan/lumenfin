@@ -320,15 +320,24 @@ pub(crate) fn should_hydrate_playing_meta(meta: &Meta, video_id: &str) -> bool {
 
 pub(crate) fn enrich_stored_meta(data: &mut Data, fresh: &Meta) -> bool {
     let mut changed = false;
-    for saved in &mut data.library {
-        if saved.id == fresh.id && saved.kind == fresh.kind && *saved != *fresh {
-            *saved = fresh.clone();
+    if let Some(saved) = data.saved_meta_mut(&fresh.kind, &fresh.id)
+        && store::merge_meta_preserve_richer(saved, fresh.clone())
+    {
+        changed = true;
+    }
+    for saved in &mut data.local_files {
+        if saved.id == fresh.id
+            && saved.kind == fresh.kind
+            && store::merge_meta_preserve_richer(saved, fresh.clone())
+        {
             changed = true;
         }
     }
     for entry in &mut data.history {
-        if entry.meta.id == fresh.id && entry.meta.kind == fresh.kind && entry.meta != *fresh {
-            entry.meta = fresh.clone();
+        if entry.meta.id == fresh.id
+            && entry.meta.kind == fresh.kind
+            && store::merge_meta_preserve_richer(&mut entry.meta, fresh.clone())
+        {
             changed = true;
         }
     }
@@ -2912,10 +2921,24 @@ impl Session {
 
     pub fn toggle_episode_notifications(&mut self, meta: Meta) {
         let enabled = self.data.toggle_episode_notifications(&meta.kind, &meta.id);
-        if enabled && !self.is_in_library(&meta) {
-            self.toggle_library(meta.clone());
+        let mut added_to_following = false;
+        if enabled {
+            let now = chrono::Utc::now().timestamp_millis();
+            if !self.data.is_following(&meta.kind, &meta.id) {
+                added_to_following = self
+                    .data
+                    .add_to_list(store::LIST_FOLLOWING, meta.clone(), now);
+                if added_to_following {
+                    self.calendar_fetched = false;
+                }
+            } else {
+                self.data.upsert_saved_meta(meta.clone());
+            }
         }
         self.save();
+        if added_to_following {
+            self.sync_now(true);
+        }
         if enabled {
             self.show_toast(format!("Episode notifications enabled for {}.", meta.name));
             self.check_episode_notifications();
@@ -2932,8 +2955,18 @@ impl Session {
             return;
         }
         let today = chrono::Local::now().date_naive();
+        let mut candidates: Vec<Meta> = self.data.calendar_series();
+        for key in &self.data.episode_notifications {
+            if let Some(meta) = self.data.saved_metas.get(key)
+                && !candidates
+                    .iter()
+                    .any(|c| c.kind == meta.kind && c.id == meta.id)
+            {
+                candidates.push(meta.clone());
+            }
+        }
         let alerts = calendar::collect_new_episode_alerts(
-            &self.data.library,
+            &candidates,
             &self.data.history,
             &self.data.episode_notifications,
             &self.data.notified_episodes,
@@ -2972,10 +3005,21 @@ impl Session {
 
     pub fn toggle_release_notifications(&mut self, meta: Meta) {
         let enabled = self.data.toggle_release_notifications(&meta.kind, &meta.id);
-        if enabled && !self.is_in_library(&meta) {
-            self.toggle_library(meta.clone());
+        let mut added_to_watch_later = false;
+        if enabled {
+            let now = chrono::Utc::now().timestamp_millis();
+            if !self.data.is_in_watch_later(&meta.kind, &meta.id) {
+                added_to_watch_later = self
+                    .data
+                    .add_to_list(store::LIST_WATCH_LATER, meta.clone(), now);
+            } else {
+                self.data.upsert_saved_meta(meta.clone());
+            }
         }
         self.save();
+        if added_to_watch_later {
+            self.sync_now(true);
+        }
         if enabled {
             self.show_toast(format!(
                 "Digital release alerts enabled for {}.",
@@ -2991,8 +3035,9 @@ impl Session {
         if only_key.is_none() && self.release_check_in_flight {
             return;
         }
+        let release_metas = self.data.release_notification_metas();
         let targets = release_notifications::collect_pending_release_targets(
-            &self.data.library,
+            &release_metas,
             &self.data.history,
             &self.data.release_notifications,
             &self.data.notified_releases,
@@ -3900,21 +3945,20 @@ impl Session {
     }
 
     pub(crate) fn hydrate_continue_watching_meta_if_needed(&mut self) {
-        let richer_from_library: Vec<Meta> = self
+        let richer_from_saved: Vec<Meta> = self
             .data
             .history
             .iter()
             .filter(|entry| entry_needs_continue_watching_meta_hydration(entry))
             .filter_map(|entry| {
                 self.data
-                    .library
-                    .iter()
-                    .find(|m| is_richer_meta_for_entry(m, entry))
+                    .saved_meta(&entry.meta.kind, &entry.meta.id)
+                    .filter(|m| is_richer_meta_for_entry(m, entry))
                     .cloned()
             })
             .collect();
         let mut changed = false;
-        for fresh in &richer_from_library {
+        for fresh in &richer_from_saved {
             changed |= enrich_stored_meta(&mut self.data, fresh);
         }
         if changed {
@@ -4029,7 +4073,7 @@ impl Session {
         let Some(account) = self.data.sync_account.clone() else {
             return;
         };
-        let (progress, library) = sync::build_push_payload(&self.data);
+        let payload = sync::build_push_payload(&self.data);
         let cursor = account.cursor;
         self.sync_generation = self.sync_generation.wrapping_add(1);
         let g = self.sync_generation;
@@ -4038,14 +4082,21 @@ impl Session {
         self.task(move || {
             let result = (|| -> Result<(sync::SyncPullResponse, usize, usize), String> {
                 let mut pushed_progress = 0usize;
-                let mut pushed_library = 0usize;
-                if !progress.is_empty() || !library.is_empty() {
-                    let pushed = sync::push_batch(&account, &progress, &library)?;
+                let mut pushed_lists = 0usize;
+                if !payload.is_empty() {
+                    let pushed = sync::push_batch(
+                        &account,
+                        &payload.progress,
+                        &payload.library,
+                        &payload.lists,
+                        &payload.list_items,
+                    )?;
                     pushed_progress = pushed.applied_progress;
-                    pushed_library = pushed.applied_library;
+                    pushed_lists =
+                        pushed.applied_library + pushed.applied_lists + pushed.applied_list_items;
                 }
                 let pulled = sync::pull_since(&account, cursor)?;
-                Ok((pulled, pushed_progress, pushed_library))
+                Ok((pulled, pushed_progress, pushed_lists))
             })();
             Message::SyncFull(g, silent, result)
         });
@@ -4097,12 +4148,13 @@ impl Session {
         let g = self.sync_generation;
         self.last_sync_push_at = Some(Instant::now());
         self.task(move || {
-            let res =
-                sync::push_batch(&account, &records, &[]).map(|resp| sync::ProgressPutResponse {
+            let res = sync::push_batch(&account, &records, &[], &[], &[]).map(|resp| {
+                sync::ProgressPutResponse {
                     cursor: resp.cursor,
                     applied: resp.applied_progress > 0,
                     record: None,
-                });
+                }
+            });
             Message::SyncProgressPushed(g, res)
         });
     }
@@ -4159,8 +4211,21 @@ impl Session {
         if let Some(entry) = self.playing.take()
             && entry.duration > 0.0
         {
+            let now = chrono::Utc::now().timestamp_millis();
+            let started_or_watched = entry.watched || entry.position > 0.0;
+            let transition = self.data.apply_watch_later_auto_transition(
+                &entry.meta,
+                started_or_watched,
+                entry.watched,
+                now,
+            );
             self.data.record(entry);
-            if let Some(saved_entry) = self.data.history.first().cloned() {
+            if transition != store::WatchLaterTransition::None {
+                if transition == store::WatchLaterTransition::MovedSeriesToFollowing {
+                    self.calendar_fetched = false;
+                }
+                self.sync_now(true);
+            } else if let Some(saved_entry) = self.data.history.first().cloned() {
                 self.push_entry_to_sync(&saved_entry);
             }
             needs_save = true;
@@ -4767,8 +4832,7 @@ impl Session {
                         local: Some(path),
                         ..Default::default()
                     };
-                    s.data.library.retain(|m| m.id != meta.id);
-                    s.data.library.insert(0, meta);
+                    s.data.add_local_file(meta);
                     added += 1;
                 }
                 if added > 0 {
@@ -4829,23 +4893,16 @@ impl Session {
         if self.calendar_loading {
             return;
         }
-        let mut series_ids: Vec<(String, String)> = self
-            .data
-            .library
+        let calendar_series = self.data.calendar_series();
+        let mut series_ids: Vec<(String, String)> = calendar_series
             .iter()
-            .filter(|m| {
-                m.local.is_none()
-                    && (m.kind == "series"
-                        || m.kind == "anime"
-                        || (m.kind != "movie" && !m.videos.is_empty()))
-            })
             .map(|m| (m.kind.clone(), m.id.clone()))
             .collect();
         series_ids.sort();
         series_ids.dedup();
         if series_ids.is_empty() {
             if force {
-                self.show_toast("Save a series in your library first.");
+                self.show_toast("Follow or start watching a series first.");
             }
             return;
         }
@@ -4856,12 +4913,11 @@ impl Session {
         let g = self.calendar_generation;
         self.calendar_loading = true;
         self.calendar_fetched_series = series_ids;
-        let library = self.data.library.clone();
         let addons = self.data.addons.clone();
         self.task(move || {
             Message::CalendarLoaded(
                 g,
-                calendar::fetch_library_series_metas_report(&library, &addons),
+                calendar::fetch_library_series_metas_report(&calendar_series, &addons),
             )
         });
     }
@@ -5098,13 +5154,18 @@ impl Session {
                     if videos.is_empty() {
                         continue;
                     }
-                    if let Some(old) = self
-                        .data
-                        .library
-                        .iter_mut()
-                        .find(|old| old.kind == kind && old.id == id)
-                    {
-                        old.videos = videos;
+                    let mut updated_any = false;
+                    if let Some(old) = self.data.saved_meta_mut(&kind, &id) {
+                        old.videos = videos.clone();
+                        updated_any = true;
+                    }
+                    for entry in &mut self.data.history {
+                        if entry.meta.kind == kind && entry.meta.id == id {
+                            entry.meta.videos = videos.clone();
+                            updated_any = true;
+                        }
+                    }
+                    if updated_any {
                         count += 1;
                     }
                 }
@@ -5147,28 +5208,35 @@ impl Session {
             Message::SyncFull(g, silent, result) if g == self.sync_generation => {
                 self.sync_busy = false;
                 match result {
-                    Ok((pulled, pushed_progress, pushed_library)) => {
+                    Ok((pulled, pushed_progress, pushed_lists)) => {
                         let summary = apply_sync_pull(&mut self.data, pulled);
-                        if summary.library_added > 0 || summary.library_removed > 0 {
+                        let lists_changed = summary.lists_updated > 0
+                            || summary.list_items_added > 0
+                            || summary.list_items_removed > 0
+                            || summary.library_added > 0
+                            || summary.library_removed > 0;
+                        let list_items_pulled =
+                            summary.list_items_added + summary.lists_updated + summary.library_added;
+                        if lists_changed {
                             self.calendar_fetched = false;
                         }
-                        if summary.progress_updated > 0 || summary.library_added > 0 {
+                        if summary.progress_updated > 0 || list_items_pulled > 0 {
                             self.hydrated_cw_meta.clear();
                         }
                         self.save();
-                        if summary.progress_updated > 0 || summary.library_added > 0 {
+                        if summary.progress_updated > 0 || list_items_pulled > 0 {
                             self.hydrate_continue_watching_meta_if_needed();
                         }
-                        let updated = summary.progress_updated + summary.library_added;
+                        let updated = summary.progress_updated + list_items_pulled;
                         self.sync_status_text = Some(format!(
                             "Synced ({} pulled, {} pushed)",
                             updated,
-                            pushed_progress + pushed_library
+                            pushed_progress + pushed_lists
                         ));
                         if !silent {
                             self.show_toast(format!(
-                                "Sync complete: {} progress, {} library updated.",
-                                summary.progress_updated, summary.library_added
+                                "Sync complete: {} progress, {} list items updated.",
+                                summary.progress_updated, list_items_pulled
                             ));
                         }
                     }
@@ -5183,10 +5251,18 @@ impl Session {
             Message::SyncPull(g, result) if g == self.sync_generation => {
                 self.sync_busy = false;
                 if let Ok(pulled) = result {
-                    let changed = !pulled.progress.is_empty() || !pulled.library.is_empty();
+                    let changed = !pulled.progress.is_empty()
+                        || !pulled.library.is_empty()
+                        || !pulled.lists.is_empty()
+                        || !pulled.list_items.is_empty();
                     let summary = apply_sync_pull(&mut self.data, pulled);
                     if changed {
-                        if summary.library_added > 0 || summary.library_removed > 0 {
+                        if summary.lists_updated > 0
+                            || summary.list_items_added > 0
+                            || summary.list_items_removed > 0
+                            || summary.library_added > 0
+                            || summary.library_removed > 0
+                        {
                             self.calendar_fetched = false;
                         }
                         self.hydrated_cw_meta.clear();
@@ -6636,13 +6712,26 @@ impl Session {
             self.switch_to_episode(Arc::new(e.meta.clone()), id, season);
         }
         let is_terminal = matches!(event, Ended | Stopped);
+        let now = chrono::Utc::now().timestamp_millis();
+        let started_or_watched = e.watched || e.position > 0.0;
+        let transition = self.data.apply_watch_later_auto_transition(
+            &e.meta,
+            started_or_watched,
+            e.watched,
+            now,
+        );
         self.data.record(e);
-        if is_terminal {
+        if is_terminal || transition != store::WatchLaterTransition::None {
             self.save();
         } else {
             self.save_async();
         }
-        if let Some(saved_entry) = self.data.history.first().cloned() {
+        if transition != store::WatchLaterTransition::None {
+            if transition == store::WatchLaterTransition::MovedSeriesToFollowing {
+                self.calendar_fetched = false;
+            }
+            self.sync_now(true);
+        } else if let Some(saved_entry) = self.data.history.first().cloned() {
             let should_push = is_terminal
                 || self
                     .last_sync_push_at
@@ -6693,7 +6782,13 @@ fn should_notify_for_receive(check: ReceiveNotifyCheck) -> bool {
 }
 
 fn apply_sync_pull(data: &mut Data, pulled: sync::SyncPullResponse) -> sync::MergeSummary {
-    let summary = sync::merge_remote(data, pulled.progress, pulled.library);
+    let summary = sync::merge_remote(
+        data,
+        pulled.progress,
+        pulled.library,
+        pulled.lists,
+        pulled.list_items,
+    );
     if let Some(account) = &mut data.sync_account {
         account.cursor = account.cursor.max(pulled.cursor);
         account.last_synced_at_ms = chrono::Utc::now().timestamp_millis();
@@ -6998,6 +7093,8 @@ mod tests {
                     .into_iter()
                     .collect(),
                 library: vec![],
+                lists: vec![],
+                list_items: vec![],
             };
             apply_sync_pull(&mut data, next);
             assert_eq!(data.history.len(), 1);
@@ -7032,6 +7129,52 @@ mod tests {
             },
         );
         assert_eq!(data.sync_account.as_ref().unwrap().cursor, 5);
+    }
+
+    #[test]
+    fn apply_sync_pull_merges_lists_and_list_items_and_advances_cursor() {
+        use super::{apply_sync_pull, sync};
+
+        let mut data = Data {
+            sync_account: Some(sync::SyncAccount {
+                server_url: "https://sync.example".into(),
+                account_id: "test".into(),
+                email: "test@example.org".into(),
+                token: "test".into(),
+                cursor: 3,
+                last_synced_at_ms: 0,
+            }),
+            ..Data::default()
+        };
+
+        let summary = apply_sync_pull(
+            &mut data,
+            sync::SyncPullResponse {
+                cursor: 9,
+                progress: vec![],
+                library: vec![],
+                lists: vec![sync::ListRecord {
+                    id: "list_1234".into(),
+                    name: "Cozy Nights".into(),
+                    position: 0,
+                    removed: false,
+                    updated_at_ms: 5_000,
+                }],
+                list_items: vec![sync::ListItemRecord {
+                    list_id: "list_1234".into(),
+                    kind: "movie".into(),
+                    meta_id: "tt42".into(),
+                    title: "Cozy Film".into(),
+                    poster: Some("https://img.example/cozy.jpg".into()),
+                    removed: false,
+                    updated_at_ms: 5_100,
+                }],
+            },
+        );
+        assert_eq!(summary.lists_updated, 1);
+        assert_eq!(summary.list_items_added, 1);
+        assert!(data.is_in_list("list_1234", "movie", "tt42"));
+        assert_eq!(data.sync_account.as_ref().unwrap().cursor, 9);
     }
 
     #[test]
@@ -8345,10 +8488,9 @@ mod tests {
         };
 
         let mut data = Data {
-            library: vec![slim.clone(), other_kind.clone()],
             history: vec![
                 Entry {
-                    meta: slim,
+                    meta: slim.clone(),
                     video_id: "tt777:1:3".into(),
                     position: 412.5,
                     duration: 2800.0,
@@ -8370,10 +8512,16 @@ mod tests {
             ],
             ..Default::default()
         };
+        data.add_to_list(crate::store::LIST_FOLLOWING, slim, 1_700_000_000);
+        data.add_to_list(
+            crate::store::LIST_WATCH_LATER,
+            other_kind.clone(),
+            1_700_000_001,
+        );
 
         assert!(enrich_stored_meta(&mut data, &fresh));
-        assert!(data.library[0] == fresh);
-        assert!(data.library[1] == other_kind);
+        assert_eq!(data.saved_meta("series", "tt777"), Some(&fresh));
+        assert_eq!(data.saved_meta("movie", "tt777"), Some(&other_kind));
         assert!(data.history[0].meta == fresh);
         assert_eq!(data.history[0].video_id, "tt777:1:3");
         assert_eq!(data.history[0].position, 412.5);

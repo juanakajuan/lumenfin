@@ -4242,7 +4242,7 @@ impl Session {
         let summary_line = format!(
             "{} · {profile_count} {}",
             format_account_summary(
-                self.data.library.len(),
+                self.data.total_saved_titles_count(),
                 self.data.history.len(),
                 self.data.addons.len(),
             ),
@@ -4464,7 +4464,7 @@ impl Session {
             "App: Lumenfin {version}\nRenderer: GPUI 0.3 + lumenfin-video / mpv\nNavigation: {:?}\nAdd-ons Installed: {}\nLibrary Titles: {}\nStreaming Engine: {} ({})",
             self.data.nav_style,
             self.data.addons.len(),
-            self.data.library.len(),
+            self.data.total_saved_titles_count(),
             endpoint,
             server_state,
         );
