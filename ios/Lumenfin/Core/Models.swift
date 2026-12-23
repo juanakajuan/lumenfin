@@ -1459,6 +1459,37 @@ public struct ListMembership: Codable, Hashable, Sendable {
     }
 }
 
+public struct ReleaseNotificationState: Codable, Hashable, Sendable {
+    public var kind: String
+    public var metaId: String
+    public var updatedAtMs: Int64
+    public var removed: Bool
+
+    public init(
+        kind: String,
+        metaId: String,
+        updatedAtMs: Int64 = 0,
+        removed: Bool = false
+    ) {
+        self.kind = kind
+        self.metaId = metaId
+        self.updatedAtMs = updatedAtMs
+        self.removed = removed
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, metaId, updatedAtMs, removed
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.kind = try c.decode(String.self, forKey: .kind)
+        self.metaId = try c.decode(String.self, forKey: .metaId)
+        self.updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
+        self.removed = try c.decodeIfPresent(Bool.self, forKey: .removed) ?? false
+    }
+}
+
 public enum WatchLaterTransition: Equatable, Sendable {
     case none
     case removedCompletedMovie
@@ -1836,6 +1867,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
     public var notifiedEpisodes: Set<String>
     public var releaseNotifications: Set<String>
     public var notifiedReleases: Set<String>
+    public var releaseNotificationStates: [String: ReleaseNotificationState]
     public var libraryUpdatedAtMs: [String: Int64]
     public var libraryRemovedAtMs: [String: Int64]
     public var customLists: [CustomList]
@@ -1885,6 +1917,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
         notifiedEpisodes: Set<String> = [],
         releaseNotifications: Set<String> = [],
         notifiedReleases: Set<String> = [],
+        releaseNotificationStates: [String: ReleaseNotificationState] = [:],
         libraryUpdatedAtMs: [String: Int64] = [:],
         libraryRemovedAtMs: [String: Int64] = [:],
         customLists: [CustomList] = [],
@@ -1933,6 +1966,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.notifiedEpisodes = notifiedEpisodes
         self.releaseNotifications = releaseNotifications
         self.notifiedReleases = notifiedReleases
+        self.releaseNotificationStates = releaseNotificationStates
         self.libraryUpdatedAtMs = libraryUpdatedAtMs
         self.libraryRemovedAtMs = libraryRemovedAtMs
         self.customLists = customLists
@@ -1954,7 +1988,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
         case primarySubLanguage, secondarySubLanguage, assStyling, audioChannels
         case subtitleBackgroundColor, subtitleOutlineColor, searchHistory
         case episodeNotifications, notifiedEpisodes
-        case releaseNotifications, notifiedReleases
+        case releaseNotifications, notifiedReleases, releaseNotificationStates
         case libraryUpdatedAtMs, libraryRemovedAtMs
         case customLists, listItems, savedMetas, localFiles, libraryMigratedV2
         case lastSyncedAtMs
@@ -2001,6 +2035,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.notifiedEpisodes = try c.decodeIfPresent(Set<String>.self, forKey: .notifiedEpisodes) ?? []
         self.releaseNotifications = try c.decodeIfPresent(Set<String>.self, forKey: .releaseNotifications) ?? []
         self.notifiedReleases = try c.decodeIfPresent(Set<String>.self, forKey: .notifiedReleases) ?? []
+        self.releaseNotificationStates = try c.decodeIfPresent([String: ReleaseNotificationState].self, forKey: .releaseNotificationStates) ?? [:]
         self.libraryUpdatedAtMs = try c.decodeIfPresent([String: Int64].self, forKey: .libraryUpdatedAtMs) ?? [:]
         self.libraryRemovedAtMs = try c.decodeIfPresent([String: Int64].self, forKey: .libraryRemovedAtMs) ?? [:]
         self.customLists = try c.decodeIfPresent([CustomList].self, forKey: .customLists) ?? []

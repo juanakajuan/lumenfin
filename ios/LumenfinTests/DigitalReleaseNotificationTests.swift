@@ -347,15 +347,102 @@ final class DigitalReleaseNotificationTests: XCTestCase {
         XCTAssertEqual(decodedLegacy.notifiedEpisodes, ["tt0903747:1:1"])
         XCTAssertTrue(decodedLegacy.releaseNotifications.isEmpty)
         XCTAssertTrue(decodedLegacy.notifiedReleases.isEmpty)
+        XCTAssertTrue(decodedLegacy.releaseNotificationStates.isEmpty)
 
+        let partialStateJSON = """
+        { "kind": "movie", "metaId": "tt7777777" }
+        """
+        let decodedPartialState = try JSONDecoder().decode(
+            ReleaseNotificationState.self,
+            from: Data(partialStateJSON.utf8)
+        )
+        XCTAssertEqual(decodedPartialState.kind, "movie")
+        XCTAssertEqual(decodedPartialState.metaId, "tt7777777")
+        XCTAssertEqual(decodedPartialState.updatedAtMs, 0)
+        XCTAssertFalse(decodedPartialState.removed)
+
+        let states: [String: ReleaseNotificationState] = [
+            "movie::tt15239678": ReleaseNotificationState(
+                kind: "movie",
+                metaId: "tt15239678",
+                updatedAtMs: 1_700_000_000_000,
+                removed: false
+            ),
+            "movie::tt9999999": ReleaseNotificationState(
+                kind: "movie",
+                metaId: "tt9999999",
+                updatedAtMs: 1_700_000_005_000,
+                removed: true
+            ),
+        ]
         let populated = ProfileData(
             releaseNotifications: ["movie::tt15239678", "movie::tt1234567"],
-            notifiedReleases: ["movie::tt15239678"]
+            notifiedReleases: ["movie::tt15239678"],
+            releaseNotificationStates: states
         )
         let encoded = try JSONEncoder().encode(populated)
         let roundTripped = try JSONDecoder().decode(ProfileData.self, from: encoded)
         XCTAssertEqual(roundTripped.releaseNotifications, populated.releaseNotifications)
         XCTAssertEqual(roundTripped.notifiedReleases, populated.notifiedReleases)
+        XCTAssertEqual(roundTripped.releaseNotificationStates, states)
+    }
+
+    @MainActor
+    func testAppStoreToggleReleaseNotificationsMonotonicTombstonesAndProfileSwitch() async throws {
+        let profileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lumenfin-release-notif-tests-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("profile.json", isDirectory: false)
+        defer { try? FileManager.default.removeItem(at: profileURL.deletingLastPathComponent()) }
+
+        let store = AppStore(profileURL: profileURL)
+        let movie = makeMovie(id: "tt3030303", name: "Chronos")
+        let key = DigitalReleaseNotificationEngine.libraryKey(kind: "movie", id: "tt3030303")
+
+        let enabled = await store.toggleReleaseNotifications(for: movie, nowMs: 2_000)
+        XCTAssertTrue(enabled)
+        XCTAssertTrue(store.releaseNotificationsEnabled(for: movie))
+        XCTAssertTrue(store.isInWatchLater(movie))
+        XCTAssertEqual(
+            store.releaseNotificationStates[key],
+            ReleaseNotificationState(kind: "movie", metaId: "tt3030303", updatedAtMs: 2_000, removed: false)
+        )
+
+        // Clock skew backward: monotonic timestamp must strictly advance to prev + 1.
+        let disabled = await store.toggleReleaseNotifications(for: movie, nowMs: 1_500)
+        XCTAssertFalse(disabled)
+        XCTAssertFalse(store.releaseNotificationsEnabled(for: movie))
+        XCTAssertEqual(
+            store.releaseNotificationStates[key],
+            ReleaseNotificationState(kind: "movie", metaId: "tt3030303", updatedAtMs: 2_001, removed: true)
+        )
+        // Still in Watch Later so savedMeta is retained until removed from lists too.
+        XCTAssertNotNil(store.savedMeta(kind: "movie", id: "tt3030303"))
+
+        // Re-enable with same timestamp advances monotonically again.
+        let reEnabled = await store.toggleReleaseNotifications(for: movie, nowMs: 2_001)
+        XCTAssertTrue(reEnabled)
+        XCTAssertEqual(
+            store.releaseNotificationStates[key],
+            ReleaseNotificationState(kind: "movie", metaId: "tt3030303", updatedAtMs: 2_002, removed: false)
+        )
+
+        // Switching to a second profile isolates releaseNotificationStates, and switching back restores them.
+        let guest = try store.createProfile(name: "Guest", color: .amber, copyAddons: false)
+        store.switchProfile(to: guest.id)
+        XCTAssertTrue(store.releaseNotifications.isEmpty)
+        XCTAssertTrue(store.releaseNotificationStates.isEmpty)
+
+        let guestMovie = makeMovie(id: "tt4040404", name: "Guest Film")
+        _ = await store.toggleReleaseNotifications(for: guestMovie, nowMs: 3_000)
+        XCTAssertEqual(store.releaseNotificationStates["movie::tt4040404"]?.updatedAtMs, 3_000)
+
+        store.switchProfile(to: .main)
+        XCTAssertEqual(store.releaseNotificationStates[key]?.updatedAtMs, 2_002)
+        XCTAssertNil(store.releaseNotificationStates["movie::tt4040404"])
+
+        store.switchProfile(to: guest.id)
+        XCTAssertEqual(store.releaseNotificationStates["movie::tt4040404"]?.updatedAtMs, 3_000)
+        XCTAssertNil(store.releaseNotificationStates[key])
     }
 
     func testAddonClientParseStreamClassifiesInformationalStreamTypes() throws {
