@@ -1,0 +1,748 @@
+use super::{
+    ActiveInput, CINEMA, ContinueWatchingContextMenu, ContinueWatchingDismissScope,
+    ContinueWatchingTarget, Dropdown, Message, Modal, NavButtonAction, Page, Screen, SearchAction,
+    Session, Shelf, classify_search_input, resolve_nav_button_action,
+};
+use crate::{
+    addon::{self, Addon, Catalog, Meta, Stream},
+    details_enrichment, http,
+    store::{self, Data, Entry},
+    sync,
+};
+use gpui::{NavigationDirection, Pixels, Point};
+use std::{sync::Arc, thread};
+
+pub(crate) fn should_hydrate_playing_meta(meta: &Meta, video_id: &str) -> bool {
+    meta.local.is_none()
+        && meta.videos.is_empty()
+        && (meta.kind == "series" || meta.kind == "anime" || video_id != meta.id)
+}
+
+pub(crate) fn enrich_stored_meta(data: &mut Data, fresh: &Meta) -> bool {
+    let mut changed = false;
+    if let Some(saved) = data.saved_meta_mut(&fresh.kind, &fresh.id)
+        && store::merge_meta_preserve_richer(saved, fresh.clone())
+    {
+        changed = true;
+    }
+    for saved in &mut data.local_files {
+        if saved.id == fresh.id
+            && saved.kind == fresh.kind
+            && store::merge_meta_preserve_richer(saved, fresh.clone())
+        {
+            changed = true;
+        }
+    }
+    for entry in &mut data.history {
+        if entry.meta.id == fresh.id
+            && entry.meta.kind == fresh.kind
+            && store::merge_meta_preserve_richer(&mut entry.meta, fresh.clone())
+        {
+            changed = true;
+        }
+    }
+    changed
+}
+
+pub(crate) fn entry_needs_continue_watching_meta_hydration(entry: &Entry) -> bool {
+    if entry.watched || entry.meta.local.is_some() {
+        return false;
+    }
+    if entry.meta.background.is_none() {
+        return true;
+    }
+    let is_episodic = entry.meta.kind == "series"
+        || entry.meta.kind == "anime"
+        || entry.video_id != entry.meta.id;
+    if !is_episodic {
+        return false;
+    }
+    entry
+        .meta
+        .videos
+        .iter()
+        .find(|v| v.id == entry.video_id)
+        .is_none_or(|v| v.thumbnail.is_none())
+}
+
+pub(super) fn is_richer_meta_for_entry(candidate: &Meta, entry: &Entry) -> bool {
+    if candidate.kind != entry.meta.kind || candidate.id != entry.meta.id {
+        return false;
+    }
+    if candidate.videos.len() < entry.meta.videos.len() {
+        return false;
+    }
+    if entry.meta.background.is_some() && candidate.background.is_none() {
+        return false;
+    }
+    let adds_background = entry.meta.background.is_none() && candidate.background.is_some();
+    let adds_videos = candidate.videos.len() > entry.meta.videos.len();
+    let current_has_thumb = entry
+        .meta
+        .videos
+        .iter()
+        .find(|v| v.id == entry.video_id)
+        .is_some_and(|v| v.thumbnail.is_some());
+    let candidate_has_thumb = candidate
+        .videos
+        .iter()
+        .find(|v| v.id == entry.video_id)
+        .is_some_and(|v| v.thumbnail.is_some());
+    adds_background || adds_videos || (!current_has_thumb && candidate_has_thumb)
+}
+
+pub(super) fn fetch_meta_from_addons(
+    addons: &[Addon],
+    kind: &str,
+    id: &str,
+) -> Result<Meta, String> {
+    let mut result = Err("No metadata provider for this title.".into());
+    for a in addons.iter().filter(|a| a.supports("meta", kind, id)) {
+        result = a.meta(kind, id);
+        if result.is_ok() {
+            break;
+        }
+    }
+    result
+}
+
+pub(super) fn auto_prefetch_details_video(meta: &Meta) -> Option<String> {
+    (meta.local.is_none()
+        && meta.kind.eq_ignore_ascii_case("movie")
+        && meta.videos.is_empty()
+        && !meta.video_id().is_empty())
+    .then(|| meta.video_id().to_owned())
+}
+
+pub(super) fn dismiss_continue_watching_history(
+    history: &mut Vec<Entry>,
+    target: &ContinueWatchingTarget,
+    scope: ContinueWatchingDismissScope,
+    now_ms: i64,
+) -> Vec<sync::ProgressRecord> {
+    let mut tombstones = Vec::new();
+    let mut kept = Vec::with_capacity(history.len());
+    for entry in history.drain(..) {
+        let remove = match scope {
+            ContinueWatchingDismissScope::Title => {
+                !entry.watched && entry.meta.kind == target.kind && entry.meta.id == target.id
+            }
+            ContinueWatchingDismissScope::Episode => {
+                entry.meta.kind == target.kind
+                    && entry.meta.id == target.id
+                    && entry.video_id == target.video_id
+            }
+        };
+        if remove {
+            if entry.meta.local.is_none()
+                && !entry.meta.kind.is_empty()
+                && entry.meta.kind != "local"
+                && !entry.video_id.is_empty()
+            {
+                let mut record = sync::entry_to_record(&entry);
+                record.removed = true;
+                record.updated_at_ms = now_ms.max(entry.updated_at.saturating_add(1));
+                tombstones.push(record);
+            }
+        } else {
+            kept.push(entry);
+        }
+    }
+    *history = kept;
+    tombstones
+}
+
+impl Session {
+    pub(crate) fn hydrate_continue_watching_meta_if_needed(&mut self) {
+        let richer_from_saved: Vec<Meta> = self
+            .data
+            .history
+            .iter()
+            .filter(|entry| entry_needs_continue_watching_meta_hydration(entry))
+            .filter_map(|entry| {
+                self.data
+                    .saved_meta(&entry.meta.kind, &entry.meta.id)
+                    .filter(|m| is_richer_meta_for_entry(m, entry))
+                    .cloned()
+            })
+            .collect();
+        let mut changed = false;
+        for fresh in &richer_from_saved {
+            changed |= enrich_stored_meta(&mut self.data, fresh);
+        }
+        if changed {
+            self.save();
+        }
+
+        let to_fetch: Vec<(String, String)> = self
+            .data
+            .history
+            .iter()
+            .filter(|entry| entry_needs_continue_watching_meta_hydration(entry))
+            .map(|entry| (entry.meta.kind.clone(), entry.meta.id.clone()))
+            .collect();
+
+        for (kind, id) in to_fetch {
+            if !self
+                .data
+                .addons
+                .iter()
+                .any(|a| a.supports("meta", &kind, &id))
+            {
+                continue;
+            }
+            if !self.hydrated_cw_meta.insert((kind.clone(), id.clone())) {
+                continue;
+            }
+            let addons = self.data.addons.clone();
+            let tx = self.tx.clone();
+            thread::spawn(move || {
+                if let Ok(meta) = fetch_meta_from_addons(&addons, &kind, &id) {
+                    let _ = tx.send_blocking(Message::HistoryMeta(Box::new(meta)));
+                }
+            });
+        }
+    }
+
+    pub fn list_addons(&mut self, community: bool) {
+        self.screen.listings.clear();
+        self.screen.pending = 1;
+        self.generation += 1;
+        let g = self.generation;
+        self.task(move || Message::Directory(g, addon::directory(community)))
+    }
+
+    pub fn install(&mut self, url: String, initial: bool) {
+        if self.installing {
+            return;
+        }
+        self.installing = true;
+        self.clear_toast();
+        self.status = "Checking the add-on manifest…".into();
+        self.task(move || Message::Installed(Addon::install(url.trim()), initial));
+    }
+
+    pub fn uninstall_addon(&mut self, url: &str) {
+        if url == CINEMA {
+            self.show_toast("Cinemeta is a core add-on and cannot be removed.");
+            return;
+        }
+        let before = self.data.addons.len();
+        self.data.addons.retain(|a| a.url.as_str() != url);
+        if self.data.addons.len() == before {
+            return;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.streams_generation = self.streams_generation.wrapping_add(1);
+        self.calendar_fetched = false;
+        self.nav_history.clear();
+        self.save();
+        self.show_toast("Add-on uninstalled.");
+    }
+
+    pub fn reset(&mut self, page: Page) {
+        self.generation = self.generation.wrapping_add(1);
+        self.streams_generation = self.streams_generation.wrapping_add(1);
+        self.screen = Screen::new(page);
+        let cleared_pending = self.pending_episode.take().is_some();
+        if cleared_pending {
+            self.sync_mpris();
+        }
+        self.status.clear();
+        self.clear_toast();
+        self.input.clear();
+        self.search_state.reset(0);
+        self.dropdown = Dropdown::None;
+        self.cw_context_menu = None;
+        self.close_modal();
+        self.active_input = ActiveInput::None;
+    }
+
+    pub fn push(&mut self, page: Page) {
+        self.nav_history.record(self.screen.clone());
+        self.reset(page);
+    }
+
+    fn restore_screen(&mut self, screen: Screen) {
+        let needs_details_meta = screen.page == Page::Details
+            && (screen.pending > 0
+                || screen.title.as_ref().is_some_and(|meta| {
+                    meta.local.is_none() && meta.videos.is_empty() && meta.kind == "series"
+                }));
+        let needs_streams =
+            screen.page == Page::Details && screen.streams_pending > 0 && !screen.video.is_empty();
+        self.reset(screen.page);
+        self.screen = screen;
+        self.screen.pending = 0;
+        self.screen.streams_pending = 0;
+        self.screen.waiting_subs = 0;
+        self.screen.selected = None;
+        self.input = self.screen.query.clone();
+        self.search_state.reset(self.input.len());
+        for i in 0..self.screen.shelves.len() {
+            if self.screen.shelves[i].loading {
+                self.load(i)
+            }
+        }
+        if needs_details_meta
+            && let Some(meta) = self.screen.title.clone()
+            && meta.local.is_none()
+        {
+            self.fetch_details_meta((*meta).clone());
+        }
+        if needs_streams && let Some(meta) = self.screen.title.clone() {
+            let video_id = self.screen.video.clone();
+            self.fetch_streams(meta, video_id);
+        }
+        if self.screen.page == Page::Calendar && !self.calendar_fetched {
+            self.fetch_calendar(false);
+        }
+    }
+
+    pub fn previous(&mut self) -> bool {
+        if let Some(screen) = self.nav_history.go_back(self.screen.clone()) {
+            self.restore_screen(screen);
+            true
+        } else if self.screen.page != Page::Board {
+            self.navigate_root(Page::Board);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn forward(&mut self) -> bool {
+        if let Some(screen) = self.nav_history.go_forward(self.screen.clone()) {
+            self.restore_screen(screen);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn handle_nav_direction(&mut self, direction: NavigationDirection) -> bool {
+        let action = resolve_nav_button_action(
+            direction,
+            self.profile_lock.is_locked(),
+            self.data.external_player,
+            self.pending_episode.is_some(),
+            self.playing.is_some(),
+            self.modal != Modal::None,
+        );
+        if action == NavButtonAction::Ignore {
+            return false;
+        }
+        self.record_profile_activity();
+        match action {
+            NavButtonAction::Ignore => false,
+            NavButtonAction::CancelPendingEpisode => {
+                self.cancel_pending_episode();
+                true
+            }
+            NavButtonAction::StopPlayback => {
+                self.stop_playback();
+                true
+            }
+            NavButtonAction::CloseModal => {
+                self.close_modal();
+                true
+            }
+            NavButtonAction::GoBack => self.previous(),
+            NavButtonAction::GoForward => self.forward(),
+        }
+    }
+
+    pub fn catalogs(&self) -> impl Iterator<Item = (usize, &Catalog)> {
+        self.data
+            .addons
+            .iter()
+            .enumerate()
+            .flat_map(|(i, a)| a.catalogs.iter().map(move |c| (i, c)))
+    }
+
+    pub fn open_search(&mut self) {
+        if self.screen.page != Page::Search {
+            self.push(Page::Search);
+        }
+        self.active_input = ActiveInput::Search;
+        self.show_search_history();
+    }
+
+    pub fn submit_search(&mut self) {
+        self.dropdown = Dropdown::None;
+        match classify_search_input(&self.input) {
+            SearchAction::Empty => {}
+            SearchAction::InstallAddon(url) => self.install(url, false),
+            SearchAction::PlayDirectUrl(url) => self.play_direct_url(&url),
+            SearchAction::SearchQuery => self.search(),
+        }
+    }
+
+    fn load_page(&mut self, page: Page) {
+        self.reset(page);
+        match page {
+            Page::Board => {
+                self.spotlight.reset_board(self.data.spotlight_autoplay);
+                let choices: Vec<_> = self
+                    .catalogs()
+                    .filter(|(_, c)| c.required.is_empty())
+                    .take(8)
+                    .map(|(i, c)| (i, c.clone()))
+                    .collect();
+                for (i, c) in choices {
+                    self.add_row(i, c)
+                }
+            }
+            Page::Discover => {
+                let choice = self
+                    .catalogs()
+                    .find(|(_, c)| c.required.iter().all(|r| r == "genre"))
+                    .map(|(i, c)| (i, c.clone()));
+                if let Some((i, c)) = choice {
+                    self.screen.discover_type = c.kind.clone();
+                    self.discover(i, c, String::new());
+                }
+            }
+            Page::Calendar => {
+                self.fetch_calendar(false);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn navigate_root(&mut self, page: Page) {
+        self.nav_history.clear();
+        if page == Page::Search {
+            self.open_search();
+            return;
+        }
+        self.load_page(page);
+    }
+
+    pub fn navigate(&mut self, page: Page) {
+        if page == Page::Search {
+            self.open_search();
+            return;
+        }
+        if self.screen.page != page {
+            self.nav_history.record(self.screen.clone());
+        }
+        self.load_page(page);
+    }
+
+    pub fn search(&mut self) {
+        let query = self.input.trim().to_owned();
+        if query.is_empty() {
+            return;
+        }
+        self.remember_search(&query);
+
+        if self.screen.page == Page::Search
+            && (self.screen.query.is_empty() || self.screen.query == query)
+        {
+            self.reset(Page::Search);
+        } else {
+            self.push(Page::Search);
+        }
+        self.active_input = ActiveInput::Search;
+        self.input = query.clone();
+        self.search_state.reset(query.len());
+        self.screen.query = query;
+        let choices: Vec<_> = self
+            .search_catalogs()
+            .map(|(i, c)| (i, c.clone()))
+            .collect();
+        for (i, c) in choices {
+            self.add_row(i, c)
+        }
+    }
+
+    pub fn discover(&mut self, i: usize, c: Catalog, genre: String) {
+        let kind = c.kind.clone();
+        self.reset(Page::Discover);
+        self.screen.discover_type = kind;
+        self.screen.discover_selected = 0;
+        self.screen.genre = if genre.is_empty() && c.required.iter().any(|v| v == "genre") {
+            c.genres.first().cloned().unwrap_or_default()
+        } else {
+            genre
+        };
+        self.add_row(i, c);
+    }
+
+    pub fn add_row(&mut self, i: usize, catalog: Catalog) {
+        let index = self.screen.shelves.len();
+        let more = catalog.paginate;
+        self.screen.shelves.push(Shelf {
+            addon: i,
+            catalog,
+            items: vec![],
+            error: None,
+            loading: true,
+            more,
+        });
+        self.load(index)
+    }
+
+    pub fn load(&mut self, index: usize) {
+        let Some(row) = self.screen.shelves.get_mut(index) else {
+            return;
+        };
+        let Some(addon) = self.data.addons.get(row.addon).cloned() else {
+            row.loading = false;
+            row.more = false;
+            return;
+        };
+        row.loading = true;
+        row.error = None;
+        let catalog = row.catalog.clone();
+        let skip = row.items.len();
+        let g = self.generation;
+        let query = self.screen.query.clone();
+        let genre = self.screen.genre.clone();
+        self.task(move || Message::Shelf(g, index, addon.catalog(&catalog, &query, &genre, skip)));
+    }
+
+    fn has_remote_meta_addon(&self, meta: &Meta) -> bool {
+        self.data
+            .addons
+            .iter()
+            .any(|a| a.supports("meta", &meta.kind, &meta.id) && !http::is_loopback_url(&a.url))
+    }
+
+    pub(super) fn maybe_fetch_cast_photos(&mut self, meta: &Meta) {
+        if meta.local.is_some() || !self.has_remote_meta_addon(meta) {
+            return;
+        }
+        let names = details_enrichment::missing_cast_photo_names(
+            meta,
+            self.screen.details_enrichment.as_ref(),
+            &self.screen.details_cast_photos_requested,
+        );
+        if names.is_empty() {
+            return;
+        }
+        for name in &names {
+            self.screen
+                .details_cast_photos_requested
+                .insert(name.to_ascii_lowercase());
+        }
+        let g = self.generation;
+        let meta_id = meta.id.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let members = details_enrichment::fetch_cast_photos(&names);
+            if !members.is_empty() {
+                let _ = tx.send_blocking(Message::CastPhotosEnriched(g, meta_id, members));
+            }
+        });
+    }
+
+    pub(super) fn maybe_fetch_details_enrichment(&mut self, meta: &Meta) {
+        if meta.local.is_some() || !self.has_remote_meta_addon(meta) {
+            return;
+        }
+        let is_series = meta.kind == "series" || !meta.videos.is_empty();
+        if is_series
+            && !self.screen.details_enrichment_requested
+            && let Some(imdb_id) = details_enrichment::resolve_imdb_id(meta)
+        {
+            self.screen.details_enrichment_requested = true;
+            self.screen.details_enrichment_in_flight = true;
+            let g = self.generation;
+            let meta_id = meta.id.clone();
+            let tx = self.tx.clone();
+            thread::spawn(move || {
+                let enrichment = details_enrichment::fetch_tvmaze_enrichment(&imdb_id);
+                let _ = tx.send_blocking(Message::DetailsEnriched(g, meta_id, enrichment));
+            });
+            return;
+        }
+        if !self.screen.details_enrichment_in_flight {
+            self.maybe_fetch_cast_photos(meta);
+        }
+    }
+
+    pub(super) fn maybe_fetch_certification(&mut self, meta: &Meta) {
+        if meta.local.is_some()
+            || !self.has_remote_meta_addon(meta)
+            || self.screen.details_certification_requested
+        {
+            return;
+        }
+        if meta
+            .certification
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+        {
+            return;
+        }
+        let Some(query) = details_enrichment::CertificationQuery::from_meta(meta) else {
+            return;
+        };
+        self.screen.details_certification_requested = true;
+        let g = self.generation;
+        let meta_id = meta.id.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let cert = details_enrichment::fetch_certification(&query);
+            let _ = tx.send_blocking(Message::CertificationEnriched(g, meta_id, cert));
+        });
+    }
+
+    pub(crate) fn fetch_details_meta(&mut self, m: Meta) {
+        self.maybe_fetch_details_enrichment(&m);
+        let g = self.generation;
+        let addons = self.data.addons.clone();
+        self.screen.pending = 1;
+        self.task(move || {
+            Message::Details(
+                g,
+                fetch_meta_from_addons(&addons, &m.kind, &m.id).map(Box::new),
+            )
+        });
+    }
+
+    pub(super) fn open_details(&mut self, m: Meta, prefetch_video: Option<String>) {
+        self.push(Page::Details);
+        let arc = Arc::new(m.clone());
+        self.screen.title = Some(arc.clone());
+        if !m.videos.is_empty() {
+            let last = self
+                .data
+                .history
+                .iter()
+                .find(|e| e.meta.kind == m.kind && e.meta.id == m.id);
+            self.screen.season = prefetch_video
+                .as_deref()
+                .and_then(|vid| m.videos.iter().find(|v| v.id == vid))
+                .or_else(|| {
+                    m.videos
+                        .iter()
+                        .find(|v| last.is_some_and(|e| e.video_id == v.id))
+                })
+                .or_else(|| m.videos.iter().find(|v| v.season > 0))
+                .or(m.videos.first())
+                .map_or(1, |v| v.season);
+        }
+        if m.local.is_some() {
+            if let Some(video_id) = prefetch_video {
+                self.screen.video = video_id;
+            }
+            return;
+        }
+        self.fetch_details_meta(m.clone());
+        if let Some(video_id) = prefetch_video.or_else(|| auto_prefetch_details_video(&m)) {
+            self.fetch_streams(arc, video_id);
+        }
+    }
+
+    pub fn details(&mut self, m: Meta) {
+        self.open_details(m, None);
+    }
+
+    pub fn details_with_episode(&mut self, m: Meta, video_id: String) {
+        self.open_details(m, Some(video_id));
+    }
+
+    pub fn fetch_streams(&mut self, m: Arc<Meta>, video: String) {
+        self.streams_generation += 1;
+        self.screen.title = Some(m.clone());
+        self.screen.video = video.clone();
+        self.screen.sources.clear();
+        self.screen.subtitles.clear();
+        self.screen.errors.clear();
+        self.screen.details_addon_filter = None;
+        self.screen.torbox_only = false;
+        self.screen.streams_pending = 0;
+        self.screen.waiting_subs = 0;
+        self.screen.selected = None;
+
+        if let Some(path) = &m.local {
+            if !path.is_file() {
+                self.show_toast("The local file is no longer available.");
+                return;
+            }
+            if let Ok(url) = url::Url::from_file_path(path) {
+                self.play(Stream {
+                    binge_group: None,
+                    name: "Local file".into(),
+                    description: path.display().to_string(),
+                    label: m.name.clone(),
+                    source: addon::StreamSource::Direct(url),
+                    informational: false,
+                    headers: Default::default(),
+                    subtitles: vec![],
+                });
+            }
+            return;
+        }
+        let g = self.streams_generation;
+        for (provider, a) in self.data.addons.iter().enumerate() {
+            if a.supports("stream", &m.kind, &video) {
+                self.screen.streams_pending += 1;
+                let (a, kind, id) = (a.clone(), m.kind.clone(), video.clone());
+                self.task(move || Message::Sources(g, provider, a.streams(&kind, &id)));
+            }
+            if a.supports("subtitles", &m.kind, &video) {
+                self.screen.waiting_subs += 1;
+                let (a, kind, id) = (a.clone(), m.kind.clone(), video.clone());
+                self.task(move || Message::Subs(g, a.subtitles(&kind, &id)));
+            }
+        }
+    }
+
+    pub fn open_continue_watching_details(&mut self, target: &ContinueWatchingTarget) {
+        self.cw_context_menu = None;
+        let meta = self
+            .data
+            .history
+            .iter()
+            .find(|h| {
+                h.meta.kind == target.kind
+                    && h.meta.id == target.id
+                    && h.video_id == target.video_id
+                    && !h.watched
+            })
+            .or_else(|| {
+                self.data.history.iter().find(|h| {
+                    h.meta.kind == target.kind
+                        && h.meta.id == target.id
+                        && h.video_id == target.video_id
+                })
+            })
+            .map(|h| h.meta.clone());
+        if let Some(meta) = meta {
+            self.details(meta);
+        }
+    }
+
+    pub fn dismiss_continue_watching(
+        &mut self,
+        target: &ContinueWatchingTarget,
+        scope: ContinueWatchingDismissScope,
+    ) {
+        self.cw_context_menu = None;
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let tombstones =
+            dismiss_continue_watching_history(&mut self.data.history, target, scope, now_ms);
+        self.push_records_to_sync(tombstones);
+        self.save();
+        self.show_toast("Removed from Continue Watching.");
+    }
+
+    pub fn open_cw_context_menu(
+        &mut self,
+        target: ContinueWatchingTarget,
+        position: Point<Pixels>,
+        dismiss_scope: ContinueWatchingDismissScope,
+    ) {
+        self.dropdown = Dropdown::None;
+        self.cw_context_menu = Some(ContinueWatchingContextMenu {
+            target,
+            position,
+            dismiss_scope,
+        });
+    }
+}
