@@ -42,7 +42,6 @@ pub fn cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
 #[derive(Default, Clone, Copy)]
 pub struct TitleHistoryAgg {
     pub last_hist: Option<usize>,
-    pub times_watched: u32,
     pub progress: Option<f32>,
 }
 
@@ -72,14 +71,6 @@ impl<'a> HistoryIndex<'a> {
             if agg.last_hist.is_none() {
                 agg.last_hist = Some(idx);
             }
-            let add_times = if h.times_watched > 0 {
-                h.times_watched
-            } else if h.watched {
-                1
-            } else {
-                0
-            };
-            agg.times_watched = agg.times_watched.saturating_add(add_times);
             if agg.progress.is_none() && !h.watched && h.duration > 0.0 {
                 agg.progress = Some((h.position / h.duration) as f32);
             }
@@ -1442,7 +1433,7 @@ impl Session {
         };
         self.show_toast(toast);
         self.save();
-        self.sync_now(true);
+        self.sync_lists_now();
     }
 
     pub fn toggle_watch_later(&mut self, meta: Meta) {
@@ -1486,10 +1477,9 @@ impl Session {
         if transition == crate::store::WatchLaterTransition::MovedSeriesToFollowing {
             self.calendar_fetched = false;
         }
+        self.push_records_to_sync(records);
         if transition != crate::store::WatchLaterTransition::None {
-            self.sync_now(true);
-        } else {
-            self.push_records_to_sync(records);
+            self.sync_lists_now();
         }
         let toast = match transition {
             crate::store::WatchLaterTransition::RemovedCompletedMovie => {
@@ -1541,10 +1531,9 @@ impl Session {
         if transition == crate::store::WatchLaterTransition::MovedSeriesToFollowing {
             self.calendar_fetched = false;
         }
+        self.push_records_to_sync(records);
         if transition != crate::store::WatchLaterTransition::None {
-            self.sync_now(true);
-        } else {
-            self.push_records_to_sync(records);
+            self.sync_lists_now();
         }
         let label = if season == 0 {
             "Specials".to_owned()
@@ -1608,10 +1597,9 @@ impl Session {
         if transition == crate::store::WatchLaterTransition::MovedSeriesToFollowing {
             self.calendar_fetched = false;
         }
+        self.push_records_to_sync(records);
         if transition != crate::store::WatchLaterTransition::None {
-            self.sync_now(true);
-        } else {
-            self.push_records_to_sync(records);
+            self.sync_lists_now();
         }
         let toast = match transition {
             crate::store::WatchLaterTransition::RemovedCompletedMovie => {

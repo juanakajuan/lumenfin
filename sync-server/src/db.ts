@@ -212,6 +212,55 @@ function decodeStoredSession(raw: unknown): StoredSession {
   };
 }
 
+function sameProgressRecord(a: ProgressRecord, b: ProgressRecord): boolean {
+  return (
+    a.kind === b.kind &&
+    a.meta_id === b.meta_id &&
+    a.video_id === b.video_id &&
+    a.title === b.title &&
+    a.poster === b.poster &&
+    a.position_ms === b.position_ms &&
+    a.duration_ms === b.duration_ms &&
+    a.watched === b.watched &&
+    a.times_watched === b.times_watched &&
+    a.updated_at_ms === b.updated_at_ms &&
+    a.removed === b.removed
+  );
+}
+
+function sameLibraryRecord(a: LibraryRecord, b: LibraryRecord): boolean {
+  return (
+    a.kind === b.kind &&
+    a.meta_id === b.meta_id &&
+    a.title === b.title &&
+    a.poster === b.poster &&
+    a.removed === b.removed &&
+    a.updated_at_ms === b.updated_at_ms
+  );
+}
+
+function sameListRecord(a: ListRecord, b: ListRecord): boolean {
+  return (
+    a.id === b.id &&
+    a.name === b.name &&
+    a.position === b.position &&
+    a.removed === b.removed &&
+    a.updated_at_ms === b.updated_at_ms
+  );
+}
+
+function sameListItemRecord(a: ListItemRecord, b: ListItemRecord): boolean {
+  return (
+    a.list_id === b.list_id &&
+    a.kind === b.kind &&
+    a.meta_id === b.meta_id &&
+    a.title === b.title &&
+    a.poster === b.poster &&
+    a.removed === b.removed &&
+    a.updated_at_ms === b.updated_at_ms
+  );
+}
+
 function isUniqueConstraintError(error: unknown): boolean {
   if (!(error instanceof Error)) {
     return false;
@@ -396,17 +445,6 @@ export class D1SyncDatabase implements SyncDatabase {
     return deleted !== null;
   }
 
-  async #currentCursor(accountId: string): Promise<number> {
-    const row = await this.#db
-      .prepare(`SELECT sync_cursor FROM accounts WHERE id = ?`)
-      .bind(accountId)
-      .first();
-    if (row === null || !isRecord(row)) {
-      throw new Error("Account not found");
-    }
-    return readNumber(row, "sync_cursor");
-  }
-
   async upsertProgress(
     accountId: string,
     record: ProgressRecord,
@@ -510,11 +548,95 @@ export class D1SyncDatabase implements SyncDatabase {
     };
   }
 
+  async #upsertProgressInBatch(
+    accountId: string,
+    record: ProgressRecord,
+  ): Promise<{ readonly cursor: number | null; readonly applied: boolean }> {
+    const [cursorBump] = await this.#db.batch([
+      this.#db
+        .prepare(
+          `UPDATE accounts
+           SET sync_cursor = sync_cursor + 1
+           WHERE id = ?
+             AND NOT EXISTS (
+               SELECT 1
+               FROM progress
+               WHERE account_id = ? AND kind = ? AND video_id = ?
+                 AND updated_at_ms > ?
+             )
+           RETURNING sync_cursor`,
+        )
+        .bind(
+          accountId,
+          accountId,
+          record.kind,
+          record.video_id,
+          record.updated_at_ms,
+        ),
+      this.#db
+        .prepare(
+          `INSERT INTO progress (
+             account_id, kind, meta_id, video_id, title, poster,
+             position_ms, duration_ms, watched, times_watched,
+             updated_at_ms, removed, server_seq
+           )
+           SELECT
+             a.id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, a.sync_cursor
+           FROM accounts a
+           WHERE a.id = ?
+             AND NOT EXISTS (
+               SELECT 1
+               FROM progress p
+               WHERE p.account_id = a.id AND p.kind = ? AND p.video_id = ?
+                 AND p.updated_at_ms > ?
+             )
+           ON CONFLICT (account_id, kind, video_id) DO UPDATE SET
+             meta_id = excluded.meta_id,
+             title = excluded.title,
+             poster = excluded.poster,
+             position_ms = excluded.position_ms,
+             duration_ms = excluded.duration_ms,
+             watched = excluded.watched,
+             times_watched = excluded.times_watched,
+             updated_at_ms = excluded.updated_at_ms,
+             removed = excluded.removed,
+             server_seq = excluded.server_seq
+           WHERE excluded.updated_at_ms >= progress.updated_at_ms`,
+        )
+        .bind(
+          record.kind,
+          record.meta_id,
+          record.video_id,
+          record.title,
+          record.poster,
+          record.position_ms,
+          record.duration_ms,
+          record.watched ? 1 : 0,
+          record.times_watched,
+          record.updated_at_ms,
+          record.removed ? 1 : 0,
+          accountId,
+          record.kind,
+          record.video_id,
+          record.updated_at_ms,
+        ),
+    ]);
+
+    const bumpRow = cursorBump?.results[0];
+    if (bumpRow !== undefined && isRecord(bumpRow)) {
+      return {
+        cursor: readNumber(bumpRow, "sync_cursor"),
+        applied: true,
+      };
+    }
+    return { cursor: null, applied: false };
+  }
+
   async #upsertLibrary(
     accountId: string,
     record: LibraryRecord,
-  ): Promise<{ readonly cursor: number; readonly applied: boolean }> {
-    const [cursorBump, , cursorResult] = await this.#db.batch([
+  ): Promise<{ readonly cursor: number | null; readonly applied: boolean }> {
+    const [cursorBump] = await this.#db.batch([
       this.#db
         .prepare(
           `UPDATE accounts
@@ -571,26 +693,23 @@ export class D1SyncDatabase implements SyncDatabase {
           record.meta_id,
           record.updated_at_ms,
         ),
-      this.#db
-        .prepare(`SELECT sync_cursor FROM accounts WHERE id = ?`)
-        .bind(accountId),
     ]);
 
-    const cursorRow = cursorResult?.results[0];
-    if (cursorRow === undefined || !isRecord(cursorRow)) {
-      throw new Error("Account not found");
+    const bumpRow = cursorBump?.results[0];
+    if (bumpRow !== undefined && isRecord(bumpRow)) {
+      return {
+        cursor: readNumber(bumpRow, "sync_cursor"),
+        applied: true,
+      };
     }
-    return {
-      cursor: readNumber(cursorRow, "sync_cursor"),
-      applied: (cursorBump?.results.length ?? 0) > 0,
-    };
+    return { cursor: null, applied: false };
   }
 
   async #upsertList(
     accountId: string,
     record: ListRecord,
-  ): Promise<{ readonly cursor: number; readonly applied: boolean }> {
-    const [cursorBump, , cursorResult] = await this.#db.batch([
+  ): Promise<{ readonly cursor: number | null; readonly applied: boolean }> {
+    const [cursorBump] = await this.#db.batch([
       this.#db
         .prepare(
           `UPDATE accounts
@@ -638,26 +757,23 @@ export class D1SyncDatabase implements SyncDatabase {
           record.id,
           record.updated_at_ms,
         ),
-      this.#db
-        .prepare(`SELECT sync_cursor FROM accounts WHERE id = ?`)
-        .bind(accountId),
     ]);
 
-    const cursorRow = cursorResult?.results[0];
-    if (cursorRow === undefined || !isRecord(cursorRow)) {
-      throw new Error("Account not found");
+    const bumpRow = cursorBump?.results[0];
+    if (bumpRow !== undefined && isRecord(bumpRow)) {
+      return {
+        cursor: readNumber(bumpRow, "sync_cursor"),
+        applied: true,
+      };
     }
-    return {
-      cursor: readNumber(cursorRow, "sync_cursor"),
-      applied: (cursorBump?.results.length ?? 0) > 0,
-    };
+    return { cursor: null, applied: false };
   }
 
   async #upsertListItem(
     accountId: string,
     record: ListItemRecord,
-  ): Promise<{ readonly cursor: number; readonly applied: boolean }> {
-    const [cursorBump, , cursorResult] = await this.#db.batch([
+  ): Promise<{ readonly cursor: number | null; readonly applied: boolean }> {
+    const [cursorBump] = await this.#db.batch([
       this.#db
         .prepare(
           `UPDATE accounts
@@ -717,19 +833,16 @@ export class D1SyncDatabase implements SyncDatabase {
           record.meta_id,
           record.updated_at_ms,
         ),
-      this.#db
-        .prepare(`SELECT sync_cursor FROM accounts WHERE id = ?`)
-        .bind(accountId),
     ]);
 
-    const cursorRow = cursorResult?.results[0];
-    if (cursorRow === undefined || !isRecord(cursorRow)) {
-      throw new Error("Account not found");
+    const bumpRow = cursorBump?.results[0];
+    if (bumpRow !== undefined && isRecord(bumpRow)) {
+      return {
+        cursor: readNumber(bumpRow, "sync_cursor"),
+        applied: true,
+      };
     }
-    return {
-      cursor: readNumber(cursorRow, "sync_cursor"),
-      applied: (cursorBump?.results.length ?? 0) > 0,
-    };
+    return { cursor: null, applied: false };
   }
 
   async pushBatch(
@@ -739,59 +852,191 @@ export class D1SyncDatabase implements SyncDatabase {
     lists: readonly ListRecord[] = [],
     listItems: readonly ListItemRecord[] = [],
   ): Promise<PushResponse> {
+    const readStmts = [
+      this.#db
+        .prepare(`SELECT sync_cursor FROM accounts WHERE id = ?`)
+        .bind(accountId),
+    ];
+    let progressIdx = -1;
+    let libraryIdx = -1;
+    let listsIdx = -1;
+    let listItemsIdx = -1;
+
+    if (progress.length > 0) {
+      progressIdx = readStmts.length;
+      readStmts.push(
+        this.#db
+          .prepare(
+            `SELECT kind, meta_id, video_id, title, poster, position_ms, duration_ms,
+                    watched, times_watched, updated_at_ms, removed
+             FROM progress
+             WHERE account_id = ?`,
+          )
+          .bind(accountId),
+      );
+    }
+    if (library.length > 0) {
+      libraryIdx = readStmts.length;
+      readStmts.push(
+        this.#db
+          .prepare(
+            `SELECT kind, meta_id, title, poster, removed, updated_at_ms
+             FROM library
+             WHERE account_id = ?`,
+          )
+          .bind(accountId),
+      );
+    }
+    if (lists.length > 0) {
+      listsIdx = readStmts.length;
+      readStmts.push(
+        this.#db
+          .prepare(
+            `SELECT id, name, position, removed, updated_at_ms
+             FROM lists
+             WHERE account_id = ?`,
+          )
+          .bind(accountId),
+      );
+    }
+    if (listItems.length > 0) {
+      listItemsIdx = readStmts.length;
+      readStmts.push(
+        this.#db
+          .prepare(
+            `SELECT list_id, kind, meta_id, title, poster, removed, updated_at_ms
+             FROM list_items
+             WHERE account_id = ?`,
+          )
+          .bind(accountId),
+      );
+    }
+
+    const readResults = await this.#db.batch(readStmts);
+    const cursorRow = readResults[0]?.results[0];
+    if (cursorRow === undefined || !isRecord(cursorRow)) {
+      throw new Error("Account not found");
+    }
+    let latestCursor = readNumber(cursorRow, "sync_cursor");
+
+    const existingProgress = new Map<string, ProgressRecord>();
+    if (progressIdx >= 0) {
+      for (const raw of readResults[progressIdx]?.results ?? []) {
+        const rec = decodeProgressRow(raw);
+        existingProgress.set(`${rec.kind}\0${rec.video_id}`, rec);
+      }
+    }
+
+    const existingLibrary = new Map<string, LibraryRecord>();
+    if (libraryIdx >= 0) {
+      for (const raw of readResults[libraryIdx]?.results ?? []) {
+        const rec = decodeLibraryRow(raw);
+        existingLibrary.set(`${rec.kind}\0${rec.meta_id}`, rec);
+      }
+    }
+
+    const existingLists = new Map<string, ListRecord>();
+    if (listsIdx >= 0) {
+      for (const raw of readResults[listsIdx]?.results ?? []) {
+        const rec = decodeListRow(raw);
+        existingLists.set(rec.id, rec);
+      }
+    }
+
+    const existingListItems = new Map<string, ListItemRecord>();
+    if (listItemsIdx >= 0) {
+      for (const raw of readResults[listItemsIdx]?.results ?? []) {
+        const rec = decodeListItemRow(raw);
+        existingListItems.set(`${rec.list_id}\0${rec.kind}\0${rec.meta_id}`, rec);
+      }
+    }
+
     let appliedProgress = 0;
     let appliedLibrary = 0;
     let appliedLists = 0;
     let appliedListItems = 0;
-    let latestCursor: number | null = null;
 
     for (const item of progress) {
-      const result = await this.upsertProgress(accountId, item);
-      latestCursor =
-        latestCursor === null
-          ? result.cursor
-          : Math.max(latestCursor, result.cursor);
+      const key = `${item.kind}\0${item.video_id}`;
+      const existing = existingProgress.get(key);
+      if (
+        existing !== undefined &&
+        (existing.updated_at_ms > item.updated_at_ms ||
+          sameProgressRecord(existing, item))
+      ) {
+        continue;
+      }
+      const result = await this.#upsertProgressInBatch(accountId, item);
+      if (result.cursor !== null) {
+        latestCursor = Math.max(latestCursor, result.cursor);
+      }
       if (result.applied) {
         appliedProgress += 1;
+        existingProgress.set(key, item);
       }
     }
 
     for (const item of library) {
+      const key = `${item.kind}\0${item.meta_id}`;
+      const existing = existingLibrary.get(key);
+      if (
+        existing !== undefined &&
+        (existing.updated_at_ms > item.updated_at_ms ||
+          sameLibraryRecord(existing, item))
+      ) {
+        continue;
+      }
       const result = await this.#upsertLibrary(accountId, item);
-      latestCursor =
-        latestCursor === null
-          ? result.cursor
-          : Math.max(latestCursor, result.cursor);
+      if (result.cursor !== null) {
+        latestCursor = Math.max(latestCursor, result.cursor);
+      }
       if (result.applied) {
         appliedLibrary += 1;
+        existingLibrary.set(key, item);
       }
     }
 
     for (const item of lists) {
+      const existing = existingLists.get(item.id);
+      if (
+        existing !== undefined &&
+        (existing.updated_at_ms > item.updated_at_ms ||
+          sameListRecord(existing, item))
+      ) {
+        continue;
+      }
       const result = await this.#upsertList(accountId, item);
-      latestCursor =
-        latestCursor === null
-          ? result.cursor
-          : Math.max(latestCursor, result.cursor);
+      if (result.cursor !== null) {
+        latestCursor = Math.max(latestCursor, result.cursor);
+      }
       if (result.applied) {
         appliedLists += 1;
+        existingLists.set(item.id, item);
       }
     }
 
     for (const item of listItems) {
+      const key = `${item.list_id}\0${item.kind}\0${item.meta_id}`;
+      const existing = existingListItems.get(key);
+      if (
+        existing !== undefined &&
+        (existing.updated_at_ms > item.updated_at_ms ||
+          sameListItemRecord(existing, item))
+      ) {
+        continue;
+      }
       const result = await this.#upsertListItem(accountId, item);
-      latestCursor =
-        latestCursor === null
-          ? result.cursor
-          : Math.max(latestCursor, result.cursor);
+      if (result.cursor !== null) {
+        latestCursor = Math.max(latestCursor, result.cursor);
+      }
       if (result.applied) {
         appliedListItems += 1;
+        existingListItems.set(key, item);
       }
     }
 
-    const cursor = latestCursor ?? (await this.#currentCursor(accountId));
     return {
-      cursor,
+      cursor: latestCursor,
       applied_progress: appliedProgress,
       applied_library: appliedLibrary,
       applied_lists: appliedLists,

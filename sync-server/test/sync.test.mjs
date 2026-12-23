@@ -2218,3 +2218,76 @@ test("atomic batch transactions protect lists and list_items LWW and concurrent 
   assert.equal(allItems[0].title, "Newer Item");
   assert.equal(allItems[0].removed, false);
 });
+
+test("pushBatch skips unchanged rows without bumping cursor or running redundant D1 queries", async (t) => {
+  const { d1, close } = createSqliteD1(":memory:");
+  t.after(() => close());
+
+  let totalStatements = 0;
+  const countedD1 = {
+    prepare(query) {
+      return d1.prepare(query);
+    },
+    async batch(statements) {
+      totalStatements += statements.length;
+      return d1.batch(statements);
+    },
+  };
+  const db = new D1SyncDatabase(countedD1);
+  await db.createAccount({
+    id: "acc_noop",
+    email: "noop@example.com",
+    passwordHash: "hash",
+    createdAtMs: 1_000,
+  });
+
+  const progressBatch = Array.from({ length: 120 }, (_, i) => ({
+    kind: "series",
+    meta_id: "tt777",
+    video_id: `tt777:1:${i + 1}`,
+    title: `Episode ${i + 1}`,
+    poster: "https://img/777.jpg",
+    position_ms: 1_200_000,
+    duration_ms: 1_800_000,
+    watched: true,
+    times_watched: 1,
+    updated_at_ms: 10_000 + i,
+    removed: false,
+  }));
+
+  const first = await db.pushBatch("acc_noop", progressBatch, [], [], []);
+  assert.equal(first.applied_progress, 120);
+  assert.equal(first.cursor, 120);
+
+  totalStatements = 0;
+  const second = await db.pushBatch(
+    "acc_noop",
+    progressBatch,
+    [],
+    [],
+    [
+      {
+        list_id: "watch_later",
+        kind: "movie",
+        meta_id: "tt999",
+        title: "New Watch Later Movie",
+        poster: null,
+        removed: false,
+        updated_at_ms: 50_000,
+      },
+    ],
+  );
+  assert.equal(second.applied_progress, 0);
+  assert.equal(second.applied_list_items, 1);
+  assert.equal(second.cursor, 121);
+  assert.ok(
+    totalStatements <= 8,
+    `expected <= 8 D1 statements for 120 unchanged progress + 1 new list item, got ${totalStatements}`,
+  );
+
+  const delta = await db.pullSince("acc_noop", 120);
+  assert.equal(delta.cursor, 121);
+  assert.deepEqual(delta.progress, []);
+  assert.equal(delta.list_items.length, 1);
+  assert.equal(delta.list_items[0].meta_id, "tt999");
+});

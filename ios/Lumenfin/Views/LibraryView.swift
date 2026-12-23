@@ -96,11 +96,15 @@ public struct LibraryView: View {
         availableKindFilters.contains(selectedKindFilter) ? selectedKindFilter : "all"
     }
 
+    private var effectiveSort: LibrarySort {
+        selectedSort.resolved(for: resolvedActiveView)
+    }
+
     private var filteredListItems: [MediaMeta] {
         store.sortedListMetas(
             for: resolvedActiveView,
             kindFilter: effectiveKindFilter == "all" ? nil : effectiveKindFilter,
-            sort: selectedSort
+            sort: effectiveSort
         )
     }
 
@@ -156,6 +160,13 @@ public struct LibraryView: View {
                 }
             }
             .navigationTitle(L10n.tr(.navLibrary))
+            .onAppear {
+                if store.isSyncSignedIn {
+                    Task {
+                        await store.syncNow(backgroundPoll: true, pushLocal: false)
+                    }
+                }
+            }
             .toolbar {
                 if selectedSegment == .history && (!continueWatchingEntries.isEmpty || !store.history.isEmpty) {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -390,6 +401,7 @@ public struct LibraryView: View {
     private func selectWatchlistView(_ next: WatchlistViewSelection) {
         activeView = next
         selectedKindFilter = "all"
+        selectedSort = selectedSort.resolved(for: next)
     }
 
     private func watchlistPill(
@@ -497,11 +509,12 @@ public struct LibraryView: View {
     }
 
     private var sortMenu: some View {
-        let isWatchFilter = selectedSort == .watched || selectedSort == .notWatched
-        let sortOptions: [LibrarySort] = [.lastAdded, .lastWatched, .timesWatched, .name, .nameReverse]
-        let filterOptions: [LibrarySort] = [.notWatched, .watched]
+        let currentSort = effectiveSort
+        let available = LibrarySort.availableOptions(for: resolvedActiveView)
+        let sortOptions = available.filter { !$0.isWatchFilter }
+        let filterOptions = available.filter(\.isWatchFilter)
         let iconName: String = {
-            switch selectedSort {
+            switch currentSort {
             case .watched: return "checkmark.circle"
             case .notWatched: return "eye.slash"
             default: return "arrow.up.arrow.down"
@@ -509,37 +522,51 @@ public struct LibraryView: View {
         }()
 
         return Menu {
-            Section("Sort") {
+            if filterOptions.isEmpty {
                 ForEach(sortOptions) { mode in
                     Button {
                         selectedSort = mode
                     } label: {
-                        if selectedSort == mode {
+                        if currentSort == mode {
                             Label(mode.label, systemImage: "checkmark")
                         } else {
                             Text(mode.label)
                         }
                     }
                 }
-            }
+            } else {
+                Section("Sort") {
+                    ForEach(sortOptions) { mode in
+                        Button {
+                            selectedSort = mode
+                        } label: {
+                            if currentSort == mode {
+                                Label(mode.label, systemImage: "checkmark")
+                            } else {
+                                Text(mode.label)
+                            }
+                        }
+                    }
+                }
 
-            Section("Filter") {
-                ForEach(filterOptions) { mode in
-                    Button {
-                        selectedSort = mode
-                    } label: {
-                        if selectedSort == mode {
-                            Label(mode.label, systemImage: "checkmark")
-                        } else {
-                            Text(mode.label)
+                Section("Filter") {
+                    ForEach(filterOptions) { mode in
+                        Button {
+                            selectedSort = mode
+                        } label: {
+                            if currentSort == mode {
+                                Label(mode.label, systemImage: "checkmark")
+                            } else {
+                                Text(mode.label)
+                            }
                         }
                     }
                 }
             }
         } label: {
-            Label(selectedSort.label, systemImage: iconName)
+            Label(currentSort.label, systemImage: iconName)
         }
-        .lumenfinButton(isWatchFilter ? .primary : .secondary, size: .small)
+        .lumenfinButton(currentSort.isWatchFilter ? .primary : .secondary, size: .small)
     }
 
     @ViewBuilder
@@ -791,14 +818,15 @@ public struct LibraryView: View {
     }
 
     private var emptyFilteredLibraryCard: some View {
+        let currentSort = effectiveSort
         let title: String
         let message: String
         let icon: String
-        if selectedSort == .watched {
+        if currentSort == .watched {
             title = "No Watched Titles"
             message = "None of the titles in \(activeListTitle) are marked as watched."
             icon = "checkmark.circle"
-        } else if selectedSort == .notWatched {
+        } else if currentSort == .notWatched {
             title = "No Unwatched Titles"
             message = "All titles in \(activeListTitle) are already marked as watched."
             icon = "eye.slash"
@@ -815,7 +843,7 @@ public struct LibraryView: View {
         } actions: {
             Button("Show All") {
                 selectedKindFilter = "all"
-                if selectedSort == .watched || selectedSort == .notWatched {
+                if currentSort.isWatchFilter {
                     selectedSort = .lastAdded
                 }
             }

@@ -102,28 +102,53 @@ pub enum LibrarySort {
     LastWatched,
     Name,
     NameReverse,
-    TimesWatched,
     NotWatched,
     Watched,
 }
 
 impl LibrarySort {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 6] = [
         Self::LastAdded,
         Self::LastWatched,
         Self::Name,
         Self::NameReverse,
-        Self::TimesWatched,
         Self::NotWatched,
         Self::Watched,
     ];
+
+    pub const WATCH_LATER: [Self; 3] = [Self::LastAdded, Self::Name, Self::NameReverse];
+
+    pub fn available_for(view: &WatchlistView) -> &'static [Self] {
+        match view {
+            WatchlistView::WatchLater => &Self::WATCH_LATER,
+            WatchlistView::Following
+            | WatchlistView::Favorites
+            | WatchlistView::Custom(_)
+            | WatchlistView::LocalFiles => &Self::ALL,
+        }
+    }
+
+    pub fn requires_watch_history(self) -> bool {
+        matches!(self, Self::LastWatched | Self::NotWatched | Self::Watched)
+    }
+
+    pub fn is_watch_filter(self) -> bool {
+        matches!(self, Self::NotWatched | Self::Watched)
+    }
+
+    pub fn resolve_for(self, view: &WatchlistView) -> Self {
+        if matches!(view, WatchlistView::WatchLater) && self.requires_watch_history() {
+            Self::LastAdded
+        } else {
+            self
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::LastWatched => "Last Watched",
             Self::Name => "Name",
             Self::NameReverse => "Name Z–A",
-            Self::TimesWatched => "Times Watched",
             Self::NotWatched => "Not Watched",
             Self::Watched => "Watched",
             Self::LastAdded => "Last Added",
@@ -1375,6 +1400,7 @@ pub enum Message {
     ),
     SyncPull(u64, Result<sync::SyncPullResponse, String>),
     SyncProgressPushed(u64, Result<sync::ProgressPutResponse, String>),
+    SyncListsPushed(u64, Result<sync::SyncPushResponse, String>),
     SyncLoggedOut(u64),
     SyncPasswordChanged(u64, Result<sync::ChangePasswordResponse, String>),
     SyncSessionsLoaded(u64, Result<Vec<sync::SessionInfo>, String>),
@@ -1434,6 +1460,7 @@ fn classify_message_for_notify(msg: &Message) -> PlaybackMsgNotifyKind {
         | Message::Mpris(_)
         | Message::SaveError(_) => PlaybackMsgNotifyKind::AlwaysNotify,
         Message::SyncProgressPushed(..)
+        | Message::SyncListsPushed(..)
         | Message::DiscordStatus(_)
         | Message::Art(..)
         | Message::HistoryMeta(..) => PlaybackMsgNotifyKind::BackgroundQuiet,
@@ -3038,7 +3065,7 @@ impl Session {
         }
         self.save();
         if added_to_following {
-            self.sync_now(true);
+            self.sync_lists_now();
         }
         if enabled {
             self.show_toast(format!("Episode notifications enabled for {}.", meta.name));
@@ -3119,7 +3146,7 @@ impl Session {
         }
         self.save();
         if added_to_watch_later {
-            self.sync_now(true);
+            self.sync_lists_now();
         }
         if enabled {
             self.show_toast(format!(
@@ -3298,7 +3325,7 @@ impl Session {
                     self.screen.library_type = None;
                 }
                 self.save();
-                self.sync_now(true);
+                self.sync_lists_now();
                 self.close_modal();
                 self.show_toast(if attached {
                     format!("Created \"{}\" and added title.", list.name)
@@ -3337,7 +3364,7 @@ impl Session {
                     .map(|list| list.name.clone())
                     .unwrap_or_default();
                 self.save();
-                self.sync_now(true);
+                self.sync_lists_now();
                 self.close_modal();
                 self.show_toast(format!("Renamed list to \"{name}\"."));
             }
@@ -3374,7 +3401,7 @@ impl Session {
                 self.screen.library_type = None;
             }
             self.save();
-            self.sync_now(true);
+            self.sync_lists_now();
             self.close_modal();
             self.show_toast(format!("Deleted list \"{name}\"."));
         } else {
@@ -4348,6 +4375,27 @@ impl Session {
                 Ok((pulled, pushed_progress, pushed_lists, false))
             })();
             Message::SyncFull(g, silent, result)
+        });
+    }
+
+    pub fn sync_lists_now(&mut self) {
+        let Some(account) = self.data.sync_account.clone() else {
+            return;
+        };
+        if account.cursor == 0 {
+            self.sync_now(true);
+            return;
+        }
+        let (lists, list_items) = sync::build_lists_push_payload(&self.data);
+        if lists.is_empty() && list_items.is_empty() {
+            return;
+        }
+        let g = self.sync_generation;
+        self.task(move || {
+            Message::SyncListsPushed(
+                g,
+                sync::push_batch(&account, &[], &[], &lists, &list_items),
+            )
         });
     }
 
@@ -5566,6 +5614,19 @@ impl Session {
             Message::SyncProgressPushed(g, result) if g == self.sync_generation => {
                 self.sync_status_text = Some(handle_progress_push(&mut self.data, result));
             }
+            Message::SyncListsPushed(g, result) if g == self.sync_generation => {
+                match result {
+                    Ok(_) => {
+                        if let Some(acc) = self.data.sync_account.as_mut() {
+                            acc.last_synced_at_ms = chrono::Utc::now().timestamp_millis();
+                        }
+                        self.sync_status_text = Some("Synced".into());
+                    }
+                    Err(err) => {
+                        self.sync_status_text = Some(err);
+                    }
+                }
+            }
             Message::SyncLoggedOut(_) => {}
             Message::SyncPasswordChanged(g, result) if g == self.sync_generation => {
                 self.account_security_form.busy = false;
@@ -6178,6 +6239,9 @@ impl Session {
             self.nav_history.record(self.screen.clone());
         }
         self.load_page(page);
+        if page == Page::Library && self.data.sync_account.is_some() {
+            self.sync_pull_background();
+        }
     }
 
     pub fn search(&mut self) {
@@ -7064,7 +7128,10 @@ impl Session {
                 }
                 store::WatchLaterTransition::None => {}
             }
-            self.sync_now(true);
+            if let Some(saved_entry) = saved_entry {
+                self.push_entry_to_sync(&saved_entry);
+            }
+            self.sync_lists_now();
         } else if let Some(saved_entry) = saved_entry {
             let should_push = is_terminal
                 || became_watched
@@ -9381,6 +9448,37 @@ mod tests {
         let screen = Screen::new(Page::Library);
         assert_eq!(screen.watchlist_view, WatchlistView::WatchLater);
         assert_eq!(screen.library_sort, LibrarySort::LastAdded);
+        assert_eq!(
+            LibrarySort::available_for(&WatchlistView::WatchLater),
+            &[
+                LibrarySort::LastAdded,
+                LibrarySort::Name,
+                LibrarySort::NameReverse,
+            ]
+        );
+        assert_eq!(
+            LibrarySort::available_for(&WatchlistView::Following),
+            &LibrarySort::ALL
+        );
+        assert_eq!(
+            LibrarySort::Watched.resolve_for(&WatchlistView::WatchLater),
+            LibrarySort::LastAdded
+        );
+        assert_eq!(
+            LibrarySort::NotWatched.resolve_for(&WatchlistView::WatchLater),
+            LibrarySort::LastAdded
+        );
+        assert_eq!(
+            LibrarySort::LastWatched.resolve_for(&WatchlistView::WatchLater),
+            LibrarySort::LastAdded
+        );
+        assert_eq!(
+            LibrarySort::Watched.resolve_for(&WatchlistView::Favorites),
+            LibrarySort::Watched
+        );
+        assert!(LibrarySort::Watched.is_watch_filter());
+        assert!(LibrarySort::NotWatched.is_watch_filter());
+        assert!(!LibrarySort::LastWatched.is_watch_filter());
 
         assert_eq!(
             resolve_watchlist_view(&data, &WatchlistView::LocalFiles),

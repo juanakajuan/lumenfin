@@ -543,29 +543,34 @@ final class WatchlistAndSyncTests: XCTestCase {
     }
 
     @MainActor
-    func testWatchedAndNotWatchedFiltersAndWatchSorts() {
+    func testWatchedAndNotWatchedFiltersAndWatchLaterSortScoping() throws {
         let profileURL = makeTempProfileURL()
         defer { try? FileManager.default.removeItem(at: profileURL.deletingLastPathComponent()) }
         let store = AppStore(profileURL: profileURL)
 
+        XCTAssertEqual(
+            LibrarySort.availableOptions(for: .watchLater),
+            [.lastAdded, .name, .nameReverse]
+        )
+        XCTAssertEqual(
+            LibrarySort.availableOptions(for: .following),
+            [.lastAdded, .lastWatched, .name, .nameReverse, .notWatched, .watched]
+        )
+        XCTAssertEqual(LibrarySort.watched.resolved(for: .watchLater), .lastAdded)
+        XCTAssertEqual(LibrarySort.notWatched.resolved(for: .watchLater), .lastAdded)
+        XCTAssertEqual(LibrarySort.lastWatched.resolved(for: .watchLater), .lastAdded)
+        XCTAssertEqual(LibrarySort.watched.resolved(for: .favorites), .watched)
+
         let unwatched = makeMovie(id: "tt_u1", name: "Alpha Unwatched")
-        let watchedOnce = makeMovie(id: "tt_w1", name: "Beta Watched")
-        let watchedTwice = makeMovie(id: "tt_w2", name: "Gamma Rewatched")
+        let watchedOlder = makeMovie(id: "tt_w1", name: "Beta Watched")
+        let watchedNewer = makeMovie(id: "tt_w2", name: "Gamma Watched")
 
         store.addToList(WatchlistConstants.favoritesId, meta: unwatched, nowMs: 1_000)
-        store.addToList(WatchlistConstants.favoritesId, meta: watchedOnce, nowMs: 2_000)
-        store.addToList(WatchlistConstants.favoritesId, meta: watchedTwice, nowMs: 3_000)
+        store.addToList(WatchlistConstants.favoritesId, meta: watchedOlder, nowMs: 2_000)
+        store.addToList(WatchlistConstants.favoritesId, meta: watchedNewer, nowMs: 3_000)
 
-        store.markWatched(meta: watchedTwice, episode: nil, watched: true)
-        store.recordProgress(
-            meta: watchedTwice,
-            episode: nil,
-            stream: makeStream(),
-            positionSeconds: 7000,
-            durationSeconds: 7000,
-            watched: true
-        )
-        store.markWatched(meta: watchedOnce, episode: nil, watched: true)
+        store.markWatched(meta: watchedOlder, episode: nil, watched: true)
+        store.markWatched(meta: watchedNewer, episode: nil, watched: true)
 
         let onlyWatched = store.sortedListMetas(for: .favorites, kindFilter: nil, sort: .watched)
         XCTAssertEqual(Set(onlyWatched.map(\.id)), Set(["tt_w1", "tt_w2"]))
@@ -575,16 +580,18 @@ final class WatchlistAndSyncTests: XCTestCase {
         XCTAssertEqual(onlyUnwatched.map(\.id), ["tt_u1"])
 
         let byLastWatched = store.sortedListMetas(for: .favorites, kindFilter: nil, sort: .lastWatched)
-        XCTAssertEqual(byLastWatched.first?.id, "tt_w1")
         XCTAssertEqual(byLastWatched.last?.id, "tt_u1")
 
-        let byTimesWatched = store.sortedListMetas(for: .favorites, kindFilter: nil, sort: .timesWatched)
-        XCTAssertEqual(byTimesWatched.last?.id, "tt_u1")
+        let custom = try store.createCustomList(name: "Solo List", attachMeta: unwatched, nowMs: 4_000)
+        XCTAssertTrue(store.sortedListMetas(for: .custom(custom.id), kindFilter: nil, sort: .watched).isEmpty)
+        XCTAssertEqual(store.sortedListMetas(for: .custom(custom.id), kindFilter: nil, sort: .notWatched).map(\.id), ["tt_u1"])
 
-        let singleUnwatched = makeMovie(id: "tt_single", name: "Solo Unwatched")
-        store.addToList(WatchlistConstants.watchLaterId, meta: singleUnwatched, nowMs: 4_000)
-        XCTAssertTrue(store.sortedListMetas(for: .watchLater, kindFilter: nil, sort: .watched).isEmpty)
-        XCTAssertEqual(store.sortedListMetas(for: .watchLater, kindFilter: nil, sort: .notWatched).map(\.id), ["tt_single"])
+        let wlMovie = makeMovie(id: "tt_wl_only", name: "Queued Movie")
+        store.addToList(WatchlistConstants.watchLaterId, meta: wlMovie, nowMs: 5_000)
+        XCTAssertEqual(
+            store.sortedListMetas(for: .watchLater, kindFilter: nil, sort: .watched).map(\.id),
+            ["tt_wl_only"]
+        )
 
         let syncedSeries = makeSeries(id: "tt_inprog", name: "In Progress Show")
         store.markWatched(
@@ -601,6 +608,119 @@ final class WatchlistAndSyncTests: XCTestCase {
             watched: false
         )
         XCTAssertFalse(store.isMediaWatched(syncedSeries))
+    }
+
+    func testPushBatchChunksLargePayloadsListsFirst() async throws {
+        final class ChunkRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var batches: [[String: Int]] = []
+
+            func snapshot() -> [[String: Int]] {
+                lock.lock()
+                defer { lock.unlock() }
+                return batches
+            }
+
+            func handle(_ request: URLRequest) -> (Int, Data) {
+                var bodyData = request.httpBody ?? Data()
+                if bodyData.isEmpty, let stream = request.httpBodyStream {
+                    stream.open()
+                    defer { stream.close() }
+                    var buffer = [UInt8](repeating: 0, count: 4096)
+                    while stream.hasBytesAvailable {
+                        let read = stream.read(&buffer, maxLength: buffer.count)
+                        if read > 0 {
+                            bodyData.append(buffer, count: read)
+                        } else {
+                            break
+                        }
+                    }
+                }
+                let json = (try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any]) ?? [:]
+                let progressCount = (json["progress"] as? [Any])?.count ?? 0
+                let libraryCount = (json["library"] as? [Any])?.count ?? 0
+                let listsCount = (json["lists"] as? [Any])?.count ?? 0
+                let listItemsCount = (json["list_items"] as? [Any])?.count ?? 0
+                lock.lock()
+                batches.append([
+                    "progress": progressCount,
+                    "library": libraryCount,
+                    "lists": listsCount,
+                    "list_items": listItemsCount,
+                ])
+                let cursor = batches.count * 10
+                lock.unlock()
+                let resp = """
+                {
+                  "cursor": \(cursor),
+                  "applied_progress": \(progressCount),
+                  "applied_library": \(libraryCount),
+                  "applied_lists": \(listsCount),
+                  "applied_list_items": \(listItemsCount)
+                }
+                """
+                return (200, Data(resp.utf8))
+            }
+        }
+
+        let recorder = ChunkRecorder()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockSyncURLProtocol.self]
+        MockSyncURLProtocol.setHandler(recorder.handle)
+        defer { MockSyncURLProtocol.setHandler(nil) }
+
+        let client = LumenfinSyncClient(
+            baseURL: URL(string: "http://127.0.0.1:8787")!,
+            authToken: "tok_chunk",
+            session: URLSession(configuration: config)
+        )
+        let progress = (0..<25).map { idx in
+            SyncProgressRecord(
+                kind: "series",
+                metaId: "tt1",
+                videoId: "tt1:1:\(idx + 1)",
+                title: "Ep \(idx + 1)",
+                positionMs: 1_000,
+                durationMs: 2_000,
+                watched: true,
+                timesWatched: 1,
+                updatedAtMs: Int64(1_000 + idx),
+                removed: false
+            )
+        }
+        let lists = [
+            SyncListRecord(id: "list_a", name: "Sci-Fi", position: 0, removed: false, updatedAtMs: 5_000)
+        ]
+        let listItems = (0..<3).map { idx in
+            SyncListItemRecord(
+                listId: WatchlistConstants.watchLaterId,
+                kind: "movie",
+                metaId: "tt_wl_\(idx)",
+                title: "Movie \(idx)",
+                removed: false,
+                updatedAtMs: Int64(6_000 + idx)
+            )
+        }
+
+        let response = try await client.pushBatch(
+            progress: progress,
+            library: [],
+            lists: lists,
+            listItems: listItems
+        )
+        XCTAssertEqual(response.appliedProgress, 25)
+        XCTAssertEqual(response.appliedLists, 1)
+        XCTAssertEqual(response.appliedListItems, 3)
+        XCTAssertEqual(response.cursor, 20)
+
+        let chunks = recorder.snapshot()
+        XCTAssertEqual(chunks.count, 2)
+        XCTAssertEqual(chunks[0]["lists"], 1)
+        XCTAssertEqual(chunks[0]["list_items"], 3)
+        XCTAssertEqual(chunks[0]["progress"], 16)
+        XCTAssertEqual(chunks[1]["lists"], 0)
+        XCTAssertEqual(chunks[1]["list_items"], 0)
+        XCTAssertEqual(chunks[1]["progress"], 9)
     }
 }
 

@@ -1507,7 +1507,6 @@ public enum LibrarySort: String, CaseIterable, Codable, Identifiable, Hashable, 
     case lastWatched
     case name
     case nameReverse
-    case timesWatched
     case notWatched
     case watched
 
@@ -1519,10 +1518,34 @@ public enum LibrarySort: String, CaseIterable, Codable, Identifiable, Hashable, 
         case .lastWatched: return "Last Watched"
         case .name: return "Name"
         case .nameReverse: return "Name Z–A"
-        case .timesWatched: return "Times Watched"
         case .notWatched: return "Not Watched"
         case .watched: return "Watched"
         }
+    }
+
+    public var requiresWatchHistory: Bool {
+        switch self {
+        case .lastWatched, .notWatched, .watched: return true
+        case .lastAdded, .name, .nameReverse: return false
+        }
+    }
+
+    public var isWatchFilter: Bool {
+        self == .watched || self == .notWatched
+    }
+
+    public static func availableOptions(for view: WatchlistViewSelection) -> [LibrarySort] {
+        if view == .watchLater {
+            return [.lastAdded, .name, .nameReverse]
+        }
+        return [.lastAdded, .lastWatched, .name, .nameReverse, .notWatched, .watched]
+    }
+
+    public func resolved(for view: WatchlistViewSelection) -> LibrarySort {
+        if view == .watchLater && requiresWatchHistory {
+            return .lastAdded
+        }
+        return self
     }
 }
 

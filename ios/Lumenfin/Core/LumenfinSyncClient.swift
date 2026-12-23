@@ -854,24 +854,92 @@ public actor LumenfinSyncClient {
         )
     }
 
+    public static let pushBatchChunkSize = 20
+
     public func pushBatch(
         progress: [SyncProgressRecord],
         library: [SyncLibraryRecord],
         lists: [SyncListRecord] = [],
         listItems: [SyncListItemRecord] = []
     ) async throws -> SyncPushResponse {
-        let payload = PushBatchRequest(
-            progress: progress,
-            library: library,
-            lists: lists,
-            listItems: listItems
-        )
         let url = try makeURL(path: "/v1/sync/push")
-        return try await send(
-            method: "POST",
-            url: url,
-            body: payload,
-            requiresAuth: true
+        let totalCount = progress.count + library.count + lists.count + listItems.count
+        if totalCount <= Self.pushBatchChunkSize {
+            let payload = PushBatchRequest(
+                progress: progress,
+                library: library,
+                lists: lists,
+                listItems: listItems
+            )
+            return try await send(
+                method: "POST",
+                url: url,
+                body: payload,
+                requiresAuth: true
+            )
+        }
+
+        var listOffset = 0
+        var listItemOffset = 0
+        var libraryOffset = 0
+        var progressOffset = 0
+        var totalAppliedProgress = 0
+        var totalAppliedLibrary = 0
+        var totalAppliedLists = 0
+        var totalAppliedListItems = 0
+        var maxCursor: Int64 = 0
+
+        while listOffset < lists.count
+            || listItemOffset < listItems.count
+            || libraryOffset < library.count
+            || progressOffset < progress.count
+        {
+            var remaining = Self.pushBatchChunkSize
+
+            let listTake = min(remaining, lists.count - listOffset)
+            let listSlice = Array(lists[listOffset..<(listOffset + listTake)])
+            listOffset += listTake
+            remaining -= listTake
+
+            let listItemTake = min(remaining, listItems.count - listItemOffset)
+            let listItemSlice = Array(listItems[listItemOffset..<(listItemOffset + listItemTake)])
+            listItemOffset += listItemTake
+            remaining -= listItemTake
+
+            let libraryTake = min(remaining, library.count - libraryOffset)
+            let librarySlice = Array(library[libraryOffset..<(libraryOffset + libraryTake)])
+            libraryOffset += libraryTake
+            remaining -= libraryTake
+
+            let progressTake = min(remaining, progress.count - progressOffset)
+            let progressSlice = Array(progress[progressOffset..<(progressOffset + progressTake)])
+            progressOffset += progressTake
+
+            let payload = PushBatchRequest(
+                progress: progressSlice,
+                library: librarySlice,
+                lists: listSlice,
+                listItems: listItemSlice
+            )
+            let response: SyncPushResponse = try await send(
+                method: "POST",
+                url: url,
+                body: payload,
+                requiresAuth: true
+            )
+            totalAppliedProgress += response.appliedProgress
+            totalAppliedLibrary += response.appliedLibrary
+            totalAppliedLists += response.appliedLists
+            totalAppliedListItems += response.appliedListItems
+            maxCursor = max(maxCursor, response.cursor)
+        }
+
+        return SyncPushResponse(
+            appliedProgress: totalAppliedProgress,
+            appliedLibrary: totalAppliedLibrary,
+            appliedLists: totalAppliedLists,
+            appliedListItems: totalAppliedListItems,
+            cursor: maxCursor
         )
     }
 

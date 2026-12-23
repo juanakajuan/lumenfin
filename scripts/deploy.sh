@@ -5,26 +5,36 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 usage() {
     cat <<'EOF'
-Usage: scripts/deploy.sh [linux|ios|all ...] [options]
+Usage: scripts/deploy.sh [linux|ios|sync|all ...] [options]
 
 Targets (default: all):
   linux                 Build and install the Linux desktop app to ~/.local/bin.
   ios                   Sync ios/ to the Mac host, build, and deploy to iPhone.
-  all                   Deploy both linux and ios.
+  sync                  Apply D1 schema and deploy sync-server to Cloudflare Workers.
+  all                   Deploy sync, linux, and ios.
 
 Options:
   --ios-host <host>     SSH host for macOS iOS builds (default: $LUMENFIN_IOS_HOST or apple)
   --ios-dir <dir>       Remote iOS workspace on Mac host (default: $LUMENFIN_IOS_DIR or ~/lumenfin-ios)
   --ios-device <udid>   Target iPhone UDID (default: $LUMENFIN_IOS_DEVICE or 00008150-000E54910AD9401C)
+  --sync-host <host>    SSH host for Cloudflare deploys when cf is not local (default: $LUMENFIN_SYNC_HOST or strawberry)
+  --sync-dir <dir>      Remote sync-server workspace on sync host (default: $LUMENFIN_SYNC_DIR or ~/Projects/lumenfin/sync-server)
+  --linux-host <host>   SSH host for Linux deploys from macOS (default: $LUMENFIN_LINUX_HOST or strawberry)
+  --linux-dir <dir>     Remote repo workspace on Linux host (default: $LUMENFIN_LINUX_DIR or ~/Projects/lumenfin)
   -h, --help            Show this help message
 EOF
 }
 
 deploy_linux_flag=0
 deploy_ios_flag=0
+deploy_sync_flag=0
 ios_host="${LUMENFIN_IOS_HOST:-apple}"
 ios_dir="${LUMENFIN_IOS_DIR:-~/lumenfin-ios}"
 ios_device="${LUMENFIN_IOS_DEVICE:-00008150-000E54910AD9401C}"
+sync_host="${LUMENFIN_SYNC_HOST:-strawberry}"
+sync_dir="${LUMENFIN_SYNC_DIR:-~/Projects/lumenfin/sync-server}"
+linux_host="${LUMENFIN_LINUX_HOST:-strawberry}"
+linux_dir="${LUMENFIN_LINUX_DIR:-~/Projects/lumenfin}"
 
 while (( $# > 0 )); do
     case "$1" in
@@ -36,7 +46,12 @@ while (( $# > 0 )); do
             deploy_ios_flag=1
             shift
             ;;
+        sync)
+            deploy_sync_flag=1
+            shift
+            ;;
         all)
+            deploy_sync_flag=1
             deploy_linux_flag=1
             deploy_ios_flag=1
             shift
@@ -68,6 +83,42 @@ while (( $# > 0 )); do
             ios_device="$2"
             shift 2
             ;;
+        --sync-host)
+            if (( $# < 2 )); then
+                echo "Missing value for --sync-host" >&2
+                usage >&2
+                exit 2
+            fi
+            sync_host="$2"
+            shift 2
+            ;;
+        --sync-dir)
+            if (( $# < 2 )); then
+                echo "Missing value for --sync-dir" >&2
+                usage >&2
+                exit 2
+            fi
+            sync_dir="$2"
+            shift 2
+            ;;
+        --linux-host)
+            if (( $# < 2 )); then
+                echo "Missing value for --linux-host" >&2
+                usage >&2
+                exit 2
+            fi
+            linux_host="$2"
+            shift 2
+            ;;
+        --linux-dir)
+            if (( $# < 2 )); then
+                echo "Missing value for --linux-dir" >&2
+                usage >&2
+                exit 2
+            fi
+            linux_dir="$2"
+            shift 2
+            ;;
         -h|--help)
             usage
             exit 0
@@ -80,7 +131,8 @@ while (( $# > 0 )); do
     esac
 done
 
-if (( deploy_linux_flag == 0 && deploy_ios_flag == 0 )); then
+if (( deploy_linux_flag == 0 && deploy_ios_flag == 0 && deploy_sync_flag == 0 )); then
+    deploy_sync_flag=1
     deploy_linux_flag=1
     deploy_ios_flag=1
 fi
@@ -104,8 +156,12 @@ is_lumenfin_running() {
 deploy_linux() {
     echo "==> Deploying Lumenfin for Linux..."
     if [[ $(uname -s) != Linux ]]; then
-        echo "Linux deploy requires a Linux host." >&2
-        exit 1
+        if ! command -v ssh >/dev/null; then
+            echo "Linux deploy requires a Linux host or ssh access to ${linux_host}." >&2
+            exit 1
+        fi
+        ssh "$linux_host" "bash -lc 'set -euo pipefail; cd ${linux_dir} && git fetch origin main && git merge --ff-only origin/main && scripts/deploy.sh linux'"
+        return 0
     fi
     if ! command -v desktop-file-install >/dev/null; then
         echo "Install desktop-file-utils and run this script again." >&2
@@ -173,6 +229,38 @@ deploy_ios() {
     printf -v quoted_device '%q' "$ios_device"
     ssh "${ssh_flags[@]}" "$ios_host" "bash ${ios_dir}/scripts/deploy-to-iphone.sh ${quoted_device}"
 }
+
+deploy_sync() {
+    echo "==> Deploying Lumenfin Sync Server..."
+    local d1_id="ed5fe164-f3b5-4a5a-a804-5191424238bd"
+    if [[ -x sync-server/node_modules/.bin/cf ]]; then
+        local sql
+        sql=$(cat sync-server/schema.sql)
+        (cd sync-server && ./node_modules/.bin/cf d1 query "$d1_id" --sql "$sql" >/dev/null && ./node_modules/.bin/cf deploy)
+        return 0
+    fi
+
+    if ! command -v rsync >/dev/null || ! command -v ssh >/dev/null; then
+        echo "Install rsync and ssh (or run npm ci in sync-server/) and try again." >&2
+        exit 1
+    fi
+
+    if [[ -n "$(git status --porcelain -- sync-server 2>/dev/null)" ]] || [[ "$(git rev-parse HEAD 2>/dev/null)" != "$(git rev-parse origin/main 2>/dev/null)" ]]; then
+        echo "Syncing sync-server/ to ${sync_host}:${sync_dir}/..."
+        rsync -az --delete \
+            --exclude node_modules \
+            --exclude .cloudflare \
+            sync-server/ "${sync_host}:${sync_dir}/"
+    else
+        ssh "$sync_host" "bash -lc 'set -euo pipefail; cd ${sync_dir}/.. && git fetch origin main && git merge --ff-only origin/main'"
+    fi
+
+    ssh "$sync_host" "bash -lc 'set -euo pipefail; cd ${sync_dir} && sql=\$(cat schema.sql) && ./node_modules/.bin/cf d1 query ${d1_id} --sql \"\$sql\" >/dev/null && ./node_modules/.bin/cf deploy'"
+}
+
+if (( deploy_sync_flag == 1 )); then
+    deploy_sync
+fi
 
 if (( deploy_linux_flag == 1 )); then
     deploy_linux

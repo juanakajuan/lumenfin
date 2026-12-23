@@ -2121,6 +2121,8 @@ public final class AppStore {
             }
         }
 
+        let effectiveSort = sort.resolved(for: resolvedView)
+
         let trimmedFilter = kindFilter?.trimmingCharacters(in: .whitespacesAndNewlines)
         var filtered: [(meta: MediaMeta, addedAtMs: Int64)]
         if let trimmedFilter, !trimmedFilter.isEmpty, trimmedFilter.lowercased() != "all" {
@@ -2129,16 +2131,16 @@ public final class AppStore {
             filtered = baseEntries
         }
 
-        if sort == .watched {
+        if effectiveSort == .watched {
             filtered = filtered.filter { isMediaWatched($0.meta) }
-        } else if sort == .notWatched {
+        } else if effectiveSort == .notWatched {
             filtered = filtered.filter { !isMediaWatched($0.meta) }
         }
 
         guard filtered.count > 1 else { return filtered.map(\.meta) }
 
-        switch sort {
-        case .lastAdded:
+        switch effectiveSort {
+        case .lastAdded, .notWatched:
             return filtered.sorted { lhs, rhs in
                 if lhs.addedAtMs != rhs.addedAtMs {
                     return lhs.addedAtMs > rhs.addedAtMs
@@ -2147,31 +2149,8 @@ public final class AppStore {
             }.map(\.meta)
 
         case .name, .nameReverse:
-            let order: ComparisonResult = sort == .name ? .orderedAscending : .orderedDescending
+            let order: ComparisonResult = effectiveSort == .name ? .orderedAscending : .orderedDescending
             return filtered.map(\.meta).sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == order }
-
-        case .timesWatched:
-            var counts: [String: Int] = [:]
-            var latest: [String: Date] = [:]
-            for entry in history {
-                let key = Self.libraryKey(kind: entry.meta.kind, id: entry.meta.id)
-                counts[key, default: 0] += max(entry.timesWatched, entry.watched ? 1 : 0)
-                latest[key] = max(latest[key] ?? entry.updatedAt, entry.updatedAt)
-            }
-            return filtered.map { item in
-                let key = Self.libraryKey(kind: item.meta.kind, id: item.meta.id)
-                return (
-                    meta: item.meta,
-                    times: counts[key] ?? 0,
-                    date: latest[key] ?? .distantPast,
-                    addedAtMs: item.addedAtMs
-                )
-            }.sorted { lhs, rhs in
-                if lhs.times != rhs.times { return lhs.times > rhs.times }
-                if lhs.date != rhs.date { return lhs.date > rhs.date }
-                if lhs.addedAtMs != rhs.addedAtMs { return lhs.addedAtMs > rhs.addedAtMs }
-                return lhs.meta.name.localizedCaseInsensitiveCompare(rhs.meta.name) == .orderedAscending
-            }.map(\.meta)
 
         case .lastWatched, .watched:
             var latest: [String: Date] = [:]
@@ -2186,14 +2165,6 @@ public final class AppStore {
             }.sorted { lhs, rhs in
                 if lhs.date != rhs.date { return lhs.date > rhs.date }
                 if lhs.addedAtMs != rhs.addedAtMs { return lhs.addedAtMs > rhs.addedAtMs }
-                return lhs.meta.name.localizedCaseInsensitiveCompare(rhs.meta.name) == .orderedAscending
-            }.map(\.meta)
-
-        case .notWatched:
-            return filtered.sorted { lhs, rhs in
-                if lhs.addedAtMs != rhs.addedAtMs {
-                    return lhs.addedAtMs > rhs.addedAtMs
-                }
                 return lhs.meta.name.localizedCaseInsensitiveCompare(rhs.meta.name) == .orderedAscending
             }.map(\.meta)
         }
@@ -2967,8 +2938,46 @@ public final class AppStore {
 
     private func requestListSync() {
         guard isSyncSignedIn else { return }
-        Task { @MainActor [weak self] in
-            await self?.syncNow(backgroundPoll: true, pushLocal: true)
+        if syncCursor == 0 {
+            Task { @MainActor [weak self] in
+                await self?.syncNow(backgroundPoll: true, pushLocal: true)
+            }
+            return
+        }
+        pushListsInBackground()
+    }
+
+    private func pushListsInBackground() {
+        guard isSyncSignedIn, let token = syncToken else { return }
+        let lists = localListRecords()
+        let listItems = localListItemRecords()
+        guard !lists.isEmpty || !listItems.isEmpty else { return }
+        let generation = syncGeneration
+        let serverURL = syncServerURL
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let client = try self.resolvedSyncClient(for: serverURL)
+                await client.setAuthToken(token)
+                _ = try await client.pushBatch(
+                    progress: [],
+                    library: [],
+                    lists: lists,
+                    listItems: listItems
+                )
+                guard self.syncGeneration == generation else { return }
+                let now = Date()
+                self.lastSyncDate = now
+                self.lastSyncedAtMs = Self.epochMilliseconds(now)
+                self.syncErrorMessage = nil
+                self.scheduleSave()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.syncGeneration == generation else { return }
+                self.syncErrorMessage = error.localizedDescription
+            }
         }
     }
 
@@ -3167,7 +3176,7 @@ public final class AppStore {
         }
         syncPollTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(60))
+                try? await Task.sleep(for: .seconds(15))
                 guard !Task.isCancelled, let self, self.isSyncSignedIn else {
                     break
                 }

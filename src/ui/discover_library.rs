@@ -17,7 +17,6 @@ use crate::{
 };
 use chrono::{Datelike, Local, NaiveDate};
 use gpui::{prelude::*, *};
-use std::cmp::Reverse;
 
 const CALENDAR_ROW_MIN_H: f32 = 100.0;
 const CALENDAR_GRID_GAP: f32 = 4.0;
@@ -206,7 +205,6 @@ fn relative_date_label(date: NaiveDate, today: NaiveDate) -> String {
 struct LibraryRow {
     orig_idx: usize,
     last_hist: Option<usize>,
-    times_watched: u32,
     watched: bool,
     progress: Option<f32>,
 }
@@ -1189,6 +1187,10 @@ impl Session {
                         cx,
                         |s, _| {
                             s.screen.watchlist_view = WatchlistView::WatchLater;
+                            s.screen.library_sort = s
+                                .screen
+                                .library_sort
+                                .resolve_for(&WatchlistView::WatchLater);
                             s.screen.library_type = None;
                             s.dropdown = Dropdown::None;
                         },
@@ -1355,20 +1357,30 @@ impl Session {
                     .child(deferred(dropdown_panel(170.).child(list)).with_priority(1));
             }
 
+            let effective_sort = self.screen.library_sort.resolve_for(&active_view);
+            self.screen.library_sort = effective_sort;
             let mut sort_chips = row().flex_wrap().gap(sp(4.));
-            for (idx, sort) in LibrarySort::ALL.into_iter().enumerate() {
+            for (idx, sort) in LibrarySort::available_for(&active_view)
+                .iter()
+                .copied()
+                .enumerate()
+            {
                 sort_chips = sort_chips.child(
                     chip_btn(
                         ("library-sort-chip", idx),
                         sort.label(),
-                        self.screen.library_sort == sort,
+                        effective_sort == sort,
                         cx,
                         move |s, _| {
                             s.screen.library_sort = sort;
                         },
                     )
                     .h(sp(40.))
-                    .tip(format!("Sort by {}", sort.label())),
+                    .tip(if sort.is_watch_filter() {
+                        format!("Filter by {}", sort.label())
+                    } else {
+                        format!("Sort by {}", sort.label())
+                    }),
                 );
             }
 
@@ -1520,7 +1532,7 @@ impl Session {
             }
         } else {
             let type_filter = self.screen.library_type.clone();
-            let sort = self.screen.library_sort;
+            let sort = self.screen.library_sort.resolve_for(&active_view);
 
             let mut missing_art = Vec::new();
             for m in &view_metas {
@@ -1546,7 +1558,6 @@ impl Session {
                     LibraryRow {
                         orig_idx,
                         last_hist: agg.last_hist,
-                        times_watched: agg.times_watched,
                         watched,
                         progress: agg.progress,
                     }
@@ -1581,27 +1592,25 @@ impl Session {
                         .then_with(|| a.orig_idx.cmp(&b.orig_idx))
                     });
                 }
-                LibrarySort::TimesWatched => {
+                LibrarySort::NotWatched => {
+                    items.retain(|it| !it.watched);
+                }
+                LibrarySort::Watched => {
+                    items.retain(|it| it.watched);
                     items.sort_by_key(|it| {
                         (
-                            Reverse(it.times_watched),
+                            it.last_hist.is_none(),
                             it.last_hist.unwrap_or(usize::MAX),
                             it.orig_idx,
                         )
                     });
                 }
-                LibrarySort::NotWatched => {
-                    items.sort_by_key(|it| (it.watched, it.orig_idx));
-                }
-                LibrarySort::Watched => {
-                    items.sort_by_key(|it| (!it.watched, it.orig_idx));
-                }
                 LibrarySort::LastAdded => {}
             }
 
             if items.is_empty() {
-                let filtered_empty =
-                    !view_metas.is_empty() && self.screen.library_type.is_some();
+                let filtered_empty = !view_metas.is_empty()
+                    && (self.screen.library_type.is_some() || sort.is_watch_filter());
                 let (icon_bytes, title, subtitle) = if filtered_empty {
                     let ic = match &active_view {
                         WatchlistView::WatchLater => icons::BOOKMARK_OUTLINE,
@@ -1610,11 +1619,31 @@ impl Session {
                         WatchlistView::Custom(_) => icons::LIST_PLUS,
                         WatchlistView::LocalFiles => icons::FOLDER,
                     };
-                    (
-                        ic,
-                        "No matching titles".to_owned(),
-                        "No titles in this list match the active type filter.".to_owned(),
-                    )
+                    let (empty_title, empty_subtitle) = match sort {
+                        LibrarySort::Watched => (
+                            "No watched titles".to_owned(),
+                            if self.screen.library_type.is_some() {
+                                "No watched titles in this list match the active type filter."
+                                    .to_owned()
+                            } else {
+                                "No titles in this list are marked as watched yet.".to_owned()
+                            },
+                        ),
+                        LibrarySort::NotWatched => (
+                            "No unwatched titles".to_owned(),
+                            if self.screen.library_type.is_some() {
+                                "No unwatched titles in this list match the active type filter."
+                                    .to_owned()
+                            } else {
+                                "Every title in this list is already watched.".to_owned()
+                            },
+                        ),
+                        _ => (
+                            "No matching titles".to_owned(),
+                            "No titles in this list match the active type filter.".to_owned(),
+                        ),
+                    };
+                    (ic, empty_title, empty_subtitle)
                 } else {
                     match &active_view {
                         WatchlistView::WatchLater => (
@@ -1718,7 +1747,7 @@ impl Session {
                                         s.screen.library_type = None;
                                     }
                                     s.save();
-                                    s.sync_now(true);
+                                    s.sync_lists_now();
                                     s.show_toast("Removed from Watch Later.");
                                 }
                                 WatchlistView::Following => {
@@ -1739,7 +1768,7 @@ impl Session {
                                         s.screen.library_type = None;
                                     }
                                     s.save();
-                                    s.sync_now(true);
+                                    s.sync_lists_now();
                                     s.show_toast("Unfollowed.");
                                 }
                                 WatchlistView::Favorites => {
@@ -1759,7 +1788,7 @@ impl Session {
                                         s.screen.library_type = None;
                                     }
                                     s.save();
-                                    s.sync_now(true);
+                                    s.sync_lists_now();
                                     s.show_toast("Removed from Favorites.");
                                 }
                                 WatchlistView::Custom(list_id) => {
@@ -1784,7 +1813,7 @@ impl Session {
                                         s.screen.library_type = None;
                                     }
                                     s.save();
-                                    s.sync_now(true);
+                                    s.sync_lists_now();
                                     s.show_toast(format!("Removed from {list_name}."));
                                 }
                             }
@@ -1819,9 +1848,12 @@ impl Session {
         if filtered_empty {
             actions = actions.child(
                 accent_pill_btn("empty-show-all", None, "Show all", cx, |s, _| {
-                    s.screen.library_type = None
+                    s.screen.library_type = None;
+                    if s.screen.library_sort.is_watch_filter() {
+                        s.screen.library_sort = LibrarySort::LastAdded;
+                    }
                 })
-                .tip("Clear type filter and show all titles in this list"),
+                .tip("Clear active filters and show all titles in this list"),
             );
         } else {
             match active_view {

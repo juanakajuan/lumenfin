@@ -26,14 +26,18 @@ git merge --ff --no-edit "$tip"
 git push origin main
 linux=0
 ios=0
+sync=0
 while IFS= read -r -d '' path; do
     case "$path" in
         ios/*) ios=1 ;;
+        sync-server/*) sync=1 ;;
         src/*|crates/*|assets/*|Cargo.*|build.rs) linux=1 ;;
     esac
 done < <(git diff --no-renames --name-only -z "$base" HEAD)
-case "$linux$ios" in
-    10) scripts/deploy.sh linux ;;
-    01) scripts/deploy.sh ios ;;
-    11) scripts/deploy.sh all ;;
-esac
+targets=()
+(( sync == 1 )) && targets+=(sync)
+(( linux == 1 )) && targets+=(linux)
+(( ios == 1 )) && targets+=(ios)
+if (( ${#targets[@]} > 0 )); then
+    scripts/deploy.sh "${targets[@]}"
+fi

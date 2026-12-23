@@ -503,6 +503,8 @@ pub fn push_progress(
     )
 }
 
+const PUSH_BATCH_CHUNK_SIZE: usize = 20;
+
 pub fn push_batch(
     account: &SyncAccount,
     progress: &[ProgressRecord],
@@ -512,20 +514,87 @@ pub fn push_batch(
 ) -> Result<SyncPushResponse, String> {
     let base = normalize_server_url(&account.server_url)?;
     let token = require_token(account)?;
-    let body = serde_json::to_vec(&json!({
-        "progress": progress,
-        "library": library,
-        "lists": lists,
-        "list_items": list_items,
-    }))
-    .map_err(|_| FAILURE.to_owned())?;
-    send_json(
-        client_for(&base)?
-            .post(format!("{base}/v1/sync/push"))
-            .header("Authorization", format!("Bearer {token}"))
-            .header("Content-Type", "application/json")
-            .body(body),
-    )
+    let client = client_for(&base)?;
+    let endpoint = format!("{base}/v1/sync/push");
+    let total = progress.len() + library.len() + lists.len() + list_items.len();
+
+    if total <= PUSH_BATCH_CHUNK_SIZE {
+        let body = serde_json::to_vec(&json!({
+            "progress": progress,
+            "library": library,
+            "lists": lists,
+            "list_items": list_items,
+        }))
+        .map_err(|_| FAILURE.to_owned())?;
+        return send_json(
+            client
+                .post(&endpoint)
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .body(body),
+        );
+    }
+
+    let mut list_offset = 0usize;
+    let mut list_item_offset = 0usize;
+    let mut library_offset = 0usize;
+    let mut progress_offset = 0usize;
+    let mut combined = SyncPushResponse {
+        cursor: 0,
+        applied_progress: 0,
+        applied_library: 0,
+        applied_lists: 0,
+        applied_list_items: 0,
+    };
+
+    while list_offset < lists.len()
+        || list_item_offset < list_items.len()
+        || library_offset < library.len()
+        || progress_offset < progress.len()
+    {
+        let mut remaining = PUSH_BATCH_CHUNK_SIZE;
+
+        let list_take = remaining.min(lists.len() - list_offset);
+        let list_slice = &lists[list_offset..list_offset + list_take];
+        list_offset += list_take;
+        remaining -= list_take;
+
+        let list_item_take = remaining.min(list_items.len() - list_item_offset);
+        let list_item_slice = &list_items[list_item_offset..list_item_offset + list_item_take];
+        list_item_offset += list_item_take;
+        remaining -= list_item_take;
+
+        let library_take = remaining.min(library.len() - library_offset);
+        let library_slice = &library[library_offset..library_offset + library_take];
+        library_offset += library_take;
+        remaining -= library_take;
+
+        let progress_take = remaining.min(progress.len() - progress_offset);
+        let progress_slice = &progress[progress_offset..progress_offset + progress_take];
+        progress_offset += progress_take;
+
+        let body = serde_json::to_vec(&json!({
+            "progress": progress_slice,
+            "library": library_slice,
+            "lists": list_slice,
+            "list_items": list_item_slice,
+        }))
+        .map_err(|_| FAILURE.to_owned())?;
+        let resp: SyncPushResponse = send_json(
+            client
+                .post(&endpoint)
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .body(body),
+        )?;
+        combined.cursor = combined.cursor.max(resp.cursor);
+        combined.applied_progress += resp.applied_progress;
+        combined.applied_library += resp.applied_library;
+        combined.applied_lists += resp.applied_lists;
+        combined.applied_list_items += resp.applied_list_items;
+    }
+
+    Ok(combined)
 }
 
 pub fn pull_since(account: &SyncAccount, since: i64) -> Result<SyncPullResponse, String> {
@@ -699,6 +768,58 @@ pub fn entry_to_record(entry: &Entry) -> ProgressRecord {
     }
 }
 
+pub fn build_lists_push_payload(data: &Data) -> (Vec<ListRecord>, Vec<ListItemRecord>) {
+    let lists = data
+        .custom_lists
+        .iter()
+        .filter(|list| !list.id.is_empty() && !is_builtin_list_id(&list.id))
+        .map(|list| ListRecord {
+            id: list.id.clone(),
+            name: list.name.clone(),
+            position: list.position,
+            removed: list.removed,
+            updated_at_ms: list.updated_at_ms,
+        })
+        .collect();
+
+    let list_items = data
+        .list_items
+        .values()
+        .filter(|item| {
+            !item.list_id.is_empty()
+                && !item.kind.is_empty()
+                && item.kind != "local"
+                && !item.meta_id.is_empty()
+        })
+        .map(|item| {
+            let (title, poster) = if item.removed {
+                (String::new(), None)
+            } else if let Some(meta) = data.saved_meta(&item.kind, &item.meta_id) {
+                (meta.name.clone(), meta.poster.clone())
+            } else if let Some(entry) = data
+                .history
+                .iter()
+                .find(|e| e.meta.kind == item.kind && e.meta.id == item.meta_id)
+            {
+                (entry.meta.name.clone(), entry.meta.poster.clone())
+            } else {
+                (String::new(), None)
+            };
+            ListItemRecord {
+                list_id: item.list_id.clone(),
+                kind: item.kind.clone(),
+                meta_id: item.meta_id.clone(),
+                title,
+                poster,
+                removed: item.removed,
+                updated_at_ms: item.updated_at_ms,
+            }
+        })
+        .collect();
+
+    (lists, list_items)
+}
+
 pub fn build_push_payload(data: &Data) -> PushPayload {
     let progress = data
         .history
@@ -760,53 +881,7 @@ pub fn build_push_payload(data: &Data) -> PushPayload {
         }
     }
 
-    let lists = data
-        .custom_lists
-        .iter()
-        .filter(|list| !list.id.is_empty() && !is_builtin_list_id(&list.id))
-        .map(|list| ListRecord {
-            id: list.id.clone(),
-            name: list.name.clone(),
-            position: list.position,
-            removed: list.removed,
-            updated_at_ms: list.updated_at_ms,
-        })
-        .collect();
-
-    let list_items = data
-        .list_items
-        .values()
-        .filter(|item| {
-            !item.list_id.is_empty()
-                && !item.kind.is_empty()
-                && item.kind != "local"
-                && !item.meta_id.is_empty()
-        })
-        .map(|item| {
-            let (title, poster) = if item.removed {
-                (String::new(), None)
-            } else if let Some(meta) = data.saved_meta(&item.kind, &item.meta_id) {
-                (meta.name.clone(), meta.poster.clone())
-            } else if let Some(entry) = data
-                .history
-                .iter()
-                .find(|e| e.meta.kind == item.kind && e.meta.id == item.meta_id)
-            {
-                (entry.meta.name.clone(), entry.meta.poster.clone())
-            } else {
-                (String::new(), None)
-            };
-            ListItemRecord {
-                list_id: item.list_id.clone(),
-                kind: item.kind.clone(),
-                meta_id: item.meta_id.clone(),
-                title,
-                poster,
-                removed: item.removed,
-                updated_at_ms: item.updated_at_ms,
-            }
-        })
-        .collect();
+    let (lists, list_items) = build_lists_push_payload(data);
 
     PushPayload {
         progress,
@@ -1926,5 +2001,114 @@ mod tests {
         assert!(fresh_watched.is_in_favorites("movie", "tt_done_movie"));
         assert!(!fresh_watched.is_in_watch_later("movie", "tt_done_movie"));
         assert!(fresh_watched.is_following("anime", "kitsu:99"));
+    }
+
+    #[test]
+    fn push_batch_chunks_large_payloads_lists_first() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            let mut seen = Vec::new();
+            for chunk_idx in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = vec![0u8; 65536];
+                let mut total = 0usize;
+                loop {
+                    let n = stream.read(&mut buf[total..]).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    total += n;
+                    let text = String::from_utf8_lossy(&buf[..total]);
+                    if let Some(sep) = text.find("\r\n\r\n") {
+                        let headers = &text[..sep];
+                        let content_len = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        if total >= sep + 4 + content_len {
+                            let body_slice = &buf[sep + 4..sep + 4 + content_len];
+                            let parsed: Value = serde_json::from_slice(body_slice).unwrap();
+                            let p = parsed["progress"].as_array().unwrap().len();
+                            let lib = parsed["library"].as_array().unwrap().len();
+                            let l = parsed["lists"].as_array().unwrap().len();
+                            let li = parsed["list_items"].as_array().unwrap().len();
+                            seen.push((l, li, lib, p));
+                            let resp_body = serde_json::to_string(&json!({
+                                "cursor": (chunk_idx + 1) * 10,
+                                "applied_progress": p,
+                                "applied_library": lib,
+                                "applied_lists": l,
+                                "applied_list_items": li,
+                            }))
+                            .unwrap();
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                resp_body.len(),
+                                resp_body
+                            );
+                            stream.write_all(resp.as_bytes()).unwrap();
+                            break;
+                        }
+                    }
+                }
+            }
+            seen
+        });
+
+        let account = SyncAccount {
+            server_url: format!("http://{addr}"),
+            account_id: "acc_chunk".into(),
+            email: "chunk@example.com".into(),
+            token: "tok_chunk".into(),
+            cursor: 1,
+            last_synced_at_ms: 0,
+        };
+        let progress: Vec<ProgressRecord> = (0..25)
+            .map(|i| ProgressRecord {
+                kind: "series".into(),
+                meta_id: "tt1".into(),
+                video_id: format!("tt1:1:{}", i + 1),
+                title: format!("Ep {}", i + 1),
+                poster: None,
+                position_ms: 1_000,
+                duration_ms: 2_000,
+                watched: true,
+                times_watched: 1,
+                updated_at_ms: 1_000 + i as i64,
+                removed: false,
+            })
+            .collect();
+        let lists = vec![ListRecord {
+            id: "list_a".into(),
+            name: "Sci-Fi".into(),
+            position: 0,
+            removed: false,
+            updated_at_ms: 5_000,
+        }];
+        let list_items: Vec<ListItemRecord> = (0..3)
+            .map(|i| ListItemRecord {
+                list_id: LIST_WATCH_LATER.into(),
+                kind: "movie".into(),
+                meta_id: format!("tt_wl_{i}"),
+                title: format!("Movie {i}"),
+                poster: None,
+                removed: false,
+                updated_at_ms: 6_000 + i as i64,
+            })
+            .collect();
+
+        let resp = push_batch(&account, &progress, &[], &lists, &list_items).unwrap();
+        let seen = handle.join().unwrap();
+        assert_eq!(resp.cursor, 20);
+        assert_eq!(resp.applied_progress, 25);
+        assert_eq!(resp.applied_lists, 1);
+        assert_eq!(resp.applied_list_items, 3);
+        assert_eq!(seen, vec![(1, 3, 0, 16), (0, 0, 0, 9)]);
     }
 }
