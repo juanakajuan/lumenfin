@@ -432,6 +432,12 @@ pub enum RgbToken {
     Danger,
     FacebookBlue,
     RedditOrange,
+    OnMediaFg,
+    OnMediaCtaBg,
+    OnMediaCtaFg,
+    OnMediaCtaHover,
+    OnMediaCardBg,
+    OnMediaAvatarBg,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -459,10 +465,29 @@ pub enum RgbaToken {
     AccentBorder,
     ActionSoft,
     ActionBorder,
+    NoticeBorder,
+    NoticeGlow,
     WarningSoft,
     WarningBorder,
     DangerSoft,
     DangerBorder,
+    OnMediaFgStrong,
+    OnMediaFgSoft,
+    OnMediaFgMuted,
+    OnMediaFgSubtle,
+    OnMediaSurfaceSubtle,
+    OnMediaSurface,
+    OnMediaSurfaceHover,
+    OnMediaSurfaceStrong,
+    OnMediaDivider,
+    OnMediaBorder,
+    OnMediaBorderMedium,
+    OnMediaBorderStrong,
+    OnMediaBorderHover,
+    OnMediaScrim,
+    OnMediaHoverScrim,
+    OnMediaPillBg,
+    OnMediaPillHover,
 }
 
 impl RgbToken {
@@ -483,6 +508,11 @@ impl RgbToken {
             Self::Danger => 0xdc2626,
             Self::FacebookBlue => 0x1877f1,
             Self::RedditOrange => 0xff4500,
+            Self::OnMediaFg | Self::OnMediaCtaBg => 0xffffff,
+            Self::OnMediaCtaFg => 0x0b0c10,
+            Self::OnMediaCtaHover => 0xe6e8ee,
+            Self::OnMediaCardBg => 0x161820,
+            Self::OnMediaAvatarBg => 0x1c1f28,
         }
     }
 }
@@ -514,10 +544,29 @@ impl RgbaToken {
             Self::AccentBorder => p.accent_border,
             Self::ActionSoft => 0x22b36529,
             Self::ActionBorder => 0x22b36566,
+            Self::NoticeBorder => 0x00000047,
+            Self::NoticeGlow => 0xf6c700a6,
             Self::WarningSoft => 0xdc971824,
             Self::WarningBorder => 0xdc971866,
             Self::DangerSoft => 0xdc262624,
             Self::DangerBorder => 0xdc262666,
+            Self::OnMediaFgStrong => 0xffffffe6,
+            Self::OnMediaFgSoft => 0xffffffcc,
+            Self::OnMediaFgMuted => 0xffffffa0,
+            Self::OnMediaFgSubtle => 0xffffff66,
+            Self::OnMediaSurfaceSubtle => 0xffffff14,
+            Self::OnMediaSurface => 0xffffff1a,
+            Self::OnMediaSurfaceHover => 0xffffff2c,
+            Self::OnMediaSurfaceStrong => 0xffffff30,
+            Self::OnMediaDivider => 0xffffff14,
+            Self::OnMediaBorder => 0xffffff24,
+            Self::OnMediaBorderMedium => 0xffffff44,
+            Self::OnMediaBorderStrong => 0xffffff66,
+            Self::OnMediaBorderHover => 0xffffffaa,
+            Self::OnMediaScrim => 0x090b106e,
+            Self::OnMediaHoverScrim => 0x00000038,
+            Self::OnMediaPillBg => 0x0b0d12cc,
+            Self::OnMediaPillHover => 0x1b1e28eb,
         }
     }
 }
@@ -589,6 +638,8 @@ pub const ACTION_SOFT: RgbaToken = RgbaToken::ActionSoft;
 pub const ACTION_BORDER: RgbaToken = RgbaToken::ActionBorder;
 pub const NOTICE: RgbToken = RgbToken::Notice;
 pub const NOTICE_FG: RgbToken = RgbToken::NoticeFg;
+pub const NOTICE_BORDER: RgbaToken = RgbaToken::NoticeBorder;
+pub const NOTICE_GLOW: RgbaToken = RgbaToken::NoticeGlow;
 pub const IMDB_GOLD: RgbToken = RgbToken::ImdbGold;
 pub const WARNING: RgbToken = RgbToken::Warning;
 pub const WARNING_SOFT: RgbaToken = RgbaToken::WarningSoft;
@@ -598,6 +649,30 @@ pub const DANGER_SOFT: RgbaToken = RgbaToken::DangerSoft;
 pub const DANGER_BORDER: RgbaToken = RgbaToken::DangerBorder;
 pub const FACEBOOK_BLUE: RgbToken = RgbToken::FacebookBlue;
 pub const REDDIT_ORANGE: RgbToken = RgbToken::RedditOrange;
+
+pub const ON_MEDIA_FG: RgbToken = RgbToken::OnMediaFg;
+pub const ON_MEDIA_CTA_BG: RgbToken = RgbToken::OnMediaCtaBg;
+pub const ON_MEDIA_CTA_FG: RgbToken = RgbToken::OnMediaCtaFg;
+pub const ON_MEDIA_CTA_HOVER: RgbToken = RgbToken::OnMediaCtaHover;
+pub const ON_MEDIA_CARD_BG: RgbToken = RgbToken::OnMediaCardBg;
+pub const ON_MEDIA_AVATAR_BG: RgbToken = RgbToken::OnMediaAvatarBg;
+pub const ON_MEDIA_FG_STRONG: RgbaToken = RgbaToken::OnMediaFgStrong;
+pub const ON_MEDIA_FG_SOFT: RgbaToken = RgbaToken::OnMediaFgSoft;
+pub const ON_MEDIA_FG_MUTED: RgbaToken = RgbaToken::OnMediaFgMuted;
+pub const ON_MEDIA_FG_SUBTLE: RgbaToken = RgbaToken::OnMediaFgSubtle;
+pub const ON_MEDIA_SURFACE_SUBTLE: RgbaToken = RgbaToken::OnMediaSurfaceSubtle;
+pub const ON_MEDIA_SURFACE: RgbaToken = RgbaToken::OnMediaSurface;
+pub const ON_MEDIA_SURFACE_HOVER: RgbaToken = RgbaToken::OnMediaSurfaceHover;
+pub const ON_MEDIA_SURFACE_STRONG: RgbaToken = RgbaToken::OnMediaSurfaceStrong;
+pub const ON_MEDIA_DIVIDER: RgbaToken = RgbaToken::OnMediaDivider;
+pub const ON_MEDIA_BORDER: RgbaToken = RgbaToken::OnMediaBorder;
+pub const ON_MEDIA_BORDER_MEDIUM: RgbaToken = RgbaToken::OnMediaBorderMedium;
+pub const ON_MEDIA_BORDER_STRONG: RgbaToken = RgbaToken::OnMediaBorderStrong;
+pub const ON_MEDIA_BORDER_HOVER: RgbaToken = RgbaToken::OnMediaBorderHover;
+pub const ON_MEDIA_SCRIM: RgbaToken = RgbaToken::OnMediaScrim;
+pub const ON_MEDIA_HOVER_SCRIM: RgbaToken = RgbaToken::OnMediaHoverScrim;
+pub const ON_MEDIA_PILL_BG: RgbaToken = RgbaToken::OnMediaPillBg;
+pub const ON_MEDIA_PILL_HOVER: RgbaToken = RgbaToken::OnMediaPillHover;
 
 pub fn c(color: impl IntoRgb) -> Rgba {
     rgb(color.into_rgb_u32())
