@@ -5594,7 +5594,9 @@ impl Session {
                         if summary.progress_updated > 0 || list_items_pulled > 0 {
                             self.hydrate_continue_watching_meta_if_needed();
                         }
-                        if summary.release_notifications_added > 0 {
+                        if summary.release_notifications_added > 0
+                            || summary.release_notifications_rearmed > 0
+                        {
                             self.check_release_notifications(None);
                         }
                         let updated = summary.progress_updated
@@ -5652,7 +5654,9 @@ impl Session {
                         self.hydrated_cw_meta.clear();
                         self.save();
                         self.hydrate_continue_watching_meta_if_needed();
-                        if summary.release_notifications_added > 0 {
+                        if summary.release_notifications_added > 0
+                            || summary.release_notifications_rearmed > 0
+                        {
                             self.check_release_notifications(None);
                         }
                         self.sync_status_text = Some("Synced".into());

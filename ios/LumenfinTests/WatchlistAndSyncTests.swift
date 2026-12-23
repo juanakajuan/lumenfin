@@ -1005,6 +1005,7 @@ final class WatchlistAndSyncTests: XCTestCase {
             )
         )
         XCTAssertEqual(reEnableLegacy.releaseNotificationsAdded, 0)
+        XCTAssertEqual(reEnableLegacy.releaseNotificationsRearmed, 1)
         XCTAssertFalse(store.releaseNotificationDelivered(for: legacyMovie))
         XCTAssertEqual(store.releaseNotificationStates["movie::tt_legacy"]?.updatedAtMs, 2_500)
 
@@ -1103,6 +1104,12 @@ final class WatchlistAndSyncTests: XCTestCase {
             cursor: 12,
             client: client
         )
+
+        let localMeta = MediaMeta(id: "file_1", kind: "local", name: "Local Video")
+        let localEnabled = await store.toggleReleaseNotifications(for: localMeta, nowMs: 4_500)
+        XCTAssertFalse(localEnabled)
+        XCTAssertTrue(store.releaseNotificationStates.isEmpty)
+        XCTAssertEqual(recorder.snapshot().count, 0)
 
         let movie = makeMovie(id: "tt_toggle_sync", name: "Sync Movie")
 

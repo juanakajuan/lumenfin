@@ -1390,6 +1390,9 @@ public final class AppStore {
 
     @discardableResult
     public func toggleReleaseNotifications(for meta: MediaMeta, nowMs: Int64? = nil) async -> Bool {
+        guard !meta.kind.isEmpty, meta.kind != "local", !meta.id.isEmpty else {
+            return false
+        }
         let key = DigitalReleaseNotificationEngine.libraryKey(kind: meta.kind, id: meta.id)
         let legacyColonKey = WatchlistConstants.savedMetaKey(kind: meta.kind, id: meta.id)
         let ts = Self.resolvedTimestampMs(nowMs)
@@ -2839,6 +2842,7 @@ public final class AppStore {
         public var listItemsAdded: Int = 0
         public var listItemsRemoved: Int = 0
         public var releaseNotificationsAdded: Int = 0
+        public var releaseNotificationsRearmed: Int = 0
         public var releaseNotificationsRemoved: Int = 0
     }
 
@@ -2928,10 +2932,15 @@ public final class AppStore {
             if listsChanged {
                 calendarLastUpdated = nil
             }
-            if summary.releaseNotificationsAdded > 0 || summary.releaseNotificationsRemoved > 0 {
+            if summary.releaseNotificationsAdded > 0
+                || summary.releaseNotificationsRearmed > 0
+                || summary.releaseNotificationsRemoved > 0
+            {
                 updateReleaseBackgroundRefreshSchedule()
             }
-            if summary.releaseNotificationsAdded > 0 && !addons.isEmpty {
+            if (summary.releaseNotificationsAdded > 0 || summary.releaseNotificationsRearmed > 0)
+                && !addons.isEmpty
+            {
                 Task { @MainActor [weak self] in
                     await self?.evaluateReleaseNotifications(force: true)
                 }
@@ -3743,8 +3752,9 @@ public final class AppStore {
                 let wasActive = releaseNotifications.contains(key) || releaseNotifications.contains(legacyColonKey)
                 releaseNotifications.remove(legacyColonKey)
                 releaseNotifications.insert(key)
-                notifiedReleases.remove(key)
-                notifiedReleases.remove(legacyColonKey)
+                let removedNotifiedCanonical = notifiedReleases.remove(key) != nil
+                let removedNotifiedLegacy = notifiedReleases.remove(legacyColonKey) != nil
+                let wasNotified = removedNotifiedCanonical || removedNotifiedLegacy
                 releaseNotificationStates[key] = ReleaseNotificationState(
                     kind: rec.kind,
                     metaId: rec.metaId,
@@ -3753,6 +3763,8 @@ public final class AppStore {
                 )
                 if !wasActive {
                     summary.releaseNotificationsAdded += 1
+                } else if wasNotified {
+                    summary.releaseNotificationsRearmed += 1
                 }
             }
         }

@@ -254,6 +254,7 @@ pub struct MergeSummary {
     pub list_items_added: usize,
     pub list_items_removed: usize,
     pub release_notifications_added: usize,
+    pub release_notifications_rearmed: usize,
     pub release_notifications_removed: usize,
 }
 
@@ -1172,7 +1173,7 @@ pub fn merge_remote(
         } else {
             ensure_remote_saved_meta(data, &rec.kind, &rec.meta_id, rec.title, rec.poster);
             let was_active = !data.release_notifications.insert(key.clone());
-            data.notified_releases.remove(&key);
+            let was_notified = data.notified_releases.remove(&key);
             data.release_notification_states.insert(
                 key,
                 ReleaseNotificationState {
@@ -1184,6 +1185,8 @@ pub fn merge_remote(
             );
             if !was_active {
                 summary.release_notifications_added += 1;
+            } else if was_notified {
+                summary.release_notifications_rearmed += 1;
             }
         }
     }
@@ -2476,6 +2479,7 @@ mod tests {
             }],
         );
         assert_eq!(re_enable.release_notifications_added, 0);
+        assert_eq!(re_enable.release_notifications_rearmed, 1);
         assert!(!device_b.release_notified("movie", "tt_active"));
         assert_eq!(
             device_b
