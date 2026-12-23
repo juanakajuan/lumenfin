@@ -30,17 +30,6 @@ public struct LibraryView: View {
         }
     }
 
-    private struct EpisodeTarget: Hashable {
-        let meta: MediaMeta
-        let initialEpisodeId: String?
-    }
-
-    private struct StreamPickerTarget: Identifiable, Hashable {
-        let id = UUID()
-        let meta: MediaMeta
-        let episode: VideoEpisode?
-    }
-
     @Environment(AppStore.self) private var store
     @Environment(AppNavigationRouter.self) private var router
 
@@ -183,7 +172,7 @@ public struct LibraryView: View {
             .navigationDestination(for: MediaMeta.self) { meta in
                 DetailView(meta: meta)
             }
-            .navigationDestination(for: EpisodeTarget.self) { target in
+            .navigationDestination(for: DetailRouteTarget.self) { target in
                 DetailView(meta: target.meta, initialEpisodeId: target.initialEpisodeId)
             }
             .sheet(item: $streamPickerTarget) { target in
@@ -495,15 +484,15 @@ public struct LibraryView: View {
                     selectedKindFilter = kind
                 } label: {
                     if effectiveKindFilter == kind {
-                        Label(Self.kindLabel(for: kind), systemImage: "checkmark")
+                        Label(MediaKindFormatter.label(for: kind), systemImage: "checkmark")
                     } else {
-                        Text(Self.kindLabel(for: kind))
+                        Text(MediaKindFormatter.label(for: kind))
                     }
                 }
             }
         } label: {
             Label(
-                Self.kindLabel(for: effectiveKindFilter),
+                MediaKindFormatter.label(for: effectiveKindFilter),
                 systemImage: effectiveKindFilter == "series" ? "tv" : "film"
             )
         }
@@ -692,7 +681,7 @@ public struct LibraryView: View {
                     .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .contextMenu {
                         Button {
-                            navigationPath.append(EpisodeTarget(meta: entry.meta, initialEpisodeId: entry.videoId))
+                            navigationPath.append(DetailRouteTarget(meta: entry.meta, initialEpisodeId: entry.videoId))
                         } label: {
                             Label("Details", systemImage: "info.circle")
                         }
@@ -850,7 +839,7 @@ public struct LibraryView: View {
             message = "All titles in \(activeListTitle) are already marked as watched."
             icon = "eye.slash"
         } else {
-            title = "No \(Self.kindLabel(for: effectiveKindFilter)) Titles"
+            title = "No \(MediaKindFormatter.label(for: effectiveKindFilter)) Titles"
             message = "No titles in \(activeListTitle) match the active type filter."
             icon = "line.3.horizontal.decrease.circle"
         }
@@ -885,18 +874,6 @@ public struct LibraryView: View {
             }
             .lumenfinButton(.primary)
             .padding(.top, 4)
-        }
-    }
-
-    private static func kindLabel(for kind: String) -> String {
-        switch kind.lowercased() {
-        case "all": return "All"
-        case "movie": return "Movie"
-        case "series": return "Series"
-        case "anime": return "Anime"
-        case "tv": return "TV"
-        case "channel": return "Channel"
-        default: return kind.capitalized
         }
     }
 }

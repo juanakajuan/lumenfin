@@ -1138,6 +1138,133 @@ final class WatchlistAndSyncTests: XCTestCase {
         XCTAssertEqual(disableNotifs.first?["updated_at_ms"] as? Int64, 6_000)
         XCTAssertEqual(store.currentSyncCursorForTesting, 12)
     }
+
+    func testSyncMeResponseDecodesWithAndWithoutExpiresAtMs() throws {
+        let withExpiryJSON = """
+        {
+          "account": { "id": "acc_1", "email": "user@example.com", "created_at_ms": 1000 },
+          "expires_at_ms": 999999
+        }
+        """
+        let decodedWithExpiry = try JSONDecoder().decode(
+            SyncMeResponse.self,
+            from: Data(withExpiryJSON.utf8)
+        )
+        XCTAssertEqual(decodedWithExpiry.account.id, "acc_1")
+        XCTAssertEqual(decodedWithExpiry.account.email, "user@example.com")
+        XCTAssertEqual(decodedWithExpiry.expiresAtMs, 999999)
+
+        let withoutExpiryJSON = """
+        {
+          "account": { "id": "acc_2", "email": "other@example.com", "created_at_ms": 2000 }
+        }
+        """
+        let decodedWithoutExpiry = try JSONDecoder().decode(
+            SyncMeResponse.self,
+            from: Data(withoutExpiryJSON.utf8)
+        )
+        XCTAssertEqual(decodedWithoutExpiry.account.id, "acc_2")
+        XCTAssertNil(decodedWithoutExpiry.expiresAtMs)
+
+        let nullExpiryJSON = """
+        {
+          "account": { "id": "acc_3", "email": "null@example.com", "created_at_ms": 3000 },
+          "expires_at_ms": null
+        }
+        """
+        let decodedNullExpiry = try JSONDecoder().decode(
+            SyncMeResponse.self,
+            from: Data(nullExpiryJSON.utf8)
+        )
+        XCTAssertEqual(decodedNullExpiry.account.id, "acc_3")
+        XCTAssertNil(decodedNullExpiry.expiresAtMs)
+    }
+
+    @MainActor
+    func testSyncProgressKeyDeduplicatesAcrossDifferingMetaIds() {
+        let localRecord = SyncProgressRecord(
+            kind: "series",
+            metaId: "kitsu:100",
+            videoId: "tt1234567:1:1",
+            title: "Show",
+            positionMs: 120_000,
+            durationMs: 1_800_000,
+            watched: false,
+            timesWatched: 0,
+            updatedAtMs: 1_000,
+            removed: false
+        )
+        let remoteRecord = SyncProgressRecord(
+            kind: "series",
+            metaId: "tt1234567",
+            videoId: "tt1234567:1:1",
+            title: "Show",
+            positionMs: 900_000,
+            durationMs: 1_800_000,
+            watched: false,
+            timesWatched: 0,
+            updatedAtMs: 2_000,
+            removed: false
+        )
+
+        XCTAssertEqual(localRecord.progressKey, "series::tt1234567:1:1")
+        XCTAssertEqual(remoteRecord.progressKey, localRecord.progressKey)
+
+        let merged = LumenfinSyncLogic.mergeProgress(local: [localRecord], remote: [remoteRecord])
+        XCTAssertEqual(merged.count, 1)
+        XCTAssertEqual(merged.first?.positionMs, 900_000)
+        XCTAssertEqual(merged.first?.metaId, "tt1234567")
+
+        let profileURL = makeTempProfileURL()
+        defer { try? FileManager.default.removeItem(at: profileURL.deletingLastPathComponent()) }
+        let store = AppStore(profileURL: profileURL)
+
+        let kitsuShow = makeSeries(id: "kitsu:100", name: "Show")
+        let ep = makeEpisode(id: "tt1234567:1:1", season: 1, episode: 1, title: "Pilot", released: "2026-01-01")
+        store.recordProgress(
+            meta: kitsuShow,
+            episode: ep,
+            stream: makeStream(),
+            positionSeconds: 120,
+            durationSeconds: 1800,
+            watched: false
+        )
+        XCTAssertEqual(store.history.count, 1)
+
+        let futureMs = Int64(Date().timeIntervalSince1970 * 1000) + 60_000
+        let newerRemote = SyncProgressRecord(
+            kind: "series",
+            metaId: "tt1234567",
+            videoId: "tt1234567:1:1",
+            title: "Show",
+            positionMs: 1_100_000,
+            durationMs: 1_800_000,
+            watched: false,
+            timesWatched: 0,
+            updatedAtMs: futureMs,
+            removed: false
+        )
+        let summary = store.applySyncPull(SyncPullResponse(cursor: 5, progress: [newerRemote]))
+        XCTAssertEqual(summary.progressUpdated, 1)
+        XCTAssertEqual(store.history.count, 1)
+        XCTAssertEqual(store.history.first?.positionSeconds, 1100)
+
+        let removeRemote = SyncProgressRecord(
+            kind: "series",
+            metaId: "tt1234567",
+            videoId: "tt1234567:1:1",
+            title: "Show",
+            positionMs: 1_100_000,
+            durationMs: 1_800_000,
+            watched: false,
+            timesWatched: 0,
+            updatedAtMs: futureMs + 1_000,
+            removed: true
+        )
+        let removeSummary = store.applySyncPull(SyncPullResponse(cursor: 6, progress: [removeRemote]))
+        XCTAssertEqual(removeSummary.progressRemoved, 1)
+        XCTAssertTrue(store.history.isEmpty)
+    }
 }
 
 private final class MockSyncURLProtocol: URLProtocol, @unchecked Sendable {

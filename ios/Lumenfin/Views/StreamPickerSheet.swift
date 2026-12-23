@@ -154,8 +154,7 @@ public struct StreamPickerSheet: View {
                 contentView
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .navigationTitle(meta.name)
-            .navigationBarTitleDisplayMode(.inline)
+            .lumenfinSheetChrome(title: meta.name)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close", systemImage: "xmark") { dismiss() }
@@ -192,7 +191,7 @@ public struct StreamPickerSheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .preferredColorScheme(.dark)
+        .lumenfinSheetColorScheme()
         .task(id: reloadToken) {
             await loadStreams()
         }

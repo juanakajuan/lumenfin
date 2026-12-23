@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import XCTest
 
 final class ThemeAndI18nTests: XCTestCase {
@@ -51,6 +52,23 @@ final class ThemeAndI18nTests: XCTestCase {
 
         state.apply(themeId: "nonexistent")
         XCTAssertEqual(state.activeTheme, .monochrome)
+    }
+
+    @MainActor
+    func testPaperThemeUsesLightPreferredColorSchemeAndDarkThemesUseDark() {
+        let state = AppThemeState.shared
+        let previous = state.activeTheme
+        defer { state.activeTheme = previous }
+
+        state.activeTheme = .paper
+        XCTAssertTrue(LumenfinTheme.isLight)
+        XCTAssertEqual(LumenfinTheme.preferredColorScheme, .light)
+
+        for theme in AppThemeId.allCases where theme != .paper {
+            state.activeTheme = theme
+            XCTAssertFalse(LumenfinTheme.isLight)
+            XCTAssertEqual(LumenfinTheme.preferredColorScheme, .dark)
+        }
     }
 
     func testInterfaceLanguageCodesRoundTrip() {

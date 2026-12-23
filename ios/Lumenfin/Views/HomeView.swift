@@ -6,17 +6,6 @@ public struct HomeView: View {
         case continueWatching
     }
 
-    private struct DetailTarget: Hashable {
-        let meta: MediaMeta
-        let initialEpisodeId: String?
-    }
-
-    private struct StreamPickerTarget: Identifiable, Hashable {
-        let id = UUID()
-        let meta: MediaMeta
-        let episode: VideoEpisode?
-    }
-
     @Environment(AppStore.self) private var store
     @Environment(AppNavigationRouter.self) private var router
 
@@ -113,14 +102,14 @@ public struct HomeView: View {
             .navigationDestination(for: MediaMeta.self) { meta in
                 DetailView(meta: meta)
             }
-            .navigationDestination(for: DetailTarget.self) { target in
+            .navigationDestination(for: DetailRouteTarget.self) { target in
                 DetailView(meta: target.meta, initialEpisodeId: target.initialEpisodeId)
             }
             .navigationDestination(for: HomeRoute.self) { route in
                 switch route {
                 case .continueWatching:
                     ContinueWatchingListView { meta, episodeId in
-                        navigationPath.append(DetailTarget(meta: meta, initialEpisodeId: episodeId))
+                        navigationPath.append(DetailRouteTarget(meta: meta, initialEpisodeId: episodeId))
                     }
                 }
             }
@@ -231,7 +220,7 @@ public struct HomeView: View {
                         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .contextMenu {
                             Button {
-                                navigationPath.append(DetailTarget(meta: entry.meta, initialEpisodeId: entry.videoId))
+                                navigationPath.append(DetailRouteTarget(meta: entry.meta, initialEpisodeId: entry.videoId))
                             } label: {
                                 Label("Details", systemImage: "info.circle")
                             }
@@ -385,7 +374,7 @@ public struct HomeView: View {
     }
 
     private func formattedShelfTitle(rail: CatalogRail, option: DiscoverCatalogOption?) -> String {
-        let kindLabel = Self.normalizedKindLabel(rail.kind)
+        let kindLabel = MediaKindFormatter.label(for: rail.kind)
         if let option {
             let trimmed = option.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
@@ -399,16 +388,6 @@ public struct HomeView: View {
             return cleaned
         }
         return "\(cleaned) – \(kindLabel)"
-    }
-
-    private static func normalizedKindLabel(_ kind: String) -> String {
-        switch kind.lowercased() {
-        case "tv": return "TV"
-        case "movie": return "Movie"
-        case "series": return "Series"
-        case "channel": return "Channel"
-        default: return kind.capitalized
-        }
     }
 
     private func retryShelf(rail: CatalogRail, option: DiscoverCatalogOption?) {
@@ -552,21 +531,10 @@ public struct HomeView: View {
 }
 
 public struct ContinueWatchingListView: View {
-    private struct EpisodeTarget: Hashable {
-        let meta: MediaMeta
-        let initialEpisodeId: String?
-    }
-
-    private struct StreamPickerTarget: Identifiable, Hashable {
-        let id = UUID()
-        let meta: MediaMeta
-        let episode: VideoEpisode?
-    }
-
     @Environment(AppStore.self) private var store
 
     private let onOpenDetails: ((MediaMeta, String?) -> Void)?
-    @State private var fallbackDetailTarget: EpisodeTarget?
+    @State private var fallbackDetailTarget: DetailRouteTarget?
     @State private var streamPickerTarget: StreamPickerTarget?
 
     private let columns: [GridItem] = [
@@ -598,7 +566,7 @@ public struct ContinueWatchingListView: View {
         if let onOpenDetails {
             onOpenDetails(entry.meta, entry.videoId)
         } else {
-            fallbackDetailTarget = EpisodeTarget(meta: entry.meta, initialEpisodeId: entry.videoId)
+            fallbackDetailTarget = DetailRouteTarget(meta: entry.meta, initialEpisodeId: entry.videoId)
         }
     }
 

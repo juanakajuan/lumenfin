@@ -70,6 +70,7 @@ public struct PlayerTelemetryOverlay: View {
             }
         }
 
+        @MainActor
         var color: Color {
             switch self {
             case .paused: return LumenfinTheme.fgSecondary
@@ -80,6 +81,7 @@ public struct PlayerTelemetryOverlay: View {
             }
         }
 
+        @MainActor
         var background: Color {
             switch self {
             case .paused: return LumenfinTheme.surfaceStrong

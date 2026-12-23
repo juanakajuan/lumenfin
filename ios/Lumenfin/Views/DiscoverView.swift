@@ -15,19 +15,7 @@ public struct DiscoverView: View {
     @State private var selectedCatalogId: String = ""
     @State private var selectedGenre: String?
     @State private var reloadToken: Int = 0
-
-    private static let scrollTopAnchorId = "discover-scroll-top"
-
-    @State private var items: [MediaMeta] = []
-    @State private var skip: Int = 0
-    @State private var canLoadMore: Bool = false
-    @State private var isLoadingInitial: Bool = false
-    @State private var isLoadingMore: Bool = false
-    @State private var errorMessage: String?
-    @State private var loadMoreError: String?
-    @State private var requestGeneration: Int = 0
-    @State private var loadMoreTask: Task<Void, Never>?
-    @State private var loadState = CatalogQueryLoadState<QueryKey>()
+    @State private var loader = PaginatedCatalogLoader<QueryKey>()
 
     public init() {}
 
@@ -93,107 +81,45 @@ public struct DiscoverView: View {
                 VStack(spacing: 0) {
                     discoverHeader
 
-                    ScrollViewReader { scrollProxy in
-                        ScrollView(.vertical, showsIndicators: false) {
-                            VStack(spacing: 0) {
-                                Color.clear
-                                    .frame(height: 0)
-                                    .id(Self.scrollTopAnchorId)
-
-                                VStack(alignment: .leading, spacing: 18) {
-                                    if let errorMessage {
-                                        DiscoverErrorBanner(message: errorMessage) {
-                                            reloadToken += 1
-                                        }
-                                    }
-
-                                    if activeCatalog == nil {
-                                        if store.isLoadingBoard {
-                                            DiscoverSkeletonGrid()
-                                        } else {
-                                            DiscoverEmptyCard(
-                                                icon: "safari.fill",
-                                                title: "No Catalogs Available",
-                                                subtitle: "Install a catalog add-on or refresh to browse movies and series.",
-                                                actionTitle: "Refresh Catalogs"
-                                            ) {
-                                                Task {
-                                                    await store.bootstrap()
-                                                    reloadToken += 1
-                                                }
-                                            }
-                                        }
-                                    } else if isLoadingInitial && items.isEmpty {
-                                        DiscoverSkeletonGrid()
-                                    } else if items.isEmpty && errorMessage == nil {
-                                        DiscoverEmptyCard(
-                                            icon: "film.stack",
-                                            title: "Nothing in This Catalog",
-                                            subtitle: emptyCatalogSubtitle,
-                                            actionTitle: effectiveGenre != nil && !isGenreRequired ? "Show All Genres" : L10n.tr(.downloadsRetry)
-                                        ) {
-                                            if effectiveGenre != nil && !isGenreRequired {
-                                                selectedGenre = nil
-                                            } else {
-                                                reloadToken += 1
-                                            }
-                                        }
-                                    } else {
-                                        DiscoverPosterGrid(
-                                            items: items,
-                                            canLoadMore: canLoadMore,
-                                            isLoadingMore: isLoadingMore,
-                                            loadMoreError: loadMoreError,
-                                            onItemAppear: { meta in
-                                                triggerPaginationIfNeeded(for: meta)
-                                            },
-                                            onLoadMore: {
-                                                startLoadMore()
-                                            }
-                                        )
+                    PaginatedCatalogGridView(
+                        loader: loader,
+                        option: activeCatalog,
+                        genre: effectiveGenre,
+                        queryKey: queryKey,
+                        scrollTopAnchorId: "discover-scroll-top",
+                        topPadding: 10,
+                        onRetryInitial: { reloadToken += 1 },
+                        onRefreshWithoutCatalog: { await store.refreshBoard() }
+                    ) {
+                        if activeCatalog == nil {
+                            if store.isLoadingBoard {
+                                DiscoverSkeletonGrid()
+                            } else {
+                                DiscoverEmptyCard(
+                                    icon: "safari.fill",
+                                    title: "No Catalogs Available",
+                                    subtitle: "Install a catalog add-on or refresh to browse movies and series.",
+                                    actionTitle: "Refresh Catalogs"
+                                ) {
+                                    Task {
+                                        await store.bootstrap()
+                                        reloadToken += 1
                                     }
                                 }
-                                .padding(.horizontal, 16)
-                                .padding(.top, 10)
-                                .padding(.bottom, 20)
                             }
-                        }
-                        .refreshable {
-                            if let catalog = activeCatalog {
-                                await loadInitialPage(
-                                    for: catalog,
-                                    genre: effectiveGenre,
-                                    queryKey: queryKey,
-                                    showSkeleton: false
-                                )
-                            } else {
-                                await store.refreshBoard()
+                        } else {
+                            DiscoverEmptyCard(
+                                icon: "film.stack",
+                                title: "Nothing in This Catalog",
+                                subtitle: emptyCatalogSubtitle,
+                                actionTitle: effectiveGenre != nil && !isGenreRequired ? "Show All Genres" : L10n.tr(.downloadsRetry)
+                            ) {
+                                if effectiveGenre != nil && !isGenreRequired {
+                                    selectedGenre = nil
+                                } else {
+                                    reloadToken += 1
+                                }
                             }
-                        }
-                        .task(id: queryKey) {
-                            guard let catalog = activeCatalog else {
-                                loadMoreTask?.cancel()
-                                loadState.reset()
-                                items = []
-                                skip = 0
-                                canLoadMore = false
-                                errorMessage = nil
-                                loadMoreError = nil
-                                isLoadingInitial = false
-                                return
-                            }
-                            guard case .load(let resetScrollToTop) = loadState.action(for: queryKey) else {
-                                return
-                            }
-                            if resetScrollToTop {
-                                scrollProxy.scrollTo(Self.scrollTopAnchorId, anchor: .top)
-                            }
-                            await loadInitialPage(
-                                for: catalog,
-                                genre: effectiveGenre,
-                                queryKey: queryKey,
-                                showSkeleton: true
-                            )
                         }
                     }
                 }
@@ -214,11 +140,6 @@ public struct DiscoverView: View {
             }
             .onChange(of: router.pendingDiscoverGenre) { _, _ in
                 consumePendingNavigation()
-            }
-            .onDisappear {
-                loadMoreTask?.cancel()
-                loadMoreTask = nil
-                isLoadingMore = false
             }
         }
     }
@@ -264,14 +185,14 @@ public struct DiscoverView: View {
                     selectedGenre = nil
                 } label: {
                     if kind == activeType {
-                        Label(DiscoverFormatting.typeLabel(for: kind), systemImage: "checkmark")
+                        Label(MediaKindFormatter.label(for: kind), systemImage: "checkmark")
                     } else {
-                        Text(DiscoverFormatting.typeLabel(for: kind))
+                        Text(MediaKindFormatter.label(for: kind))
                     }
                 }
             }
         } label: {
-            Label(activeType.map(DiscoverFormatting.typeLabel(for:)) ?? "Type",
+            Label(activeType.map(MediaKindFormatter.label(for:)) ?? "Type",
                   systemImage: activeType?.lowercased() == "series" ? "tv" : "film")
         }
         .lumenfinButton(.secondary, size: .small)
@@ -397,109 +318,6 @@ public struct DiscoverView: View {
         router.pendingDiscoverKind = nil
         router.pendingDiscoverGenre = nil
     }
-
-    private func loadInitialPage(
-        for option: DiscoverCatalogOption,
-        genre: String?,
-        queryKey: QueryKey,
-        showSkeleton: Bool
-    ) async {
-        loadMoreTask?.cancel()
-        loadMoreTask = nil
-        requestGeneration += 1
-        let generation = requestGeneration
-
-        loadState.beginLoad(for: queryKey, clearsExistingItems: showSkeleton)
-        if showSkeleton {
-            items = []
-        }
-        isLoadingInitial = true
-        isLoadingMore = false
-        errorMessage = nil
-        loadMoreError = nil
-
-        do {
-            let page = try await store.fetchDiscoverCatalog(
-                option: option,
-                genre: genre,
-                skip: 0
-            )
-            guard !Task.isCancelled, generation == requestGeneration else { return }
-
-            let unique = DiscoverPagination.deduplicated(page)
-            items = unique
-            skip = page.count
-            canLoadMore = DiscoverPagination.shouldOfferNextPage(
-                catalog: option.catalog,
-                rawPageCount: page.count,
-                addedCount: unique.count
-            )
-            loadState.markLoaded(queryKey)
-        } catch is CancellationError {
-            if generation == requestGeneration {
-                isLoadingInitial = false
-            }
-            return
-        } catch {
-            guard generation == requestGeneration else { return }
-            errorMessage = error.localizedDescription
-            canLoadMore = false
-        }
-
-        if generation == requestGeneration {
-            isLoadingInitial = false
-        }
-    }
-
-    private func triggerPaginationIfNeeded(for meta: MediaMeta) {
-        guard canLoadMore, !isLoadingInitial, !isLoadingMore, loadMoreError == nil else { return }
-        if items.suffix(6).contains(where: { $0.id == meta.id }) {
-            startLoadMore()
-        }
-    }
-
-    private func startLoadMore() {
-        guard canLoadMore, !isLoadingInitial, !isLoadingMore, let option = activeCatalog else { return }
-        let genre = effectiveGenre
-        let nextSkip = skip
-        let generation = requestGeneration
-
-        isLoadingMore = true
-        loadMoreError = nil
-
-        loadMoreTask?.cancel()
-        loadMoreTask = Task {
-            do {
-                let page = try await store.fetchDiscoverCatalog(
-                    option: option,
-                    genre: genre,
-                    skip: nextSkip
-                )
-                guard !Task.isCancelled, generation == requestGeneration else { return }
-
-                let merged = DiscoverPagination.appendUnique(page, to: items)
-                items = merged.items
-                skip = nextSkip + page.count
-                canLoadMore = DiscoverPagination.shouldOfferNextPage(
-                    catalog: option.catalog,
-                    rawPageCount: page.count,
-                    addedCount: merged.addedCount
-                )
-            } catch is CancellationError {
-                if generation == requestGeneration {
-                    isLoadingMore = false
-                }
-                return
-            } catch {
-                guard generation == requestGeneration else { return }
-                loadMoreError = error.localizedDescription
-            }
-
-            if generation == requestGeneration {
-                isLoadingMore = false
-            }
-        }
-    }
 }
 
 public struct CatalogGridView: View {
@@ -508,49 +326,25 @@ public struct CatalogGridView: View {
         let reloadToken: Int
     }
 
-    private static let scrollTopAnchorId = "catalog-grid-scroll-top"
-
-    @Environment(AppStore.self) private var store
-
     public let option: DiscoverCatalogOption
 
     @State private var selectedGenre: String?
     @State private var reloadToken: Int = 0
-    @State private var loadState: CatalogQueryLoadState<QueryKey>
-
-    @State private var items: [MediaMeta]
-    @State private var skip: Int
-    @State private var canLoadMore: Bool
-    @State private var isLoadingInitial: Bool
-    @State private var isLoadingMore: Bool = false
-    @State private var errorMessage: String?
-    @State private var loadMoreError: String?
-    @State private var requestGeneration: Int = 0
-    @State private var loadMoreTask: Task<Void, Never>?
+    @State private var loader: PaginatedCatalogLoader<QueryKey>
 
     public init(option: DiscoverCatalogOption, initialItems: [MediaMeta] = []) {
         self.option = option
-        let seeded = DiscoverPagination.deduplicated(initialItems)
         let genreRequired = option.catalog.required.contains {
             $0.caseInsensitiveCompare("genre") == .orderedSame
         }
-        let hasInitialSeed = !genreRequired && !seeded.isEmpty
-        self._loadState = State(
-            initialValue: CatalogQueryLoadState(
-                seededKey: hasInitialSeed ? QueryKey(genre: nil, reloadToken: 0) : nil
+        let seededKey: QueryKey? = genreRequired ? nil : QueryKey(genre: nil, reloadToken: 0)
+        self._loader = State(
+            initialValue: PaginatedCatalogLoader(
+                seededKey: seededKey,
+                seededCatalog: option.catalog,
+                initialItems: initialItems
             )
         )
-        self._items = State(initialValue: hasInitialSeed ? seeded : [])
-        self._skip = State(initialValue: hasInitialSeed ? initialItems.count : 0)
-        self._canLoadMore = State(
-            initialValue: hasInitialSeed
-                && DiscoverPagination.shouldOfferNextPage(
-                    catalog: option.catalog,
-                    rawPageCount: initialItems.count,
-                    addedCount: seeded.count
-                )
-        )
-        self._isLoadingInitial = State(initialValue: !hasInitialSeed)
     }
 
     private var genres: [String] {
@@ -587,68 +381,28 @@ public struct CatalogGridView: View {
                     genreFilterRow
                 }
 
-                ScrollViewReader { scrollProxy in
-                    ScrollView(.vertical, showsIndicators: false) {
-                        VStack(spacing: 0) {
-                            Color.clear
-                                .frame(height: 0)
-                                .id(Self.scrollTopAnchorId)
-
-                            VStack(alignment: .leading, spacing: 18) {
-                                if let errorMessage {
-                                    DiscoverErrorBanner(message: errorMessage) {
-                                        reloadToken += 1
-                                    }
-                                }
-
-                                if isLoadingInitial && items.isEmpty {
-                                    DiscoverSkeletonGrid()
-                                } else if items.isEmpty && errorMessage == nil {
-                                    DiscoverEmptyCard(
-                                        icon: "film.stack",
-                                        title: "No Titles Found",
-                                        subtitle: effectiveGenre != nil
-                                            ? "No titles matched \(effectiveGenre ?? ""). Try another genre."
-                                            : "This catalog returned no titles right now.",
-                                        actionTitle: effectiveGenre != nil && !isGenreRequired ? "Show All" : L10n.tr(.downloadsRetry)
-                                    ) {
-                                        if effectiveGenre != nil && !isGenreRequired {
-                                            selectedGenre = nil
-                                        } else {
-                                            reloadToken += 1
-                                        }
-                                    }
-                                } else {
-                                    DiscoverPosterGrid(
-                                        items: items,
-                                        canLoadMore: canLoadMore,
-                                        isLoadingMore: isLoadingMore,
-                                        loadMoreError: loadMoreError,
-                                        onItemAppear: { meta in
-                                            triggerPaginationIfNeeded(for: meta)
-                                        },
-                                        onLoadMore: {
-                                            startLoadMore()
-                                        }
-                                    )
-                                }
-                            }
-                            .padding(.horizontal, 16)
-                            .padding(.top, 12)
-                            .padding(.bottom, 20)
+                PaginatedCatalogGridView(
+                    loader: loader,
+                    option: option,
+                    genre: effectiveGenre,
+                    queryKey: queryKey,
+                    scrollTopAnchorId: "catalog-grid-scroll-top",
+                    topPadding: 12,
+                    onRetryInitial: { reloadToken += 1 }
+                ) {
+                    DiscoverEmptyCard(
+                        icon: "film.stack",
+                        title: "No Titles Found",
+                        subtitle: effectiveGenre != nil
+                            ? "No titles matched \(effectiveGenre ?? ""). Try another genre."
+                            : "This catalog returned no titles right now.",
+                        actionTitle: effectiveGenre != nil && !isGenreRequired ? "Show All" : L10n.tr(.downloadsRetry)
+                    ) {
+                        if effectiveGenre != nil && !isGenreRequired {
+                            selectedGenre = nil
+                        } else {
+                            reloadToken += 1
                         }
-                    }
-                    .refreshable {
-                        await loadInitialPage(genre: effectiveGenre, queryKey: queryKey, showSkeleton: false)
-                    }
-                    .task(id: queryKey) {
-                        guard case .load(let resetScrollToTop) = loadState.action(for: queryKey) else {
-                            return
-                        }
-                        if resetScrollToTop {
-                            scrollProxy.scrollTo(Self.scrollTopAnchorId, anchor: .top)
-                        }
-                        await loadInitialPage(genre: effectiveGenre, queryKey: queryKey, showSkeleton: true)
                     }
                 }
             }
@@ -657,11 +411,6 @@ public struct CatalogGridView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .toolbarColorScheme(LumenfinTheme.preferredColorScheme, for: .navigationBar)
-        .onDisappear {
-            loadMoreTask?.cancel()
-            loadMoreTask = nil
-            isLoadingMore = false
-        }
     }
 
     private var genreFilterRow: some View {
@@ -689,154 +438,100 @@ public struct CatalogGridView: View {
             .lumenfinButton(isSelected ? .primary : .secondary, size: .small)
             .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
+}
 
-    private func loadInitialPage(genre: String?, queryKey: QueryKey, showSkeleton: Bool) async {
-        loadMoreTask?.cancel()
-        loadMoreTask = nil
-        requestGeneration += 1
-        let generation = requestGeneration
+private struct PaginatedCatalogGridView<QueryKey: Hashable & Sendable, EmptyContent: View>: View {
+    @Environment(AppStore.self) private var store
 
-        loadState.beginLoad(for: queryKey, clearsExistingItems: showSkeleton)
-        if showSkeleton {
-            items = []
-        }
-        isLoadingInitial = true
-        isLoadingMore = false
-        errorMessage = nil
-        loadMoreError = nil
+    let loader: PaginatedCatalogLoader<QueryKey>
+    let option: DiscoverCatalogOption?
+    let genre: String?
+    let queryKey: QueryKey
+    let scrollTopAnchorId: String
+    let topPadding: CGFloat
+    let onRetryInitial: () -> Void
+    var onRefreshWithoutCatalog: (@MainActor () async -> Void)? = nil
+    @ViewBuilder let emptyContent: () -> EmptyContent
 
-        do {
-            let page = try await store.fetchDiscoverCatalog(
-                option: option,
-                genre: genre,
-                skip: 0
-            )
-            guard !Task.isCancelled, generation == requestGeneration else { return }
+    var body: some View {
+        ScrollViewReader { scrollProxy in
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 0) {
+                    Color.clear
+                        .frame(height: 0)
+                        .id(scrollTopAnchorId)
 
-            let unique = DiscoverPagination.deduplicated(page)
-            items = unique
-            skip = page.count
-            canLoadMore = DiscoverPagination.shouldOfferNextPage(
-                catalog: option.catalog,
-                rawPageCount: page.count,
-                addedCount: unique.count
-            )
-            loadState.markLoaded(queryKey)
-        } catch is CancellationError {
-            if generation == requestGeneration {
-                isLoadingInitial = false
-            }
-            return
-        } catch {
-            guard generation == requestGeneration else { return }
-            errorMessage = error.localizedDescription
-            canLoadMore = false
-        }
+                    VStack(alignment: .leading, spacing: 18) {
+                        if let errorMessage = loader.errorMessage {
+                            DiscoverErrorBanner(message: errorMessage, onRetry: onRetryInitial)
+                        }
 
-        if generation == requestGeneration {
-            isLoadingInitial = false
-        }
-    }
-
-    private func triggerPaginationIfNeeded(for meta: MediaMeta) {
-        guard canLoadMore, !isLoadingInitial, !isLoadingMore, loadMoreError == nil else { return }
-        if items.suffix(6).contains(where: { $0.id == meta.id }) {
-            startLoadMore()
-        }
-    }
-
-    private func startLoadMore() {
-        guard canLoadMore, !isLoadingInitial, !isLoadingMore else { return }
-        let genre = effectiveGenre
-        let nextSkip = skip
-        let generation = requestGeneration
-
-        isLoadingMore = true
-        loadMoreError = nil
-
-        loadMoreTask?.cancel()
-        loadMoreTask = Task {
-            do {
-                let page = try await store.fetchDiscoverCatalog(
-                    option: option,
-                    genre: genre,
-                    skip: nextSkip
-                )
-                guard !Task.isCancelled, generation == requestGeneration else { return }
-
-                let merged = DiscoverPagination.appendUnique(page, to: items)
-                items = merged.items
-                skip = nextSkip + page.count
-                canLoadMore = DiscoverPagination.shouldOfferNextPage(
-                    catalog: option.catalog,
-                    rawPageCount: page.count,
-                    addedCount: merged.addedCount
-                )
-            } catch is CancellationError {
-                if generation == requestGeneration {
-                    isLoadingMore = false
+                        if option == nil {
+                            emptyContent()
+                        } else if loader.isLoadingInitial && loader.items.isEmpty {
+                            DiscoverSkeletonGrid()
+                        } else if loader.items.isEmpty && loader.errorMessage == nil {
+                            emptyContent()
+                        } else if let option {
+                            DiscoverPosterGrid(
+                                items: loader.items,
+                                canLoadMore: loader.canLoadMore,
+                                isLoadingMore: loader.isLoadingMore,
+                                loadMoreError: loader.loadMoreError,
+                                onItemAppear: { meta in
+                                    loader.triggerPaginationIfNeeded(for: meta, catalog: option.catalog) { skip in
+                                        try await store.fetchDiscoverCatalog(option: option, genre: genre, skip: skip)
+                                    }
+                                },
+                                onLoadMore: {
+                                    loader.startLoadMore(catalog: option.catalog) { skip in
+                                        try await store.fetchDiscoverCatalog(option: option, genre: genre, skip: skip)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, topPadding)
+                    .padding(.bottom, 20)
                 }
-                return
-            } catch {
-                guard generation == requestGeneration else { return }
-                loadMoreError = error.localizedDescription
             }
-
-            if generation == requestGeneration {
-                isLoadingMore = false
+            .refreshable {
+                if let option {
+                    await loader.loadInitialPage(
+                        catalog: option.catalog,
+                        queryKey: queryKey,
+                        showSkeleton: false
+                    ) { skip in
+                        try await store.fetchDiscoverCatalog(option: option, genre: genre, skip: skip)
+                    }
+                } else {
+                    await onRefreshWithoutCatalog?()
+                }
+            }
+            .task(id: queryKey) {
+                guard let option else {
+                    loader.reset()
+                    return
+                }
+                guard case .load(let resetScrollToTop) = loader.action(for: queryKey) else {
+                    return
+                }
+                if resetScrollToTop {
+                    scrollProxy.scrollTo(scrollTopAnchorId, anchor: .top)
+                }
+                await loader.loadInitialPage(
+                    catalog: option.catalog,
+                    queryKey: queryKey,
+                    showSkeleton: true
+                ) { skip in
+                    try await store.fetchDiscoverCatalog(option: option, genre: genre, skip: skip)
+                }
+            }
+            .onDisappear {
+                loader.cancelPendingLoadMore()
             }
         }
-    }
-}
-
-private enum DiscoverFormatting {
-    static func typeLabel(for kind: String) -> String {
-        switch kind.lowercased() {
-        case "tv":
-            return "TV"
-        case "movie":
-            return "Movie"
-        case "series":
-            return "Series"
-        case "channel":
-            return "Channel"
-        default:
-            return kind.capitalized
-        }
-    }
-}
-
-private enum DiscoverPagination {
-    private static let fullPageHeuristicCount = 20
-
-    static func deduplicated(_ metas: [MediaMeta]) -> [MediaMeta] {
-        var seen = Set<String>()
-        var result: [MediaMeta] = []
-        result.reserveCapacity(metas.count)
-        for meta in metas where seen.insert(meta.id).inserted {
-            result.append(meta)
-        }
-        return result
-    }
-
-    static func appendUnique(_ page: [MediaMeta], to existing: [MediaMeta]) -> (items: [MediaMeta], addedCount: Int) {
-        var seen = Set(existing.map(\.id))
-        var merged = existing
-        var addedCount = 0
-        for meta in page where seen.insert(meta.id).inserted {
-            merged.append(meta)
-            addedCount += 1
-        }
-        return (merged, addedCount)
-    }
-
-    static func shouldOfferNextPage(
-        catalog: AddonCatalog,
-        rawPageCount: Int,
-        addedCount: Int
-    ) -> Bool {
-        guard rawPageCount > 0, addedCount > 0 else { return false }
-        return catalog.paginate || rawPageCount >= fullPageHeuristicCount
     }
 }
 

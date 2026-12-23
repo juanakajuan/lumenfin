@@ -706,7 +706,7 @@ public final class DownloadManager {
         episode: VideoEpisode?,
         stream: StreamSource
     ) -> DownloadItem? {
-        guard Self.isSupportedDownloadURL(stream.url) else {
+        guard stream.url.isHTTPOrHTTPS else {
             return nil
         }
         if let existing = items.first(where: { $0.sourceURL == stream.url && $0.status.isInProgress }) {
@@ -752,7 +752,7 @@ public final class DownloadManager {
         episode: VideoEpisode?,
         subtitle: SubtitleTrack
     ) -> DownloadItem? {
-        guard Self.isSupportedDownloadURL(subtitle.url) else {
+        guard subtitle.url.isHTTPOrHTTPS else {
             return nil
         }
         if let existing = items.first(where: { $0.sourceURL == subtitle.url && $0.status.isInProgress }) {
@@ -817,7 +817,7 @@ public final class DownloadManager {
         guard !items[index].status.isInProgress else {
             return
         }
-        guard Self.isSupportedDownloadURL(items[index].sourceURL) else {
+        guard items[index].sourceURL.isHTTPOrHTTPS else {
             items[index].status = .failed("Unsupported download URL.")
             persistItems()
             return
@@ -1067,13 +1067,6 @@ public final class DownloadManager {
         let parentDir = persistenceURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
         try? data.write(to: persistenceURL, options: .atomic)
-    }
-
-    private static func isSupportedDownloadURL(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased() else {
-            return false
-        }
-        return scheme == "http" || scheme == "https"
     }
 
     private static func displayTitle(meta: MediaMeta, episode: VideoEpisode?) -> String {

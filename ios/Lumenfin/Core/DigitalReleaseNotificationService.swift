@@ -231,39 +231,9 @@ public enum DigitalReleaseNotificationEngine: Sendable {
             return []
         }
 
-        var results: [(index: Int, availability: ReleaseAvailability)] = []
-        await withTaskGroup(of: (Int, ReleaseAvailability?).self) { group in
-            var nextIndex = 0
-            let initialBatch = min(maxConcurrentTargetProbes, targets.count)
-
-            for _ in 0..<initialBatch {
-                let index = nextIndex
-                let target = targets[index]
-                nextIndex += 1
-                group.addTask {
-                    let availability = await probeTarget(target, addons: addons, client: client)
-                    return (index, availability)
-                }
-            }
-
-            for await (index, availability) in group {
-                if let availability {
-                    results.append((index, availability))
-                }
-                if !Task.isCancelled, nextIndex < targets.count {
-                    let upcomingIndex = nextIndex
-                    let target = targets[upcomingIndex]
-                    nextIndex += 1
-                    group.addTask {
-                        let nextAvailability = await probeTarget(target, addons: addons, client: client)
-                        return (upcomingIndex, nextAvailability)
-                    }
-                }
-            }
+        return await targets.concurrentCompactMap(maxConcurrency: maxConcurrentTargetProbes) { target in
+            await probeTarget(target, addons: addons, client: client)
         }
-
-        results.sort { $0.index < $1.index }
-        return results.map(\.availability)
     }
 
     private static func probeTarget(

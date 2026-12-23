@@ -200,12 +200,12 @@ public enum CalendarEngine {
     public static let maxSeriesFetch = 40
     public static let maxConcurrentFetches = 4
 
-    private struct PairKey: Hashable, Sendable {
+    struct PairKey: Hashable, Sendable {
         let first: String
         let second: String
     }
 
-    private static func watchedKeys(from history: [WatchHistoryEntry]) -> Set<PairKey> {
+    static func watchedKeys(from history: [WatchHistoryEntry]) -> Set<PairKey> {
         var keys = Set<PairKey>()
         for entry in history where entry.watched {
             keys.insert(PairKey(first: entry.meta.kind, second: entry.videoId))
@@ -213,7 +213,7 @@ public enum CalendarEngine {
         return keys
     }
 
-    private static func sortAscending(_ a: CalendarEpisode, _ b: CalendarEpisode) -> Bool {
+    static func sortAscending(_ a: CalendarEpisode, _ b: CalendarEpisode) -> Bool {
         if a.released != b.released { return a.released < b.released }
         let nameOrder = a.meta.name.localizedCaseInsensitiveCompare(b.meta.name)
         if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
@@ -222,7 +222,7 @@ public enum CalendarEngine {
         return a.videoId < b.videoId
     }
 
-    private static func sortDescending(_ a: CalendarEpisode, _ b: CalendarEpisode) -> Bool {
+    static func sortDescending(_ a: CalendarEpisode, _ b: CalendarEpisode) -> Bool {
         if a.released != b.released { return a.released > b.released }
         let nameOrder = a.meta.name.localizedCaseInsensitiveCompare(b.meta.name)
         if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
@@ -328,13 +328,19 @@ public enum CalendarEngine {
         return (upcoming, recent)
     }
 
+    private struct SeriesFetchResult: Sendable {
+        let kind: String
+        let id: String
+        let videos: [VideoEpisode]
+    }
+
     public static func fetchLibrarySeriesMetas(
         library: [MediaMeta],
         addons: [Addon],
         client: AddonClient
     ) async -> CalendarFetchReport {
         var seen = Set<PairKey>()
-        var targets: [(kind: String, id: String)] = []
+        var targets: [PairKey] = []
         for meta in library {
             let isEpisodic = meta.kind == "series"
                 || meta.kind == "anime"
@@ -342,7 +348,7 @@ public enum CalendarEngine {
             guard isEpisodic else { continue }
             let key = PairKey(first: meta.kind, second: meta.id)
             guard seen.insert(key).inserted else { continue }
-            targets.append((kind: meta.kind, id: meta.id))
+            targets.append(key)
             if targets.count >= maxSeriesFetch {
                 break
             }
@@ -356,40 +362,24 @@ public enum CalendarEngine {
             return CalendarFetchReport(updated: [], attempted: attempted, failed: attempted)
         }
 
-        var updated: [(kind: String, id: String, videos: [VideoEpisode])] = []
-        var failed = 0
-        var nextIndex = 0
-
-        await withTaskGroup(of: (kind: String, id: String, videos: [VideoEpisode])?.self) { group in
-            let initialBatch = min(maxConcurrentFetches, targets.count)
-            for _ in 0..<initialBatch {
-                let target = targets[nextIndex]
-                nextIndex += 1
-                group.addTask {
-                    await fetchSingleSeriesMeta(kind: target.kind, id: target.id, addons: addons, client: client)
-                }
+        let fetched = await targets.concurrentCompactMap(maxConcurrency: maxConcurrentFetches) { target -> SeriesFetchResult? in
+            guard let entry = await fetchSingleSeriesMeta(
+                kind: target.first,
+                id: target.second,
+                addons: addons,
+                client: client
+            ) else {
+                return nil
             }
-
-            while let result = await group.next() {
-                if let entry = result {
-                    updated.append(entry)
-                } else {
-                    failed += 1
-                }
-
-                guard !Task.isCancelled else { break }
-
-                if nextIndex < targets.count {
-                    let target = targets[nextIndex]
-                    nextIndex += 1
-                    group.addTask {
-                        await fetchSingleSeriesMeta(kind: target.kind, id: target.id, addons: addons, client: client)
-                    }
-                }
-            }
+            return SeriesFetchResult(kind: entry.kind, id: entry.id, videos: entry.videos)
         }
 
-        return CalendarFetchReport(updated: updated, attempted: attempted, failed: failed)
+        let updated = fetched.map { (kind: $0.kind, id: $0.id, videos: $0.videos) }
+        return CalendarFetchReport(
+            updated: updated,
+            attempted: attempted,
+            failed: max(0, attempted - updated.count)
+        )
     }
 
     private static func fetchSingleSeriesMeta(

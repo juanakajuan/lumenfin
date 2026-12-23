@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 
 final class CatalogQueryLoadStateTests: XCTestCase {
-    private struct TestQueryKey: Equatable, Sendable {
+    private struct TestQueryKey: Hashable, Sendable {
         let catalogId: String
         let genre: String?
         let reloadToken: Int
@@ -107,5 +107,78 @@ final class CatalogQueryLoadStateTests: XCTestCase {
         state.reset()
         XCTAssertNil(state.loadedKey)
         XCTAssertEqual(state.action(for: popular), .load(resetScrollToTop: false))
+    }
+
+    @MainActor
+    func testPaginatedCatalogLoaderDeduplicatesPaginatesHandlesErrorsAndResets() async {
+        struct SampleError: LocalizedError {
+            var errorDescription: String? { "Catalog unavailable" }
+        }
+
+        let catalog = AddonCatalog(
+            id: "top",
+            kind: "movie",
+            name: "Popular",
+            paginate: true
+        )
+        let key = TestQueryKey(catalogId: "cinemeta::movie::top", genre: nil, reloadToken: 0)
+        let metaA = MediaMeta(id: "tt1", kind: "movie", name: "Alpha")
+        let metaB = MediaMeta(id: "tt2", kind: "movie", name: "Beta")
+        let metaC = MediaMeta(id: "tt3", kind: "movie", name: "Gamma")
+
+        let loader = PaginatedCatalogLoader<TestQueryKey>()
+        XCTAssertEqual(loader.action(for: key), .load(resetScrollToTop: false))
+
+        await loader.loadInitialPage(catalog: catalog, queryKey: key, showSkeleton: true) { skip in
+            XCTAssertEqual(skip, 0)
+            return [metaA, metaB, metaA]
+        }
+        XCTAssertEqual(loader.items.map(\.id), ["tt1", "tt2"])
+        XCTAssertEqual(loader.skip, 3)
+        XCTAssertTrue(loader.canLoadMore)
+        XCTAssertFalse(loader.isLoadingInitial)
+        XCTAssertNil(loader.errorMessage)
+        XCTAssertEqual(loader.action(for: key), .skipAlreadyLoaded)
+
+        await loader.loadNextPage(catalog: catalog) { skip in
+            XCTAssertEqual(skip, 3)
+            throw SampleError()
+        }
+        XCTAssertEqual(loader.loadMoreError, "Catalog unavailable")
+        XCTAssertFalse(loader.isLoadingMore)
+        XCTAssertTrue(loader.canLoadMore)
+
+        await loader.loadNextPage(catalog: catalog) { skip in
+            XCTAssertEqual(skip, 3)
+            return [metaB, metaC]
+        }
+        XCTAssertNil(loader.loadMoreError)
+        XCTAssertEqual(loader.items.map(\.id), ["tt1", "tt2", "tt3"])
+        XCTAssertEqual(loader.skip, 5)
+        XCTAssertTrue(loader.canLoadMore)
+
+        await loader.loadNextPage(catalog: catalog) { skip in
+            XCTAssertEqual(skip, 5)
+            return [metaA, metaB]
+        }
+        XCTAssertEqual(loader.items.map(\.id), ["tt1", "tt2", "tt3"])
+        XCTAssertFalse(loader.canLoadMore)
+
+        loader.reset()
+        XCTAssertTrue(loader.items.isEmpty)
+        XCTAssertEqual(loader.skip, 0)
+        XCTAssertFalse(loader.canLoadMore)
+        XCTAssertEqual(loader.action(for: key), .load(resetScrollToTop: false))
+
+        let seededLoader = PaginatedCatalogLoader<TestQueryKey>(
+            seededKey: key,
+            seededCatalog: catalog,
+            initialItems: [metaA, metaA, metaB]
+        )
+        XCTAssertEqual(seededLoader.items.map(\.id), ["tt1", "tt2"])
+        XCTAssertEqual(seededLoader.skip, 3)
+        XCTAssertTrue(seededLoader.canLoadMore)
+        XCTAssertFalse(seededLoader.isLoadingInitial)
+        XCTAssertEqual(seededLoader.action(for: key), .skipAlreadyLoaded)
     }
 }

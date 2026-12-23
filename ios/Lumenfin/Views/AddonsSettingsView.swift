@@ -1,12 +1,6 @@
 import SwiftUI
 import UIKit
 
-private struct DeferredSettingsCard<Content: View>: View {
-    let content: () -> Content
-
-    var body: some View { content() }
-}
-
 public struct AddonsSettingsView: View {
     @Environment(AppStore.self) private var store
 
@@ -201,28 +195,28 @@ public struct AddonsSettingsView: View {
         NavigationStack {
             Form {
                 if showProfilesCard {
-                    Section { DeferredSettingsCard { profilesCard } }
+                    Section { profilesCard }
                 }
                 if showInterfaceCard {
-                    Section { DeferredSettingsCard { interfaceCard } }
+                    Section { interfaceCard }
                 }
                 if showAudioPlaybackCard {
-                    Section { DeferredSettingsCard { audioAndPlaybackCard } }
+                    Section { audioAndPlaybackCard }
                 }
                 if showSubtitlesCard {
-                    Section { DeferredSettingsCard { subtitlesCard } }
+                    Section { subtitlesCard }
                 }
                 if showAddonsCard {
-                    Section { DeferredSettingsCard { addonsManagementSection } }
+                    Section { addonsManagementSection }
                 }
                 if showSyncCard {
-                    Section { DeferredSettingsCard { lumenfinSyncCard } }
+                    Section { lumenfinSyncCard }
                 }
                 if showWatchHistoryCard {
-                    Section { DeferredSettingsCard { clearWatchHistoryCard } }
+                    Section { clearWatchHistoryCard }
                 }
                 if showHelpAboutCard {
-                    Section { DeferredSettingsCard { helpAndAboutCard } }
+                    Section { helpAndAboutCard }
                 }
             }
             .buttonStyle(.borderless)
@@ -1059,11 +1053,11 @@ public struct AddonsSettingsView: View {
             }
 
             if let status = store.addonStatusMessage, !status.isEmpty {
-                statusBanner(text: status, isError: false)
+                LumenfinBanner(text: status, isError: false)
             }
 
             if let error = store.addonErrorMessage, !error.isEmpty {
-                statusBanner(text: error, isError: true)
+                LumenfinBanner(text: error, isError: true)
             }
         }
     }
@@ -1214,7 +1208,7 @@ public struct AddonsSettingsView: View {
             )
         } else if let directoryError, listings.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
-                statusBanner(text: directoryError, isError: true)
+                LumenfinBanner(text: directoryError, isError: true)
                 Button {
                     Task { await loadAddonDirectory(official: official) }
                 } label: {
@@ -1630,15 +1624,15 @@ public struct AddonsSettingsView: View {
             .disabled(isExportingData)
 
             if let exportErrorMessage {
-                statusBanner(text: exportErrorMessage, isError: true)
+                LumenfinBanner(text: exportErrorMessage, isError: true)
             }
 
             if let status = store.syncStatusMessage, !status.isEmpty {
-                statusBanner(text: status, isError: false)
+                LumenfinBanner(text: status, isError: false)
             }
 
             if let error = store.syncErrorMessage, !error.isEmpty {
-                statusBanner(text: error, isError: true)
+                LumenfinBanner(text: error, isError: true)
             }
         }
         .padding(.vertical, 6)
@@ -1833,30 +1827,6 @@ public struct AddonsSettingsView: View {
             return String(format: "%.1fx", speed)
         }
         return String(format: "%.2fx", speed)
-    }
-
-    private func statusBanner(text: String, isError: Bool) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-                .foregroundStyle(isError ? LumenfinTheme.danger : LumenfinTheme.action)
-            Text(text)
-                .font(.caption)
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-            Spacer()
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(isError ? LumenfinTheme.dangerSoft : LumenfinTheme.actionSoft)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(
-                    isError ? LumenfinTheme.dangerBorder : LumenfinTheme.actionBorder,
-                    lineWidth: 1
-                )
-        )
     }
 
     private func loadAddonDirectory(official: Bool) async {

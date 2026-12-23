@@ -1,31 +1,6 @@
 import SwiftUI
 import UIKit
 
-private func sheetStatusBanner(text: String, isError: Bool) -> some View {
-    HStack(spacing: 8) {
-        Image(systemName: isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-            .foregroundStyle(isError ? LumenfinTheme.danger : LumenfinTheme.action)
-        Text(text)
-            .font(.caption)
-            .foregroundStyle(LumenfinTheme.fgPrimary)
-            .fixedSize(horizontal: false, vertical: true)
-        Spacer(minLength: 0)
-    }
-    .padding(.horizontal, 12)
-    .padding(.vertical, 9)
-    .background(
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .fill(isError ? LumenfinTheme.dangerSoft : LumenfinTheme.actionSoft)
-    )
-    .overlay(
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .strokeBorder(
-                isError ? LumenfinTheme.dangerBorder : LumenfinTheme.actionBorder,
-                lineWidth: 1
-            )
-    )
-}
-
 private func sanitizePinInput(_ raw: String) -> String {
     String(raw.filter(\.isNumber).prefix(4))
 }
@@ -101,7 +76,7 @@ public struct CreateProfileSheet: View {
                     .groupedCard(cornerRadius: 14)
 
                     if let errorMessage {
-                        sheetStatusBanner(text: errorMessage, isError: true)
+                        LumenfinBanner(text: errorMessage, isError: true)
                     }
 
                     Button {
@@ -116,9 +91,7 @@ public struct CreateProfileSheet: View {
                 }
                 .padding(20)
             }
-            .navigationTitle("New Profile")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            .lumenfinSheetChrome(title: "New Profile")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -126,7 +99,7 @@ public struct CreateProfileSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .lumenfinSheetColorScheme()
     }
 
     private func submit() {
@@ -173,7 +146,7 @@ public struct EditProfileSheet: View {
                     AvatarColorPicker(selectedColor: $avatarColor)
 
                     if let errorMessage {
-                        sheetStatusBanner(text: errorMessage, isError: true)
+                        LumenfinBanner(text: errorMessage, isError: true)
                     }
 
                     Button {
@@ -188,9 +161,7 @@ public struct EditProfileSheet: View {
                 }
                 .padding(20)
             }
-            .navigationTitle("Edit Profile")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            .lumenfinSheetChrome(title: "Edit Profile")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -198,7 +169,7 @@ public struct EditProfileSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .lumenfinSheetColorScheme()
     }
 
     private func submit() {
@@ -282,7 +253,7 @@ public struct DeleteProfileSheet: View {
                     }
 
                     if let errorMessage {
-                        sheetStatusBanner(text: errorMessage, isError: true)
+                        LumenfinBanner(text: errorMessage, isError: true)
                     }
 
                     Button(role: .destructive) {
@@ -297,9 +268,7 @@ public struct DeleteProfileSheet: View {
                 }
                 .padding(20)
             }
-            .navigationTitle("Delete Profile")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            .lumenfinSheetChrome(title: "Delete Profile")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -307,7 +276,7 @@ public struct DeleteProfileSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .lumenfinSheetColorScheme()
     }
 
     private func submit() {
@@ -378,7 +347,7 @@ public struct PinSetupSheet: View {
                     }
 
                     if let errorMessage {
-                        sheetStatusBanner(text: errorMessage, isError: true)
+                        LumenfinBanner(text: errorMessage, isError: true)
                     }
 
                     Button {
@@ -391,9 +360,7 @@ public struct PinSetupSheet: View {
                 }
                 .padding(20)
             }
-            .navigationTitle(profile.hasPin ? "Manage PIN" : "Set Profile PIN")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            .lumenfinSheetChrome(title: profile.hasPin ? "Manage PIN" : "Set Profile PIN")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -401,7 +368,7 @@ public struct PinSetupSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .lumenfinSheetColorScheme()
     }
 
     private var primaryButtonTitle: String {
@@ -520,7 +487,7 @@ public struct CloneAddonsSheet: View {
                     }
 
                     if let errorMessage {
-                        sheetStatusBanner(text: errorMessage, isError: true)
+                        LumenfinBanner(text: errorMessage, isError: true)
                     }
 
                     Button {
@@ -535,9 +502,7 @@ public struct CloneAddonsSheet: View {
                 }
                 .padding(20)
             }
-            .navigationTitle("Clone Add-ons")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            .lumenfinSheetChrome(title: "Clone Add-ons")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -545,7 +510,7 @@ public struct CloneAddonsSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .lumenfinSheetColorScheme()
     }
 
     private func submit() {
@@ -604,7 +569,7 @@ public struct ChangePasswordSheet: View {
                     .groupedCard(cornerRadius: 14)
 
                     if let errorMessage {
-                        sheetStatusBanner(text: errorMessage, isError: true)
+                        LumenfinBanner(text: errorMessage, isError: true)
                     }
 
                     Button {
@@ -626,9 +591,7 @@ public struct ChangePasswordSheet: View {
                 }
                 .padding(20)
             }
-            .navigationTitle("Change Password")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            .lumenfinSheetChrome(title: "Change Password")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -636,7 +599,7 @@ public struct ChangePasswordSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .lumenfinSheetColorScheme()
     }
 
     private var isDisabled: Bool {
@@ -688,10 +651,10 @@ public struct ActiveSessionsSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if let statusMessage {
-                        sheetStatusBanner(text: statusMessage, isError: false)
+                        LumenfinBanner(text: statusMessage, isError: false)
                     }
                     if let errorMessage {
-                        sheetStatusBanner(text: errorMessage, isError: true)
+                        LumenfinBanner(text: errorMessage, isError: true)
                     }
 
                     if isLoading {
@@ -730,9 +693,7 @@ public struct ActiveSessionsSheet: View {
                 }
                 .padding(20)
             }
-            .navigationTitle("Active Sessions")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            .lumenfinSheetChrome(title: "Active Sessions")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
@@ -752,7 +713,7 @@ public struct ActiveSessionsSheet: View {
                 await loadSessions()
             }
         }
-        .preferredColorScheme(.dark)
+        .lumenfinSheetColorScheme()
     }
 
     private func sessionRow(_ session: SessionInfo) -> some View {
@@ -882,7 +843,7 @@ public struct ClearCloudHistorySheet: View {
                 )
 
                 if let errorMessage {
-                    sheetStatusBanner(text: errorMessage, isError: true)
+                    LumenfinBanner(text: errorMessage, isError: true)
                 }
 
                 Button(role: .destructive) {
@@ -904,9 +865,7 @@ public struct ClearCloudHistorySheet: View {
                 Spacer()
             }
             .padding(20)
-            .navigationTitle("Clear Cloud History")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            .lumenfinSheetChrome(title: "Clear Cloud History")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -914,7 +873,7 @@ public struct ClearCloudHistorySheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .lumenfinSheetColorScheme()
     }
 
     private func submit() async {
@@ -979,7 +938,7 @@ public struct DeleteAccountSheet: View {
                 }
 
                 if let errorMessage {
-                    sheetStatusBanner(text: errorMessage, isError: true)
+                    LumenfinBanner(text: errorMessage, isError: true)
                 }
 
                 Button(role: .destructive) {
@@ -1002,9 +961,7 @@ public struct DeleteAccountSheet: View {
                 Spacer()
             }
             .padding(20)
-            .navigationTitle("Delete Account")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            .lumenfinSheetChrome(title: "Delete Account")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
@@ -1012,7 +969,7 @@ public struct DeleteAccountSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .lumenfinSheetColorScheme()
     }
 
     private func submit() async {
@@ -1251,10 +1208,10 @@ public struct AddonDetailSheet: View {
                     }
 
                     if let statusMessage {
-                        sheetStatusBanner(text: statusMessage, isError: false)
+                        LumenfinBanner(text: statusMessage, isError: false)
                     }
                     if let errorMessage {
-                        sheetStatusBanner(text: errorMessage, isError: true)
+                        LumenfinBanner(text: errorMessage, isError: true)
                     }
 
                     VStack(spacing: 10) {
@@ -1328,9 +1285,7 @@ public struct AddonDetailSheet: View {
                 }
                 .padding(20)
             }
-            .navigationTitle("Add-on Details")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            .lumenfinSheetChrome(title: "Add-on Details")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
@@ -1338,7 +1293,7 @@ public struct AddonDetailSheet: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .lumenfinSheetColorScheme()
     }
 
     private func derivedConfigureURL(from url: URL) -> URL? {

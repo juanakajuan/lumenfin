@@ -107,7 +107,7 @@ public struct SearchContentView: View {
                 if kindFilter != "all" && catalog.kind != kindFilter {
                     continue
                 }
-                let kindLabel = Self.normalizedKindLabel(catalog.kind)
+                let kindLabel = MediaKindFormatter.label(for: catalog.kind)
                 let baseName = catalog.name.trimmingCharacters(in: .whitespacesAndNewlines)
                 let title: String
                 if baseName.isEmpty || baseName.caseInsensitiveCompare(catalog.kind) == .orderedSame {
@@ -1202,16 +1202,6 @@ public struct SearchContentView: View {
     private static func canPaginate(catalog: AddonCatalog, rawCount: Int, addedCount: Int) -> Bool {
         guard rawCount > 0, addedCount > 0 else { return false }
         return catalog.paginate || rawCount >= 20
-    }
-
-    private static func normalizedKindLabel(_ kind: String) -> String {
-        switch kind.lowercased() {
-        case "tv": return "TV"
-        case "movie": return "Movie"
-        case "series": return "Series"
-        case "channel": return "Channel"
-        default: return kind.capitalized
-        }
     }
 }
 

@@ -203,12 +203,12 @@ public struct ContinueWatchingCard: View {
                 if let remaining = remainingTimeLabel {
                     Text(remaining)
                         .font(.system(size: 11, weight: .bold).monospacedDigit())
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
+                        .foregroundStyle(Color.white)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .background(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(Color(hex: 0x0B0B0B, alpha: 0.80))
+                                .fill(LumenfinTheme.overlayBadge)
                         )
                         .padding(10)
                 }

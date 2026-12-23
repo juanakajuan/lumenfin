@@ -70,24 +70,34 @@ public struct SyncAccountSession: Codable, Hashable, Sendable {
 
 public struct SyncMeResponse: Codable, Hashable, Sendable {
     public let account: SyncAccount
-    public let expiresAtMs: Int64
+    public let expiresAtMs: Int64?
 
     enum CodingKeys: String, CodingKey {
         case account
         case expiresAtMs = "expires_at_ms"
     }
 
-    public init(account: SyncAccount, expiresAtMs: Int64) {
+    public init(account: SyncAccount, expiresAtMs: Int64? = nil) {
         self.account = account
         self.expiresAtMs = expiresAtMs
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.account = try container.decode(SyncAccount.self, forKey: .account)
+        self.expiresAtMs = try container.decodeIfPresent(Int64.self, forKey: .expiresAtMs)
     }
 }
 
 public struct SyncProgressRecord: Codable, Hashable, Identifiable, Sendable {
     public var id: String { progressKey }
 
+    public static func progressKey(kind: String, videoId: String) -> String {
+        "\(kind)::\(videoId)"
+    }
+
     public var progressKey: String {
-        "\(kind)::\(metaId)::\(videoId)"
+        Self.progressKey(kind: kind, videoId: videoId)
     }
 
     public let kind: String
@@ -719,41 +729,6 @@ public enum LumenfinSyncLogic: Sendable {
             return lhs.progressKey < rhs.progressKey
         }
     }
-
-    public static func mergeLibrary(
-        local: [SyncLibraryRecord],
-        remote: [SyncLibraryRecord]
-    ) -> [SyncLibraryRecord] {
-        var byKey: [String: SyncLibraryRecord] = [:]
-        byKey.reserveCapacity(local.count + remote.count)
-
-        for item in local {
-            if let existing = byKey[item.libraryKey] {
-                if item.updatedAtMs >= existing.updatedAtMs {
-                    byKey[item.libraryKey] = item
-                }
-            } else {
-                byKey[item.libraryKey] = item
-            }
-        }
-
-        for item in remote {
-            if let existing = byKey[item.libraryKey] {
-                if item.updatedAtMs >= existing.updatedAtMs {
-                    byKey[item.libraryKey] = item
-                }
-            } else {
-                byKey[item.libraryKey] = item
-            }
-        }
-
-        return byKey.values.sorted { lhs, rhs in
-            if lhs.updatedAtMs != rhs.updatedAtMs {
-                return lhs.updatedAtMs > rhs.updatedAtMs
-            }
-            return lhs.libraryKey < rhs.libraryKey
-        }
-    }
 }
 
 public actor LumenfinSyncClient {
@@ -814,7 +789,7 @@ public actor LumenfinSyncClient {
                 throw SyncError.invalidBaseURL
             }
         case "http":
-            guard isLoopbackHost(host) else {
+            guard NetworkSecurity.isLoopback(host: host) else {
                 throw SyncError.invalidBaseURL
             }
         default:
@@ -829,11 +804,6 @@ public actor LumenfinSyncClient {
             throw SyncError.invalidBaseURL
         }
         return normalized
-    }
-
-    private static func isLoopbackHost(_ host: String?) -> Bool {
-        guard let host else { return false }
-        return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
     }
 
     public func setAuthToken(_ token: String?) {

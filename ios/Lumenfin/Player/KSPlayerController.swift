@@ -422,10 +422,6 @@ public final class KSPlayerController {
         selectSubtitleTrack(id: assignedId)
     }
 
-    public func addExternalSubtitle(url: URL, title: String?, lang: String?) {
-        addExternalSubtitle(url: url, title: title, language: lang)
-    }
-
     public func setSubtitleDelay(_ seconds: Double) {
         guard seconds.isFinite else { return }
         let clamped = min(max(seconds, -60.0), 60.0)
@@ -1886,42 +1882,6 @@ public final class KSPlayerController {
             }
         }
 
-        if routeObserverToken.didEnterBackgroundObserver == nil {
-            routeObserverToken.didEnterBackgroundObserver = center.addObserver(
-                forName: UIApplication.didEnterBackgroundNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.handleAppDidEnterBackground()
-                }
-            }
-        }
-
-        if routeObserverToken.willEnterForegroundObserver == nil {
-            routeObserverToken.willEnterForegroundObserver = center.addObserver(
-                forName: UIApplication.willEnterForegroundNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.handleAppWillEnterForeground()
-                }
-            }
-        }
-
-        if routeObserverToken.didBecomeActiveObserver == nil {
-            routeObserverToken.didBecomeActiveObserver = center.addObserver(
-                forName: UIApplication.didBecomeActiveNotification,
-                object: nil,
-                queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.handleAppDidBecomeActive()
-                }
-            }
-        }
-
         if routeObserverToken.sceneDidEnterBackgroundObserver == nil {
             routeObserverToken.sceneDidEnterBackgroundObserver = center.addObserver(
                 forName: UIScene.didEnterBackgroundNotification,
@@ -2492,9 +2452,6 @@ private struct SubtitleTrackMetadata {
 
 private final class KSSystemHooksToken: @unchecked Sendable {
     var routeObserver: NSObjectProtocol?
-    var didEnterBackgroundObserver: NSObjectProtocol?
-    var willEnterForegroundObserver: NSObjectProtocol?
-    var didBecomeActiveObserver: NSObjectProtocol?
     var sceneDidEnterBackgroundObserver: NSObjectProtocol?
     var sceneWillEnterForegroundObserver: NSObjectProtocol?
     var sceneDidActivateObserver: NSObjectProtocol?
@@ -2502,17 +2459,11 @@ private final class KSSystemHooksToken: @unchecked Sendable {
     func removeAll() {
         let observers = [
             routeObserver,
-            didEnterBackgroundObserver,
-            willEnterForegroundObserver,
-            didBecomeActiveObserver,
             sceneDidEnterBackgroundObserver,
             sceneWillEnterForegroundObserver,
             sceneDidActivateObserver
         ]
         routeObserver = nil
-        didEnterBackgroundObserver = nil
-        willEnterForegroundObserver = nil
-        didBecomeActiveObserver = nil
         sceneDidEnterBackgroundObserver = nil
         sceneWillEnterForegroundObserver = nil
         sceneDidActivateObserver = nil
@@ -2524,9 +2475,6 @@ private final class KSSystemHooksToken: @unchecked Sendable {
     deinit {
         let observers = [
             routeObserver,
-            didEnterBackgroundObserver,
-            willEnterForegroundObserver,
-            didBecomeActiveObserver,
             sceneDidEnterBackgroundObserver,
             sceneWillEnterForegroundObserver,
             sceneDidActivateObserver

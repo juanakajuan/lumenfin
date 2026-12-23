@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 
+@MainActor
 public enum LumenfinTheme {
     private static var activeTheme: AppThemeId {
         AppThemeState.currentTheme
@@ -419,5 +420,16 @@ extension View {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 0.75)
         )
+    }
+
+    func lumenfinSheetColorScheme() -> some View {
+        preferredColorScheme(LumenfinTheme.preferredColorScheme)
+            .toolbarColorScheme(LumenfinTheme.preferredColorScheme, for: .navigationBar)
+    }
+
+    func lumenfinSheetChrome(title: String) -> some View {
+        navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarColorScheme(LumenfinTheme.preferredColorScheme, for: .navigationBar)
     }
 }

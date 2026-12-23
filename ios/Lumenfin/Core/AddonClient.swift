@@ -55,7 +55,7 @@ private final class AddonRedirectGuard: NSObject, URLSessionTaskDelegate, @unche
 
     init(initialURL: URL) {
         self.sawHTTPS = initialURL.scheme?.lowercased() == "https"
-        self.sawRemote = !Self.isLoopbackURL(initialURL)
+        self.sawRemote = !initialURL.isLoopbackHost
         super.init()
     }
 
@@ -63,29 +63,6 @@ private final class AddonRedirectGuard: NSObject, URLSessionTaskDelegate, @unche
         lock.lock()
         defer { lock.unlock() }
         return _blockedReason
-    }
-
-    static func isLoopbackURL(_ url: URL) -> Bool {
-        guard let rawHost = url.host?.lowercased(), !rawHost.isEmpty else {
-            return false
-        }
-        let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        if host == "localhost" || host.hasSuffix(".localhost") {
-            return true
-        }
-        if host == "::1" || host == "::" || host == "0:0:0:0:0:0:0:1" || host == "0:0:0:0:0:0:0:0" {
-            return true
-        }
-        if host == "0.0.0.0" || host.hasPrefix("127.") {
-            return true
-        }
-        if host.hasPrefix("::ffff:") {
-            let mapped = String(host.dropFirst("::ffff:".count))
-            if mapped == "0.0.0.0" || mapped.hasPrefix("127.") {
-                return true
-            }
-        }
-        return false
     }
 
     func urlSession(
@@ -109,7 +86,7 @@ private final class AddonRedirectGuard: NSObject, URLSessionTaskDelegate, @unche
             if responseURL.scheme?.lowercased() == "https" {
                 sawHTTPS = true
             }
-            if !Self.isLoopbackURL(responseURL) {
+            if !responseURL.isLoopbackHost {
                 sawRemote = true
             }
         }
@@ -132,7 +109,7 @@ private final class AddonRedirectGuard: NSObject, URLSessionTaskDelegate, @unche
             completionHandler(nil)
             return
         }
-        if sawRemote && Self.isLoopbackURL(nextURL) {
+        if sawRemote && nextURL.isLoopbackHost {
             _blockedReason = "Blocked redirect to loopback host."
             lock.unlock()
             completionHandler(nil)
@@ -143,7 +120,7 @@ private final class AddonRedirectGuard: NSObject, URLSessionTaskDelegate, @unche
         if nextScheme == "https" {
             sawHTTPS = true
         }
-        if !Self.isLoopbackURL(nextURL) {
+        if !nextURL.isLoopbackHost {
             sawRemote = true
         }
         lock.unlock()
@@ -417,7 +394,7 @@ public final class AddonClient: Sendable {
             throw AddonClientError.invalidManifestURL
         }
 
-        let isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+        let isLoopback = NetworkSecurity.isLoopback(host: host)
         let schemeAllowed = scheme == "https" || (isLoopback && scheme == "http")
         guard schemeAllowed, components.path.hasSuffix("/manifest.json") else {
             throw AddonClientError.invalidManifestURL

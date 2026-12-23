@@ -9,37 +9,6 @@ public enum EpisodeNotificationEngine: Sendable {
     public static let identifierPrefix = "lumenfin.episode."
     public static let upcomingIdentifierPrefix = "lumenfin.episode.upcoming."
 
-    private struct PairKey: Hashable, Sendable {
-        let first: String
-        let second: String
-    }
-
-    private static func watchedKeys(from history: [WatchHistoryEntry]) -> Set<PairKey> {
-        var keys = Set<PairKey>()
-        for entry in history where entry.watched {
-            keys.insert(PairKey(first: entry.meta.kind, second: entry.videoId))
-        }
-        return keys
-    }
-
-    private static func sortAscending(_ a: CalendarEpisode, _ b: CalendarEpisode) -> Bool {
-        if a.released != b.released { return a.released < b.released }
-        let nameOrder = a.meta.name.localizedCaseInsensitiveCompare(b.meta.name)
-        if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
-        if a.season != b.season { return a.season < b.season }
-        if a.episode != b.episode { return a.episode < b.episode }
-        return a.videoId < b.videoId
-    }
-
-    private static func sortDescending(_ a: CalendarEpisode, _ b: CalendarEpisode) -> Bool {
-        if a.released != b.released { return a.released > b.released }
-        let nameOrder = a.meta.name.localizedCaseInsensitiveCompare(b.meta.name)
-        if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
-        if a.season != b.season { return a.season > b.season }
-        if a.episode != b.episode { return a.episode > b.episode }
-        return a.videoId < b.videoId
-    }
-
     public static func libraryKey(kind: String, id: String) -> String {
         "\(kind)::\(id)"
     }
@@ -58,8 +27,8 @@ public enum EpisodeNotificationEngine: Sendable {
 
         let clampedWindow = max(0, windowDays)
         let earliest = today.addingDays(-clampedWindow)
-        let watched = watchedKeys(from: history)
-        var seen = Set<PairKey>()
+        let watched = CalendarEngine.watchedKeys(from: history)
+        var seen = Set<CalendarEngine.PairKey>()
         var alerts: [CalendarEpisode] = []
 
         for meta in library {
@@ -74,12 +43,12 @@ public enum EpisodeNotificationEngine: Sendable {
                 else {
                     continue
                 }
-                if watched.contains(PairKey(first: meta.kind, second: video.id))
+                if watched.contains(CalendarEngine.PairKey(first: meta.kind, second: video.id))
                     || alreadyNotifiedVideoIds.contains(video.id)
                 {
                     continue
                 }
-                let dedupKey = PairKey(first: meta.id, second: video.id)
+                let dedupKey = CalendarEngine.PairKey(first: meta.id, second: video.id)
                 guard seen.insert(dedupKey).inserted else {
                     continue
                 }
@@ -98,7 +67,7 @@ public enum EpisodeNotificationEngine: Sendable {
             }
         }
 
-        alerts.sort(by: sortDescending)
+        alerts.sort(by: CalendarEngine.sortDescending)
         return alerts
     }
 
@@ -119,8 +88,8 @@ public enum EpisodeNotificationEngine: Sendable {
         }
 
         let latest = today.addingDays(clampedWindow)
-        let watched = watchedKeys(from: history)
-        var seen = Set<PairKey>()
+        let watched = CalendarEngine.watchedKeys(from: history)
+        var seen = Set<CalendarEngine.PairKey>()
         var upcoming: [CalendarEpisode] = []
 
         for meta in library {
@@ -135,10 +104,10 @@ public enum EpisodeNotificationEngine: Sendable {
                 else {
                     continue
                 }
-                if watched.contains(PairKey(first: meta.kind, second: video.id)) {
+                if watched.contains(CalendarEngine.PairKey(first: meta.kind, second: video.id)) {
                     continue
                 }
-                let dedupKey = PairKey(first: meta.id, second: video.id)
+                let dedupKey = CalendarEngine.PairKey(first: meta.id, second: video.id)
                 guard seen.insert(dedupKey).inserted else {
                     continue
                 }
@@ -157,7 +126,7 @@ public enum EpisodeNotificationEngine: Sendable {
             }
         }
 
-        upcoming.sort(by: sortAscending)
+        upcoming.sort(by: CalendarEngine.sortAscending)
         if upcoming.count > maxUpcomingScheduledCount {
             return Array(upcoming.prefix(maxUpcomingScheduledCount))
         }

@@ -1,11 +1,6 @@
 import SwiftUI
 
 public struct CalendarView: View {
-    private struct EpisodeTarget: Hashable {
-        let meta: MediaMeta
-        let videoId: String
-    }
-
     private struct CalendarPosterLayout: Sendable {
         let shown: Int
         let width: CGFloat
@@ -249,8 +244,8 @@ public struct CalendarView: View {
                     }
                 }
             }
-            .navigationDestination(for: EpisodeTarget.self) { target in
-                DetailView(meta: target.meta, initialEpisodeId: target.videoId)
+            .navigationDestination(for: DetailRouteTarget.self) { target in
+                DetailView(meta: target.meta, initialEpisodeId: target.initialEpisodeId)
             }
             .task {
                 if hasCalendarSeries && store.calendarLastUpdated == nil && !store.calendarLoading {
@@ -401,19 +396,16 @@ public struct CalendarView: View {
 
         let dotColor: Color
         let pillFg: Color
-        let pillBg: Color
+        let pillBg = LumenfinTheme.overlayBadge
         if episode.watched {
             dotColor = LumenfinTheme.action
             pillFg = LumenfinTheme.action
-            pillBg = Color(hex: 0x0B1610, alpha: 0.82)
         } else if isFuture {
             dotColor = LumenfinTheme.notice
             pillFg = LumenfinTheme.notice
-            pillBg = Color(hex: 0x1F1908, alpha: 0.82)
         } else {
             dotColor = LumenfinTheme.accent
             pillFg = LumenfinTheme.accent
-            pillBg = Color(hex: 0x141024, alpha: 0.82)
         }
 
         let tilePadding: CGFloat = metrics.isSpacious ? 6 : 3.5
@@ -818,7 +810,7 @@ public struct CalendarView: View {
     }
 
     private func episodeRowLink(_ ep: CalendarEpisode, today: CalendarYMD) -> some View {
-        NavigationLink(value: EpisodeTarget(meta: ep.meta, videoId: ep.videoId)) {
+        NavigationLink(value: DetailRouteTarget(meta: ep.meta, initialEpisodeId: ep.videoId)) {
             CalendarEpisodeRow(
                 episode: ep,
                 today: today,

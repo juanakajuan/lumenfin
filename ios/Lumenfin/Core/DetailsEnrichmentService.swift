@@ -694,61 +694,35 @@ public actor DetailsEnrichmentService {
             let imdbBaseURL = self.imdbSuggestionBaseURL
             let tvmazeBaseURL = self.tvmazeBaseURL
             let pending = uncached
-            let concurrencyLimit = min(Self.maxCastPhotoConcurrency, pending.count)
 
-            let fetchedResults: [(Int, String, URL?, Bool)] = await withTaskGroup(
-                of: (Int, String, URL?, Bool).self
-            ) { group in
-                var nextIndex = 0
-                while nextIndex < concurrencyLimit {
-                    let item = pending[nextIndex]
-                    nextIndex += 1
-                    group.addTask {
-                        if Task.isCancelled {
-                            return (item.slotIndex, item.cacheKey, nil, true)
-                        }
-                        let photo = await Self.lookupSingleCastPhoto(
-                            session: session,
-                            imdbBaseURL: imdbBaseURL,
-                            tvmazeBaseURL: tvmazeBaseURL,
-                            actorName: item.name
-                        )
-                        return (item.slotIndex, item.cacheKey, photo, Task.isCancelled)
-                    }
-                }
+            struct CastPhotoLookupResult: Sendable {
+                let slotIndex: Int
+                let cacheKey: String
+                let photoURL: URL?
+                let wasCancelled: Bool
+            }
 
-                var collected: [(Int, String, URL?, Bool)] = []
-                collected.reserveCapacity(pending.count)
-                for await result in group {
-                    collected.append(result)
-                    if nextIndex < pending.count {
-                        let item = pending[nextIndex]
-                        nextIndex += 1
-                        group.addTask {
-                            if Task.isCancelled {
-                                return (item.slotIndex, item.cacheKey, nil, true)
-                            }
-                            let photo = await Self.lookupSingleCastPhoto(
-                                session: session,
-                                imdbBaseURL: imdbBaseURL,
-                                tvmazeBaseURL: tvmazeBaseURL,
-                                actorName: item.name
-                            )
-                            return (item.slotIndex, item.cacheKey, photo, Task.isCancelled)
-                        }
-                    }
+            let fetchedResults = await pending.concurrentCompactMap(maxConcurrency: Self.maxCastPhotoConcurrency) { item -> CastPhotoLookupResult? in
+                if Task.isCancelled {
+                    return CastPhotoLookupResult(slotIndex: item.slotIndex, cacheKey: item.cacheKey, photoURL: nil, wasCancelled: true)
                 }
-                return collected
+                let photo = await Self.lookupSingleCastPhoto(
+                    session: session,
+                    imdbBaseURL: imdbBaseURL,
+                    tvmazeBaseURL: tvmazeBaseURL,
+                    actorName: item.name
+                )
+                return CastPhotoLookupResult(slotIndex: item.slotIndex, cacheKey: item.cacheKey, photoURL: photo, wasCancelled: Task.isCancelled)
             }
 
             var cacheUpdates: [(String, CachedPhoto)] = []
             cacheUpdates.reserveCapacity(fetchedResults.count)
-            for (slotIndex, cacheKey, photoURL, wasCancelled) in fetchedResults {
-                if let photoURL {
-                    photos[slotIndex] = photoURL
-                    cacheUpdates.append((cacheKey, .found(photoURL)))
-                } else if !wasCancelled {
-                    cacheUpdates.append((cacheKey, .missing))
+            for result in fetchedResults {
+                if let photoURL = result.photoURL {
+                    photos[result.slotIndex] = photoURL
+                    cacheUpdates.append((result.cacheKey, .found(photoURL)))
+                } else if !result.wasCancelled {
+                    cacheUpdates.append((result.cacheKey, .missing))
                 }
             }
             if !cacheUpdates.isEmpty {
@@ -785,6 +759,13 @@ public actor DetailsEnrichmentService {
             return cached
         }
 
+        let hasExplicitCertification = !(meta.certification?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let certQuery: CertificationQuery? = (includeCertification && !hasExplicitCertification)
+            ? CertificationQuery.from(meta: meta)
+            : nil
+
+        async let certificationResult = fetchOptionalCertification(for: certQuery)
+
         var enrichment = DetailsEnrichment.empty
 
         if meta.isSeries, let imdbId = Self.resolveImdbId(for: meta) {
@@ -805,13 +786,8 @@ public actor DetailsEnrichmentService {
         }
 
         var certificationFailed = false
-        let hasExplicitCertification = !(meta.certification?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        if includeCertification,
-           !hasExplicitCertification,
-           !Task.isCancelled,
-           let certQuery = CertificationQuery.from(meta: meta)
-        {
-            switch await fetchCertificationOutcome(for: certQuery) {
+        if let outcome = await certificationResult {
+            switch outcome {
             case .resolved(let cert):
                 if let cert {
                     enrichment.merge(DetailsEnrichment(certification: cert))
@@ -829,6 +805,11 @@ public actor DetailsEnrichmentService {
         }
 
         return enrichment
+    }
+
+    private func fetchOptionalCertification(for query: CertificationQuery?) async -> CertificationFetchOutcome? {
+        guard let query, !Task.isCancelled else { return nil }
+        return await fetchCertificationOutcome(for: query)
     }
 
     private func fetchCertificationOutcome(for query: CertificationQuery) async -> CertificationFetchOutcome {

@@ -135,16 +135,16 @@ public struct PlayerTracksSheet: View {
     }
 
     private var downloadableSubtitleTarget: SubtitleTrack? {
-        if let selectedExternalSubtitle, isHTTPDownloadableURL(selectedExternalSubtitle.url) {
+        if let selectedExternalSubtitle, selectedExternalSubtitle.url.isHTTPOrHTTPS {
             return selectedExternalSubtitle
         }
-        if let activeExternalSubtitle, isHTTPDownloadableURL(activeExternalSubtitle.url) {
+        if let activeExternalSubtitle, activeExternalSubtitle.url.isHTTPOrHTTPS {
             return activeExternalSubtitle
         }
-        if let firstFiltered = filteredOnlineSubtitles.first(where: { isHTTPDownloadableURL($0.url) }) {
+        if let firstFiltered = filteredOnlineSubtitles.first(where: { $0.url.isHTTPOrHTTPS }) {
             return firstFiltered
         }
-        return onlineSubtitles.first(where: { isHTTPDownloadableURL($0.url) })
+        return onlineSubtitles.first(where: { $0.url.isHTTPOrHTTPS })
     }
 
     public var body: some View {
@@ -583,7 +583,7 @@ public struct PlayerTracksSheet: View {
         let formattedLang = PlayerTrack.formatLanguage(sub.lang)
         let displayTitle = formattedLang.isEmpty ? "Subtitle" : formattedLang
         let isLoaded = loadedExternalURLs.contains(sub.url) || selectedExternalSubtitle?.url == sub.url
-        let canDownload = isHTTPDownloadableURL(sub.url)
+        let canDownload = sub.url.isHTTPOrHTTPS
         let dlState: PlayerSheetDownloadState = canDownload ? subtitleDownloadState(for: sub.url) : .none
 
         return HStack(spacing: 0) {
@@ -598,7 +598,7 @@ public struct PlayerTracksSheet: View {
                 controller.addExternalSubtitle(
                     url: sub.url,
                     title: displayTitle,
-                    lang: sub.lang
+                    language: sub.lang
                 )
                 loadedExternalURLs.insert(sub.url)
                 selectedExternalSubtitle = sub
@@ -632,7 +632,7 @@ public struct PlayerTracksSheet: View {
             onDownloadSubtitle(track)
             return
         }
-        guard isHTTPDownloadableURL(track.url) else { return }
+        guard track.url.isHTTPOrHTTPS else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         if subtitleDownloadState(for: track.url) == .completed {
             showLocalFeedback("Subtitles already downloaded")
@@ -816,14 +816,14 @@ public struct PlayerSettingsSheet: View {
     }
 
     private var isVideoDownloadable: Bool {
-        isHTTPDownloadableURL(session.stream.url)
+        session.stream.url.isHTTPOrHTTPS
     }
 
     private var downloadableSubtitleTarget: SubtitleTrack? {
-        if let activeExternalSubtitle, isHTTPDownloadableURL(activeExternalSubtitle.url) {
+        if let activeExternalSubtitle, activeExternalSubtitle.url.isHTTPOrHTTPS {
             return activeExternalSubtitle
         }
-        return session.stream.subtitles.first(where: { isHTTPDownloadableURL($0.url) })
+        return session.stream.subtitles.first(where: { $0.url.isHTTPOrHTTPS })
     }
 
     private func closeSheet() {
@@ -1187,7 +1187,7 @@ public struct PlayerSettingsSheet: View {
             onDownloadSubtitle(track)
             return
         }
-        guard isHTTPDownloadableURL(track.url) else { return }
+        guard track.url.isHTTPOrHTTPS else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         if sheetDownloadState(for: track.url, kind: .subtitle, in: store.downloadManager) == .completed {
             showLocalFeedback("Subtitles already downloaded")
@@ -2174,11 +2174,6 @@ private enum PlayerSheetDownloadState: Equatable, Sendable {
     case none
     case inProgress
     case completed
-}
-
-private func isHTTPDownloadableURL(_ url: URL) -> Bool {
-    guard let scheme = url.scheme?.lowercased() else { return false }
-    return scheme == "http" || scheme == "https"
 }
 
 @MainActor

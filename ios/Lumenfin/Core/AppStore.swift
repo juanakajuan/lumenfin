@@ -1,7 +1,50 @@
 import Foundation
 import Observation
+import os
 #if canImport(UIKit)
 import UIKit
+
+private final class BackgroundTaskHandle: Sendable {
+    private struct State {
+        var id: UIBackgroundTaskIdentifier = .invalid
+        var ended: Bool = false
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    @MainActor
+    init(name: String) {
+        guard UIApplication.shared.applicationState != .active else { return }
+        let handle = self
+        let started = UIApplication.shared.beginBackgroundTask(withName: name) {
+            handle.end()
+        }
+        guard started != .invalid else { return }
+        let shouldEndImmediately = state.withLock { current -> Bool in
+            if current.ended {
+                return true
+            }
+            current.id = started
+            return false
+        }
+        if shouldEndImmediately {
+            UIApplication.shared.endBackgroundTask(started)
+        }
+    }
+
+    func end() {
+        let id = state.withLock { current -> UIBackgroundTaskIdentifier in
+            current.ended = true
+            let taken = current.id
+            current.id = .invalid
+            return taken
+        }
+        guard id != .invalid else { return }
+        Task { @MainActor in
+            UIApplication.shared.endBackgroundTask(id)
+        }
+    }
+}
 #endif
 
 public enum AppStoreProfileError: LocalizedError, Sendable, Equatable {
@@ -2419,7 +2462,9 @@ public final class AppStore {
         }
         updatedHistory.insert(entry, at: 0)
         history = updatedHistory
-        pendingRemovedProgress.removeValue(forKey: entry.id)
+        pendingRemovedProgress.removeValue(
+            forKey: SyncProgressRecord.progressKey(kind: entry.meta.kind, videoId: entry.videoId)
+        )
 
         let startedOrWatched = resolvedWatched || sanitizedPosition > 0
         let transition = applyWatchLaterAutoTransition(
@@ -2484,7 +2529,9 @@ public final class AppStore {
         }
         updatedHistory.insert(entry, at: 0)
         history = updatedHistory
-        pendingRemovedProgress.removeValue(forKey: entry.id)
+        pendingRemovedProgress.removeValue(
+            forKey: SyncProgressRecord.progressKey(kind: entry.meta.kind, videoId: entry.videoId)
+        )
 
         let transition: WatchLaterTransition = watched
             ? applyWatchLaterAutoTransition(meta: meta, startedOrWatched: true, watched: true)
@@ -2571,7 +2618,9 @@ public final class AppStore {
                 lastStream: existing?.lastStream
             )
 
-            pendingRemovedProgress.removeValue(forKey: entry.id)
+            pendingRemovedProgress.removeValue(
+                forKey: SyncProgressRecord.progressKey(kind: entry.meta.kind, videoId: entry.videoId)
+            )
             newEntries.append(entry)
             syncRecords.append(makeSyncProgressRecord(from: entry, removed: false))
         }
@@ -3369,8 +3418,9 @@ public final class AppStore {
             else {
                 continue
             }
-            liveKeys.insert(entry.id)
-            records.append(makeSyncProgressRecord(from: entry, removed: false))
+            let record = makeSyncProgressRecord(from: entry, removed: false)
+            liveKeys.insert(record.progressKey)
+            records.append(record)
         }
 
         for (key, tombstone) in pendingRemovedProgress where !liveKeys.contains(key) {
@@ -3847,7 +3897,14 @@ public final class AppStore {
             richMetaByKey[Self.libraryKey(kind: meta.kind, id: meta.id)] = meta
         }
         for entry in history {
-            existingByKey[entry.id] = entry
+            let progressKey = SyncProgressRecord.progressKey(kind: entry.meta.kind, videoId: entry.videoId)
+            if let existing = existingByKey[progressKey] {
+                if entry.updatedAt >= existing.updatedAt {
+                    existingByKey[progressKey] = entry
+                }
+            } else {
+                existingByKey[progressKey] = entry
+            }
             let metaKey = Self.libraryKey(kind: entry.meta.kind, id: entry.meta.id)
             if let current = richMetaByKey[metaKey] {
                 if entry.meta.videos.count > current.videos.count || (current.background == nil && entry.meta.background != nil) {
@@ -4816,39 +4873,14 @@ public final class AppStore {
         )
 
         #if canImport(UIKit)
-        let bgTaskId: UIBackgroundTaskIdentifier
-        if UIApplication.shared.applicationState != .active {
-            final class Box: @unchecked Sendable {
-                var id: UIBackgroundTaskIdentifier = .invalid
-            }
-            let box = Box()
-            let started = UIApplication.shared.beginBackgroundTask(withName: "LumenfinProfileSave") {
-                Task { @MainActor in
-                    let id = box.id
-                    box.id = .invalid
-                    if id != .invalid {
-                        UIApplication.shared.endBackgroundTask(id)
-                    }
-                }
-            }
-            box.id = started
-            bgTaskId = started
-        } else {
-            bgTaskId = .invalid
-        }
-        let finishBgTask: @Sendable () -> Void = {
-            guard bgTaskId != .invalid else { return }
-            Task { @MainActor in
-                UIApplication.shared.endBackgroundTask(bgTaskId)
-            }
-        }
-        #else
-        let finishBgTask: @Sendable () -> Void = {}
+        let backgroundTask = BackgroundTaskHandle(name: "LumenfinProfileSave")
         #endif
 
         Self.profileWriter.async { [profileURL] in
             Self.writeProfile(storeData, to: profileURL)
-            finishBgTask()
+            #if canImport(UIKit)
+            backgroundTask.end()
+            #endif
         }
     }
 

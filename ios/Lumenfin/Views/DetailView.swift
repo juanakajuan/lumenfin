@@ -9,12 +9,6 @@ public struct DetailView: View {
     private let initialMeta: MediaMeta
     private let initialEpisodeId: String?
 
-    private struct StreamPickerTarget: Identifiable, Hashable {
-        let id = UUID()
-        let meta: MediaMeta
-        let episode: VideoEpisode?
-    }
-
     private struct DetailRowItem: Identifiable {
         let id: String
         let label: String
@@ -564,7 +558,7 @@ public struct DetailView: View {
                 .resizable()
                 .scaledToFill()
         } placeholder: {
-            Color(hex: 0x111114)
+            LumenfinTheme.bgElevated
         }
     }
 
@@ -1308,72 +1302,16 @@ public struct DetailView: View {
 
     private var episodeNotificationsRow: some View {
         let enabled = isEpisodeNotificationsEnabled
-        return Button(action: handleToggleEpisodeNotifications) {
-            HStack(spacing: 10) {
-                Image(systemName: enabled ? "bell.fill" : "bell")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(enabled ? LumenfinTheme.accent : LumenfinTheme.fgSecondary)
-                    .frame(width: 30, height: 30)
-                    .background(
-                        Circle()
-                            .fill(enabled ? LumenfinTheme.accentSoft : LumenfinTheme.surfaceHover)
-                    )
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(L10n.tr(.detailsEpisodeNotifications))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-                        .lineLimit(1)
-
-                    Text(
-                        enabled
-                            ? L10n.tr(.detailsEpisodeNotificationsOn)
-                            : L10n.tr(.detailsEpisodeNotificationsOff)
-                    )
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(enabled ? LumenfinTheme.accent : LumenfinTheme.fgSecondary)
-                    .lineLimit(1)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(
-                        Capsule()
-                            .fill(enabled ? LumenfinTheme.accentSoft : LumenfinTheme.surfaceHover)
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(
-                                        enabled ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                                        lineWidth: 0.75
-                                    )
-                            )
-                    )
-                }
-
-                Spacer(minLength: 8)
-
-                Image(systemName: enabled ? "checkmark.circle.fill" : "bell.badge")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(enabled ? LumenfinTheme.accent : LumenfinTheme.fgMuted)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(LumenfinTheme.surface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(
-                                enabled ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
-                                lineWidth: 0.75
-                            )
-                    )
-            )
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(L10n.tr(.detailsEpisodeNotifications))
-        .accessibilityValue(
-            enabled
+        return notificationToggleRow(
+            title: L10n.tr(.detailsEpisodeNotifications),
+            statusText: enabled
                 ? L10n.tr(.detailsEpisodeNotificationsOn)
-                : L10n.tr(.detailsEpisodeNotificationsOff)
+                : L10n.tr(.detailsEpisodeNotificationsOff),
+            enabled: enabled,
+            tintColor: enabled ? LumenfinTheme.accent : LumenfinTheme.fgSecondary,
+            softColor: enabled ? LumenfinTheme.accentSoft : LumenfinTheme.surfaceHover,
+            borderColor: enabled ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle,
+            action: handleToggleEpisodeNotifications
         )
     }
 
@@ -1388,11 +1326,27 @@ public struct DetailView: View {
                 ? L10n.tr(.detailsDigitalReleaseNotificationsOn)
                 : L10n.tr(.detailsDigitalReleaseNotificationsOff)
         }()
-        let tintColor = delivered ? LumenfinTheme.action : (enabled ? LumenfinTheme.accent : LumenfinTheme.fgSecondary)
-        let softColor = delivered ? LumenfinTheme.actionSoft : (enabled ? LumenfinTheme.accentSoft : LumenfinTheme.surfaceHover)
-        let borderColor = delivered ? LumenfinTheme.actionBorder : (enabled ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle)
+        return notificationToggleRow(
+            title: L10n.tr(.detailsDigitalReleaseNotifications),
+            statusText: statusText,
+            enabled: enabled,
+            tintColor: delivered ? LumenfinTheme.action : (enabled ? LumenfinTheme.accent : LumenfinTheme.fgSecondary),
+            softColor: delivered ? LumenfinTheme.actionSoft : (enabled ? LumenfinTheme.accentSoft : LumenfinTheme.surfaceHover),
+            borderColor: delivered ? LumenfinTheme.actionBorder : (enabled ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle),
+            action: handleToggleReleaseNotifications
+        )
+    }
 
-        return Button(action: handleToggleReleaseNotifications) {
+    private func notificationToggleRow(
+        title: String,
+        statusText: String,
+        enabled: Bool,
+        tintColor: Color,
+        softColor: Color,
+        borderColor: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: enabled ? "bell.fill" : "bell")
                     .font(.system(size: 14, weight: .semibold))
@@ -1404,7 +1358,7 @@ public struct DetailView: View {
                     )
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(L10n.tr(.detailsDigitalReleaseNotifications))
+                    Text(title)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(LumenfinTheme.fgPrimary)
                         .lineLimit(1)
@@ -1443,7 +1397,7 @@ public struct DetailView: View {
             )
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(L10n.tr(.detailsDigitalReleaseNotifications))
+        .accessibilityLabel(title)
         .accessibilityValue(statusText)
     }
 

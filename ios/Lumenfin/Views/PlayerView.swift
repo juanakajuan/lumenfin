@@ -82,16 +82,11 @@ public struct PlayerView: View {
     }
 
     private var isVideoDownloadable: Bool {
-        isHTTPDownloadableURL(session.stream.url)
+        session.stream.url.isHTTPOrHTTPS
     }
 
     private var videoDownloadState: PlayerDownloadState {
         downloadState(for: session.stream.url, kind: .video)
-    }
-
-    private func isHTTPDownloadableURL(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased() else { return false }
-        return scheme == "http" || scheme == "https"
     }
 
     private func downloadState(for url: URL, kind: DownloadKind) -> PlayerDownloadState {
@@ -528,7 +523,7 @@ public struct PlayerView: View {
                         .fill(.ultraThinMaterial)
                         .overlay(
                             RoundedRectangle(cornerRadius: 22, style: .continuous)
-                                .fill(Color(hex: 0x0C0C11, alpha: 0.84))
+                                .fill(LumenfinTheme.overlayPanel)
                         )
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -1408,7 +1403,7 @@ public struct PlayerView: View {
     }
 
     private func downloadSubtitle(_ track: SubtitleTrack) {
-        guard isHTTPDownloadableURL(track.url) else { return }
+        guard track.url.isHTTPOrHTTPS else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         let state = downloadState(for: track.url, kind: .subtitle)
         if state == .completed {

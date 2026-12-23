@@ -46,7 +46,7 @@ targets:
       - path: Lumenfin/Player/FramePacer.swift
       - path: Lumenfin/Player/SkipSegmentService.swift
       - path: Lumenfin/Player/SubtitleCueParser.swift
-      - path: Lumenfin/Views/Components/CachedAsyncImage.swift
+      - path: Lumenfin/Theme/LumenfinTheme.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.juanix.lumenfin.tests
