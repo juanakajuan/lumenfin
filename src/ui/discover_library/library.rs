@@ -205,7 +205,11 @@ impl Session {
                     .px(sp(6.))
                     .py(sp(1.))
                     .rounded_full()
-                    .bg(if active { ca(0xffffff26) } else { ca(SURFACE_HOVER) })
+                    .bg(if active {
+                        ca(ON_MEDIA_SURFACE_HOVER)
+                    } else {
+                        ca(SURFACE_HOVER)
+                    })
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ca(if active { FG_PRIMARY } else { FG_TERTIARY }))

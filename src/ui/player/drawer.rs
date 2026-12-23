@@ -210,7 +210,7 @@ impl Session {
         let is_current = video.id == entry.video_id;
         let watched = watch_state.is_watched();
         let progress = watch_state.progress();
-        let thumb = crate::ui::board::art_cover_rounded_chain_loaded(
+        let thumb = crate::ui::components::art_cover_rounded_chain_loaded(
             self,
             &[
                 video.thumbnail.as_ref(),

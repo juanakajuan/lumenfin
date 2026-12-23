@@ -4,7 +4,7 @@ use crate::{
     addon::{Catalog, Meta},
     ui::{
         GridLayout,
-        board::{art_cover_rounded_chain, open_genre_in_discover},
+        board::open_genre_in_discover,
         components::*,
         icons,
         theme::*,

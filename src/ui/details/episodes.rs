@@ -8,8 +8,7 @@ use crate::{
     details_enrichment::DetailsEnrichment,
     store::EpisodeWatchState,
     ui::{
-        board::art_cover_rounded_chain,
-        components::{self, TooltipExt},
+        components::{self, TooltipExt, art_cover_rounded_chain},
         icons,
         theme::*,
     },

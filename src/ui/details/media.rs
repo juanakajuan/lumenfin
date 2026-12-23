@@ -4,8 +4,7 @@ use crate::{
     addon::{CastMember, Meta, TrailerItem},
     details_enrichment::DetailsEnrichment,
     ui::{
-        board::art_cover_rounded_chain,
-        components::{self, TooltipExt},
+        components::{self, TooltipExt, art_cover_rounded_chain},
         icons,
         theme::*,
     },

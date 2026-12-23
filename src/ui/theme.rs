@@ -488,6 +488,11 @@ pub enum RgbaToken {
     OnMediaHoverScrim,
     OnMediaPillBg,
     OnMediaPillHover,
+    OnMediaBadgeBg,
+    OnMediaProgressTrack,
+    CalendarWatchedPillBg,
+    CalendarUpcomingPillBg,
+    CalendarAiredPillBg,
 }
 
 impl RgbToken {
@@ -567,6 +572,11 @@ impl RgbaToken {
             Self::OnMediaHoverScrim => 0x00000038,
             Self::OnMediaPillBg => 0x0b0d12cc,
             Self::OnMediaPillHover => 0x1b1e28eb,
+            Self::OnMediaBadgeBg => 0x00000088,
+            Self::OnMediaProgressTrack => 0xffffff3d,
+            Self::CalendarWatchedPillBg => 0x0b1610cc,
+            Self::CalendarUpcomingPillBg => 0x1f1908cc,
+            Self::CalendarAiredPillBg => 0x141024cc,
         }
     }
 }
@@ -673,6 +683,11 @@ pub const ON_MEDIA_SCRIM: RgbaToken = RgbaToken::OnMediaScrim;
 pub const ON_MEDIA_HOVER_SCRIM: RgbaToken = RgbaToken::OnMediaHoverScrim;
 pub const ON_MEDIA_PILL_BG: RgbaToken = RgbaToken::OnMediaPillBg;
 pub const ON_MEDIA_PILL_HOVER: RgbaToken = RgbaToken::OnMediaPillHover;
+pub const ON_MEDIA_BADGE_BG: RgbaToken = RgbaToken::OnMediaBadgeBg;
+pub const ON_MEDIA_PROGRESS_TRACK: RgbaToken = RgbaToken::OnMediaProgressTrack;
+pub const CALENDAR_WATCHED_PILL_BG: RgbaToken = RgbaToken::CalendarWatchedPillBg;
+pub const CALENDAR_UPCOMING_PILL_BG: RgbaToken = RgbaToken::CalendarUpcomingPillBg;
+pub const CALENDAR_AIRED_PILL_BG: RgbaToken = RgbaToken::CalendarAiredPillBg;
 
 pub fn c(color: impl IntoRgb) -> Rgba {
     rgb(color.into_rgb_u32())

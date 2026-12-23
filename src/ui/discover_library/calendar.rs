@@ -2,7 +2,7 @@ use super::open_discover_series;
 use crate::{
     Page, Session, WatchlistView,
     calendar::{self, CalendarEpisode},
-    ui::{board::art_cover_rounded_chain, components::*, icons, theme::*},
+    ui::{components::*, icons, theme::*},
 };
 use chrono::{Datelike, Local, NaiveDate};
 use gpui::{prelude::*, *};
@@ -136,11 +136,11 @@ fn legend_item(dot_color: Rgba, label: &'static str) -> Div {
 
 fn episode_status_colors(watched: bool, is_future: bool) -> (Rgba, Rgba, Rgba) {
     if watched {
-        (c(ACTION), ca(ACTION_SOFT), rgba(0x0b1610cc))
+        (c(ACTION), ca(ACTION_SOFT), ca(CALENDAR_WATCHED_PILL_BG))
     } else if is_future {
-        (c(NOTICE), ca(WARNING_SOFT), rgba(0x1f1908cc))
+        (c(NOTICE), ca(WARNING_SOFT), ca(CALENDAR_UPCOMING_PILL_BG))
     } else {
-        (c(ACCENT), ca(ACCENT_SOFT), rgba(0x141024cc))
+        (c(ACCENT), ca(ACCENT_SOFT), ca(CALENDAR_AIRED_PILL_BG))
     }
 }
 
@@ -151,13 +151,13 @@ fn calendar_day_badge(day: u32, is_today: bool, is_selected: bool, on_art: bool)
             .size(sp(24.)).rounded_full().bg(c(ACCENT))
             .flex().items_center().justify_center()
             .text_xs().font_weight(FontWeight::BOLD)
-            .text_color(if on_art { rgba(0xffffffff) } else { ca(FG_PRIMARY) })
+            .text_color(c(ON_MEDIA_FG))
             .child(text)
     } else if on_art {
         div()
-            .h(sp(24.)).px(sp(6.)).rounded_full().bg(rgba(0x00000088))
+            .h(sp(24.)).px(sp(6.)).rounded_full().bg(ca(ON_MEDIA_BADGE_BG))
             .flex().items_center().text_xs().font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgba(0xffffffff)).child(text)
+            .text_color(c(ON_MEDIA_FG)).child(text)
     } else {
         div()
             .h(sp(24.)).px(sp(4.)).flex().items_center()
@@ -478,7 +478,7 @@ impl Session {
                         .min_w_0()
                         .text_xs()
                         .font_weight(FontWeight::BOLD)
-                        .text_color(rgba(0xffffffff))
+                        .text_color(c(ON_MEDIA_FG))
                         .truncate()
                         .child(ep.meta.name.clone()),
                 );
