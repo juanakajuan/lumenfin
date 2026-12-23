@@ -1,0 +1,843 @@
+use super::{client::FAILURE, *};
+use crate::{
+    addon::{Meta, Video},
+    store::{Data, Entry, LIST_FOLLOWING, LIST_WATCH_LATER, SavedStream},
+};
+use std::{
+    collections::BTreeMap,
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    thread,
+};
+use url::Url;
+
+fn spawn_mock_server(
+    expected_method: &'static str,
+    expected_target: &'static str,
+    status_line: &'static str,
+    response_body: &'static str,
+) -> (String, thread::JoinHandle<(String, String, String)>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(conn.try_clone().unwrap());
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line).unwrap();
+        let mut content_length = 0usize;
+        let mut auth_header = String::new();
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if trimmed.is_empty() {
+                break;
+            }
+            if let Some((name, val)) = trimmed.split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    content_length = val.trim().parse().unwrap_or(0);
+                } else if name.eq_ignore_ascii_case("authorization") {
+                    auth_header = val.trim().to_owned();
+                }
+            }
+        }
+        let mut body_bytes = vec![0u8; content_length];
+        if content_length > 0 {
+            reader.read_exact(&mut body_bytes).unwrap();
+        }
+        let body = String::from_utf8(body_bytes).unwrap();
+        let req_parts: Vec<&str> = request_line.split_whitespace().collect();
+        assert_eq!(req_parts[0], expected_method);
+        assert_eq!(req_parts[1], expected_target);
+
+        write!(
+            conn,
+            "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+            response_body.len()
+        )
+        .unwrap();
+        (request_line, auth_header, body)
+    });
+    (format!("http://{addr}"), handle)
+}
+
+#[test]
+fn normalize_server_url_enforces_scheme_and_strips_trailing_slash() {
+    assert_eq!(
+        normalize_server_url(DEFAULT_SYNC_URL).unwrap(),
+        DEFAULT_SYNC_URL
+    );
+    assert_eq!(
+        normalize_server_url("https://sync.lumenfin.app///").unwrap(),
+        "https://sync.lumenfin.app"
+    );
+    assert_eq!(
+        normalize_server_url("  http://127.0.0.1:8787/ ").unwrap(),
+        "http://127.0.0.1:8787"
+    );
+    assert_eq!(
+        normalize_server_url("http://localhost:8787").unwrap(),
+        "http://localhost:8787"
+    );
+    assert!(normalize_server_url("").is_err());
+    assert!(normalize_server_url("http://sync.lumenfin.app").is_err());
+    assert!(normalize_server_url("ftp://sync.lumenfin.app").is_err());
+    assert!(normalize_server_url("https://user:pass@sync.lumenfin.app").is_err());
+}
+
+#[test]
+fn exact_position_roundtrip_preserves_29m30s_and_unwatched_flag() {
+    let entry = Entry {
+        meta: Meta {
+            id: "tt1234567".into(),
+            kind: "series".into(),
+            name: "Test Show".into(),
+            poster: Some("https://img.example/poster.jpg".into()),
+            ..Default::default()
+        },
+        video_id: "tt1234567:1:3".into(),
+        position: 1770.0,
+        duration: 1800.0,
+        watched: false,
+        times_watched: 0,
+        last_stream: None,
+        updated_at: 1_700_000_000_000,
+    };
+
+    let record = entry_to_record(&entry);
+    assert_eq!(record.position_ms, 1_770_000);
+    assert_eq!(record.duration_ms, 1_800_000);
+    assert!(!record.watched);
+    assert_eq!(record.updated_at_ms, 1_700_000_000_000);
+
+    let mut data = Data::default();
+    let summary = merge_remote(&mut data, vec![record], vec![], vec![], vec![]);
+    assert_eq!(summary.progress_updated, 1);
+    assert_eq!(data.history.len(), 1);
+    let merged = &data.history[0];
+    assert_eq!(merged.video_id, "tt1234567:1:3");
+    assert_eq!(merged.position, 1770.0);
+    assert_eq!(merged.duration, 1800.0);
+    assert!(!merged.watched);
+    assert_eq!(merged.updated_at, 1_700_000_000_000);
+}
+
+#[test]
+fn lww_merge_preserves_last_stream_and_rich_meta_and_blocks_older_remote() {
+    let saved_stream = SavedStream {
+        source: crate::addon::StreamSource::Direct(
+            Url::parse("https://cdn.example/stream.mkv").unwrap(),
+        ),
+        name: "1080p".into(),
+        description: "Show.S01E01.mkv".into(),
+        label: "1080p\nShow.S01E01.mkv".into(),
+        binge_group: Some("group-a".into()),
+        headers: BTreeMap::new(),
+        provider_url: None,
+    };
+    let mut data = Data::default();
+    data.history.push(Entry {
+        meta: Meta {
+            id: "tt555".into(),
+            kind: "series".into(),
+            name: "Rich Show".into(),
+            description: Some("Full synopsis".into()),
+            background: Some("https://img.example/bg.jpg".into()),
+            videos: vec![Video {
+                id: "tt555:1:1".into(),
+                title: "Pilot".into(),
+                season: 1,
+                episode: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        video_id: "tt555:1:1".into(),
+        position: 600.0,
+        duration: 1800.0,
+        watched: false,
+        times_watched: 0,
+        last_stream: Some(saved_stream.clone()),
+        updated_at: 2_000,
+    });
+
+    let older_remote = ProgressRecord {
+        kind: "series".into(),
+        meta_id: "tt555".into(),
+        video_id: "tt555:1:1".into(),
+        title: "Rich Show".into(),
+        poster: None,
+        position_ms: 100_000,
+        duration_ms: 1_800_000,
+        watched: true,
+        times_watched: 1,
+        updated_at_ms: 1_500,
+        removed: false,
+    };
+    let summary = merge_remote(&mut data, vec![older_remote], vec![], vec![], vec![]);
+    assert_eq!(summary.progress_updated, 0);
+    assert_eq!(data.history[0].position, 600.0);
+    assert!(!data.history[0].watched);
+
+    let newer_remote = ProgressRecord {
+        kind: "series".into(),
+        meta_id: "tt555".into(),
+        video_id: "tt555:1:1".into(),
+        title: "Rich Show".into(),
+        poster: Some("https://img.example/poster.jpg".into()),
+        position_ms: 1_770_000,
+        duration_ms: 1_800_000,
+        watched: false,
+        times_watched: 0,
+        updated_at_ms: 3_000,
+        removed: false,
+    };
+    let summary = merge_remote(&mut data, vec![newer_remote], vec![], vec![], vec![]);
+    assert_eq!(summary.progress_updated, 1);
+    let updated = &data.history[0];
+    assert_eq!(updated.position, 1770.0);
+    assert!(!updated.watched);
+    assert_eq!(updated.updated_at, 3_000);
+    assert_eq!(updated.last_stream.as_ref(), Some(&saved_stream));
+    assert_eq!(updated.meta.description.as_deref(), Some("Full synopsis"));
+    assert_eq!(updated.meta.videos.len(), 1);
+    assert_eq!(
+        updated.meta.poster.as_deref(),
+        Some("https://img.example/poster.jpg")
+    );
+}
+
+#[test]
+fn merge_sorts_history_descending_and_handles_tombstones() {
+    let mut data = Data::default();
+    let records = vec![
+        ProgressRecord {
+            kind: "movie".into(),
+            meta_id: "tt1".into(),
+            video_id: "tt1".into(),
+            title: "Older".into(),
+            poster: None,
+            position_ms: 50_000,
+            duration_ms: 100_000,
+            watched: false,
+            times_watched: 0,
+            updated_at_ms: 1_000,
+            removed: false,
+        },
+        ProgressRecord {
+            kind: "movie".into(),
+            meta_id: "tt2".into(),
+            video_id: "tt2".into(),
+            title: "Newest".into(),
+            poster: None,
+            position_ms: 20_000,
+            duration_ms: 100_000,
+            watched: false,
+            times_watched: 0,
+            updated_at_ms: 5_000,
+            removed: false,
+        },
+    ];
+    let list_items = vec![ListItemRecord {
+        list_id: LIST_WATCH_LATER.into(),
+        kind: "movie".into(),
+        meta_id: "tt1".into(),
+        title: "Older".into(),
+        poster: Some("https://img.example/1.jpg".into()),
+        removed: false,
+        updated_at_ms: 1_000,
+    }];
+    let first = merge_remote(&mut data, records, vec![], vec![], list_items);
+    assert_eq!(first.progress_updated, 2);
+    assert_eq!(first.list_items_added, 1);
+    assert_eq!(data.history[0].video_id, "tt2");
+    assert_eq!(data.history[1].video_id, "tt1");
+    assert!(data.is_in_watch_later("movie", "tt1"));
+
+    let remove_prog = vec![ProgressRecord {
+        kind: "movie".into(),
+        meta_id: "tt1".into(),
+        video_id: "tt1".into(),
+        title: String::new(),
+        poster: None,
+        position_ms: 0,
+        duration_ms: 0,
+        watched: false,
+        times_watched: 0,
+        updated_at_ms: 6_000,
+        removed: true,
+    }];
+    let remove_item = vec![ListItemRecord {
+        list_id: LIST_WATCH_LATER.into(),
+        kind: "movie".into(),
+        meta_id: "tt1".into(),
+        title: String::new(),
+        poster: None,
+        removed: true,
+        updated_at_ms: 6_000,
+    }];
+    let second = merge_remote(&mut data, remove_prog, vec![], vec![], remove_item);
+    assert_eq!(second.progress_removed, 1);
+    assert_eq!(second.list_items_removed, 1);
+    assert_eq!(data.history.len(), 1);
+    assert_eq!(data.history[0].video_id, "tt2");
+    assert!(!data.is_in_watch_later("movie", "tt1"));
+    assert!(data.saved_meta("movie", "tt1").is_none());
+
+    let payload = build_push_payload(&data);
+    assert_eq!(payload.progress.len(), 1);
+    assert_eq!(payload.progress[0].video_id, "tt2");
+    assert!(payload.library.is_empty());
+    assert_eq!(payload.list_items.len(), 1);
+    assert!(payload.list_items[0].removed);
+    assert_eq!(payload.list_items[0].updated_at_ms, 6_000);
+}
+
+#[test]
+fn http_register_login_push_progress_pull_and_errors() {
+    let (url, handle) = spawn_mock_server(
+        "POST",
+        "/v1/auth/register",
+        "201 Created",
+        r#"{"account":{"id":"acc_1","email":"user@example.com","created_at_ms":1000},"token":"tok_abc","expires_at_ms":999999}"#,
+    );
+    let account = register(&url, " User@Example.com ", "supersecret", "supersecret").unwrap();
+    let (_, _, body) = handle.join().unwrap();
+    assert!(body.contains(r#""email":"user@example.com""#));
+    assert_eq!(account.account_id, "acc_1");
+    assert_eq!(account.token, "tok_abc");
+
+    let (url, handle) = spawn_mock_server(
+        "POST",
+        "/v1/auth/login",
+        "200 OK",
+        r#"{"account":{"id":"acc_1","email":"user@example.com","created_at_ms":1000},"token":"tok_login","expires_at_ms":999999}"#,
+    );
+    let logged_in = login(&url, "user@example.com", "supersecret").unwrap();
+    handle.join().unwrap();
+    assert_eq!(logged_in.token, "tok_login");
+
+    let (url, handle) = spawn_mock_server(
+        "PUT",
+        "/v1/sync/progress",
+        "200 OK",
+        r#"{"cursor":42,"applied":true,"record":{"kind":"series","meta_id":"tt999","video_id":"tt999:2:5","title":"Show","poster":null,"position_ms":1770000,"duration_ms":1800000,"watched":false,"times_watched":0,"updated_at_ms":9000,"removed":false}}"#,
+    );
+    let acc = SyncAccount {
+        server_url: url,
+        ..logged_in
+    };
+    let rec = ProgressRecord {
+        kind: "series".into(),
+        meta_id: "tt999".into(),
+        video_id: "tt999:2:5".into(),
+        title: "Show".into(),
+        poster: None,
+        position_ms: 1_770_000,
+        duration_ms: 1_800_000,
+        watched: false,
+        times_watched: 0,
+        updated_at_ms: 9_000,
+        removed: false,
+    };
+    let put_res = push_progress(&acc, &rec).unwrap();
+    let (_, auth, body) = handle.join().unwrap();
+    assert_eq!(auth, "Bearer tok_login");
+    assert!(body.contains(r#""position_ms":1770000"#));
+    assert!(put_res.applied);
+    assert_eq!(put_res.cursor, 42);
+    assert_eq!(put_res.record.as_ref(), Some(&rec));
+
+    let (url, handle) = spawn_mock_server(
+        "GET",
+        "/v1/sync/pull?since=42",
+        "200 OK",
+        r#"{"cursor":43,"progress":[{"kind":"series","meta_id":"tt999","video_id":"tt999:2:5","title":"Show","poster":null,"position_ms":1770000,"duration_ms":1800000,"watched":false,"times_watched":0,"updated_at_ms":9000,"removed":false}],"library":[]}"#,
+    );
+    let pull_acc = SyncAccount {
+        server_url: url,
+        ..acc.clone()
+    };
+    let pulled = pull_since(&pull_acc, 42).unwrap();
+    let (_, auth, _) = handle.join().unwrap();
+    assert_eq!(auth, "Bearer tok_login");
+    assert_eq!(pulled.cursor, 43);
+    assert_eq!(pulled.progress.len(), 1);
+    assert_eq!(pulled.progress[0].position_ms, 1_770_000);
+    assert!(!pulled.progress[0].watched);
+
+    let (url, handle) = spawn_mock_server(
+        "POST",
+        "/v1/sync/push",
+        "200 OK",
+        r#"{"cursor":44,"applied_progress":1,"applied_library":1,"applied_lists":1,"applied_list_items":1}"#,
+    );
+    let batch_acc = SyncAccount {
+        server_url: url,
+        ..acc.clone()
+    };
+    let lib_rec = LibraryRecord {
+        kind: "series".into(),
+        meta_id: "tt999".into(),
+        title: "Show".into(),
+        poster: None,
+        removed: false,
+        updated_at_ms: 9_000,
+    };
+    let list_rec = ListRecord {
+        id: "list_abc".into(),
+        name: "Sci-Fi".into(),
+        position: 0,
+        removed: false,
+        updated_at_ms: 9_000,
+    };
+    let item_rec = ListItemRecord {
+        list_id: "list_abc".into(),
+        kind: "series".into(),
+        meta_id: "tt999".into(),
+        title: "Show".into(),
+        poster: None,
+        removed: false,
+        updated_at_ms: 9_000,
+    };
+    let batch_res = push_batch(&batch_acc, &[rec], &[lib_rec], &[list_rec], &[item_rec]).unwrap();
+    let (_, auth, body) = handle.join().unwrap();
+    assert_eq!(auth, "Bearer tok_login");
+    assert!(body.contains(r#""progress""#));
+    assert!(body.contains(r#""library""#));
+    assert!(body.contains(r#""lists""#));
+    assert!(body.contains(r#""list_items""#));
+    assert_eq!(batch_res.applied_progress, 1);
+    assert_eq!(batch_res.applied_library, 1);
+    assert_eq!(batch_res.applied_lists, 1);
+    assert_eq!(batch_res.applied_list_items, 1);
+    assert_eq!(batch_res.cursor, 44);
+
+    let (url, handle) = spawn_mock_server("POST", "/v1/auth/logout", "200 OK", r#"{"ok":true}"#);
+    let logout_acc = SyncAccount {
+        server_url: url,
+        ..acc
+    };
+    logout(&logout_acc).unwrap();
+    let (_, auth, _) = handle.join().unwrap();
+    assert_eq!(auth, "Bearer tok_login");
+
+    let (url, handle) = spawn_mock_server(
+        "POST",
+        "/v1/auth/login",
+        "401 Unauthorized",
+        r#"{"error":"Invalid\r\n  email or password"}"#,
+    );
+    let err = login(&url, "user@example.com", "wrongpass").unwrap_err();
+    handle.join().unwrap();
+    assert_eq!(err, "Invalid email or password");
+
+    let (url, handle) = spawn_mock_server(
+        "POST",
+        "/v1/auth/login",
+        "502 Bad Gateway",
+        r#"{"error":"<html>502 Bad Gateway</html>"}"#,
+    );
+    let err = login(&url, "user@example.com", "wrongpass").unwrap_err();
+    handle.join().unwrap();
+    assert_eq!(err, FAILURE);
+}
+
+#[test]
+fn http_account_management_endpoints_and_validation() {
+    let base_account = |server_url: String| SyncAccount {
+        server_url,
+        account_id: "acc_1".into(),
+        email: "user@example.com".into(),
+        token: "tok_active".into(),
+        cursor: 10,
+        last_synced_at_ms: 1_000,
+    };
+
+    let offline = base_account("http://127.0.0.1:9".into());
+    assert!(change_password(&offline, "", "newpass123", "newpass123", true).is_err());
+    assert!(change_password(&offline, "oldpass123", "short", "short", true).is_err());
+    let too_long = "x".repeat(129);
+    assert!(change_password(&offline, "oldpass123", &too_long, &too_long, true).is_err());
+    assert!(change_password(&offline, "oldpass123", "newpass123", "otherpass", true).is_err());
+    assert!(change_password(&offline, "samepass12", "samepass12", "samepass12", false).is_err());
+    assert!(revoke_session(&offline, "short").is_err());
+    assert!(revoke_session(&offline, "zzzzzzzzzzzzzzzzzzzzzzzz").is_err());
+    assert!(revoke_session(&offline, "../123456789012345678901").is_err());
+    assert!(delete_account(&offline, "").is_err());
+    assert!(delete_account(&offline, &too_long).is_err());
+
+    let (url, handle) = spawn_mock_server(
+        "POST",
+        "/v1/auth/password",
+        "200 OK",
+        r#"{"ok":true,"revoked_sessions":2}"#,
+    );
+    let res = change_password(
+        &base_account(url),
+        "oldpass123",
+        "newpass456",
+        "newpass456",
+        true,
+    )
+    .unwrap();
+    let (_, auth, body) = handle.join().unwrap();
+    assert_eq!(auth, "Bearer tok_active");
+    assert!(body.contains(r#""current_password":"oldpass123""#));
+    assert!(body.contains(r#""new_password":"newpass456""#));
+    assert!(body.contains(r#""confirm_password":"newpass456""#));
+    assert!(body.contains(r#""revoke_other_sessions":true"#));
+    assert_eq!(
+        res,
+        ChangePasswordResponse {
+            ok: true,
+            revoked_sessions: 2,
+        }
+    );
+
+    let (url, handle) = spawn_mock_server(
+        "POST",
+        "/v1/auth/password",
+        "401 Unauthorized",
+        r#"{"error":"Current password is incorrect"}"#,
+    );
+    let err = change_password(
+        &base_account(url),
+        "wrongpass1",
+        "newpass456",
+        "newpass456",
+        false,
+    )
+    .unwrap_err();
+    handle.join().unwrap();
+    assert_eq!(err, "Current password is incorrect");
+
+    let (url, handle) = spawn_mock_server(
+        "GET",
+        "/v1/auth/sessions",
+        "200 OK",
+        r#"{"sessions":[{"id":"0123456789abcdef01234567","created_at_ms":1000,"expires_at_ms":9000,"current":true},{"id":"fedcba9876543210fedcba98","created_at_ms":500,"expires_at_ms":8500,"current":false}]}"#,
+    );
+    let sessions = list_sessions(&base_account(url)).unwrap();
+    let (_, auth, _) = handle.join().unwrap();
+    assert_eq!(auth, "Bearer tok_active");
+    assert_eq!(sessions.len(), 2);
+    assert!(sessions[0].current);
+    assert_eq!(sessions[0].id, "0123456789abcdef01234567");
+    assert!(!sessions[1].current);
+
+    let (url, handle) = spawn_mock_server(
+        "DELETE",
+        "/v1/auth/sessions",
+        "200 OK",
+        r#"{"ok":true,"revoked_sessions":3}"#,
+    );
+    let revoked_all = revoke_other_sessions(&base_account(url)).unwrap();
+    let (_, auth, _) = handle.join().unwrap();
+    assert_eq!(auth, "Bearer tok_active");
+    assert_eq!(
+        revoked_all,
+        RevokeSessionsResponse {
+            ok: true,
+            revoked_sessions: 3,
+        }
+    );
+
+    let (url, handle) = spawn_mock_server(
+        "DELETE",
+        "/v1/auth/sessions/0123456789abcdef01234567",
+        "200 OK",
+        r#"{"ok":true,"revoked_current":false}"#,
+    );
+    let revoked_one = revoke_session(&base_account(url), "0123456789ABCDEF01234567").unwrap();
+    let (_, auth, _) = handle.join().unwrap();
+    assert_eq!(auth, "Bearer tok_active");
+    assert_eq!(
+        revoked_one,
+        RevokeSessionResponse {
+            ok: true,
+            revoked_current: false,
+        }
+    );
+
+    let (url, handle) = spawn_mock_server(
+        "DELETE",
+        "/v1/auth/sessions/fedcba9876543210fedcba98",
+        "404 Not Found",
+        r#"{"error":"Session not found"}"#,
+    );
+    let err = revoke_session(&base_account(url), "fedcba9876543210fedcba98").unwrap_err();
+    handle.join().unwrap();
+    assert_eq!(err, "Session not found");
+
+    let (url, handle) = spawn_mock_server(
+        "POST",
+        "/v1/sync/history/clear",
+        "200 OK",
+        r#"{"ok":true,"cleared":14,"cursor":88}"#,
+    );
+    let cleared = clear_cloud_history(&base_account(url)).unwrap();
+    let (_, auth, _) = handle.join().unwrap();
+    assert_eq!(auth, "Bearer tok_active");
+    assert_eq!(
+        cleared,
+        ClearHistoryResponse {
+            ok: true,
+            cleared: 14,
+            cursor: 88,
+        }
+    );
+
+    let (url, handle) = spawn_mock_server(
+        "GET",
+        "/v1/account/export",
+        "200 OK",
+        r#"{"exported_at_ms":1700000005000,"account":{"id":"acc_1","email":"user@example.com","created_at_ms":1600000000000},"cursor":88,"active_sessions":2,"progress":[{"kind":"movie","meta_id":"tt1","video_id":"tt1","title":"Film","poster":null,"position_ms":1000,"duration_ms":2000,"watched":false,"times_watched":0,"updated_at_ms":5000,"removed":false}],"library":[{"kind":"movie","meta_id":"tt1","title":"Film","poster":null,"removed":false,"updated_at_ms":5000}]}"#,
+    );
+    let exported = export_cloud_account(&base_account(url)).unwrap();
+    let (_, auth, _) = handle.join().unwrap();
+    assert_eq!(auth, "Bearer tok_active");
+    assert_eq!(exported.exported_at_ms, 1_700_000_005_000);
+    assert_eq!(exported.account.id, "acc_1");
+    assert_eq!(exported.cursor, 88);
+    assert_eq!(exported.active_sessions, 2);
+    assert_eq!(exported.progress.len(), 1);
+    assert_eq!(exported.library.len(), 1);
+
+    let (url, handle) = spawn_mock_server("DELETE", "/v1/account", "200 OK", r#"{"ok":true}"#);
+    delete_account(&base_account(url), "supersecret").unwrap();
+    let (_, auth, body) = handle.join().unwrap();
+    assert_eq!(auth, "Bearer tok_active");
+    assert_eq!(body, r#"{"password":"supersecret"}"#);
+
+    let (url, handle) = spawn_mock_server(
+        "DELETE",
+        "/v1/account",
+        "401 Unauthorized",
+        r#"{"error":"Invalid password"}"#,
+    );
+    let err = delete_account(&base_account(url), "wrongpass").unwrap_err();
+    handle.join().unwrap();
+    assert_eq!(err, "Invalid password");
+}
+
+#[test]
+fn lists_and_list_items_lww_roundtrip_and_legacy_library_fallback() {
+    let mut device_a = Data::default();
+    let sci_fi = device_a.create_custom_list("Sci-Fi", 1_000).unwrap();
+    let rich_movie = Meta {
+        id: "tt_dune".into(),
+        kind: "movie".into(),
+        name: "Dune".into(),
+        poster: Some("https://img.example/dune.jpg".into()),
+        description: Some("Desert planet".into()),
+        ..Default::default()
+    };
+    assert!(device_a.add_to_list(&sci_fi.id, rich_movie, 1_100));
+    assert!(device_a.add_to_list(
+        LIST_FOLLOWING,
+        Meta {
+            id: "tt_andor".into(),
+            kind: "series".into(),
+            name: "Andor".into(),
+            ..Default::default()
+        },
+        1_200,
+    ));
+    device_a.add_local_file(Meta {
+        id: "file:///tmp/local.mkv".into(),
+        kind: "local".into(),
+        name: "local.mkv".into(),
+        local: Some(std::path::PathBuf::from("/tmp/local.mkv")),
+        ..Default::default()
+    });
+
+    let payload_a = build_push_payload(&device_a);
+    assert!(payload_a.library.is_empty());
+    assert_eq!(payload_a.lists.len(), 1);
+    assert_eq!(payload_a.lists[0].name, "Sci-Fi");
+    assert_eq!(payload_a.list_items.len(), 2);
+
+    let mut device_b = Data::default();
+    device_b.upsert_saved_meta(Meta {
+        id: "tt_dune".into(),
+        kind: "movie".into(),
+        name: "Dune".into(),
+        poster: Some("https://img.example/local-hd.jpg".into()),
+        description: Some("Local full description".into()),
+        ..Default::default()
+    });
+    let pull_summary = merge_remote(
+        &mut device_b,
+        payload_a.progress,
+        payload_a.library,
+        payload_a.lists,
+        payload_a.list_items,
+    );
+    assert_eq!(pull_summary.lists_updated, 1);
+    assert_eq!(pull_summary.list_items_added, 2);
+    assert!(device_b.is_in_list(&sci_fi.id, "movie", "tt_dune"));
+    assert!(device_b.is_following("series", "tt_andor"));
+    assert_eq!(
+        device_b
+            .saved_meta("movie", "tt_dune")
+            .and_then(|m| m.description.as_deref()),
+        Some("Local full description")
+    );
+    assert_eq!(
+        device_b
+            .saved_meta("movie", "tt_dune")
+            .and_then(|m| m.poster.as_deref()),
+        Some("https://img.example/local-hd.jpg")
+    );
+
+    let stale = merge_remote(
+        &mut device_b,
+        vec![],
+        vec![],
+        vec![ListRecord {
+            id: sci_fi.id.clone(),
+            name: "Stale Name".into(),
+            position: 0,
+            removed: false,
+            updated_at_ms: 900,
+        }],
+        vec![ListItemRecord {
+            list_id: sci_fi.id.clone(),
+            kind: "movie".into(),
+            meta_id: "tt_dune".into(),
+            title: String::new(),
+            poster: None,
+            removed: true,
+            updated_at_ms: 1_000,
+        }],
+    );
+    assert_eq!(stale.lists_updated, 0);
+    assert_eq!(stale.list_items_removed, 0);
+    assert_eq!(
+        device_b.custom_list_by_id(&sci_fi.id).unwrap().name,
+        "Sci-Fi"
+    );
+    assert!(device_b.is_in_list(&sci_fi.id, "movie", "tt_dune"));
+
+    assert!(device_a.delete_custom_list(&sci_fi.id, 3_000));
+    let payload_delete = build_push_payload(&device_a);
+    let delete_summary = merge_remote(
+        &mut device_b,
+        vec![],
+        vec![],
+        payload_delete.lists,
+        payload_delete.list_items,
+    );
+    assert_eq!(delete_summary.lists_updated, 1);
+    assert!(device_b.custom_list_by_id(&sci_fi.id).is_none());
+    assert!(!device_b.is_in_list(&sci_fi.id, "movie", "tt_dune"));
+    assert!(device_b.saved_meta("movie", "tt_dune").is_none());
+
+    let mut fresh = Data::default();
+    let legacy_summary = merge_remote(
+        &mut fresh,
+        vec![ProgressRecord {
+            kind: "series".into(),
+            meta_id: "tt_legacy_show".into(),
+            video_id: "tt_legacy_show:1:1".into(),
+            title: "Legacy Show".into(),
+            poster: None,
+            position_ms: 300_000,
+            duration_ms: 1_800_000,
+            watched: false,
+            times_watched: 0,
+            updated_at_ms: 2_000,
+            removed: false,
+        }],
+        vec![
+            LibraryRecord {
+                kind: "series".into(),
+                meta_id: "tt_legacy_show".into(),
+                title: "Legacy Show".into(),
+                poster: None,
+                removed: false,
+                updated_at_ms: 1_500,
+            },
+            LibraryRecord {
+                kind: "movie".into(),
+                meta_id: "tt_legacy_movie".into(),
+                title: "Legacy Movie".into(),
+                poster: Some("https://img.example/legacy.jpg".into()),
+                removed: false,
+                updated_at_ms: 1_600,
+            },
+            LibraryRecord {
+                kind: "movie".into(),
+                meta_id: "tt_removed_legacy".into(),
+                title: String::new(),
+                poster: None,
+                removed: true,
+                updated_at_ms: 1_700,
+            },
+        ],
+        vec![],
+        vec![],
+    );
+    assert_eq!(legacy_summary.list_items_added, 2);
+    assert!(fresh.is_following("series", "tt_legacy_show"));
+    assert!(fresh.is_in_watch_later("movie", "tt_legacy_movie"));
+    assert!(!fresh.is_in_watch_later("movie", "tt_removed_legacy"));
+
+    let mut fresh_watched = Data::default();
+    let summary_watched = merge_remote(
+        &mut fresh_watched,
+        vec![
+            ProgressRecord {
+                kind: "movie".into(),
+                meta_id: "tt_done_movie".into(),
+                video_id: "tt_done_movie".into(),
+                title: "Done Movie".into(),
+                poster: None,
+                position_ms: 5_000,
+                duration_ms: 5_000,
+                watched: true,
+                times_watched: 1,
+                updated_at_ms: 2_000,
+                removed: false,
+            },
+            ProgressRecord {
+                kind: "anime".into(),
+                meta_id: "kitsu:99".into(),
+                video_id: "kitsu:99:1".into(),
+                title: "Legacy Anime".into(),
+                poster: None,
+                position_ms: 60_000,
+                duration_ms: 1_400_000,
+                watched: false,
+                times_watched: 0,
+                updated_at_ms: 2_100,
+                removed: false,
+            },
+        ],
+        vec![
+            LibraryRecord {
+                kind: "movie".into(),
+                meta_id: "tt_done_movie".into(),
+                title: "Done Movie".into(),
+                poster: None,
+                removed: false,
+                updated_at_ms: 2_200,
+            },
+            LibraryRecord {
+                kind: "anime".into(),
+                meta_id: "kitsu:99".into(),
+                title: "Legacy Anime".into(),
+                poster: None,
+                removed: false,
+                updated_at_ms: 2_300,
+            },
+        ],
+        vec![],
+        vec![],
+    );
+    assert_eq!(summary_watched.list_items_added, 2);
+    assert!(fresh_watched.is_in_favorites("movie", "tt_done_movie"));
+    assert!(!fresh_watched.is_in_watch_later("movie", "tt_done_movie"));
+    assert!(fresh_watched.is_following("anime", "kitsu:99"));
+}
