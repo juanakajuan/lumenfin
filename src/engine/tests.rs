@@ -1,5 +1,7 @@
 use super::{
-    http::{ByteRange, CancelSignal, MAX_HTTP_HEADER_BYTES, parse_range_header, serve_torrent_response},
+    http::{
+        ByteRange, CancelSignal, MAX_HTTP_HEADER_BYTES, parse_range_header, serve_torrent_response,
+    },
     torrent::{EngineState, PreparedTorrentFile, evict_untracked_entries, select_target_file},
     *,
 };
@@ -284,8 +286,7 @@ fn rejects_oversized_headers_with_431_and_accepts_absolute_uri() {
         "unexpected response: {resp_bad_host}"
     );
 
-    let resp_bad_path =
-        send_raw("GET //evil.example/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    let resp_bad_path = send_raw("GET //evil.example/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
     assert!(
         resp_bad_path.starts_with("HTTP/1.1 400 Bad Request\r\n"),
         "unexpected response: {resp_bad_path}"

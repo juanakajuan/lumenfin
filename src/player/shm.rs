@@ -226,7 +226,10 @@ fn read_lf3_frame(
     Ok(Some(frame))
 }
 
-pub(super) fn negotiate_protocol(output: &mut impl Read, has_shm: bool) -> io::Result<FrameProtocol> {
+pub(super) fn negotiate_protocol(
+    output: &mut impl Read,
+    has_shm: bool,
+) -> io::Result<FrameProtocol> {
     let mut header = [0u8; 4];
     output.read_exact(&mut header)?;
     match &header {

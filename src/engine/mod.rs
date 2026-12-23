@@ -18,9 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{net::TcpListener, runtime::Runtime, sync::watch};
-use torrent::{
-    DIR_SIZE_CACHE_TTL, EngineState, dir_size, enforce_cache_limit, hex_info_hash,
-};
+use torrent::{DIR_SIZE_CACHE_TTL, EngineState, dir_size, enforce_cache_limit, hex_info_hash};
 use url::Url;
 
 const DEFAULT_TRACKERS: &[&str] = &[

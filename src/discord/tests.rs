@@ -172,8 +172,7 @@ fn snapshot_extraction_sanitizes_fields_and_parses_episode_fallback() {
         "Drama".into(),
         "Thriller".into(),
     ];
-    let PresenceSnapshot::Watching(media) =
-        PresenceSnapshot::from_session(Some(&series), false)
+    let PresenceSnapshot::Watching(media) = PresenceSnapshot::from_session(Some(&series), false)
     else {
         panic!("expected Watching snapshot");
     };
@@ -219,8 +218,7 @@ fn snapshot_extraction_sanitizes_fields_and_parses_episode_fallback() {
     series.meta.rating = Some("11.0".into());
     series.position = 9999.0;
     series.duration = 2400.0;
-    let PresenceSnapshot::Watching(fallback) =
-        PresenceSnapshot::from_session(Some(&series), true)
+    let PresenceSnapshot::Watching(fallback) = PresenceSnapshot::from_session(Some(&series), true)
     else {
         panic!("expected Watching snapshot");
     };
@@ -268,8 +266,7 @@ fn poster_precedence_prefers_video_season_poster_then_map_then_meta_then_thumbna
     entry.meta.videos[0].season_poster = Some("https://images.example/video-s5.jpg".into());
     entry.meta.videos[0].thumbnail = Some("https://images.example/ep-thumb.jpg".into());
 
-    let PresenceSnapshot::Watching(p1) = PresenceSnapshot::from_session(Some(&entry), false)
-    else {
+    let PresenceSnapshot::Watching(p1) = PresenceSnapshot::from_session(Some(&entry), false) else {
         panic!("expected Watching");
     };
     assert_eq!(
@@ -278,8 +275,7 @@ fn poster_precedence_prefers_video_season_poster_then_map_then_meta_then_thumbna
     );
 
     entry.meta.videos[0].season_poster = Some("ftp://invalid.example/bad.jpg".into());
-    let PresenceSnapshot::Watching(p2) = PresenceSnapshot::from_session(Some(&entry), false)
-    else {
+    let PresenceSnapshot::Watching(p2) = PresenceSnapshot::from_session(Some(&entry), false) else {
         panic!("expected Watching");
     };
     assert_eq!(
@@ -288,8 +284,7 @@ fn poster_precedence_prefers_video_season_poster_then_map_then_meta_then_thumbna
     );
 
     entry.meta.season_posters.clear();
-    let PresenceSnapshot::Watching(p3) = PresenceSnapshot::from_session(Some(&entry), false)
-    else {
+    let PresenceSnapshot::Watching(p3) = PresenceSnapshot::from_session(Some(&entry), false) else {
         panic!("expected Watching");
     };
     assert_eq!(
@@ -298,8 +293,7 @@ fn poster_precedence_prefers_video_season_poster_then_map_then_meta_then_thumbna
     );
 
     entry.meta.poster = None;
-    let PresenceSnapshot::Watching(p4) = PresenceSnapshot::from_session(Some(&entry), false)
-    else {
+    let PresenceSnapshot::Watching(p4) = PresenceSnapshot::from_session(Some(&entry), false) else {
         panic!("expected Watching");
     };
     assert_eq!(

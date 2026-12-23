@@ -632,16 +632,18 @@ impl Session {
             .child(sort_chips);
 
         let toolbar_right: Option<Div> = match &spec.toolbar_action {
-            WatchlistToolbarAction::Calendar => Some(row().flex_shrink_0().gap(sp(8.)).child(
-                surface_pill_btn(
-                    "wl-open-calendar",
-                    Some(icons::CALENDAR_OUTLINE),
-                    "Calendar",
-                    cx,
-                    |s, _| s.navigate(Page::Calendar),
-                )
-                .tip("Open release Calendar for followed series"),
-            )),
+            WatchlistToolbarAction::Calendar => Some(
+                row().flex_shrink_0().gap(sp(8.)).child(
+                    surface_pill_btn(
+                        "wl-open-calendar",
+                        Some(icons::CALENDAR_OUTLINE),
+                        "Calendar",
+                        cx,
+                        |s, _| s.navigate(Page::Calendar),
+                    )
+                    .tip("Open release Calendar for followed series"),
+                ),
+            ),
             WatchlistToolbarAction::CustomList(list_id) => {
                 let rename_id = list_id.clone();
                 let delete_id = list_id.clone();
@@ -671,16 +673,18 @@ impl Session {
                         ),
                 )
             }
-            WatchlistToolbarAction::AddLocalFiles => Some(row().flex_shrink_0().gap(sp(8.)).child(
-                surface_pill_btn(
-                    "library-add-local",
-                    Some(icons::ADD),
-                    "Add local files",
-                    cx,
-                    |s, cx| s.open_files(cx),
-                )
-                .tip("Import local video files"),
-            )),
+            WatchlistToolbarAction::AddLocalFiles => Some(
+                row().flex_shrink_0().gap(sp(8.)).child(
+                    surface_pill_btn(
+                        "library-add-local",
+                        Some(icons::ADD),
+                        "Add local files",
+                        cx,
+                        |s, cx| s.open_files(cx),
+                    )
+                    .tip("Import local video files"),
+                ),
+            ),
             WatchlistToolbarAction::None => None,
         };
 
@@ -797,8 +801,7 @@ impl Session {
                         )
                         .tip("Browse catalogs in Discover"),
                     );
-                    if *active_view == WatchlistView::WatchLater
-                        && self.data.sync_account.is_none()
+                    if *active_view == WatchlistView::WatchLater && self.data.sync_account.is_none()
                     {
                         actions = actions.child(
                             surface_pill_btn(

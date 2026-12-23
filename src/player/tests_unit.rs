@@ -1,7 +1,5 @@
 use super::{
-    config::{
-        LaunchOptions, build_external_mpv_command, resolve_custom_mpv_config_path,
-    },
+    config::{LaunchOptions, build_external_mpv_command, resolve_custom_mpv_config_path},
     ipc::{IpcData, IpcMessage, ObservedProp},
     shm::{
         FrameProtocol, PipeCounters, SHM_SLOT_HEADER_BYTES, SHM_SLOT_TRAILER_BYTES, SHM_SLOTS,
@@ -142,11 +140,7 @@ fn startup_and_control_commands_serialize_for_mpv() {
         "af",
         AudioLeveler::Light.mpv_af()
     ])));
-    assert!(custom_explicit_cmds.contains(&json!([
-        "set_property",
-        "audio-channels",
-        "stereo"
-    ])));
+    assert!(custom_explicit_cmds.contains(&json!(["set_property", "audio-channels", "stereo"])));
 
     assert_eq!(
         Control::SetPause(true).command(),
@@ -200,15 +194,27 @@ fn startup_and_control_commands_serialize_for_mpv() {
     );
     assert_eq!(
         Control::SetSubScale(2.5).command(),
-        json!(["set_property", "sub-scale", crate::store::SUB_SIZE_MAX as f64 / 100.0])
+        json!([
+            "set_property",
+            "sub-scale",
+            crate::store::SUB_SIZE_MAX as f64 / 100.0
+        ])
     );
     assert_eq!(
         Control::SetSubScale(0.1).command(),
-        json!(["set_property", "sub-scale", crate::store::SUB_SIZE_MIN as f64 / 100.0])
+        json!([
+            "set_property",
+            "sub-scale",
+            crate::store::SUB_SIZE_MIN as f64 / 100.0
+        ])
     );
     assert_eq!(
         Control::SetSubScale(f64::NAN).command(),
-        json!(["set_property", "sub-scale", crate::store::SUB_SIZE_DEFAULT as f64 / 100.0])
+        json!([
+            "set_property",
+            "sub-scale",
+            crate::store::SUB_SIZE_DEFAULT as f64 / 100.0
+        ])
     );
     let external_cmd =
         build_external_mpv_command(HwdecMode::Auto, None, LaunchOptions::for_test(false));

@@ -307,9 +307,7 @@ pub fn fetch_segments_with_bases(
         });
         acc.record(idb_fetch);
         acc.record(tidb_fetch);
-    } else if let (Some(tmdb_id), Some(season)) =
-        (query.tmdb_id, query.season.filter(|&s| s > 0))
-    {
+    } else if let (Some(tmdb_id), Some(season)) = (query.tmdb_id, query.season.filter(|&s| s > 0)) {
         acc.record(fetch_the_intro_db(
             client,
             &bases.the_intro_db,

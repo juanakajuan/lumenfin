@@ -19,8 +19,18 @@ pub(super) const CALENDAR_POSTER_MAX_H: f32 = 126.0;
 const CALENDAR_OVERFLOW_PILL_W: f32 = 32.0;
 
 const MONTH_NAMES: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September",
-    "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 const MONTH_SHORTS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -62,7 +72,13 @@ impl CalendarCellMetrics {
         let max_poster_height =
             (row_h - chrome_h).clamp(CALENDAR_POSTER_MIN_H, CALENDAR_POSTER_MAX_H);
 
-        Self { cell_padding, cell_gap, cell_inner_width, max_poster_height, poster_gap }
+        Self {
+            cell_padding,
+            cell_gap,
+            cell_inner_width,
+            max_poster_height,
+            poster_gap,
+        }
     }
 
     fn poster_dims(self, avail_w_each: f32) -> (f32, f32, f32) {
@@ -75,14 +91,24 @@ impl CalendarCellMetrics {
 
     pub(super) fn multi_poster_layout(self, episode_count: usize) -> CalendarPosterLayout {
         if episode_count == 0 {
-            return CalendarPosterLayout { shown: 0, width: 28.0, height: CALENDAR_POSTER_MIN_H, radius: 6.0 };
+            return CalendarPosterLayout {
+                shown: 0,
+                width: 28.0,
+                height: CALENDAR_POSTER_MIN_H,
+                radius: 6.0,
+            };
         }
         if episode_count <= 3 {
             let count_f = episode_count as f32;
             let avail_each = (self.cell_inner_width - (count_f - 1.0) * self.poster_gap) / count_f;
             if avail_each >= 28.0 {
                 let (width, height, radius) = self.poster_dims(avail_each);
-                return CalendarPosterLayout { shown: episode_count, width, height, radius };
+                return CalendarPosterLayout {
+                    shown: episode_count,
+                    width,
+                    height,
+                    radius,
+                };
             }
         }
         for shown in (1..=episode_count.min(3)).rev() {
@@ -92,25 +118,47 @@ impl CalendarCellMetrics {
                     / shown_f;
             if avail_each >= 28.0 {
                 let (width, height, radius) = self.poster_dims(avail_each);
-                return CalendarPosterLayout { shown, width, height, radius };
+                return CalendarPosterLayout {
+                    shown,
+                    width,
+                    height,
+                    radius,
+                };
             }
         }
         let (width, height, radius) = self.poster_dims(28.0);
-        CalendarPosterLayout { shown: 1, width, height, radius }
+        CalendarPosterLayout {
+            shown: 1,
+            width,
+            height,
+            radius,
+        }
     }
 }
 
 fn month_name(month: u32) -> &'static str {
-    MONTH_NAMES.get(month.saturating_sub(1) as usize).copied().unwrap_or("")
+    MONTH_NAMES
+        .get(month.saturating_sub(1) as usize)
+        .copied()
+        .unwrap_or("")
 }
 
 fn month_short(month: u32) -> &'static str {
-    MONTH_SHORTS.get(month.saturating_sub(1) as usize).copied().unwrap_or("")
+    MONTH_SHORTS
+        .get(month.saturating_sub(1) as usize)
+        .copied()
+        .unwrap_or("")
 }
 
 fn days_in_month(year: i32, month: u32) -> u32 {
-    let (next_year, next_month) = if month >= 12 { (year + 1, 1) } else { (year, month + 1) };
-    NaiveDate::from_ymd_opt(next_year, next_month, 1).and_then(|d| d.pred_opt()).map_or(30, |d| d.day())
+    let (next_year, next_month) = if month >= 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    NaiveDate::from_ymd_opt(next_year, next_month, 1)
+        .and_then(|d| d.pred_opt())
+        .map_or(30, |d| d.day())
 }
 
 fn relative_date_label(date: NaiveDate, today: NaiveDate) -> String {
@@ -123,15 +171,26 @@ fn relative_date_label(date: NaiveDate, today: NaiveDate) -> String {
 }
 
 fn empty_calendar_cell() -> AnyElement {
-    div().h_full().rounded(sp(10.)).bg(ca(CELL_EMPTY_BG)).into_any_element()
+    div()
+        .h_full()
+        .rounded(sp(10.))
+        .bg(ca(CELL_EMPTY_BG))
+        .into_any_element()
 }
 
 fn surface_box(radius: f32) -> Div {
-    div().rounded(sp(radius)).bg(ca(SURFACE)).border_1().border_color(ca(BORDER_SUBTLE))
+    div()
+        .rounded(sp(radius))
+        .bg(ca(SURFACE))
+        .border_1()
+        .border_color(ca(BORDER_SUBTLE))
 }
 
 fn legend_item(dot_color: Rgba, label: &'static str) -> Div {
-    row().gap(sp(5.)).child(div().size(sp(7.)).rounded_full().bg(dot_color)).child(muted(label))
+    row()
+        .gap(sp(5.))
+        .child(div().size(sp(7.)).rounded_full().bg(dot_color))
+        .child(muted(label))
 }
 
 fn episode_status_colors(watched: bool, is_future: bool) -> (Rgba, Rgba, Rgba) {
@@ -148,27 +207,55 @@ fn calendar_day_badge(day: u32, is_today: bool, is_selected: bool, on_art: bool)
     let text = day.to_string();
     if is_today {
         div()
-            .size(sp(24.)).rounded_full().bg(c(ACCENT))
-            .flex().items_center().justify_center()
-            .text_xs().font_weight(FontWeight::BOLD)
+            .size(sp(24.))
+            .rounded_full()
+            .bg(c(ACCENT))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_xs()
+            .font_weight(FontWeight::BOLD)
             .text_color(c(ON_MEDIA_FG))
             .child(text)
     } else if on_art {
         div()
-            .h(sp(24.)).px(sp(6.)).rounded_full().bg(ca(ON_MEDIA_BADGE_BG))
-            .flex().items_center().text_xs().font_weight(FontWeight::SEMIBOLD)
-            .text_color(c(ON_MEDIA_FG)).child(text)
+            .h(sp(24.))
+            .px(sp(6.))
+            .rounded_full()
+            .bg(ca(ON_MEDIA_BADGE_BG))
+            .flex()
+            .items_center()
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(c(ON_MEDIA_FG))
+            .child(text)
     } else {
         div()
-            .h(sp(24.)).px(sp(4.)).flex().items_center()
-            .text_xs().font_weight(FontWeight::SEMIBOLD)
-            .text_color(ca(if is_selected { FG_PRIMARY } else { FG_SECONDARY }))
+            .h(sp(24.))
+            .px(sp(4.))
+            .flex()
+            .items_center()
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(ca(if is_selected {
+                FG_PRIMARY
+            } else {
+                FG_SECONDARY
+            }))
             .child(text)
     }
 }
 
 fn status_count_pill(bg: Rgba, fg: Rgba, label: String) -> Div {
-    div().px(sp(6.)).py(sp(1.)).rounded_full().bg(bg).text_xs().font_weight(FontWeight::BOLD).text_color(fg).child(label)
+    div()
+        .px(sp(6.))
+        .py(sp(1.))
+        .rounded_full()
+        .bg(bg)
+        .text_xs()
+        .font_weight(FontWeight::BOLD)
+        .text_color(fg)
+        .child(label)
 }
 
 fn shift_calendar_month(s: &mut Session, delta: i32) {
@@ -283,14 +370,27 @@ impl Session {
             cx,
         );
 
-        div().size_full().px(sp(28.)).pb(sp(24.)).flex().gap(sp(20.)).child(left_col).child(right_panel)
+        div()
+            .size_full()
+            .px(sp(28.))
+            .pb(sp(24.))
+            .flex()
+            .gap(sp(20.))
+            .child(left_col)
+            .child(right_panel)
     }
 
     fn render_calendar_header(&self, year: i32, month: u32, cx: &Context<Self>) -> Div {
         let month_btn = |id: &'static str, icon: &'static [u8], tip: &'static str, delta: i32| {
             circle_icon_btn(
                 id,
-                CircleIconButton { diameter: 40., icon, icon_size: 18., active: false, tooltip: tip.into() },
+                CircleIconButton {
+                    diameter: 40.,
+                    icon,
+                    icon_size: 18.,
+                    active: false,
+                    tooltip: tip.into(),
+                },
                 cx,
                 move |s, _| shift_calendar_month(s, delta),
             )
@@ -299,7 +399,12 @@ impl Session {
         let month_selector = row()
             .flex_shrink_0()
             .gap(sp(10.))
-            .child(month_btn("cal-prev-month", icons::CHEVRON_BACK, "Previous month", -1))
+            .child(month_btn(
+                "cal-prev-month",
+                icons::CHEVRON_BACK,
+                "Previous month",
+                -1,
+            ))
             .child(
                 column()
                     .min_w(sp(128.))
@@ -315,21 +420,41 @@ impl Session {
                             .child(month_name(month)),
                     ),
             )
-            .child(month_btn("cal-next-month", icons::CHEVRON_FORWARD, "Next month", 1));
+            .child(month_btn(
+                "cal-next-month",
+                icons::CHEVRON_FORWARD,
+                "Next month",
+                1,
+            ));
 
         let refresh_btn: AnyElement = if self.calendar_loading {
             surface_box(999.)
                 .id("cal-refresh-series")
-                .h(sp(40.)).px(sp(16.)).flex().items_center().justify_center().gap(sp(8.))
-                .text_sm().font_weight(FontWeight::MEDIUM).text_color(ca(FG_TERTIARY))
-                .whitespace_nowrap().flex_shrink_0().cursor_default()
+                .h(sp(40.))
+                .px(sp(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(sp(8.))
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ca(FG_TERTIARY))
+                .whitespace_nowrap()
+                .flex_shrink_0()
+                .cursor_default()
                 .child(icons::icon(icons::REFRESH, 16., cha(FG_TERTIARY)))
                 .child("Syncing…")
                 .into_any_element()
         } else {
-            surface_pill_btn("cal-refresh-series", Some(icons::REFRESH), "Refresh", cx, |s, _| {
-                s.refresh_calendar();
-            })
+            surface_pill_btn(
+                "cal-refresh-series",
+                Some(icons::REFRESH),
+                "Refresh",
+                cx,
+                |s, _| {
+                    s.refresh_calendar();
+                },
+            )
             .tip("Refresh release schedules for followed and in-progress series")
             .into_any_element()
         };
@@ -342,12 +467,18 @@ impl Session {
             .justify_between()
             .gap(sp(8.))
             .child(
-                surface_pill_btn("cal-jump-today", Some(icons::CALENDAR_OUTLINE), "Today", cx, |s, _| {
-                    let now = Local::now().date_naive();
-                    s.screen.calendar_year = now.year();
-                    s.screen.calendar_month = now.month();
-                    s.screen.calendar_selected_day = now.day();
-                })
+                surface_pill_btn(
+                    "cal-jump-today",
+                    Some(icons::CALENDAR_OUTLINE),
+                    "Today",
+                    cx,
+                    |s, _| {
+                        let now = Local::now().date_naive();
+                        s.screen.calendar_year = now.year();
+                        s.screen.calendar_month = now.month();
+                        s.screen.calendar_selected_day = now.day();
+                    },
+                )
                 .tip("Jump to today's date"),
             )
             .child(month_selector)
@@ -355,7 +486,11 @@ impl Session {
     }
 
     fn render_calendar_grid(&mut self, params: &CalendarGridParams<'_>, cx: &Context<Self>) -> Div {
-        let mut weekday_header = div().w_full().grid().grid_cols(7).gap(sp(CALENDAR_GRID_GAP));
+        let mut weekday_header = div()
+            .w_full()
+            .grid()
+            .grid_cols(7)
+            .gap(sp(CALENDAR_GRID_GAP));
         for label in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] {
             weekday_header = weekday_header.child(
                 div()
@@ -385,7 +520,12 @@ impl Session {
             cells.push(empty_calendar_cell());
         }
 
-        let mut day_grid = div().w_full().min_h_full().flex().flex_col().gap(sp(CALENDAR_GRID_GAP));
+        let mut day_grid = div()
+            .w_full()
+            .min_h_full()
+            .flex()
+            .flex_col()
+            .gap(sp(CALENDAR_GRID_GAP));
         let mut cell_iter = cells.into_iter();
         for _ in 0..week_rows {
             let mut week_row = div()
@@ -433,11 +573,30 @@ impl Session {
         let day_eps = params.episodes_by_day.get(&day);
         let ep_count = day_eps.map_or(0, Vec::len);
         let day_tip = match ep_count {
-            0 => format!("{} {}, {} — No episodes", month_name(params.month), day, params.year),
-            1 => format!("{} {}, {} — 1 episode", month_name(params.month), day, params.year),
-            n => format!("{} {}, {} — {n} episodes", month_name(params.month), day, params.year),
+            0 => format!(
+                "{} {}, {} — No episodes",
+                month_name(params.month),
+                day,
+                params.year
+            ),
+            1 => format!(
+                "{} {}, {} — 1 episode",
+                month_name(params.month),
+                day,
+                params.year
+            ),
+            n => format!(
+                "{} {}, {} — {n} episodes",
+                month_name(params.month),
+                day,
+                params.year
+            ),
         };
-        let border_col = ca(if is_selected { BORDER_ACTIVE } else { TRANSPARENT });
+        let border_col = ca(if is_selected {
+            BORDER_ACTIVE
+        } else {
+            TRANSPARENT
+        });
 
         let cell = div()
             .id(("cal-day", day))
@@ -454,7 +613,8 @@ impl Session {
             .tip(day_tip);
 
         if let Some(ep) = day_eps.and_then(|eps| (eps.len() == 1).then(|| &eps[0])) {
-            let (fg, _, dark_pill_bg) = episode_status_colors(ep.watched, ep.released > params.today);
+            let (fg, _, dark_pill_bg) =
+                episode_status_colors(ep.watched, ep.released > params.today);
             let blur_spoiler = self.data.blur_unwatched && !ep.watched;
             let art: [&Option<String>; 3] = if blur_spoiler {
                 [&ep.meta.background, &ep.meta.poster, &None]
@@ -466,7 +626,11 @@ impl Session {
                 .w_full()
                 .justify_between()
                 .child(calendar_day_badge(day, is_today, is_selected, true))
-                .child(status_count_pill(dark_pill_bg, fg, format!("S{:02}E{:02}", ep.season, ep.episode)));
+                .child(status_count_pill(
+                    dark_pill_bg,
+                    fg,
+                    format!("S{:02}E{:02}", ep.season, ep.episode),
+                ));
 
             let bottom_info = row()
                 .w_full()
@@ -487,7 +651,11 @@ impl Session {
                 .relative()
                 .bg(c(CARD_BG))
                 .hover(move |s| {
-                    s.border_color(ca(if is_selected { BORDER_ACTIVE } else { BORDER_MEDIUM }))
+                    s.border_color(ca(if is_selected {
+                        BORDER_ACTIVE
+                    } else {
+                        BORDER_MEDIUM
+                    }))
                 })
                 .child(div().absolute().inset_0().child(art_cover_rounded_chain(
                     self,
@@ -495,7 +663,15 @@ impl Session {
                     8.,
                     None,
                 )))
-                .child(div().absolute().top_0().left_0().right_0().h(sp(42.)).bg(player_scrim_top()))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(sp(42.))
+                        .bg(player_scrim_top()),
+                )
                 .child(div().absolute().inset_0().bg(cw_card_scrim()))
                 .child(
                     div()
@@ -511,10 +687,12 @@ impl Session {
                 .into_any_element();
         }
 
-        let mut day_header = row()
-            .w_full()
-            .justify_between()
-            .child(calendar_day_badge(day, is_today, is_selected, false));
+        let mut day_header = row().w_full().justify_between().child(calendar_day_badge(
+            day,
+            is_today,
+            is_selected,
+            false,
+        ));
         let mut posters_row = row().gap(sp(params.metrics.poster_gap));
         let mut dots_row = row().gap(sp(4.));
 
@@ -714,12 +892,27 @@ impl Session {
                     row()
                         .pt(sp(8.))
                         .justify_between()
-                        .child(div().text_xs().font_weight(FontWeight::BOLD).text_color(ca(FG_TERTIARY)).child(title))
-                        .child(status_count_pill(ca(badge_bg), c(badge_fg), eps.len().to_string())),
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(ca(FG_TERTIARY))
+                                .child(title),
+                        )
+                        .child(status_count_pill(
+                            ca(badge_bg),
+                            c(badge_fg),
+                            eps.len().to_string(),
+                        )),
                 );
                 if eps.is_empty() {
                     side_list = side_list.child(
-                        div().px(sp(12.)).py(sp(10.)).rounded(sp(10.)).bg(ca(SURFACE)).child(muted(empty_msg)),
+                        div()
+                            .px(sp(12.))
+                            .py(sp(10.))
+                            .rounded(sp(10.))
+                            .bg(ca(SURFACE))
+                            .child(muted(empty_msg)),
                     );
                 } else {
                     for (idx, ep) in eps.iter().enumerate() {
@@ -736,7 +929,11 @@ impl Session {
         }
 
         let legend_footer = surface_box(12.)
-            .p(sp(10.)).flex().items_center().justify_center().gap(sp(14.))
+            .p(sp(10.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(sp(14.))
             .child(legend_item(c(ACTION), "Watched"))
             .child(legend_item(c(ACCENT), "Unwatched"))
             .child(legend_item(c(NOTICE), "Upcoming"));
@@ -744,21 +941,44 @@ impl Session {
         let month_total: usize = params.episodes_by_day.values().map(Vec::len).sum();
 
         div()
-            .w(sp(380.)).flex_shrink_0().h_full().rounded(sp(24.))
-            .bg(glass_panel_bg()).border_1().border_color(ca(BORDER_GLASS))
-            .shadow(glass_shadow_lg()).p(sp(16.)).flex().flex_col().gap(sp(12.))
+            .w(sp(380.))
+            .flex_shrink_0()
+            .h_full()
+            .rounded(sp(24.))
+            .bg(glass_panel_bg())
+            .border_1()
+            .border_color(ca(BORDER_GLASS))
+            .shadow(glass_shadow_lg())
+            .p(sp(16.))
+            .flex()
+            .flex_col()
+            .gap(sp(12.))
             .child(
-                div().flex().items_start().justify_between().gap(sp(8.))
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap(sp(8.))
                     .child(
-                        column().gap(sp(2.))
-                            .child(heading(format!("{} {}, {}", month_name(params.month), params.selected_day, params.year)))
+                        column()
+                            .gap(sp(2.))
+                            .child(heading(format!(
+                                "{} {}, {}",
+                                month_name(params.month),
+                                params.selected_day,
+                                params.year
+                            )))
                             .child(muted(format!(
                                 "{month_total} episode{} this month",
                                 if month_total == 1 { "" } else { "s" }
                             ))),
                     )
                     .when(self.calendar_loading, |d| {
-                        d.child(status_count_pill(ca(ACCENT_SOFT), c(ACCENT), "Syncing…".into()))
+                        d.child(status_count_pill(
+                            ca(ACCENT_SOFT),
+                            c(ACCENT),
+                            "Syncing…".into(),
+                        ))
                     }),
             )
             .child(side_list)
@@ -808,40 +1028,94 @@ impl Session {
                     .bg(ca(ACTION_SOFT))
                     .gap(sp(3.))
                     .child(icons::icon(icons::CHECK, 10., ch(ACTION)))
-                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(c(ACTION)).child("Watched")),
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(ACTION))
+                            .child("Watched"),
+                    ),
             );
         } else if is_upcoming {
-            meta_row = meta_row.child(status_count_pill(ca(WARNING_SOFT), c(NOTICE), "Upcoming".into()));
+            meta_row = meta_row.child(status_count_pill(
+                ca(WARNING_SOFT),
+                c(NOTICE),
+                "Upcoming".into(),
+            ));
         }
 
         let blur_spoiler = self.data.blur_unwatched && !ep.watched;
         let thumb_box = div()
-            .relative().w(sp(96.)).h(sp(56.)).flex_shrink_0().rounded(sp(8.)).overflow_hidden().bg(c(CARD_BG))
+            .relative()
+            .w(sp(96.))
+            .h(sp(56.))
+            .flex_shrink_0()
+            .rounded(sp(8.))
+            .overflow_hidden()
+            .bg(c(CARD_BG))
             .child(art_cover_rounded_chain(
                 self,
-                &[ep.thumbnail.as_ref(), ep.meta.background.as_ref(), ep.meta.poster.as_ref()],
+                &[
+                    ep.thumbnail.as_ref(),
+                    ep.meta.background.as_ref(),
+                    ep.meta.poster.as_ref(),
+                ],
                 8.,
                 Some((icons::TV, 18.)),
             ))
             .when(blur_spoiler, |d| {
                 d.child(
-                    div().absolute().inset_0().rounded(sp(8.)).bg(ca(OVERLAY_SCRIM))
-                        .flex().items_center().justify_center()
-                        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(ca(FG_TERTIARY)).child("Spoiler")),
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(sp(8.))
+                        .bg(ca(OVERLAY_SCRIM))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ca(FG_TERTIARY))
+                                .child("Spoiler"),
+                        ),
                 )
             });
 
         let ep_tip = format!("Open {} S{:02}E{:02}", ep.meta.name, ep.season, ep.episode);
 
         surface_box(12.)
-            .id(id).w_full().p(sp(10.)).flex().items_center().gap(sp(10.))
-            .cursor_pointer().hover(|s| s.bg(ca(SURFACE_HOVER)))
+            .id(id)
+            .w_full()
+            .p(sp(10.))
+            .flex()
+            .items_center()
+            .gap(sp(10.))
+            .cursor_pointer()
+            .hover(|s| s.bg(ca(SURFACE_HOVER)))
             .child(thumb_box)
             .child(
-                column().flex_1().min_w_0().gap(sp(3.))
+                column()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(sp(3.))
                     .child(meta_row)
-                    .child(div().text_sm().font_weight(FontWeight::BOLD).text_color(ca(FG_PRIMARY)).truncate().child(ep.meta.name.clone()))
-                    .child(div().text_xs().text_color(ca(FG_SECONDARY)).truncate().child(ep.title.clone())),
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(ca(FG_PRIMARY))
+                            .truncate()
+                            .child(ep.meta.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(ca(FG_SECONDARY))
+                            .truncate()
+                            .child(ep.title.clone()),
+                    ),
             )
             .on_click(cx.listener(move |s, _, _, cx| {
                 s.open_calendar_episode((*click_meta).clone(), click_vid.clone(), click_season, cx);

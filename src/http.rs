@@ -272,13 +272,19 @@ mod tests {
         ] {
             assert!(!is_loopback_host(host), "expected non-loopback: {host}");
         }
-        assert!(is_loopback_url(&Url::parse("http://127.0.0.1:8080/x").unwrap()));
+        assert!(is_loopback_url(
+            &Url::parse("http://127.0.0.1:8080/x").unwrap()
+        ));
         assert!(is_loopback_url(&Url::parse("http://[::1]:8080/x").unwrap()));
         assert!(is_loopback_url(
             &Url::parse("http://[::ffff:127.0.0.1]:8080/x").unwrap()
         ));
-        assert!(is_loopback_url(&Url::parse("https://sub.localhost/x").unwrap()));
-        assert!(!is_loopback_url(&Url::parse("https://example.com/x").unwrap()));
+        assert!(is_loopback_url(
+            &Url::parse("https://sub.localhost/x").unwrap()
+        ));
+        assert!(!is_loopback_url(
+            &Url::parse("https://example.com/x").unwrap()
+        ));
     }
 
     #[test]

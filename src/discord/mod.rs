@@ -5,7 +5,10 @@ mod tests;
 
 #[cfg_attr(
     not(test),
-    expect(unused_imports, reason = "Preserves crate::discord::EpisodeInfo re-export.")
+    expect(
+        unused_imports,
+        reason = "Preserves crate::discord::EpisodeInfo re-export."
+    )
 )]
 pub use crate::media_id::EpisodeInfo;
 #[expect(
@@ -15,7 +18,10 @@ pub use crate::media_id::EpisodeInfo;
 pub use ipc::ENV_IPC_SOCKET;
 #[cfg_attr(
     not(test),
-    expect(unused_imports, reason = "Preserves crate::discord::Opcode public export.")
+    expect(
+        unused_imports,
+        reason = "Preserves crate::discord::Opcode public export."
+    )
 )]
 pub use ipc::Opcode;
 pub use ipc::discover_socket_paths;
@@ -32,7 +38,9 @@ pub use presence::{
     should_publish,
 };
 
-use ipc::{ConnectError, IPC_IO_TIMEOUT, IpcConnection, PollOutcome, SHUTDOWN_IO_TIMEOUT, SendError};
+use ipc::{
+    ConnectError, IPC_IO_TIMEOUT, IpcConnection, PollOutcome, SHUTDOWN_IO_TIMEOUT, SendError,
+};
 use presence::expected_start_epoch;
 use std::{
     path::PathBuf,

@@ -196,9 +196,9 @@ pub fn mime_for_path_or_url(path_or_url: &str, default_mime: &'static str) -> &'
 }
 
 pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T, pretty: bool) -> io::Result<()> {
-    let dir = path.parent().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidInput, "missing parent directory")
-    })?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing parent directory"))?;
     let mut tmp = NamedTempFile::new_in(dir)?;
     #[cfg(unix)]
     {
@@ -246,15 +246,30 @@ mod tests {
         assert_eq!(ep.season, 2);
         assert_eq!(ep.episode, 5);
         assert_eq!(format_episode_code(ep.season, ep.episode), "S02E05");
-        assert!(is_redundant_episode_title("S02E05", &ep, Some("Breaking Bad")));
+        assert!(is_redundant_episode_title(
+            "S02E05",
+            &ep,
+            Some("Breaking Bad")
+        ));
         assert!(is_redundant_episode_title("Episode 5", &ep, None));
-        assert!(is_redundant_episode_title("Breaking Bad", &ep, Some("Breaking Bad")));
-        assert!(!is_redundant_episode_title("Breakage", &ep, Some("Breaking Bad")));
+        assert!(is_redundant_episode_title(
+            "Breaking Bad",
+            &ep,
+            Some("Breaking Bad")
+        ));
+        assert!(!is_redundant_episode_title(
+            "Breakage",
+            &ep,
+            Some("Breaking Bad")
+        ));
     }
 
     #[test]
     fn ascii_case_insensitive_search_and_url_sanitization() {
-        assert!(contains_ascii_ignore_case("AIOStreams Nightly", "aiostreams"));
+        assert!(contains_ascii_ignore_case(
+            "AIOStreams Nightly",
+            "aiostreams"
+        ));
         assert!(!contains_ascii_ignore_case("short", "longer-needle"));
         assert_eq!(
             sanitize_http_url("https://img.example/p.jpg", 64).as_deref(),

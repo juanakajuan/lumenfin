@@ -2,13 +2,7 @@ use super::kind_label;
 use crate::{
     Dropdown, Session,
     addon::{Catalog, Meta},
-    ui::{
-        GridLayout,
-        board::open_genre_in_discover,
-        components::*,
-        icons,
-        theme::*,
-    },
+    ui::{GridLayout, board::open_genre_in_discover, components::*, icons, theme::*},
 };
 use gpui::{prelude::*, *};
 

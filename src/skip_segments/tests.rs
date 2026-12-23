@@ -25,21 +25,18 @@ fn parse_media_identifiers() {
     assert!(imdb_ep.has_remote_lookup_key());
     assert!(!imdb_ep.is_movie);
 
-    let tmdb_ep =
-        SkipLookupQuery::parse("tmdb:1396", "series", Some("tmdb:1396:1:3"), None, None);
+    let tmdb_ep = SkipLookupQuery::parse("tmdb:1396", "series", Some("tmdb:1396:1:3"), None, None);
     assert_eq!(tmdb_ep.tmdb_id, Some(1396));
     assert_eq!(tmdb_ep.season, Some(1));
     assert_eq!(tmdb_ep.episode, Some(3));
     assert!(tmdb_ep.has_remote_lookup_key());
 
-    let kitsu_ep =
-        SkipLookupQuery::parse("kitsu:7442", "series", Some("kitsu:7442:5"), None, None);
+    let kitsu_ep = SkipLookupQuery::parse("kitsu:7442", "series", Some("kitsu:7442:5"), None, None);
     assert_eq!(kitsu_ep.kitsu_id, Some(7442));
     assert_eq!(kitsu_ep.episode, Some(5));
     assert!(kitsu_ep.has_remote_lookup_key());
 
-    let mal_ep =
-        SkipLookupQuery::parse("mal:16498", "series", Some("mal:16498:1"), None, Some(1));
+    let mal_ep = SkipLookupQuery::parse("mal:16498", "series", Some("mal:16498:1"), None, Some(1));
     assert_eq!(mal_ep.mal_id, Some(16498));
     assert_eq!(mal_ep.episode, Some(1));
     assert!(mal_ep.has_remote_lookup_key());
@@ -449,8 +446,7 @@ fn fetch_segments_falls_back_to_arm_and_aniskip_and_caches_single_request_for_ma
     assert!((fallback[0].start_time - 50.0).abs() < 0.01);
     assert_eq!(hits.load(Ordering::SeqCst), 4);
 
-    let mal_query =
-        SkipLookupQuery::parse("mal:16498", "series", Some("mal:16498:1"), None, None);
+    let mal_query = SkipLookupQuery::parse("mal:16498", "series", Some("mal:16498:1"), None, None);
     let first_mal = fetch_segments_with_bases(&client, &bases, &mal_query, 1440.0);
     let second_mal = fetch_segments_with_bases(&client, &bases, &mal_query, 1440.0);
     assert_eq!(first_mal.len(), 1);
@@ -505,10 +501,8 @@ fn transient_failures_do_not_poison_cache_while_confirmed_empty_caches() {
 
     let confirmed_empty_query =
         SkipLookupQuery::parse("mal:99002", "series", Some("mal:99002:1"), None, None);
-    let empty_first =
-        fetch_segments_with_bases(&client, &bases, &confirmed_empty_query, 1440.0);
-    let empty_second =
-        fetch_segments_with_bases(&client, &bases, &confirmed_empty_query, 1440.0);
+    let empty_first = fetch_segments_with_bases(&client, &bases, &confirmed_empty_query, 1440.0);
+    let empty_second = fetch_segments_with_bases(&client, &bases, &confirmed_empty_query, 1440.0);
     assert!(empty_first.is_empty());
     assert!(empty_second.is_empty());
     assert_eq!(hits.load(Ordering::SeqCst), 3);

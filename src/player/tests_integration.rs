@@ -257,7 +257,10 @@ fn plays_http_with_headers_and_reports_progress() {
         matches!(first_progress, Some(Event::Progress(t, _)) if *t >= 0.2),
         "{events:?}"
     );
-    assert!(matches!(events.first(), Some(Event::State(_))), "{events:?}");
+    assert!(
+        matches!(events.first(), Some(Event::State(_))),
+        "{events:?}"
+    );
     assert!(
         events
             .iter()
@@ -956,8 +959,13 @@ fn run_embedded_video_ipc_commands(
     commands: &[serde_json::Value],
 ) -> Vec<serde_json::Value> {
     run_ipc_commands(
-        build_embedded_video_command(None, hwdec_mode, custom_config, LaunchOptions::for_test(true))
-            .unwrap(),
+        build_embedded_video_command(
+            None,
+            hwdec_mode,
+            custom_config,
+            LaunchOptions::for_test(true),
+        )
+        .unwrap(),
         Some(b"LF2\n"),
         commands,
     )

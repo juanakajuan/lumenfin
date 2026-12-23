@@ -470,13 +470,7 @@ impl Session {
                                     )),
                             )
                             .when_some(err_line, |d, err| {
-                                d.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(c(DANGER))
-                                        .truncate()
-                                        .child(err),
-                                )
+                                d.child(div().text_xs().text_color(c(DANGER)).truncate().child(err))
                             })
                             .when(matches!(item.status, DownloadStatus::InProgress), |d| {
                                 let pct = progress.unwrap_or(0.15);

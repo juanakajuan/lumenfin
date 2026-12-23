@@ -347,18 +347,13 @@ mod tests {
 
     #[test]
     fn aiostreams_detection_and_addon_preference() {
-        let scraper = sample_stream_addon(
-            "Torrentio",
-            "https://torrentio.example/manifest.json",
-        );
+        let scraper = sample_stream_addon("Torrentio", "https://torrentio.example/manifest.json");
         let aio_by_name = sample_stream_addon(
             "AIOStreams Nightly",
             "https://custom.example/stremio/user/manifest.json",
         );
-        let aio_by_host = sample_stream_addon(
-            "My Proxy",
-            "https://aiostreams.elfhosted.com/manifest.json",
-        );
+        let aio_by_host =
+            sample_stream_addon("My Proxy", "https://aiostreams.elfhosted.com/manifest.json");
         let aio_by_path = sample_stream_addon(
             "Custom",
             "https://proxy.example/aiostreams/config/manifest.json",
@@ -401,12 +396,7 @@ mod tests {
             true,
             false,
         );
-        let error_card = sample_stream(
-            "Error",
-            "https://aiostreams.example/err",
-            false,
-            true,
-        );
+        let error_card = sample_stream("Error", "https://aiostreams.example/err", false, true);
 
         assert!(!stat_card.is_playable_release_stream());
         assert!(!external_card.is_playable_release_stream());
@@ -654,7 +644,8 @@ mod tests {
             meta: movie,
         };
 
-        let first_report = check_release_availability(vec![target.clone()], std::slice::from_ref(&addon));
+        let first_report =
+            check_release_availability(vec![target.clone()], std::slice::from_ref(&addon));
         assert_eq!(first_report.checked, 1);
         assert_eq!(first_report.failed, 0);
         assert!(first_report.available.is_empty());

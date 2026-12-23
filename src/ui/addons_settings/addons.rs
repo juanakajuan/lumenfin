@@ -118,9 +118,29 @@ fn render_addon_skeleton(idx: usize) -> Stateful<Div> {
                 .flex_1()
                 .min_w_0()
                 .gap(sp(10.))
-                .child(div().w(sp(220.)).max_w_full().h(sp(20.)).rounded(sp(6.)).bg(ca(SURFACE_HOVER)))
-                .child(div().w(sp(120.)).h(sp(12.)).rounded(sp(4.)).bg(ca(SURFACE_HOVER)))
-                .child(div().w(sp(420.)).max_w_full().h(sp(14.)).rounded(sp(4.)).bg(ca(SURFACE_HOVER))),
+                .child(
+                    div()
+                        .w(sp(220.))
+                        .max_w_full()
+                        .h(sp(20.))
+                        .rounded(sp(6.))
+                        .bg(ca(SURFACE_HOVER)),
+                )
+                .child(
+                    div()
+                        .w(sp(120.))
+                        .h(sp(12.))
+                        .rounded(sp(4.))
+                        .bg(ca(SURFACE_HOVER)),
+                )
+                .child(
+                    div()
+                        .w(sp(420.))
+                        .max_w_full()
+                        .h(sp(14.))
+                        .rounded(sp(4.))
+                        .bg(ca(SURFACE_HOVER)),
+                ),
         )
         .child(
             column()
@@ -128,7 +148,13 @@ fn render_addon_skeleton(idx: usize) -> Stateful<Div> {
                 .flex_shrink_0()
                 .items_end()
                 .gap(sp(8.))
-                .child(div().w(sp(168.)).h(sp(40.)).rounded_full().bg(ca(SURFACE_HOVER)))
+                .child(
+                    div()
+                        .w(sp(168.))
+                        .h(sp(40.))
+                        .rounded_full()
+                        .bg(ca(SURFACE_HOVER)),
+                )
                 .child(div().w(sp(120.)).h(sp(30.)).rounded_full().bg(ca(SURFACE))),
         )
 }
@@ -141,7 +167,8 @@ impl Session {
         let filter_query = filter_raw.trim().to_lowercase();
         let installing = self.installing;
 
-        let top_bar = self.render_addons_toolbar(catalog, selected_type.as_deref(), &filter_raw, cx);
+        let top_bar =
+            self.render_addons_toolbar(catalog, selected_type.as_deref(), &filter_raw, cx);
 
         let is_loading = catalog != AddonsCatalog::Installed && self.screen.pending > 0;
         let cards = self.collect_filtered_addons(catalog, selected_type.as_deref(), &filter_query);
@@ -254,7 +281,9 @@ impl Session {
                 )
                 .tip("Filter add-ons by catalog source"),
             )
-            .when_some(catalog_menu, |d, menu| d.child(deferred(menu).with_priority(1)));
+            .when_some(catalog_menu, |d, menu| {
+                d.child(deferred(menu).with_priority(1))
+            });
 
         let type_dropdown = div()
             .relative()
@@ -270,7 +299,9 @@ impl Session {
                 )
                 .tip("Filter add-ons by content type"),
             )
-            .when_some(type_menu, |d, menu| d.child(deferred(menu).with_priority(1)));
+            .when_some(type_menu, |d, menu| {
+                d.child(deferred(menu).with_priority(1))
+            });
 
         let search_box = inline_search_box(
             InlineSearchBox {
@@ -475,7 +506,8 @@ impl Session {
                 .tip("Reset add-on search and type filter"),
             );
         }
-        if catalog != AddonsCatalog::Installed && (!has_filters || self.screen.listings.is_empty()) {
+        if catalog != AddonsCatalog::Installed && (!has_filters || self.screen.listings.is_empty())
+        {
             has_actions = true;
             let is_community = catalog == AddonsCatalog::Community;
             empty_actions = empty_actions.child(
@@ -603,7 +635,12 @@ impl Session {
             );
 
         let is_core = card.manifest_url == CINEMA;
-        let mut top_actions = div().w_full().flex().items_center().justify_end().gap(sp(8.));
+        let mut top_actions = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(sp(8.));
         if card.installed {
             if let Some(cfg_url) = card.configure_url.clone() {
                 top_actions = top_actions.child(
@@ -692,7 +729,10 @@ impl Session {
                         )
                         .h(sp(40.))
                         .w_full()
-                        .tip(format!("Configure {} in browser before installing", card.name)),
+                        .tip(format!(
+                            "Configure {} in browser before installing",
+                            card.name
+                        )),
                     );
                 } else {
                     top_actions = top_actions.child(
@@ -724,13 +764,9 @@ impl Session {
                     .w(sp(120.))
                     .tip("Installing another add-on…")
                 } else {
-                    action_pill_btn(
-                        ("addon-install", idx),
-                        None,
-                        "Install",
-                        cx,
-                        move |s, _| s.install(install_url.clone(), false),
-                    )
+                    action_pill_btn(("addon-install", idx), None, "Install", cx, move |s, _| {
+                        s.install(install_url.clone(), false)
+                    })
                     .h(sp(40.))
                     .w(sp(120.))
                     .tip(format!("Install {}", card.name))

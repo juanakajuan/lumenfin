@@ -275,7 +275,13 @@ impl Session {
             .items_center()
             .gap(sp(12.))
             .cursor_pointer()
-            .hover(move |s| s.bg(ca(if account_selected { SURFACE_HOVER } else { SURFACE })))
+            .hover(move |s| {
+                s.bg(ca(if account_selected {
+                    SURFACE_HOVER
+                } else {
+                    SURFACE
+                }))
+            })
             .child(profile_avatar_circle(
                 sidebar_account_color,
                 38.,
@@ -349,7 +355,10 @@ impl Session {
                     (SettingsSection::Streaming, icons::SERVER),
                 ],
             ),
-            ("ACCOUNT", &[(SettingsSection::ManageProfiles, icons::PERSON)]),
+            (
+                "ACCOUNT",
+                &[(SettingsSection::ManageProfiles, icons::PERSON)],
+            ),
             (
                 "HELP",
                 &[
@@ -494,7 +503,12 @@ impl Session {
                     .flex_1()
                     .min_w_0()
                     .gap(sp(4.))
-                    .child(heading(format!("Search: \"{query}\"")).w_full().min_w_0().truncate())
+                    .child(
+                        heading(format!("Search: \"{query}\""))
+                            .w_full()
+                            .min_w_0()
+                            .truncate(),
+                    )
                     .child(caption(format!(
                         "{} matching setting{}",
                         matches.len(),
@@ -561,7 +575,12 @@ impl Session {
                                     .text_color(ca(FG_PRIMARY))
                                     .child(item.title),
                             )
-                            .child(div().text_xs().text_color(ca(FG_TERTIARY)).child(item.subtitle)),
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(ca(FG_TERTIARY))
+                                    .child(item.subtitle),
+                            ),
                     )
                     .child(
                         row()

@@ -435,8 +435,14 @@ mod tests {
             assert!(!tr_for(lang, TextKey::SettingsTheme).is_empty());
             assert!(!tr_for(lang, TextKey::PlayerDownloadVideo).is_empty());
         }
-        assert_eq!(tr_for(InterfaceLanguage::En, TextKey::NavLibrary), "Watchlist");
-        assert_eq!(tr_for(InterfaceLanguage::Es, TextKey::NavLibrary), "Por ver");
+        assert_eq!(
+            tr_for(InterfaceLanguage::En, TextKey::NavLibrary),
+            "Watchlist"
+        );
+        assert_eq!(
+            tr_for(InterfaceLanguage::Es, TextKey::NavLibrary),
+            "Por ver"
+        );
         assert_eq!(
             tr_for(InterfaceLanguage::En, TextKey::DownloadsOpenLibrary),
             "Open Watchlist"

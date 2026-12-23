@@ -178,7 +178,9 @@ impl Control {
     pub(super) fn command(self) -> serde_json::Value {
         match self.into_action() {
             ControlAction::Ipc(value) => value,
-            ControlAction::Telemetry(_) => panic!("SetStatsTelemetry does not map to a single IPC command"),
+            ControlAction::Telemetry(_) => {
+                panic!("SetStatsTelemetry does not map to a single IPC command")
+            }
         }
     }
 }

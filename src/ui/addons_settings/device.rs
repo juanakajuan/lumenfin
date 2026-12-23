@@ -374,7 +374,13 @@ impl Session {
             .gap(sp(8.))
             .whitespace_nowrap()
             .flex_shrink_0()
-            .child(div().size(sp(8.)).flex_shrink_0().rounded_full().bg(dot_color))
+            .child(
+                div()
+                    .size(sp(8.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(dot_color),
+            )
             .child(
                 div()
                     .text_xs()

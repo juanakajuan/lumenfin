@@ -46,7 +46,11 @@ fn build_color_swatches(
                 .h(sp(32.))
                 .px(sp(10.))
                 .rounded_full()
-                .bg(if active { ca(SURFACE_HOVER) } else { c(CARD_BG) })
+                .bg(if active {
+                    ca(SURFACE_HOVER)
+                } else {
+                    c(CARD_BG)
+                })
                 .border_1()
                 .border_color(if active { c(ACCENT) } else { ca(BORDER_SUBTLE) })
                 .flex()
@@ -68,9 +72,17 @@ fn build_color_swatches(
                         .size(sp(14.))
                         .flex_shrink_0()
                         .rounded_full()
-                        .bg(if transparent { ca(TRANSPARENT) } else { ca(fill) })
+                        .bg(if transparent {
+                            ca(TRANSPARENT)
+                        } else {
+                            ca(fill)
+                        })
                         .border_1()
-                        .border_color(ca(if transparent { FG_TERTIARY } else { BORDER_MEDIUM })),
+                        .border_color(ca(if transparent {
+                            FG_TERTIARY
+                        } else {
+                            BORDER_MEDIUM
+                        })),
                 )
                 .child(label)
                 .on_click(cx.listener(move |s, _, _, cx| {
@@ -549,7 +561,9 @@ impl Session {
             "Default Playback Speed",
             Some("Initial playback rate applied when starting videos"),
             false,
-            Some(settings_readout_pill(format_speed(prefs.playback_speed), true).into_any_element()),
+            Some(
+                settings_readout_pill(format_speed(prefs.playback_speed), true).into_any_element(),
+            ),
             speed_pills,
         );
 
@@ -561,10 +575,15 @@ impl Session {
                 settings_row(
                     "Show Clock in Player",
                     Some("Display the current time in the player overlay"),
-                    toggle_switch("set-player-clock", self.data.show_player_clock, cx, |s, _| {
-                        s.data.show_player_clock = !s.data.show_player_clock;
-                        s.save();
-                    })
+                    toggle_switch(
+                        "set-player-clock",
+                        self.data.show_player_clock,
+                        cx,
+                        |s, _| {
+                            s.data.show_player_clock = !s.data.show_player_clock;
+                            s.save();
+                        },
+                    )
                     .tip(if self.data.show_player_clock {
                         "Hide clock in player overlay"
                     } else {
@@ -575,12 +594,17 @@ impl Session {
                 settings_row(
                     "Show Debug & Frame-Drop Overlay by Default",
                     Some("Press D anytime during playback"),
-                    toggle_switch("set-player-stats", self.data.show_player_stats, cx, |s, _| {
-                        s.data.show_player_stats = !s.data.show_player_stats;
-                        let show = s.data.show_player_stats;
-                        s.set_player_stats_open(show);
-                        s.save();
-                    })
+                    toggle_switch(
+                        "set-player-stats",
+                        self.data.show_player_stats,
+                        cx,
+                        |s, _| {
+                            s.data.show_player_stats = !s.data.show_player_stats;
+                            let show = s.data.show_player_stats;
+                            s.set_player_stats_open(show);
+                            s.save();
+                        },
+                    )
                     .tip(if self.data.show_player_stats {
                         "Disable debug overlay by default"
                     } else {

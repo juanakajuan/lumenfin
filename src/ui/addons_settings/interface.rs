@@ -28,9 +28,17 @@ fn nav_style_card(
         .max_w_full()
         .p(sp(14.))
         .rounded(sp(14.))
-        .bg(if selected { ca(SURFACE_HOVER) } else { c(CARD_BG) })
+        .bg(if selected {
+            ca(SURFACE_HOVER)
+        } else {
+            c(CARD_BG)
+        })
         .border_2()
-        .border_color(if selected { c(ACCENT) } else { ca(BORDER_SUBTLE) })
+        .border_color(if selected {
+            c(ACCENT)
+        } else {
+            ca(BORDER_SUBTLE)
+        })
         .flex()
         .flex_col()
         .gap(sp(12.))
@@ -62,11 +70,17 @@ fn nav_style_card(
                         .flex_shrink_0()
                         .rounded_full()
                         .border_2()
-                        .border_color(if selected { c(ACCENT) } else { ca(BORDER_MEDIUM) })
+                        .border_color(if selected {
+                            c(ACCENT)
+                        } else {
+                            ca(BORDER_MEDIUM)
+                        })
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when(selected, |d| d.child(div().size(sp(10.)).rounded_full().bg(c(ACCENT)))),
+                        .when(selected, |d| {
+                            d.child(div().size(sp(10.)).rounded_full().bg(c(ACCENT)))
+                        }),
                 ),
         )
         .on_click(cx.listener(move |s, _, _, cx| {
@@ -78,7 +92,13 @@ fn nav_style_card(
 }
 
 fn minimal_nav_preview() -> Div {
-    let preview_tile = || div().flex_1().h_full().rounded(sp(4.)).bg(ca(SURFACE_HOVER));
+    let preview_tile = || {
+        div()
+            .flex_1()
+            .h_full()
+            .rounded(sp(4.))
+            .bg(ca(SURFACE_HOVER))
+    };
     div()
         .w_full()
         .h(sp(88.))
@@ -126,7 +146,13 @@ fn minimal_nav_preview() -> Div {
 }
 
 fn standard_nav_preview() -> Div {
-    let preview_tile = || div().flex_1().h_full().rounded(sp(4.)).bg(ca(SURFACE_HOVER));
+    let preview_tile = || {
+        div()
+            .flex_1()
+            .h_full()
+            .rounded(sp(4.))
+            .bg(ca(SURFACE_HOVER))
+    };
     div()
         .w_full()
         .h(sp(88.))
@@ -159,7 +185,13 @@ fn standard_nav_preview() -> Div {
                 .flex()
                 .flex_col()
                 .gap(sp(8.))
-                .child(div().w_full().h(sp(14.)).rounded(sp(4.)).bg(ca(SURFACE_STRONG)))
+                .child(
+                    div()
+                        .w_full()
+                        .h(sp(14.))
+                        .rounded(sp(4.))
+                        .bg(ca(SURFACE_STRONG)),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -214,7 +246,9 @@ impl Session {
                             .border_color(ca(if active { BORDER_MEDIUM } else { BORDER_SUBTLE })),
                     )
                     .child(theme.label())
-                    .when(active, |d| d.child(icons::icon(icons::CHECK, 12., ch(ACTION))))
+                    .when(active, |d| {
+                        d.child(icons::icon(icons::CHECK, 12., ch(ACTION)))
+                    })
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.set_theme(theme);
                         cx.notify();
@@ -341,10 +375,15 @@ impl Session {
                 settings_row(
                     "Show Spotlight",
                     Some("Display the featured hero banner at the top of Board"),
-                    toggle_switch("set-show-spotlight", self.data.show_spotlight, cx, |s, _| {
-                        s.data.show_spotlight = !s.data.show_spotlight;
-                        s.save();
-                    })
+                    toggle_switch(
+                        "set-show-spotlight",
+                        self.data.show_spotlight,
+                        cx,
+                        |s, _| {
+                            s.data.show_spotlight = !s.data.show_spotlight;
+                            s.save();
+                        },
+                    )
                     .tip(if self.data.show_spotlight {
                         "Hide featured hero banner on Board"
                     } else {
@@ -361,10 +400,15 @@ impl Session {
                 settings_row(
                     "Blur unwatched episode images",
                     Some("Blur episode thumbnails on Details until marked watched"),
-                    toggle_switch("set-blur-unwatched", self.data.blur_unwatched, cx, |s, _| {
-                        s.data.blur_unwatched = !s.data.blur_unwatched;
-                        s.save();
-                    })
+                    toggle_switch(
+                        "set-blur-unwatched",
+                        self.data.blur_unwatched,
+                        cx,
+                        |s, _| {
+                            s.data.blur_unwatched = !s.data.blur_unwatched;
+                            s.save();
+                        },
+                    )
                     .tip(if self.data.blur_unwatched {
                         "Disable unwatched episode thumbnail blur"
                     } else {

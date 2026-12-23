@@ -67,7 +67,10 @@ const OBSERVED_PROP_TABLE: &[(ObservedProp, &str)] = &[
     (ObservedProp::HwdecCurrent, "hwdec-current"),
     (ObservedProp::PixelFormat, "video-params/pixelformat"),
     (ObservedProp::FrameDropCount, "frame-drop-count"),
-    (ObservedProp::DecoderFrameDropCount, "decoder-frame-drop-count"),
+    (
+        ObservedProp::DecoderFrameDropCount,
+        "decoder-frame-drop-count",
+    ),
     (ObservedProp::EstimatedVfFps, "estimated-vf-fps"),
     (ObservedProp::Avsync, "avsync"),
     (ObservedProp::DemuxerCacheDuration, "demuxer-cache-duration"),

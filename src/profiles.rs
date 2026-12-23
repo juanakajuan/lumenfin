@@ -113,8 +113,7 @@ pub struct PinHash(String);
 impl PinHash {
     pub fn from_pin(pin: &PinCode) -> Result<Self, String> {
         let mut salt = [0u8; PIN_SALT_LEN];
-        getrandom::fill(&mut salt)
-            .map_err(|_| "Cannot read OS random bytes.".to_owned())?;
+        getrandom::fill(&mut salt).map_err(|_| "Cannot read OS random bytes.".to_owned())?;
         let mut derived = [0u8; PIN_DERIVED_LEN];
         pbkdf2_hmac::<Sha256>(pin.as_bytes(), &salt, PIN_HASH_ITERATIONS, &mut derived);
         Ok(Self(format!(

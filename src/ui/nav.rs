@@ -22,20 +22,62 @@ impl NavTabSpec {
         filled_icon: &'static [u8],
         outline_icon: &'static [u8],
     ) -> Self {
-        Self { page, label, shortcut, filled_icon, outline_icon }
+        Self {
+            page,
+            label,
+            shortcut,
+            filled_icon,
+            outline_icon,
+        }
     }
 }
 
 const PRIMARY_NAV_TABS: [NavTabSpec; 4] = [
-    NavTabSpec::new(Page::Board, TextKey::NavBoard, "1", icons::HOME, icons::HOME_OUTLINE),
-    NavTabSpec::new(Page::Discover, TextKey::NavDiscover, "2", icons::DISCOVER, icons::DISCOVER_OUTLINE),
-    NavTabSpec::new(Page::Library, TextKey::NavLibrary, "3", icons::BOOKMARK, icons::BOOKMARK_OUTLINE),
-    NavTabSpec::new(Page::Calendar, TextKey::NavCalendar, "4", icons::CALENDAR, icons::CALENDAR_OUTLINE),
+    NavTabSpec::new(
+        Page::Board,
+        TextKey::NavBoard,
+        "1",
+        icons::HOME,
+        icons::HOME_OUTLINE,
+    ),
+    NavTabSpec::new(
+        Page::Discover,
+        TextKey::NavDiscover,
+        "2",
+        icons::DISCOVER,
+        icons::DISCOVER_OUTLINE,
+    ),
+    NavTabSpec::new(
+        Page::Library,
+        TextKey::NavLibrary,
+        "3",
+        icons::BOOKMARK,
+        icons::BOOKMARK_OUTLINE,
+    ),
+    NavTabSpec::new(
+        Page::Calendar,
+        TextKey::NavCalendar,
+        "4",
+        icons::CALENDAR,
+        icons::CALENDAR_OUTLINE,
+    ),
 ];
 
 const SECONDARY_RAIL_TABS: [NavTabSpec; 2] = [
-    NavTabSpec::new(Page::Addons, TextKey::NavAddons, "5", icons::ADDONS, icons::ADDONS_OUTLINE),
-    NavTabSpec::new(Page::Settings, TextKey::NavSettings, "6", icons::SETTINGS, icons::SETTINGS_OUTLINE),
+    NavTabSpec::new(
+        Page::Addons,
+        TextKey::NavAddons,
+        "5",
+        icons::ADDONS,
+        icons::ADDONS_OUTLINE,
+    ),
+    NavTabSpec::new(
+        Page::Settings,
+        TextKey::NavSettings,
+        "6",
+        icons::SETTINGS,
+        icons::SETTINGS_OUTLINE,
+    ),
 ];
 
 fn is_tab_active(current: Page, tab: Page) -> bool {
@@ -43,7 +85,13 @@ fn is_tab_active(current: Page, tab: Page) -> bool {
 }
 
 fn centered_btn(id: impl Into<ElementId>) -> Stateful<Div> {
-    div().id(id).flex_shrink_0().flex().items_center().justify_center().cursor_pointer()
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
 }
 
 fn nav_icon_button(id: &'static str, style: NavStyle) -> Stateful<Div> {
@@ -85,7 +133,13 @@ fn profile_card_pill(
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(ca(FG_PRIMARY))
         .whitespace_nowrap()
-        .hover(move |s| if accent { s.bg(c(ACCENT_HOVER)) } else { s.bg(ca(SURFACE_STRONG)) })
+        .hover(move |s| {
+            if accent {
+                s.bg(c(ACCENT_HOVER))
+            } else {
+                s.bg(ca(SURFACE_STRONG))
+            }
+        })
         .child(label)
         .on_click(cx.listener(move |s, _, _, cx| {
             cx.stop_propagation();
@@ -115,7 +169,14 @@ impl ProfileMenuItem {
         shortcut: Option<&'static str>,
         action: ProfileMenuAction,
     ) -> Self {
-        Self { id, icon, label, tooltip, shortcut, action }
+        Self {
+            id,
+            icon,
+            label,
+            tooltip,
+            shortcut,
+            action,
+        }
     }
 }
 
@@ -136,29 +197,43 @@ impl Session {
     fn nav_back_or_logo(&self, page: Page, style: NavStyle, cx: &Context<Self>) -> Stateful<Div> {
         let is_minimal = style == NavStyle::Minimalistic;
         if matches!(page, Page::Details | Page::Search) {
-            nav_icon_button(if is_minimal { "float-back-btn" } else { "std-back-btn" }, style)
-                .child(icons::icon(
-                    icons::CHEVRON_BACK,
-                    if is_minimal { 20. } else { 22. },
-                    cha(FG_PRIMARY),
-                ))
-                .on_click(cx.listener(|s, _, _, cx| {
-                    s.previous();
-                    cx.notify();
-                }))
-                .tip_with_shortcut(tr(TextKey::NavGoBack), "Esc")
+            nav_icon_button(
+                if is_minimal {
+                    "float-back-btn"
+                } else {
+                    "std-back-btn"
+                },
+                style,
+            )
+            .child(icons::icon(
+                icons::CHEVRON_BACK,
+                if is_minimal { 20. } else { 22. },
+                cha(FG_PRIMARY),
+            ))
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.previous();
+                cx.notify();
+            }))
+            .tip_with_shortcut(tr(TextKey::NavGoBack), "Esc")
         } else {
-            nav_icon_button(if is_minimal { "float-logo-btn" } else { "std-logo" }, style)
-                .child(icons::icon(
-                    icons::BRAND,
-                    if is_minimal { 24. } else { 34. },
-                    ch(ACCENT),
-                ))
-                .on_click(cx.listener(|s, _, _, cx| {
-                    s.navigate(Page::Board);
-                    cx.notify();
-                }))
-                .tip_with_shortcut("Go to Board", "1")
+            nav_icon_button(
+                if is_minimal {
+                    "float-logo-btn"
+                } else {
+                    "std-logo"
+                },
+                style,
+            )
+            .child(icons::icon(
+                icons::BRAND,
+                if is_minimal { 24. } else { 34. },
+                ch(ACCENT),
+            ))
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.navigate(Page::Board);
+                cx.notify();
+            }))
+            .tip_with_shortcut("Go to Board", "1")
         }
     }
 
@@ -169,13 +244,27 @@ impl Session {
         let show_dropdown = self.dropdown == Dropdown::SearchDropdown;
 
         let container = if is_minimal {
-            div().relative().w(sp(420.)).max_w(relative(0.56)).min_w_0().flex_shrink(1.)
+            div()
+                .relative()
+                .w(sp(420.))
+                .max_w(relative(0.56))
+                .min_w_0()
+                .flex_shrink(1.)
         } else {
-            div().relative().flex_1().min_w_0().max_w(sp(440.)).mx(sp(12.))
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .max_w(sp(440.))
+                .mx(sp(12.))
         };
 
         let mut bar = div()
-            .id(if is_minimal { "float-search-pill" } else { "std-search-bar" })
+            .id(if is_minimal {
+                "float-search-pill"
+            } else {
+                "std-search-bar"
+            })
             .w_full()
             .min_w_0()
             .h(sp(if is_minimal { 46. } else { 44. }))
@@ -214,18 +303,34 @@ impl Session {
             bar.pl(sp(18.))
                 .pr(sp(5.))
                 .bg(ca(SURFACE))
-                .border_color(ca(if focused { BORDER_ACTIVE } else { BORDER_SUBTLE }))
+                .border_color(ca(if focused {
+                    BORDER_ACTIVE
+                } else {
+                    BORDER_SUBTLE
+                }))
         };
 
-        let idle_hover = if is_minimal { SURFACE_HOVER } else { SURFACE_STRONG };
-        let idle_tip = if is_minimal { "Focus Search" } else { "Open Search" };
+        let idle_hover = if is_minimal {
+            SURFACE_HOVER
+        } else {
+            SURFACE_STRONG
+        };
+        let idle_tip = if is_minimal {
+            "Focus Search"
+        } else {
+            "Open Search"
+        };
 
         bar = bar
             .child(self.render_search_text(cx))
             .when(has_query, |d| {
                 d.child(
                     search_circle_btn(
-                        if is_minimal { "float-search-clear" } else { "std-search-clear" },
+                        if is_minimal {
+                            "float-search-clear"
+                        } else {
+                            "std-search-clear"
+                        },
                         30.,
                     )
                     .hover(|s| s.bg(ca(SURFACE_STRONG)))
@@ -240,12 +345,24 @@ impl Session {
             })
             .child(
                 search_circle_btn(
-                    if is_minimal { "float-search-submit" } else { "std-search-submit" },
+                    if is_minimal {
+                        "float-search-submit"
+                    } else {
+                        "std-search-submit"
+                    },
                     if is_minimal { 38. } else { 34. },
                 )
-                .bg(if has_query { c(ACCENT) } else { ca(TRANSPARENT) })
+                .bg(if has_query {
+                    c(ACCENT)
+                } else {
+                    ca(TRANSPARENT)
+                })
                 .hover(move |s| {
-                    if has_query { s.bg(c(ACCENT_HOVER)) } else { s.bg(ca(idle_hover)) }
+                    if has_query {
+                        s.bg(c(ACCENT_HOVER))
+                    } else {
+                        s.bg(ca(idle_hover))
+                    }
                 })
                 .child(icons::icon(
                     icons::SEARCH,
@@ -264,22 +381,39 @@ impl Session {
                 .tip(if has_query { "Submit Search" } else { idle_tip }),
             );
 
-        container.child(bar).when(show_dropdown, |d| d.child(self.render_search_dropdown(cx)))
+        container
+            .child(bar)
+            .when(show_dropdown, |d| d.child(self.render_search_dropdown(cx)))
     }
 
     fn nav_fullscreen_btn(&self, fullscreen: bool, style: NavStyle) -> Stateful<Div> {
         let is_minimal = style == NavStyle::Minimalistic;
-        nav_icon_button(if is_minimal { "float-fullscreen" } else { "std-fullscreen" }, style)
-            .child(icons::icon(
-                if fullscreen { icons::MINIMIZE } else { icons::MAXIMIZE },
-                if is_minimal { 19. } else { 20. },
-                cha(FG_PRIMARY),
-            ))
-            .on_click(|_, w, _| w.toggle_fullscreen())
-            .tip_with_shortcut(
-                if fullscreen { tr(TextKey::NavFullscreenExit) } else { tr(TextKey::NavFullscreenEnter) },
-                "F",
-            )
+        nav_icon_button(
+            if is_minimal {
+                "float-fullscreen"
+            } else {
+                "std-fullscreen"
+            },
+            style,
+        )
+        .child(icons::icon(
+            if fullscreen {
+                icons::MINIMIZE
+            } else {
+                icons::MAXIMIZE
+            },
+            if is_minimal { 19. } else { 20. },
+            cha(FG_PRIMARY),
+        ))
+        .on_click(|_, w, _| w.toggle_fullscreen())
+        .tip_with_shortcut(
+            if fullscreen {
+                tr(TextKey::NavFullscreenExit)
+            } else {
+                tr(TextKey::NavFullscreenEnter)
+            },
+            "F",
+        )
     }
 
     fn nav_profile_btn(&self, page: Page, style: NavStyle, cx: &Context<Self>) -> Stateful<Div> {
@@ -304,7 +438,11 @@ impl Session {
                     .rounded_full()
                     .bg(glass_nav_bg())
                     .border_2()
-                    .border_color(if active_ring { c(active_color.hex()) } else { ca(BORDER_GLASS) })
+                    .border_color(if active_ring {
+                        c(active_color.hex())
+                    } else {
+                        ca(BORDER_GLASS)
+                    })
                     .shadow(glass_shadow())
                     .occlude()
                     .hover(|s| s.bg(ca(SURFACE_STRONG)))
@@ -312,11 +450,26 @@ impl Session {
             }
             NavStyle::Standard => div()
                 .id("std-profile-btn")
-                .px(sp(10.)).py(sp(8.)).rounded(sp(12.))
-                .flex().items_center().gap(sp(8.)).cursor_pointer()
-                .bg(ca(if menu_open { SURFACE_HOVER } else { TRANSPARENT }))
+                .px(sp(10.))
+                .py(sp(8.))
+                .rounded(sp(12.))
+                .flex()
+                .items_center()
+                .gap(sp(8.))
+                .cursor_pointer()
+                .bg(ca(if menu_open {
+                    SURFACE_HOVER
+                } else {
+                    TRANSPARENT
+                }))
                 .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                .child(profile_avatar_circle(active_color, 32., 17., active_has_pin, menu_open || has_account))
+                .child(profile_avatar_circle(
+                    active_color,
+                    32.,
+                    17.,
+                    active_has_pin,
+                    menu_open || has_account,
+                ))
                 .child(icons::icon(icons::CARET_DOWN, 14., cha(FG_SECONDARY))),
         };
 
@@ -350,7 +503,9 @@ impl Session {
             .when(style == NavStyle::Standard, |d| d.pr(sp(16.)))
             .child(self.nav_fullscreen_btn(fullscreen, style))
             .child(self.nav_profile_btn(page, style, cx))
-            .when(menu_open, |d| d.child(self.render_profile_menu(profile_max_h, cx)))
+            .when(menu_open, |d| {
+                d.child(self.render_profile_menu(profile_max_h, cx))
+            })
     }
 
     fn render_floating_nav(&self, window: &Window, cx: &Context<Self>) -> Div {
@@ -398,7 +553,11 @@ impl Session {
                             }
                         })
                         .child(icons::icon(
-                            if active { tab.filled_icon } else { tab.outline_icon },
+                            if active {
+                                tab.filled_icon
+                            } else {
+                                tab.outline_icon
+                            },
                             20.,
                             fg,
                         ))
@@ -437,7 +596,14 @@ impl Session {
             .items_center()
             .justify_between()
             .gap(sp(12.))
-            .child(div().flex_1().min_w_0().flex().items_center().child(self.nav_back_or_logo(page, style, cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .child(self.nav_back_or_logo(page, style, cx)),
+            )
             .child(center_slot)
             .child(
                 div()
@@ -498,7 +664,11 @@ impl Session {
             .items_center()
             .gap(sp(10.));
 
-        for (idx, tab) in PRIMARY_NAV_TABS.iter().chain(SECONDARY_RAIL_TABS.iter()).enumerate() {
+        for (idx, tab) in PRIMARY_NAV_TABS
+            .iter()
+            .chain(SECONDARY_RAIL_TABS.iter())
+            .enumerate()
+        {
             let active = is_tab_active(page, tab.page);
             let target_page = tab.page;
             let label = tr(tab.label);
@@ -519,7 +689,15 @@ impl Session {
                             s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
                         }
                     })
-                    .child(icons::icon(if active { tab.filled_icon } else { tab.outline_icon }, 24., fg))
+                    .child(icons::icon(
+                        if active {
+                            tab.filled_icon
+                        } else {
+                            tab.outline_icon
+                        },
+                        24.,
+                        fg,
+                    ))
                     .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(label))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.navigate(target_page);
@@ -584,29 +762,70 @@ impl Session {
         };
 
         let header_card = column()
-            .p(sp(12.)).mb(sp(4.)).rounded(sp(12.)).bg(ca(SURFACE)).gap(sp(10.))
+            .p(sp(12.))
+            .mb(sp(4.))
+            .rounded(sp(12.))
+            .bg(ca(SURFACE))
+            .gap(sp(10.))
             .child(
-                row().gap(sp(12.))
-                    .child(profile_avatar_circle(active_color, 44., 22., active_has_pin, signed_in))
+                row()
+                    .gap(sp(12.))
+                    .child(profile_avatar_circle(
+                        active_color,
+                        44.,
+                        22.,
+                        active_has_pin,
+                        signed_in,
+                    ))
                     .child(
-                        column().gap(sp(2.)).flex_1().min_w_0()
-                            .child(div().w_full().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(ca(FG_PRIMARY)).child(profile_title))
-                            .child(div().w_full().min_w_0().truncate().text_xs().text_color(ca(FG_TERTIARY)).child(profile_subtitle)),
+                        column()
+                            .gap(sp(2.))
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(ca(FG_PRIMARY))
+                                    .child(profile_title),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(ca(FG_TERTIARY))
+                                    .child(profile_subtitle),
+                            ),
                     ),
             )
             .child(
                 row()
                     .gap(sp(8.))
                     .child(
-                        profile_card_pill("menu-switch-profile", "Switch profile", false, cx, |s, _| {
-                            s.navigate(Page::UserProfiles);
-                        })
+                        profile_card_pill(
+                            "menu-switch-profile",
+                            "Switch profile",
+                            false,
+                            cx,
+                            |s, _| {
+                                s.navigate(Page::UserProfiles);
+                            },
+                        )
                         .tip("Switch or manage user profiles"),
                     )
                     .child(
                         profile_card_pill(
                             "menu-auth-btn",
-                            if signed_in { "Log out" } else { "Log in / Sign up" },
+                            if signed_in {
+                                "Log out"
+                            } else {
+                                "Log in / Sign up"
+                            },
                             !signed_in,
                             cx,
                             move |s, _| {
@@ -628,28 +847,43 @@ impl Session {
 
         let items = [
             ProfileMenuItem::new(
-                "menu-addons", icons::ADDONS_OUTLINE, "Add-ons",
-                "Manage installed and community add-ons", Some("5"),
+                "menu-addons",
+                icons::ADDONS_OUTLINE,
+                "Add-ons",
+                "Manage installed and community add-ons",
+                Some("5"),
                 |s, _| s.navigate(Page::Addons),
             ),
             ProfileMenuItem::new(
-                "menu-settings", icons::SETTINGS_OUTLINE, "Settings",
-                "Open application settings", Some("6"),
+                "menu-settings",
+                icons::SETTINGS_OUTLINE,
+                "Settings",
+                "Open application settings",
+                Some("6"),
                 |s, _| s.navigate(Page::Settings),
             ),
             ProfileMenuItem::new(
-                "menu-continue", icons::PLAY, "Continue Watching",
-                "View in-progress titles", None,
+                "menu-continue",
+                icons::PLAY,
+                "Continue Watching",
+                "View in-progress titles",
+                None,
                 |s, _| s.navigate(Page::ContinueWatching),
             ),
             ProfileMenuItem::new(
-                "menu-downloads", icons::DOWNLOAD, tr(TextKey::NavDownloads),
-                "View offline downloads", None,
+                "menu-downloads",
+                icons::DOWNLOAD,
+                tr(TextKey::NavDownloads),
+                "View offline downloads",
+                None,
                 |s, _| s.navigate(Page::Downloads),
             ),
             ProfileMenuItem::new(
-                "menu-play-url", icons::LINK, "Play URL / Magnet link",
-                "Play a stream or magnet URL from clipboard", None,
+                "menu-play-url",
+                icons::LINK,
+                "Play URL / Magnet link",
+                "Play a stream or magnet URL from clipboard",
+                None,
                 |s, cx| {
                     if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
                         s.play_direct_url(text.trim());
@@ -659,13 +893,19 @@ impl Session {
                 },
             ),
             ProfileMenuItem::new(
-                "menu-shortcuts", icons::KEYBOARD, "Keyboard Shortcuts",
-                "View keyboard shortcuts", Some("Ctrl+/"),
+                "menu-shortcuts",
+                icons::KEYBOARD,
+                "Keyboard Shortcuts",
+                "View keyboard shortcuts",
+                Some("Ctrl+/"),
                 |s, _| s.open_modal(Modal::Shortcuts),
             ),
             ProfileMenuItem::new(
-                "menu-help", icons::HELP, "Help & Feedback",
-                "Open help, support, and feedback", None,
+                "menu-help",
+                icons::HELP,
+                "Help & Feedback",
+                "Open help, support, and feedback",
+                None,
                 |s, _| {
                     s.navigate(Page::Settings);
                     s.screen.settings_section = SettingsSection::Help;
@@ -673,23 +913,38 @@ impl Session {
             ),
         ];
 
-        let mut content = column().gap(sp(4.)).child(header_card).when(active_has_pin, |d| {
-            d.child(menu_row(ProfileMenuItem::new(
-                "menu-lock-profile", icons::LOCK, "Lock Profile",
-                "Lock this profile and require PIN", None,
-                |s, _| s.lock_active_profile_now(),
-            )))
-        });
+        let mut content = column()
+            .gap(sp(4.))
+            .child(header_card)
+            .when(active_has_pin, |d| {
+                d.child(menu_row(ProfileMenuItem::new(
+                    "menu-lock-profile",
+                    icons::LOCK,
+                    "Lock Profile",
+                    "Lock this profile and require PIN",
+                    None,
+                    |s, _| s.lock_active_profile_now(),
+                )))
+            });
         for item in items {
             content = content.child(menu_row(item));
         }
 
         div()
             .id("profile-menu-dropdown")
-            .absolute().top(sp(54.)).right_0().w(sp(296.)).max_h(max_h)
-            .overflow_y_scroll().p(sp(10.)).rounded(sp(18.))
-            .bg(glass_modal_bg()).border_1().border_color(ca(BORDER_GLASS))
-            .shadow(glass_shadow_lg()).occlude()
+            .absolute()
+            .top(sp(54.))
+            .right_0()
+            .w(sp(296.))
+            .max_h(max_h)
+            .overflow_y_scroll()
+            .p(sp(10.))
+            .rounded(sp(18.))
+            .bg(glass_modal_bg())
+            .border_1()
+            .border_color(ca(BORDER_GLASS))
+            .shadow(glass_shadow_lg())
+            .occlude()
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(content)
     }

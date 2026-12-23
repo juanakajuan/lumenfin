@@ -22,7 +22,10 @@ pub(super) fn language_label(code: &str) -> &'static str {
 }
 
 pub(super) fn settings_page_header(title: &'static str, subtitle: &'static str) -> Div {
-    column().gap(sp(4.)).child(heading(title)).child(caption(subtitle))
+    column()
+        .gap(sp(4.))
+        .child(heading(title))
+        .child(caption(subtitle))
 }
 
 pub(super) fn settings_group(title: &str, rows: Vec<AnyElement>) -> Div {

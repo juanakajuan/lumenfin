@@ -162,11 +162,10 @@ pub(super) fn spawn_headerless_subtitle_loader(
         if auto.is_empty() || session_done.load(Ordering::Acquire) {
             return;
         }
-        let downloaded_auto = crate::http::parallel_map_bounded(
-            &auto,
-            MAX_PARALLEL_SUBTITLE_DOWNLOADS,
-            |item| download_subtitle(&client, item, worker_dir.path(), &session_done),
-        );
+        let downloaded_auto =
+            crate::http::parallel_map_bounded(&auto, MAX_PARALLEL_SUBTITLE_DOWNLOADS, |item| {
+                download_subtitle(&client, item, worker_dir.path(), &session_done)
+            });
         for sub in downloaded_auto.into_iter().flatten() {
             if session_done.load(Ordering::Acquire) || !send_sub_add(&ipc_writer, &sub) {
                 break;
