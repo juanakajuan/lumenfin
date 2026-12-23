@@ -153,6 +153,7 @@ pub fn downloads_dir() -> Result<PathBuf, String> {
 
 pub fn sanitize_filename(raw: &str) -> String {
     let mut out = String::new();
+    let mut char_count = 0usize;
     let mut prev_space = false;
     for ch in raw.chars() {
         let safe = if ch.is_control()
@@ -165,13 +166,15 @@ pub fn sanitize_filename(raw: &str) -> String {
         if safe.is_whitespace() {
             if !prev_space && !out.is_empty() {
                 out.push(' ');
+                char_count += 1;
                 prev_space = true;
             }
         } else {
             out.push(safe);
+            char_count += 1;
             prev_space = false;
         }
-        if out.chars().count() >= MAX_FILENAME_CHARS {
+        if char_count >= MAX_FILENAME_CHARS {
             break;
         }
     }
@@ -419,6 +422,9 @@ mod tests {
             "Movie Part 1 Director's Cut"
         );
         assert_eq!(sanitize_filename("   ///... "), "lumenfin-media");
+        let long_unicode = "日本語".repeat(60);
+        let sanitized_unicode = sanitize_filename(&long_unicode);
+        assert_eq!(sanitized_unicode.chars().count(), MAX_FILENAME_CHARS);
         assert_eq!(
             infer_extension(
                 "https://cdn.example/video.mkv?token=1",

@@ -1737,6 +1737,82 @@ fn is_advancing_to_next_episode(
             .any(|w| w[0].id == playing.video_id && w[1].id == target_video_id)
 }
 
+fn dismiss_continue_watching_history(
+    history: &mut Vec<Entry>,
+    target: &ContinueWatchingTarget,
+    scope: ContinueWatchingDismissScope,
+    now_ms: i64,
+) -> Vec<sync::ProgressRecord> {
+    let mut tombstones = Vec::new();
+    let mut kept = Vec::with_capacity(history.len());
+    for entry in history.drain(..) {
+        let remove = match scope {
+            ContinueWatchingDismissScope::Title => {
+                !entry.watched && entry.meta.kind == target.kind && entry.meta.id == target.id
+            }
+            ContinueWatchingDismissScope::Episode => {
+                entry.meta.kind == target.kind
+                    && entry.meta.id == target.id
+                    && entry.video_id == target.video_id
+            }
+        };
+        if remove {
+            if entry.meta.local.is_none()
+                && !entry.meta.kind.is_empty()
+                && entry.meta.kind != "local"
+                && !entry.video_id.is_empty()
+            {
+                let mut record = sync::entry_to_record(&entry);
+                record.removed = true;
+                record.updated_at_ms = now_ms.max(entry.updated_at.saturating_add(1));
+                tombstones.push(record);
+            }
+        } else {
+            kept.push(entry);
+        }
+    }
+    *history = kept;
+    tombstones
+}
+
+struct ActivePlaybackTeardown<'a> {
+    controls: &'a mut Option<std::sync::mpsc::Sender<player::Control>>,
+    playing_stream_url: &'a mut Option<String>,
+    playing_stream_label: &'a mut Option<String>,
+    playing_stream_headers: &'a mut BTreeMap<String, String>,
+    playing_subtitles: &'a mut Vec<Subtitle>,
+    pending_episode: &'a mut Option<PendingEpisodeTransition>,
+    player_pip: &'a mut bool,
+    native_video_ready: &'a mut bool,
+    player_menu: &'a mut PlayerMenu,
+    player_hud_hovered: &'a mut bool,
+    player_volume_scroll_accum: &'a mut f32,
+    player_overlay: &'a mut PlayerOverlayIdle,
+    player_overlay_timer: &'a mut Option<Task<()>>,
+    next_episode_dismissed_for: &'a mut Option<String>,
+    skip_segments: &'a mut skip_segments::SkipSessionState,
+}
+
+impl ActivePlaybackTeardown<'_> {
+    fn reset(self) -> Option<String> {
+        *self.controls = None;
+        *self.playing_stream_url = None;
+        *self.playing_stream_label = None;
+        self.playing_stream_headers.clear();
+        self.playing_subtitles.clear();
+        *self.pending_episode = None;
+        *self.player_pip = false;
+        *self.native_video_ready = false;
+        *self.player_menu = PlayerMenu::None;
+        *self.player_hud_hovered = false;
+        *self.player_volume_scroll_accum = 0.0;
+        self.player_overlay.reset();
+        *self.player_overlay_timer = None;
+        self.skip_segments.reset();
+        self.next_episode_dismissed_for.take()
+    }
+}
+
 pub struct Session {
     pub data: Data,
     pub sync_server_input: String,
@@ -4498,24 +4574,8 @@ impl Session {
             self.save();
         }
         self.send_control(player::Control::Stop);
-        self.controls = None;
         self.playback_generation = self.playback_generation.wrapping_add(1);
-        self.playing_stream_url = None;
-        self.playing_stream_label = None;
-        self.playing_stream_headers.clear();
-        self.playing_subtitles.clear();
-        self.pending_episode = None;
-        self.player_pip = false;
-        self.clear_frame();
-        self.native_video_ready = false;
-        self.shutdown_native_video();
-        self.player_menu = PlayerMenu::None;
-        self.player_hud_hovered = false;
-        self.player_volume_scroll_accum = 0.0;
-        self.player_overlay.reset();
-        self.player_overlay_timer = None;
-        self.next_episode_dismissed_for = None;
-        self.skip_segments.reset();
+        self.clear_active_playback_state();
         self.toast_seq = self.toast_seq.wrapping_add(1);
         self.toast = None;
         self.toast_timer = None;
@@ -4531,6 +4591,30 @@ impl Session {
         self.cw_context_menu = None;
         self.sync_discord_presence();
         self.sync_mpris();
+    }
+
+    fn clear_active_playback_state(&mut self) -> Option<String> {
+        let dismissed = ActivePlaybackTeardown {
+            controls: &mut self.controls,
+            playing_stream_url: &mut self.playing_stream_url,
+            playing_stream_label: &mut self.playing_stream_label,
+            playing_stream_headers: &mut self.playing_stream_headers,
+            playing_subtitles: &mut self.playing_subtitles,
+            pending_episode: &mut self.pending_episode,
+            player_pip: &mut self.player_pip,
+            native_video_ready: &mut self.native_video_ready,
+            player_menu: &mut self.player_menu,
+            player_hud_hovered: &mut self.player_hud_hovered,
+            player_volume_scroll_accum: &mut self.player_volume_scroll_accum,
+            player_overlay: &mut self.player_overlay,
+            player_overlay_timer: &mut self.player_overlay_timer,
+            next_episode_dismissed_for: &mut self.next_episode_dismissed_for,
+            skip_segments: &mut self.skip_segments,
+        }
+        .reset();
+        self.clear_frame();
+        self.shutdown_native_video();
+        dismissed
     }
 
     fn shutdown_native_video(&mut self) {
@@ -6531,20 +6615,10 @@ impl Session {
         scope: ContinueWatchingDismissScope,
     ) {
         self.cw_context_menu = None;
-        match scope {
-            ContinueWatchingDismissScope::Title => {
-                self.data
-                    .history
-                    .retain(|h| h.watched || h.meta.kind != target.kind || h.meta.id != target.id);
-            }
-            ContinueWatchingDismissScope::Episode => {
-                self.data.history.retain(|h| {
-                    !(h.meta.kind == target.kind
-                        && h.meta.id == target.id
-                        && h.video_id == target.video_id)
-                });
-            }
-        }
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let tombstones =
+            dismiss_continue_watching_history(&mut self.data.history, target, scope, now_ms);
+        self.push_records_to_sync(tombstones);
         self.save();
         self.show_toast("Removed from Continue Watching.");
     }
@@ -6927,20 +7001,9 @@ impl Session {
             _ => {}
         }
         let dismissed_for = if !matches!(event, Progress(..)) {
-            self.controls = None;
-            self.player_menu = PlayerMenu::None;
-            self.player_hud_hovered = false;
-            self.player_volume_scroll_accum = 0.0;
-            self.player_overlay.reset();
-            self.player_overlay_timer = None;
-            self.playing_stream_url = None;
-            self.playing_stream_label = None;
-            self.clear_frame();
-            self.native_video_ready = false;
-            self.shutdown_native_video();
+            let dismissed = self.clear_active_playback_state();
             self.flush_volume_save();
-            self.skip_segments.reset();
-            self.next_episode_dismissed_for.take()
+            dismissed
         } else {
             None
         };
@@ -9640,5 +9703,187 @@ mod tests {
             &other_show,
             "tt0944947:1:2"
         ));
+    }
+
+    #[test]
+    fn dismiss_continue_watching_history_emits_sync_tombstones() {
+        use super::{
+            ContinueWatchingDismissScope, ContinueWatchingTarget, Data, Entry, Meta,
+            dismiss_continue_watching_history, sync,
+        };
+        use std::path::PathBuf;
+
+        let show = Meta {
+            id: "tt0903747".into(),
+            kind: "series".into(),
+            name: "Breaking Bad".into(),
+            ..Default::default()
+        };
+        let local_movie = Meta {
+            id: "local-1".into(),
+            kind: "local".into(),
+            name: "Local Clip".into(),
+            local: Some(PathBuf::from("/tmp/clip.mkv")),
+            ..Default::default()
+        };
+        let mut history = vec![
+            Entry {
+                meta: show.clone(),
+                video_id: "tt0903747:1:1".into(),
+                position: 600.0,
+                duration: 2800.0,
+                watched: false,
+                times_watched: 0,
+                last_stream: None,
+                updated_at: 5_000,
+            },
+            Entry {
+                meta: show.clone(),
+                video_id: "tt0903747:1:2".into(),
+                position: 2800.0,
+                duration: 2800.0,
+                watched: true,
+                times_watched: 1,
+                last_stream: None,
+                updated_at: 6_000,
+            },
+            Entry {
+                meta: local_movie,
+                video_id: "local-1".into(),
+                position: 120.0,
+                duration: 900.0,
+                watched: false,
+                times_watched: 0,
+                last_stream: None,
+                updated_at: 4_000,
+            },
+        ];
+
+        let target = ContinueWatchingTarget {
+            kind: "series".into(),
+            id: "tt0903747".into(),
+            video_id: "tt0903747:1:1".into(),
+        };
+        let tombstones = dismiss_continue_watching_history(
+            &mut history,
+            &target,
+            ContinueWatchingDismissScope::Title,
+            5_000,
+        );
+
+        assert_eq!(tombstones.len(), 1);
+        assert!(tombstones[0].removed);
+        assert_eq!(tombstones[0].kind, "series");
+        assert_eq!(tombstones[0].meta_id, "tt0903747");
+        assert_eq!(tombstones[0].video_id, "tt0903747:1:1");
+        assert_eq!(tombstones[0].updated_at_ms, 5_001);
+        assert_eq!(history.len(), 2);
+        assert!(history.iter().any(|e| e.video_id == "tt0903747:1:2"));
+
+        let mut peer = Data::default();
+        peer.history.push(Entry {
+            meta: show,
+            video_id: "tt0903747:1:1".into(),
+            position: 600.0,
+            duration: 2800.0,
+            watched: false,
+            times_watched: 0,
+            last_stream: None,
+            updated_at: 5_000,
+        });
+        let summary = sync::merge_remote(&mut peer, tombstones, vec![], vec![], vec![]);
+        assert_eq!(summary.progress_removed, 1);
+        assert!(peer.history.is_empty());
+
+        let local_target = ContinueWatchingTarget {
+            kind: "local".into(),
+            id: "local-1".into(),
+            video_id: "local-1".into(),
+        };
+        let local_tombstones = dismiss_continue_watching_history(
+            &mut history,
+            &local_target,
+            ContinueWatchingDismissScope::Episode,
+            9_000,
+        );
+        assert!(local_tombstones.is_empty());
+        assert_eq!(history.len(), 1);
+    }
+
+    #[test]
+    fn active_playback_teardown_resets_pip_headers_subtitles_and_pending_episode() {
+        use super::{
+            ActivePlaybackTeardown, Meta, PendingEpisodeTransition, PlayerMenu, PlayerOverlayIdle,
+            Subtitle, player, skip_segments,
+        };
+        use std::collections::BTreeMap;
+
+        let (tx, _rx) = std::sync::mpsc::channel::<player::Control>();
+        let mut controls = Some(tx);
+        let mut playing_stream_url = Some("https://cdn.example/video.mkv".to_owned());
+        let mut playing_stream_label = Some("1080p".to_owned());
+        let mut playing_stream_headers = BTreeMap::from([("Authorization".into(), "Bearer x".into())]);
+        let mut playing_subtitles = vec![Subtitle {
+            url: url::Url::parse("https://cdn.example/en.vtt").unwrap(),
+            lang: "eng".into(),
+        }];
+        let mut pending_episode = Some(PendingEpisodeTransition {
+            meta: std::sync::Arc::new(Meta {
+                id: "tt0903747".into(),
+                kind: "series".into(),
+                name: "Breaking Bad".into(),
+                ..Default::default()
+            }),
+            video_id: "tt0903747:1:2".into(),
+        });
+        let mut player_pip = true;
+        let mut native_video_ready = true;
+        let mut player_menu = PlayerMenu::Subtitles;
+        let mut player_hud_hovered = true;
+        let mut player_volume_scroll_accum = 2.5f32;
+        let mut player_overlay = PlayerOverlayIdle::default();
+        let mut player_overlay_timer = None;
+        let mut next_episode_dismissed_for = Some("tt0903747:1:1".to_owned());
+        let mut skip_state = skip_segments::SkipSessionState::default();
+        skip_state.set_remote_segments(vec![skip_segments::SkipSegment {
+            kind: skip_segments::SkipSegmentKind::Intro,
+            start_time: 10.0,
+            end_time: 90.0,
+            source: skip_segments::SkipSegmentSource::IntroDb,
+        }]);
+
+        let dismissed = ActivePlaybackTeardown {
+            controls: &mut controls,
+            playing_stream_url: &mut playing_stream_url,
+            playing_stream_label: &mut playing_stream_label,
+            playing_stream_headers: &mut playing_stream_headers,
+            playing_subtitles: &mut playing_subtitles,
+            pending_episode: &mut pending_episode,
+            player_pip: &mut player_pip,
+            native_video_ready: &mut native_video_ready,
+            player_menu: &mut player_menu,
+            player_hud_hovered: &mut player_hud_hovered,
+            player_volume_scroll_accum: &mut player_volume_scroll_accum,
+            player_overlay: &mut player_overlay,
+            player_overlay_timer: &mut player_overlay_timer,
+            next_episode_dismissed_for: &mut next_episode_dismissed_for,
+            skip_segments: &mut skip_state,
+        }
+        .reset();
+
+        assert_eq!(dismissed.as_deref(), Some("tt0903747:1:1"));
+        assert!(controls.is_none());
+        assert!(playing_stream_url.is_none());
+        assert!(playing_stream_label.is_none());
+        assert!(playing_stream_headers.is_empty());
+        assert!(playing_subtitles.is_empty());
+        assert!(pending_episode.is_none());
+        assert!(!player_pip);
+        assert!(!native_video_ready);
+        assert_eq!(player_menu, PlayerMenu::None);
+        assert!(!player_hud_hovered);
+        assert_eq!(player_volume_scroll_accum, 0.0);
+        assert!(next_episode_dismissed_for.is_none());
+        assert!(skip_state.effective_segments(true, &[], 1200.0).is_empty());
     }
 }

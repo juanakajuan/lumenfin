@@ -1,8 +1,9 @@
 use crate::{
     addon::Stream,
     store::{
-        AudioChannels, AudioLeveler, HwdecMode, PlayerPrefs, css_hex_to_mpv_argb,
-        custom_mpv_config_path, sanitize_volume,
+        AudioChannels, AudioLeveler, HwdecMode, PLAYBACK_SPEED_DEFAULT, PLAYBACK_SPEED_MAX,
+        PLAYBACK_SPEED_MIN, PlayerPrefs, SUB_SIZE_DEFAULT, SUB_SIZE_MAX, SUB_SIZE_MIN,
+        css_hex_to_mpv_argb, custom_mpv_config_path, sanitize_volume,
     },
 };
 use serde::Deserialize;
@@ -16,12 +17,12 @@ use std::{
     },
 };
 
-const SPEED_MIN: f64 = 0.25;
-const SPEED_MAX: f64 = 2.5;
-const SPEED_DEFAULT: f64 = 1.0;
-const SUB_SCALE_MIN: f64 = 0.5;
-const SUB_SCALE_MAX: f64 = 2.5;
-const SUB_SCALE_DEFAULT: f64 = 1.0;
+const SPEED_MIN: f64 = PLAYBACK_SPEED_MIN;
+const SPEED_MAX: f64 = PLAYBACK_SPEED_MAX;
+const SPEED_DEFAULT: f64 = PLAYBACK_SPEED_DEFAULT;
+const SUB_SCALE_MIN: f64 = SUB_SIZE_MIN as f64 / 100.0;
+const SUB_SCALE_MAX: f64 = SUB_SIZE_MAX as f64 / 100.0;
+const SUB_SCALE_DEFAULT: f64 = SUB_SIZE_DEFAULT as f64 / 100.0;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlaybackConfig {
@@ -684,7 +685,7 @@ fn build_embedded_video_command(
 
 fn build_external_mpv_command(hwdec_mode: HwdecMode, custom_config: Option<&Path>) -> Command {
     let mut child = Command::new("mpv");
-    child.args(["--no-config", "--network-timeout=45", "--title=Lumenfin"]);
+    child.args(["--network-timeout=45", "--title=Lumenfin"]);
     child.arg(format!("--hwdec={}", hwdec_mode.mpv_external_value()));
     if let Some(path) = custom_config {
         let mut include_arg = OsString::from("--include=");
@@ -1940,6 +1941,24 @@ mod tests {
             Control::SetSubScale(1.25).command(),
             json!(["set_property", "sub-scale", 1.25])
         );
+        assert_eq!(
+            Control::SetSubScale(2.5).command(),
+            json!(["set_property", "sub-scale", crate::store::SUB_SIZE_MAX as f64 / 100.0])
+        );
+        assert_eq!(
+            Control::SetSubScale(0.1).command(),
+            json!(["set_property", "sub-scale", crate::store::SUB_SIZE_MIN as f64 / 100.0])
+        );
+        assert_eq!(
+            Control::SetSubScale(f64::NAN).command(),
+            json!(["set_property", "sub-scale", crate::store::SUB_SIZE_DEFAULT as f64 / 100.0])
+        );
+        let external_cmd = build_external_mpv_command(HwdecMode::Auto, None);
+        let no_config_count = external_cmd
+            .get_args()
+            .filter(|arg| *arg == "--no-config")
+            .count();
+        assert_eq!(no_config_count, 1);
         assert_eq!(
             Control::SetSubPos(85).command(),
             json!(["set_property", "sub-pos", 85])

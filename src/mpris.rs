@@ -619,6 +619,9 @@ impl PlayerInterface {
     }
 
     fn set_position(&self, track_id: OwnedObjectPath, position: i64) {
+        if position < 0 {
+            return;
+        }
         (self.on_command)(MprisCommand::SetPosition {
             track_id: track_id.as_str().to_owned(),
             position_secs: position as f64 / MICROS_PER_SEC,
@@ -1209,6 +1212,40 @@ mod tests {
             t0 + Duration::from_secs(4),
         );
         assert_eq!(track_change.seeked_us, None);
+    }
+
+    #[test]
+    fn set_position_ignores_negative_positions() {
+        let (tx, rx) = std_mpsc::channel();
+        let iface = PlayerInterface {
+            state: Arc::new(RwLock::new(MprisState::default())),
+            on_command: Arc::new(move |cmd| {
+                let _ = tx.send(cmd);
+            }),
+        };
+        let track_id = OwnedObjectPath::try_from("/org/lumenfin/track/1").unwrap();
+
+        iface.set_position(track_id.clone(), -1);
+        iface.set_position(track_id.clone(), i64::MIN);
+        assert!(rx.try_recv().is_err());
+
+        iface.set_position(track_id.clone(), 0);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            MprisCommand::SetPosition {
+                track_id: "/org/lumenfin/track/1".into(),
+                position_secs: 0.0,
+            }
+        );
+
+        iface.set_position(track_id, 90_500_000);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            MprisCommand::SetPosition {
+                track_id: "/org/lumenfin/track/1".into(),
+                position_secs: 90.5,
+            }
+        );
     }
 
     #[test]

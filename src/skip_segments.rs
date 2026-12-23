@@ -819,14 +819,18 @@ pub fn fetch_segments_with_bases(
         return cached;
     }
 
-    let mut collected: Vec<SkipSegment> = Vec::new();
+    let Some(episode) = query.episode.filter(|&e| e > 0) else {
+        return Vec::new();
+    };
 
-    if let (Some(imdb_id), Some(season), Some(episode)) =
-        (query.imdb_id.as_deref(), query.season, query.episode)
-        && season > 0
-        && episode > 0
+    let mut acc = FetchAccumulator::default();
+    let mut queried_intro_db = false;
+
+    if let (Some(imdb_id), Some(season)) =
+        (query.imdb_id.as_deref(), query.season.filter(|&s| s > 0))
     {
-        let (idb_results, tidb_results) = std::thread::scope(|scope| {
+        queried_intro_db = true;
+        let (idb_fetch, tidb_fetch) = std::thread::scope(|scope| {
             let idb =
                 scope.spawn(|| fetch_intro_db(client, &bases.intro_db, imdb_id, season, episode));
             let tidb = scope.spawn(|| {
@@ -840,30 +844,18 @@ pub fn fetch_segments_with_bases(
                 )
             });
             (
-                idb.join().unwrap_or_default(),
-                tidb.join().unwrap_or_default(),
+                idb.join()
+                    .unwrap_or_else(|_| ProviderFetch::transient_failure()),
+                tidb.join()
+                    .unwrap_or_else(|_| ProviderFetch::transient_failure()),
             )
         });
-        collected.extend(idb_results);
-        collected.extend(tidb_results);
-
-        if !collected.iter().any(|s| s.kind == SkipSegmentKind::Intro)
-            && let Some(mal_id) = resolve_mal_id_from_imdb(client, &bases.arm, imdb_id, season)
-        {
-            collected.extend(fetch_ani_skip(
-                client,
-                &bases.ani_skip,
-                mal_id,
-                episode,
-                episode_length,
-            ));
-        }
-    } else if let (Some(tmdb_id), Some(season), Some(episode)) =
-        (query.tmdb_id, query.season, query.episode)
-        && season > 0
-        && episode > 0
+        acc.record(idb_fetch);
+        acc.record(tidb_fetch);
+    } else if let (Some(tmdb_id), Some(season)) =
+        (query.tmdb_id, query.season.filter(|&s| s > 0))
     {
-        collected.extend(fetch_the_intro_db(
+        acc.record(fetch_the_intro_db(
             client,
             &bases.the_intro_db,
             None,
@@ -871,56 +863,117 @@ pub fn fetch_segments_with_bases(
             season,
             episode,
         ));
-    } else if let (Some(mal_id), Some(episode)) = (query.mal_id, query.episode)
-        && episode > 0
-    {
-        collected.extend(fetch_ani_skip(
-            client,
-            &bases.ani_skip,
-            mal_id,
-            episode,
-            episode_length,
-        ));
-    } else if let Some(episode) = query.episode
-        && episode > 0
-        && let Some((source, source_id)) = anime_source_pair(query)
-        && let Some(mapping) = resolve_arm_single(client, &bases.arm, source, source_id)
-    {
-        let (ani_results, idb_results) = std::thread::scope(|scope| {
-            let mal_id = mapping.myanimelist;
-            let ani = scope.spawn(move || match mal_id {
-                Some(id) if id > 0 => {
-                    fetch_ani_skip(client, &bases.ani_skip, id, episode, episode_length)
-                }
-                _ => Vec::new(),
-            });
-            let imdb = mapping.imdb.as_deref();
-            let resolved_season = mapping
-                .thetvdb_season
-                .or(mapping.themoviedb_season)
-                .unwrap_or(1);
-            let idb = scope.spawn(move || match imdb {
-                Some(id) if SkipLookupQuery::is_valid_imdb_id(id) && resolved_season > 0 => {
-                    fetch_intro_db(client, &bases.intro_db, id, resolved_season, episode)
-                }
-                _ => Vec::new(),
-            });
-            (
-                ani.join().unwrap_or_default(),
-                idb.join().unwrap_or_default(),
-            )
-        });
-        collected.extend(idb_results);
-        collected.extend(ani_results);
     }
 
-    let merged = merge(&[], &collected, episode_length);
-    let mut cache = shared_cache().lock().unwrap_or_else(|e| e.into_inner());
-    if cache.len() >= SKIP_CACHE_LIMIT {
-        cache.clear();
+    if !acc.has_intro() {
+        if let Some(mal_id) = query.mal_id.filter(|&id| id > 0) {
+            acc.record(fetch_ani_skip(
+                client,
+                &bases.ani_skip,
+                mal_id,
+                episode,
+                episode_length,
+            ));
+        } else if let Some((source, source_id)) = anime_source_pair(query) {
+            let arm_lookup = resolve_arm_single(client, &bases.arm, source, source_id);
+            acc.record_status(arm_lookup.confirmed);
+            if let Some(mapping) = arm_lookup.value {
+                let mal_id = mapping.myanimelist.filter(|&id| id > 0);
+                let resolved_season = mapping
+                    .thetvdb_season
+                    .or(mapping.themoviedb_season)
+                    .unwrap_or(1);
+                let imdb_for_fallback = if queried_intro_db {
+                    None
+                } else {
+                    mapping
+                        .imdb
+                        .as_deref()
+                        .filter(|id| SkipLookupQuery::is_valid_imdb_id(id) && resolved_season > 0)
+                };
+                let (ani_fetch, idb_fetch) = std::thread::scope(|scope| {
+                    let ani = scope.spawn(move || {
+                        mal_id.map(|id| {
+                            fetch_ani_skip(client, &bases.ani_skip, id, episode, episode_length)
+                        })
+                    });
+                    let idb = scope.spawn(move || {
+                        imdb_for_fallback.map(|id| {
+                            fetch_intro_db(client, &bases.intro_db, id, resolved_season, episode)
+                        })
+                    });
+                    (
+                        ani.join()
+                            .unwrap_or_else(|_| Some(ProviderFetch::transient_failure())),
+                        idb.join()
+                            .unwrap_or_else(|_| Some(ProviderFetch::transient_failure())),
+                    )
+                });
+                if let Some(idb) = idb_fetch {
+                    acc.record(idb);
+                }
+                if let Some(ani) = ani_fetch {
+                    acc.record(ani);
+                }
+            }
+        } else if let (Some(imdb_id), Some(season)) =
+            (query.imdb_id.as_deref(), query.season.filter(|&s| s > 0))
+        {
+            let arm_lookup = resolve_mal_id_from_imdb(client, &bases.arm, imdb_id, season);
+            acc.record_status(arm_lookup.confirmed);
+            if let Some(mal_id) = arm_lookup.value {
+                acc.record(fetch_ani_skip(
+                    client,
+                    &bases.ani_skip,
+                    mal_id,
+                    episode,
+                    episode_length,
+                ));
+            }
+        }
     }
-    cache.insert(key, merged.clone());
+
+    let merged = merge(&[], &acc.collected, episode_length);
+    if acc.should_cache(&merged) {
+        let mut cache = shared_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= SKIP_CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(key, merged.clone());
+    }
     merged
+}
+
+#[derive(Default)]
+struct FetchAccumulator {
+    collected: Vec<SkipSegment>,
+    any_confirmed: bool,
+    any_transient: bool,
+}
+
+impl FetchAccumulator {
+    fn record(&mut self, fetch: ProviderFetch) {
+        self.record_status(fetch.confirmed);
+        self.collected.extend(fetch.segments);
+    }
+
+    fn record_status(&mut self, confirmed: bool) {
+        if confirmed {
+            self.any_confirmed = true;
+        } else {
+            self.any_transient = true;
+        }
+    }
+
+    fn has_intro(&self) -> bool {
+        self.collected
+            .iter()
+            .any(|s| s.kind == SkipSegmentKind::Intro)
+    }
+
+    fn should_cache(&self, merged: &[SkipSegment]) -> bool {
+        !merged.is_empty() || (self.any_confirmed && !self.any_transient)
+    }
 }
 
 fn anime_source_pair(query: &SkipLookupQuery) -> Option<(&'static str, u64)> {
@@ -933,25 +986,69 @@ fn anime_source_pair(query: &SkipLookupQuery) -> Option<(&'static str, u64)> {
     None
 }
 
-fn fetch_json_bytes(
+enum FetchJsonOutcome {
+    Payload(Vec<u8>),
+    ConfirmedEmpty,
+    TransientFailure,
+}
+
+struct ProviderFetch {
+    segments: Vec<SkipSegment>,
+    confirmed: bool,
+}
+
+impl ProviderFetch {
+    fn confirmed(segments: Vec<SkipSegment>) -> Self {
+        Self {
+            segments,
+            confirmed: true,
+        }
+    }
+
+    fn transient_failure() -> Self {
+        Self {
+            segments: Vec::new(),
+            confirmed: false,
+        }
+    }
+}
+
+struct ArmLookup<T> {
+    value: Option<T>,
+    confirmed: bool,
+}
+
+fn fetch_json_outcome(
     client: &reqwest::blocking::Client,
     url: &str,
     query: &[(&str, String)],
-) -> Option<Vec<u8>> {
+) -> FetchJsonOutcome {
     use std::io::Read;
-    let response = client.get(url).query(query).send().ok()?;
-    if !response.status().is_success() {
-        return None;
+    let Ok(response) = client.get(url).query(query).send() else {
+        return FetchJsonOutcome::TransientFailure;
+    };
+    let status = response.status();
+    if status.is_server_error() || status.as_u16() == 408 || status.as_u16() == 429 {
+        return FetchJsonOutcome::TransientFailure;
+    }
+    if !status.is_success() {
+        return FetchJsonOutcome::ConfirmedEmpty;
     }
     let mut bytes = Vec::new();
-    response
+    if response
         .take((MAX_SKIP_RESPONSE_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.is_empty() || bytes.len() > MAX_SKIP_RESPONSE_BYTES {
-        return None;
+        .is_err()
+    {
+        return FetchJsonOutcome::TransientFailure;
     }
-    Some(bytes)
+    if bytes.is_empty() {
+        return FetchJsonOutcome::ConfirmedEmpty;
+    }
+    if bytes.len() > MAX_SKIP_RESPONSE_BYTES {
+        return FetchJsonOutcome::TransientFailure;
+    }
+    FetchJsonOutcome::Payload(bytes)
 }
 
 fn fetch_intro_db(
@@ -960,17 +1057,24 @@ fn fetch_intro_db(
     imdb_id: &str,
     season: u32,
     episode: u32,
-) -> Vec<SkipSegment> {
+) -> ProviderFetch {
     let url = format!("{}/segments", base.trim_end_matches('/'));
     let params = [
         ("imdb_id", imdb_id.to_owned()),
         ("season", season.to_string()),
         ("episode", episode.to_string()),
     ];
-    let Some(data) = fetch_json_bytes(client, &url, &params) else {
-        return Vec::new();
-    };
-    parse_intro_db(&data)
+    match fetch_json_outcome(client, &url, &params) {
+        FetchJsonOutcome::Payload(data) => {
+            if serde_json::from_slice::<serde_json::Value>(&data).is_ok() {
+                ProviderFetch::confirmed(parse_intro_db(&data))
+            } else {
+                ProviderFetch::transient_failure()
+            }
+        }
+        FetchJsonOutcome::ConfirmedEmpty => ProviderFetch::confirmed(Vec::new()),
+        FetchJsonOutcome::TransientFailure => ProviderFetch::transient_failure(),
+    }
 }
 
 fn fetch_the_intro_db(
@@ -980,7 +1084,7 @@ fn fetch_the_intro_db(
     tmdb_id: Option<u64>,
     season: u32,
     episode: u32,
-) -> Vec<SkipSegment> {
+) -> ProviderFetch {
     let url = format!("{}/v2/media", base.trim_end_matches('/'));
     let mut params = Vec::with_capacity(3);
     if let Some(imdb) = imdb_id {
@@ -988,15 +1092,22 @@ fn fetch_the_intro_db(
     } else if let Some(tmdb) = tmdb_id {
         params.push(("tmdb_id", tmdb.to_string()));
     } else {
-        return Vec::new();
+        return ProviderFetch::confirmed(Vec::new());
     }
     params.push(("season", season.to_string()));
     params.push(("episode", episode.to_string()));
 
-    let Some(data) = fetch_json_bytes(client, &url, &params) else {
-        return Vec::new();
-    };
-    parse_the_intro_db(&data)
+    match fetch_json_outcome(client, &url, &params) {
+        FetchJsonOutcome::Payload(data) => {
+            if serde_json::from_slice::<serde_json::Value>(&data).is_ok() {
+                ProviderFetch::confirmed(parse_the_intro_db(&data))
+            } else {
+                ProviderFetch::transient_failure()
+            }
+        }
+        FetchJsonOutcome::ConfirmedEmpty => ProviderFetch::confirmed(Vec::new()),
+        FetchJsonOutcome::TransientFailure => ProviderFetch::transient_failure(),
+    }
 }
 
 fn fetch_ani_skip(
@@ -1005,7 +1116,7 @@ fn fetch_ani_skip(
     mal_id: u64,
     episode: u32,
     episode_length: f64,
-) -> Vec<SkipSegment> {
+) -> ProviderFetch {
     let len = if episode_length.is_finite() && episode_length > 1.0 {
         episode_length.round() as u64
     } else {
@@ -1021,10 +1132,17 @@ fn fetch_ani_skip(
         ("types", "recap".to_owned()),
         ("episodeLength", len.to_string()),
     ];
-    let Some(data) = fetch_json_bytes(client, &url, &params) else {
-        return Vec::new();
-    };
-    parse_ani_skip(&data)
+    match fetch_json_outcome(client, &url, &params) {
+        FetchJsonOutcome::Payload(data) => {
+            if serde_json::from_slice::<serde_json::Value>(&data).is_ok() {
+                ProviderFetch::confirmed(parse_ani_skip(&data))
+            } else {
+                ProviderFetch::transient_failure()
+            }
+        }
+        FetchJsonOutcome::ConfirmedEmpty => ProviderFetch::confirmed(Vec::new()),
+        FetchJsonOutcome::TransientFailure => ProviderFetch::transient_failure(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -1043,11 +1161,29 @@ fn resolve_arm_single(
     base: &str,
     source: &str,
     id: u64,
-) -> Option<ArmEntry> {
+) -> ArmLookup<ArmEntry> {
     let url = format!("{}/api/v2/ids", base.trim_end_matches('/'));
     let params = [("source", source.to_owned()), ("id", id.to_string())];
-    let data = fetch_json_bytes(client, &url, &params)?;
-    serde_json::from_slice(&data).ok()
+    match fetch_json_outcome(client, &url, &params) {
+        FetchJsonOutcome::Payload(data) => match serde_json::from_slice::<ArmEntry>(&data) {
+            Ok(entry) => ArmLookup {
+                value: Some(entry),
+                confirmed: true,
+            },
+            Err(_) => ArmLookup {
+                value: None,
+                confirmed: false,
+            },
+        },
+        FetchJsonOutcome::ConfirmedEmpty => ArmLookup {
+            value: None,
+            confirmed: true,
+        },
+        FetchJsonOutcome::TransientFailure => ArmLookup {
+            value: None,
+            confirmed: false,
+        },
+    }
 }
 
 fn resolve_mal_id_from_imdb(
@@ -1055,11 +1191,30 @@ fn resolve_mal_id_from_imdb(
     base: &str,
     imdb_id: &str,
     season: u32,
-) -> Option<u64> {
+) -> ArmLookup<u64> {
     let url = format!("{}/api/v2/imdb", base.trim_end_matches('/'));
     let params = [("id", imdb_id.to_owned())];
-    let data = fetch_json_bytes(client, &url, &params)?;
-    let entries: Vec<ArmEntry> = serde_json::from_slice(&data).ok()?;
+    let data = match fetch_json_outcome(client, &url, &params) {
+        FetchJsonOutcome::Payload(data) => data,
+        FetchJsonOutcome::ConfirmedEmpty => {
+            return ArmLookup {
+                value: None,
+                confirmed: true,
+            };
+        }
+        FetchJsonOutcome::TransientFailure => {
+            return ArmLookup {
+                value: None,
+                confirmed: false,
+            };
+        }
+    };
+    let Ok(entries) = serde_json::from_slice::<Vec<ArmEntry>>(&data) else {
+        return ArmLookup {
+            value: None,
+            confirmed: false,
+        };
+    };
     let tv_entries: Vec<&ArmEntry> = entries
         .iter()
         .filter(|e| {
@@ -1073,12 +1228,21 @@ fn resolve_mal_id_from_imdb(
         .iter()
         .find(|e| e.thetvdb_season == Some(season) || e.themoviedb_season == Some(season))
     {
-        return exact.myanimelist;
+        return ArmLookup {
+            value: exact.myanimelist,
+            confirmed: true,
+        };
     }
     if season == 1 {
-        return tv_entries.first().and_then(|e| e.myanimelist);
+        return ArmLookup {
+            value: tv_entries.first().and_then(|e| e.myanimelist),
+            confirmed: true,
+        };
     }
-    None
+    ArmLookup {
+        value: None,
+        confirmed: true,
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1599,6 +1763,115 @@ mod tests {
         assert_eq!(first_mal.len(), 1);
         assert_eq!(second_mal, first_mal);
         assert_eq!(hits.load(Ordering::SeqCst), 5);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn transient_failures_do_not_poison_cache_while_confirmed_empty_caches() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_server = Arc::clone(&attempts);
+        let (base, hits, handle) = spawn_mock_http_server(3, move |target| {
+            if target.starts_with("/v2/skip-times/99001/1?") {
+                let n = attempts_server.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    (503, r#"{"error":"upstream unavailable"}"#.to_owned())
+                } else {
+                    (
+                        200,
+                        r#"{"found":true,"results":[{"interval":{"startTime":15.0,"endTime":105.0},"skipType":"op"}]}"#
+                            .to_owned(),
+                    )
+                }
+            } else {
+                (404, "{}".to_owned())
+            }
+        });
+
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let bases = SkipApiBases {
+            intro_db: base.clone(),
+            the_intro_db: base.clone(),
+            ani_skip: base.clone(),
+            arm: base,
+        };
+
+        let transient_query =
+            SkipLookupQuery::parse("mal:99001", "series", Some("mal:99001:1"), None, None);
+        let first = fetch_segments_with_bases(&client, &bases, &transient_query, 1440.0);
+        assert!(first.is_empty());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        let retried = fetch_segments_with_bases(&client, &bases, &transient_query, 1440.0);
+        assert_eq!(retried.len(), 1);
+        assert_eq!(retried[0].kind, SkipSegmentKind::Intro);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        let cached = fetch_segments_with_bases(&client, &bases, &transient_query, 1440.0);
+        assert_eq!(cached, retried);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        let confirmed_empty_query =
+            SkipLookupQuery::parse("mal:99002", "series", Some("mal:99002:1"), None, None);
+        let empty_first =
+            fetch_segments_with_bases(&client, &bases, &confirmed_empty_query, 1440.0);
+        let empty_second =
+            fetch_segments_with_bases(&client, &bases, &confirmed_empty_query, 1440.0);
+        assert!(empty_first.is_empty());
+        assert!(empty_second.is_empty());
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn dual_imdb_and_mal_query_uses_known_mal_id_without_arm_lookup() {
+        let arm_hits = Arc::new(AtomicUsize::new(0));
+        let arm_hits_server = Arc::clone(&arm_hits);
+        let (base, hits, handle) = spawn_mock_http_server(3, move |target| {
+            if target.starts_with("/api/v2/") {
+                arm_hits_server.fetch_add(1, Ordering::SeqCst);
+                (500, "{}".to_owned())
+            } else if target.starts_with("/segments?") || target.starts_with("/v2/media?") {
+                (404, "{}".to_owned())
+            } else if target.starts_with("/v2/skip-times/5114/2?") {
+                (
+                    200,
+                    r#"{"found":true,"results":[{"interval":{"startTime":30.0,"endTime":120.0},"skipType":"op"}]}"#
+                        .to_owned(),
+                )
+            } else {
+                (404, "{}".to_owned())
+            }
+        });
+
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let bases = SkipApiBases {
+            intro_db: base.clone(),
+            the_intro_db: base.clone(),
+            ani_skip: base.clone(),
+            arm: base,
+        };
+        let query = SkipLookupQuery {
+            imdb_id: Some("tt1355642".into()),
+            mal_id: Some(5114),
+            season: Some(1),
+            episode: Some(2),
+            ..Default::default()
+        };
+
+        let segments = fetch_segments_with_bases(&client, &bases, &query, 1440.0);
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].kind, SkipSegmentKind::Intro);
+        assert_eq!(segments[0].source, SkipSegmentSource::AniSkip);
+        assert!((segments[0].start_time - 30.0).abs() < 0.01);
+        assert_eq!(arm_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
         handle.join().unwrap();
     }
 }

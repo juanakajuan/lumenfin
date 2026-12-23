@@ -2295,6 +2295,10 @@ impl Data {
         }
         let failure = "Cannot save your Lumenfin profile.";
         let mut tmp = NamedTempFile::new_in(dir).map_err(|_| failure)?;
+        #[cfg(unix)]
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|_| failure)?;
         {
             let mut writer = BufWriter::new(&mut tmp);
             serde_json::to_writer(&mut writer, self).map_err(|_| failure)?;
@@ -4868,5 +4872,18 @@ mod tests {
         assert!(!main_ep.watched);
         assert_eq!(main_ep.times_watched, 0);
         assert_eq!(main_ep.updated_at, 1_700_000_002_000);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn data_write_sets_owner_only_permissions_on_profile_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = Data::default();
+        data.write(dir.path()).unwrap();
+        let mode = fs::symlink_metadata(dir.path().join(FILE))
+            .unwrap()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }

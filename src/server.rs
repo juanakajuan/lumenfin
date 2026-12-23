@@ -26,6 +26,8 @@ const SSDP_MX_SECS: u64 = 1;
 const SSDP_LISTEN_WINDOW: Duration = Duration::from_millis(1800);
 const SSDP_READ_TIMEOUT: Duration = Duration::from_millis(200);
 const DESCRIPTOR_TIMEOUT: Duration = Duration::from_secs(2);
+const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const SOAP_TIMEOUT: Duration = Duration::from_secs(10);
 const RELAY_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const RELAY_UPSTREAM_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_DESCRIPTOR_BYTES: usize = 256 * 1024;
@@ -63,6 +65,7 @@ fn shared_http_client() -> Result<Client, String> {
             Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(HTTP_CONNECT_TIMEOUT)
                 .build()
                 .map_err(|e| format!("Cannot initialize HTTP client: {e}"))
         })
@@ -383,9 +386,21 @@ fn post_soap(
     action: &str,
     body: String,
 ) -> Result<(), String> {
+    post_soap_with_timeout(client, control_url, service_type, action, body, SOAP_TIMEOUT)
+}
+
+fn post_soap_with_timeout(
+    client: &Client,
+    control_url: &Url,
+    service_type: &str,
+    action: &str,
+    body: String,
+    timeout: Duration,
+) -> Result<(), String> {
     let soap_action = format!("\"{service_type}#{action}\"");
     let response = client
         .post(control_url.clone())
+        .timeout(timeout)
         .header("Content-Type", "text/xml; charset=\"utf-8\"")
         .header("SOAPACTION", soap_action)
         .header("Connection", "close")
@@ -431,15 +446,27 @@ fn build_didl_lite(media_url: &Url) -> String {
 }
 
 fn mime_for_url(url: &Url) -> &'static str {
-    let path = url.path().to_ascii_lowercase();
-    if path.ends_with(".mkv") {
-        "video/x-matroska"
-    } else if path.ends_with(".webm") {
-        "video/webm"
-    } else if path.ends_with(".m3u8") {
-        "application/vnd.apple.mpegurl"
-    } else {
-        "video/mp4"
+    let ext = url
+        .path()
+        .rsplit('/')
+        .next()
+        .and_then(|segment| segment.rsplit_once('.'))
+        .map(|(_, ext)| ext.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("mkv") => "video/x-matroska",
+        Some("mp4") => "video/mp4",
+        Some("m4v") => "video/x-m4v",
+        Some("webm") => "video/webm",
+        Some("m3u8") => "application/vnd.apple.mpegurl",
+        Some("avi") => "video/x-msvideo",
+        Some("mov") => "video/quicktime",
+        Some("ts" | "m2ts") => "video/mp2t",
+        Some("wmv") => "video/x-ms-wmv",
+        Some("flv") => "video/x-flv",
+        Some("mpg" | "mpeg") => "video/mpeg",
+        Some("ogv") => "video/ogg",
+        Some("3gp") => "video/3gpp",
+        _ => "video/mp4",
     }
 }
 
@@ -1544,5 +1571,61 @@ mod tests {
         assert_eq!(restored_resp.bytes().unwrap().as_ref(), b"prev");
 
         origin_task.join().unwrap();
+    }
+
+    #[test]
+    fn mime_for_url_matches_video_extensions() {
+        let cases = [
+            ("http://127.0.0.1/movie.mkv", "video/x-matroska"),
+            ("http://127.0.0.1/movie.mp4", "video/mp4"),
+            ("http://127.0.0.1/movie.m4v", "video/x-m4v"),
+            ("http://127.0.0.1/movie.webm", "video/webm"),
+            ("http://127.0.0.1/live.m3u8", "application/vnd.apple.mpegurl"),
+            ("http://127.0.0.1/movie.AVI?token=1", "video/x-msvideo"),
+            ("http://127.0.0.1/clip.mov", "video/quicktime"),
+            ("http://127.0.0.1/stream.ts", "video/mp2t"),
+            ("http://127.0.0.1/bluray.m2ts", "video/mp2t"),
+            ("http://127.0.0.1/clip.wmv", "video/x-ms-wmv"),
+            ("http://127.0.0.1/clip.flv", "video/x-flv"),
+            ("http://127.0.0.1/clip.mpg", "video/mpeg"),
+            ("http://127.0.0.1/clip.mpeg", "video/mpeg"),
+            ("http://127.0.0.1/clip.ogv", "video/ogg"),
+            ("http://127.0.0.1/clip.3gp", "video/3gpp"),
+            ("http://127.0.0.1/relay/token/media", "video/mp4"),
+        ];
+        for (raw, expected) in cases {
+            let url = Url::parse(raw).unwrap();
+            assert_eq!(mime_for_url(&url), expected, "for {raw}");
+        }
+    }
+
+    #[test]
+    fn post_soap_times_out_when_renderer_stalls() {
+        let stalled_renderer = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = stalled_renderer.local_addr().unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let server_task = thread::spawn(move || {
+            let (_stream, _) = stalled_renderer.accept().unwrap();
+            let _ = done_rx.recv_timeout(Duration::from_secs(2));
+        });
+
+        let client = shared_http_client().unwrap();
+        let control_url = Url::parse(&format!("http://{addr}/control")).unwrap();
+        let started = Instant::now();
+        let err = post_soap_with_timeout(
+            &client,
+            &control_url,
+            "urn:schemas-upnp-org:service:AVTransport:1",
+            "Play",
+            build_play_soap("urn:schemas-upnp-org:service:AVTransport:1"),
+            Duration::from_millis(150),
+        )
+        .unwrap_err();
+        let elapsed = started.elapsed();
+        let _ = done_tx.send(());
+        server_task.join().unwrap();
+
+        assert!(err.contains("DLNA Play failed"), "unexpected error: {err}");
+        assert!(elapsed < Duration::from_secs(2), "timeout took {elapsed:?}");
     }
 }
