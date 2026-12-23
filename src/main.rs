@@ -1077,6 +1077,7 @@ pub struct Screen {
     pub devices: Vec<server::Device>,
     pub listings: Vec<addon::Listing>,
     pub page: Page,
+    pub page_scroll: ScrollHandle,
     pub shelves: Vec<Shelf>,
     pub query: String,
     pub genre: String,
@@ -1135,6 +1136,7 @@ impl Screen {
             devices: vec![],
             listings: vec![],
             page,
+            page_scroll: ScrollHandle::new(),
             shelves: vec![],
             query: String::new(),
             genre: String::new(),
@@ -7367,7 +7369,7 @@ mod tests {
         classify_search_input, player, resolve_nav_button_action,
         should_pause_for_window_visibility, store,
     };
-    use gpui::NavigationDirection;
+    use gpui::{NavigationDirection, point, px};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -9060,6 +9062,31 @@ mod tests {
         history.clear();
         assert!(history.go_back(current.clone()).is_none());
         assert!(history.go_forward(current).is_none());
+    }
+
+    #[test]
+    fn navigation_history_preserves_page_scroll_offset_per_screen() {
+        let mut history = NavigationHistory::default();
+        let mut current = Screen::new(Page::Discover);
+        current.page_scroll.set_offset(point(px(0.), px(-420.)));
+
+        history.record(current);
+        current = Screen::new(Page::Details);
+        assert_eq!(current.page_scroll.offset(), point(px(0.), px(0.)));
+        current.page_scroll.set_offset(point(px(0.), px(-180.)));
+
+        current = history.go_back(current).unwrap();
+        assert_eq!(current.page, Page::Discover);
+        assert_eq!(current.page_scroll.offset(), point(px(0.), px(-420.)));
+
+        current = history.go_forward(current).unwrap();
+        assert_eq!(current.page, Page::Details);
+        assert_eq!(current.page_scroll.offset(), point(px(0.), px(-180.)));
+        current.page_scroll.set_offset(point(px(0.), px(-900.)));
+
+        current = history.go_back(current).unwrap();
+        assert_eq!(current.page, Page::Discover);
+        assert_eq!(current.page_scroll.offset(), point(px(0.), px(-420.)));
     }
 
     #[test]

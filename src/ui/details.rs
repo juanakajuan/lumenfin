@@ -586,6 +586,7 @@ impl Session {
             .id(("details-page-scroll", self.generation))
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.screen.page_scroll)
             .child(
                 div()
                     .w_full()

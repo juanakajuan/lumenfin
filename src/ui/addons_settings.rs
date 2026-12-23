@@ -1543,6 +1543,7 @@ impl Session {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.screen.page_scroll)
             .child(list_inner);
 
         div()

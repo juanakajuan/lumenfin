@@ -512,6 +512,7 @@ impl Session {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.screen.page_scroll)
             .px(sp(24.))
             .pb(sp(32.))
             .flex()
@@ -1458,6 +1459,7 @@ impl Session {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.screen.page_scroll)
             .pt(sp(8.));
 
         if continue_only {
@@ -2494,6 +2496,7 @@ impl Session {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
+                            .track_scroll(&self.screen.page_scroll)
                             .child(day_grid),
                     ),
             );
@@ -3202,6 +3205,7 @@ impl Session {
                 .flex_1()
                 .w_full()
                 .overflow_y_scroll()
+                .track_scroll(&self.screen.page_scroll)
                 .flex()
                 .flex_col()
                 .gap(sp(10.));
