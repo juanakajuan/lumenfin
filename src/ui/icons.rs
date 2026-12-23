@@ -50,7 +50,7 @@ const ICON_ENTRIES: [(&str, &[u8]); 43] = [
     ("icons/person.svg", PERSON),
 ];
 
-const EXTRA_ICON_ENTRIES: [(&str, &[u8]); 9] = [
+const EXTRA_ICON_ENTRIES: [(&str, &[u8]); 17] = [
     ("icons/grid.svg", GRID),
     ("icons/lock.svg", LOCK),
     ("icons/refresh.svg", REFRESH),
@@ -60,6 +60,14 @@ const EXTRA_ICON_ENTRIES: [(&str, &[u8]); 9] = [
     ("icons/info.svg", INFO),
     ("icons/bell.svg", BELL),
     ("icons/bell_filled.svg", BELL_FILLED),
+    ("icons/bookmark.svg", BOOKMARK),
+    ("icons/bookmark_outline.svg", BOOKMARK_OUTLINE),
+    ("icons/heart.svg", HEART),
+    ("icons/heart_outline.svg", HEART_OUTLINE),
+    ("icons/list_plus.svg", LIST_PLUS),
+    ("icons/edit.svg", EDIT),
+    ("icons/trash.svg", TRASH),
+    ("icons/folder.svg", FOLDER),
 ];
 
 const COPY_ICON_ENTRY: (&str, &[u8]) = ("icons/copy.svg", COPY);
@@ -67,16 +75,16 @@ const COPY_ICON_ENTRY: (&str, &[u8]) = ("icons/copy.svg", COPY);
 fn lookup_icon_path(data: &'static [u8]) -> Option<&'static str> {
     let ptr = data.as_ptr();
     for (path, bytes) in ICON_ENTRIES {
-        if bytes.as_ptr() == ptr {
+        if bytes.as_ptr() == ptr || bytes == data {
             return Some(path);
         }
     }
     for (path, bytes) in EXTRA_ICON_ENTRIES {
-        if bytes.as_ptr() == ptr {
+        if bytes.as_ptr() == ptr || bytes == data {
             return Some(path);
         }
     }
-    if COPY_ICON_ENTRY.1.as_ptr() == ptr {
+    if COPY_ICON_ENTRY.1.as_ptr() == ptr || COPY_ICON_ENTRY.1 == data {
         return Some(COPY_ICON_ENTRY.0);
     }
     None
@@ -182,3 +190,37 @@ pub const SERVER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0
 pub const COPY: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>"#;
 pub const BELL: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>"#;
 pub const BELL_FILLED: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a7 7 0 0 0-7 7c0 4.8-1.6 6.8-2.4 7.6A1 1 0 0 0 3.3 18.3h17.4a1 1 0 0 0 .7-1.7C20.6 15.8 19 13.8 19 9a7 7 0 0 0-7-7zm-2.3 17.8a2.5 2.5 0 0 0 4.6 0H9.7z"/></svg>"#;
+pub const BOOKMARK: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M6 3a2 2 0 0 0-2 2v16l8-4.5L20 21V5a2 2 0 0 0-2-2H6z"/></svg>"#;
+pub const BOOKMARK_OUTLINE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>"#;
+pub const HEART: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>"#;
+pub const HEART_OUTLINE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>"#;
+pub const LIST_PLUS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="18" y2="6"/><line x1="4" y1="12" x2="14" y2="12"/><line x1="4" y1="18" x2="11" y2="18"/><line x1="18" y1="14" x2="18" y2="20"/><line x1="15" y1="17" x2="21" y2="17"/></svg>"#;
+pub const EDIT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>"#;
+pub const TRASH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>"#;
+pub const FOLDER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4.2l2 2.5H19a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watchlist_icons_are_registered_and_loadable() {
+        for bytes in [
+            BOOKMARK,
+            BOOKMARK_OUTLINE,
+            HEART,
+            HEART_OUTLINE,
+            LIST_PLUS,
+            EDIT,
+            TRASH,
+            FOLDER,
+        ] {
+            let path = lookup_icon_path(bytes).expect("icon path must be registered");
+            let loaded = IconAssets
+                .load(path)
+                .expect("asset load should succeed")
+                .expect("asset bytes must exist");
+            assert_eq!(loaded.as_ref(), bytes);
+        }
+    }
+}

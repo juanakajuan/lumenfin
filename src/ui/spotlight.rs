@@ -1540,33 +1540,33 @@ impl Session {
         }
 
         let watch_item = item.clone();
-        let lib_item = item.clone();
-        let in_library = self.is_in_library(&item);
+        let wl_item = item.clone();
+        let in_watch_later = self.is_in_watch_later(&item);
 
-        let lib_btn = div()
+        let wl_btn = div()
             .relative()
             .child(circle_icon_btn(
-                "spotlight-library",
+                "spotlight-watch-later",
                 CircleIconButton {
                     diameter: 44.,
-                    icon: if in_library {
-                        icons::LIBRARY
+                    icon: if in_watch_later {
+                        icons::BOOKMARK
                     } else {
-                        icons::LIBRARY_OUTLINE
+                        icons::BOOKMARK_OUTLINE
                     },
                     icon_size: 18.,
-                    active: in_library,
-                    tooltip: if in_library {
-                        "Remove from Library"
+                    active: in_watch_later,
+                    tooltip: if in_watch_later {
+                        "Remove from Watch Later"
                     } else {
-                        "Add to Library"
+                        "Add to Watch Later"
                     }
                     .into(),
                 },
                 cx,
-                move |s, _| s.toggle_library(lib_item.clone()),
+                move |s, _| s.toggle_watch_later(wl_item.clone()),
             ))
-            .when(in_library, |d| {
+            .when(in_watch_later, |d| {
                 d.child(
                     div()
                         .absolute()
@@ -1598,7 +1598,7 @@ impl Session {
                 )
                 .tip(watch_tip),
             )
-            .child(lib_btn);
+            .child(wl_btn);
 
         if let Some(trailer) = &item.trailer {
             let url = trailer.to_string();

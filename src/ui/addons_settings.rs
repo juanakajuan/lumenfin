@@ -267,10 +267,10 @@ fn format_speed(speed: f64) -> String {
     }
 }
 
-fn format_account_summary(library: usize, history: usize, addons: usize) -> String {
+fn format_account_summary(saved: usize, history: usize, addons: usize) -> String {
     format!(
-        "{library} library {} · {history} history {} · {addons} {}",
-        if library == 1 { "title" } else { "titles" },
+        "{saved} saved {} · {history} history {} · {addons} {}",
+        if saved == 1 { "title" } else { "titles" },
         if history == 1 { "entry" } else { "entries" },
         if addons == 1 { "add-on" } else { "add-ons" },
     )
@@ -3728,8 +3728,7 @@ impl Session {
                     .map(|a| a.email.as_str())
             };
             let mut subtitle = format!(
-                "{lib} {} · {hist} history · {addons} {}",
-                if lib == 1 { "title" } else { "titles" },
+                "{lib} saved · {hist} history · {addons} {}",
                 if addons == 1 { "add-on" } else { "add-ons" },
             );
             if let Some(addr) = email {
@@ -4081,7 +4080,7 @@ impl Session {
                                     .map(|a| format!("Server: {}", a.server_url))
                             })
                             .unwrap_or_else(|| {
-                                "Sync exact watch position and library between desktop and iPhone."
+                                "Sync exact watch position and lists between desktop and iPhone."
                                     .to_owned()
                             }),
                     )),
@@ -4348,7 +4347,7 @@ impl Session {
                 .into_any_element(),
                 settings_row(
                     "Export Account Data",
-                    Some("Download a sanitized JSON copy of your library, history, add-ons, and profiles"),
+                    Some("Download a sanitized JSON copy of your lists, history, add-ons, and profiles"),
                     surface_pill_btn(
                         "account-export-data",
                         Some(icons::DOWNLOAD),
@@ -4461,7 +4460,7 @@ impl Session {
             self.engine_stats.endpoint.as_str()
         };
         let details_payload = format!(
-            "App: Lumenfin {version}\nRenderer: GPUI 0.3 + lumenfin-video / mpv\nNavigation: {:?}\nAdd-ons Installed: {}\nLibrary Titles: {}\nStreaming Engine: {} ({})",
+            "App: Lumenfin {version}\nRenderer: GPUI 0.3 + lumenfin-video / mpv\nNavigation: {:?}\nAdd-ons Installed: {}\nSaved Titles: {}\nStreaming Engine: {} ({})",
             self.data.nav_style,
             self.data.addons.len(),
             self.data.total_saved_titles_count(),
@@ -4582,11 +4581,11 @@ mod tests {
     fn format_account_summary_singular_and_plural() {
         assert_eq!(
             format_account_summary(1, 1, 1),
-            "1 library title · 1 history entry · 1 add-on"
+            "1 saved title · 1 history entry · 1 add-on"
         );
         assert_eq!(
             format_account_summary(0, 2, 3),
-            "0 library titles · 2 history entries · 3 add-ons"
+            "0 saved titles · 2 history entries · 3 add-ons"
         );
     }
 

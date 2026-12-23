@@ -64,27 +64,58 @@ pub enum Page {
     UserProfiles,
 }
 
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub enum WatchlistView {
+    #[default]
+    WatchLater,
+    Following,
+    Favorites,
+    Custom(String),
+    LocalFiles,
+}
+
+pub(crate) fn resolve_watchlist_view(data: &Data, view: &WatchlistView) -> WatchlistView {
+    match view {
+        WatchlistView::Custom(id) if data.custom_list_by_id(id).is_none() => {
+            WatchlistView::WatchLater
+        }
+        WatchlistView::LocalFiles if data.local_files.is_empty() => WatchlistView::WatchLater,
+        other => other.clone(),
+    }
+}
+
+pub(crate) fn submit_create_list_action(
+    data: &mut Data,
+    name: &str,
+    attach_meta: Option<Meta>,
+    now_ms: i64,
+) -> Result<(store::CustomList, bool), String> {
+    let list = data.create_custom_list(name, now_ms)?;
+    let attached = attach_meta.is_some_and(|meta| data.add_to_list(&list.id, meta, now_ms));
+    Ok((list, attached))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum LibrarySort {
     #[default]
+    LastAdded,
     LastWatched,
     Name,
     NameReverse,
     TimesWatched,
     NotWatched,
     Watched,
-    LastAdded,
 }
 
 impl LibrarySort {
     pub const ALL: [Self; 7] = [
+        Self::LastAdded,
         Self::LastWatched,
         Self::Name,
         Self::NameReverse,
         Self::TimesWatched,
         Self::NotWatched,
         Self::Watched,
-        Self::LastAdded,
     ];
 
     pub fn label(self) -> &'static str {
@@ -431,6 +462,7 @@ pub enum Dropdown {
     AddonsType,
     DetailsAddon,
     DetailsActions,
+    DetailsLists,
     DetailsTrailerCategory,
 }
 
@@ -680,6 +712,15 @@ pub enum Modal {
     ActiveSessions,
     ConfirmClearCloudHistory,
     DeleteAccount,
+    CreateList {
+        attach_meta: Option<Box<addon::Meta>>,
+    },
+    RenameList {
+        list_id: String,
+    },
+    DeleteList {
+        list_id: String,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -706,6 +747,7 @@ pub enum ActiveInput {
     AccountNewPassword,
     AccountConfirmPassword,
     AccountDeletePassword,
+    ListName,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -1062,6 +1104,7 @@ pub struct Screen {
     pub details_trailers_scroll: ScrollHandle,
     pub sources: Vec<(usize, Stream)>,
     pub details_addon_filter: Option<usize>,
+    pub watchlist_view: WatchlistView,
     pub library_type: Option<String>,
     pub library_sort: LibrarySort,
     pub calendar_year: i32,
@@ -1119,8 +1162,9 @@ impl Screen {
             details_trailers_scroll: ScrollHandle::new(),
             sources: vec![],
             details_addon_filter: None,
+            watchlist_view: WatchlistView::WatchLater,
             library_type: None,
-            library_sort: LibrarySort::LastWatched,
+            library_sort: LibrarySort::default(),
             calendar_year: today.year(),
             calendar_month: today.month(),
             calendar_selected_day: today.day(),
@@ -1727,6 +1771,8 @@ pub struct Session {
     search_state: ui::search::SearchState,
     spotlight: ui::spotlight::SpotlightState,
     pub addon_url_input: String,
+    pub list_name_input: String,
+    pub list_modal_error: Option<String>,
     pub active_input: ActiveInput,
     pub dropdown: Dropdown,
     pub cw_context_menu: Option<ContinueWatchingContextMenu>,
@@ -2058,6 +2104,8 @@ impl Session {
             search_state: Default::default(),
             spotlight: ui::spotlight::SpotlightState::new(spotlight_autoplay),
             addon_url_input: String::new(),
+            list_name_input: String::new(),
+            list_modal_error: None,
             active_input: ActiveInput::None,
             dropdown: Dropdown::None,
             cw_context_menu: None,
@@ -3114,9 +3162,11 @@ impl Session {
         self.pin_form.error = None;
         self.clone_addons_form.error = None;
         self.account_security_form.error = None;
+        self.list_modal_error = None;
         self.active_input = match &modal {
             Modal::AddAddon => ActiveInput::AddAddonUrl,
             Modal::CreateProfile | Modal::EditProfile { .. } => ActiveInput::ProfileName,
+            Modal::CreateList { .. } | Modal::RenameList { .. } => ActiveInput::ListName,
             Modal::DeleteProfile { profile_id } => {
                 if self
                     .data
@@ -3146,6 +3196,8 @@ impl Session {
         self.profile_form.error = None;
         self.clone_addons_form.error = None;
         self.account_security_form.clear_secrets();
+        self.list_name_input.clear();
+        self.list_modal_error = None;
         if matches!(
             self.active_input,
             ActiveInput::AddAddonUrl
@@ -3158,8 +3210,122 @@ impl Session {
                 | ActiveInput::AccountNewPassword
                 | ActiveInput::AccountConfirmPassword
                 | ActiveInput::AccountDeletePassword
+                | ActiveInput::ListName
         ) {
             self.active_input = ActiveInput::None;
+        }
+    }
+
+    pub fn active_watchlist_view(&self) -> WatchlistView {
+        resolve_watchlist_view(&self.data, &self.screen.watchlist_view)
+    }
+
+    pub fn open_create_list_modal(&mut self, attach_meta: Option<Meta>) {
+        self.list_name_input.clear();
+        self.list_modal_error = None;
+        self.open_modal(Modal::CreateList {
+            attach_meta: attach_meta.map(Box::new),
+        });
+    }
+
+    pub fn submit_create_list(&mut self) {
+        let Modal::CreateList { attach_meta } = self.modal.clone() else {
+            return;
+        };
+        let now = chrono::Utc::now().timestamp_millis();
+        match submit_create_list_action(
+            &mut self.data,
+            &self.list_name_input,
+            attach_meta.map(|meta| *meta),
+            now,
+        ) {
+            Ok((list, attached)) => {
+                if self.screen.page == Page::Library && !attached {
+                    self.screen.watchlist_view = WatchlistView::Custom(list.id.clone());
+                    self.screen.library_type = None;
+                }
+                self.save();
+                self.sync_now(true);
+                self.close_modal();
+                self.show_toast(if attached {
+                    format!("Created \"{}\" and added title.", list.name)
+                } else {
+                    format!("Created list \"{}\".", list.name)
+                });
+            }
+            Err(err) => {
+                self.list_modal_error = Some(err);
+            }
+        }
+    }
+
+    pub fn open_rename_list_modal(&mut self, list_id: String) {
+        let Some(list) = self.data.custom_list_by_id(&list_id) else {
+            return;
+        };
+        self.list_name_input = list.name.clone();
+        self.list_modal_error = None;
+        self.open_modal(Modal::RenameList { list_id });
+    }
+
+    pub fn submit_rename_list(&mut self) {
+        let Modal::RenameList { list_id } = self.modal.clone() else {
+            return;
+        };
+        let now = chrono::Utc::now().timestamp_millis();
+        match self
+            .data
+            .rename_custom_list(&list_id, &self.list_name_input, now)
+        {
+            Ok(()) => {
+                let name = self
+                    .data
+                    .custom_list_by_id(&list_id)
+                    .map(|list| list.name.clone())
+                    .unwrap_or_default();
+                self.save();
+                self.sync_now(true);
+                self.close_modal();
+                self.show_toast(format!("Renamed list to \"{name}\"."));
+            }
+            Err(err) => {
+                self.list_modal_error = Some(err);
+            }
+        }
+    }
+
+    pub fn open_delete_list_modal(&mut self, list_id: String) {
+        if self.data.custom_list_by_id(&list_id).is_none() {
+            return;
+        }
+        self.list_modal_error = None;
+        self.open_modal(Modal::DeleteList { list_id });
+    }
+
+    pub fn submit_delete_list(&mut self) {
+        let Modal::DeleteList { list_id } = self.modal.clone() else {
+            return;
+        };
+        let Some(name) = self
+            .data
+            .custom_list_by_id(&list_id)
+            .map(|list| list.name.clone())
+        else {
+            self.close_modal();
+            return;
+        };
+        let now = chrono::Utc::now().timestamp_millis();
+        if self.data.delete_custom_list(&list_id, now) {
+            if self.screen.watchlist_view == WatchlistView::Custom(list_id) {
+                self.screen.watchlist_view = WatchlistView::WatchLater;
+                self.screen.library_type = None;
+            }
+            self.save();
+            self.sync_now(true);
+            self.close_modal();
+            self.show_toast(format!("Deleted list \"{name}\"."));
+        } else {
+            self.close_modal();
         }
     }
 
@@ -4208,6 +4374,7 @@ impl Session {
 
     pub fn stop_playback(&mut self) {
         let mut needs_save = self.volume_save_dirty;
+        let mut stop_transition = store::WatchLaterTransition::None;
         if let Some(entry) = self.playing.take()
             && entry.duration > 0.0
         {
@@ -4219,6 +4386,7 @@ impl Session {
                 entry.watched,
                 now,
             );
+            stop_transition = transition;
             self.data.record(entry);
             if transition != store::WatchLaterTransition::None {
                 if transition == store::WatchLaterTransition::MovedSeriesToFollowing {
@@ -4257,6 +4425,15 @@ impl Session {
         self.toast_seq = self.toast_seq.wrapping_add(1);
         self.toast = None;
         self.toast_timer = None;
+        match stop_transition {
+            store::WatchLaterTransition::RemovedCompletedMovie => {
+                self.show_toast("Marked watched · Removed from Watch Later.");
+            }
+            store::WatchLaterTransition::MovedSeriesToFollowing => {
+                self.show_toast("Moved from Watch Later to Following.");
+            }
+            store::WatchLaterTransition::None => {}
+        }
         self.cw_context_menu = None;
         self.sync_discord_presence();
         self.sync_mpris();
@@ -4786,7 +4963,7 @@ impl Session {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Add media to library".into()),
+            prompt: Some("Add local media files".into()),
         });
         cx.spawn(async move |this, cx| {
             let paths = match paths.await {
@@ -4840,11 +5017,11 @@ impl Session {
                 }
                 match (added, skipped) {
                     (a, 0) if a > 0 => s.show_toast(format!(
-                        "Added {a} local file{} to Library.",
+                        "Added {a} local file{} to Local Files.",
                         if a == 1 { "" } else { "s" }
                     )),
                     (a, sk) if a > 0 => s.show_toast(format!(
-                        "Added {a} local file{} to Library ({sk} skipped).",
+                        "Added {a} local file{} to Local Files ({sk} skipped).",
                         if a == 1 { "" } else { "s" }
                     )),
                     (0, sk) if sk > 0 => s.show_toast(format!(
@@ -4902,7 +5079,7 @@ impl Session {
         series_ids.dedup();
         if series_ids.is_empty() {
             if force {
-                self.show_toast("Follow or start watching a series first.");
+                self.show_toast("Follow a series or start watching one first.");
             }
             return;
         }
@@ -6727,8 +6904,15 @@ impl Session {
             self.save_async();
         }
         if transition != store::WatchLaterTransition::None {
-            if transition == store::WatchLaterTransition::MovedSeriesToFollowing {
-                self.calendar_fetched = false;
+            match transition {
+                store::WatchLaterTransition::RemovedCompletedMovie => {
+                    self.show_toast("Marked watched · Removed from Watch Later.");
+                }
+                store::WatchLaterTransition::MovedSeriesToFollowing => {
+                    self.calendar_fetched = false;
+                    self.show_toast("Moved from Watch Later to Following.");
+                }
+                store::WatchLaterTransition::None => {}
             }
             self.sync_now(true);
         } else if let Some(saved_entry) = self.data.history.first().cloned() {
@@ -9006,5 +9190,77 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(auto_prefetch_details_video(&empty_id_movie), None);
+    }
+
+    #[test]
+    fn watchlist_view_resolution_falls_back_on_missing_list_or_empty_local_files() {
+        use super::{
+            LibrarySort, Meta, Page, Screen, WatchlistView, resolve_watchlist_view,
+            store::Data,
+        };
+        use std::path::PathBuf;
+
+        let mut data = Data::default();
+        assert_eq!(LibrarySort::default(), LibrarySort::LastAdded);
+        let screen = Screen::new(Page::Library);
+        assert_eq!(screen.watchlist_view, WatchlistView::WatchLater);
+        assert_eq!(screen.library_sort, LibrarySort::LastAdded);
+
+        assert_eq!(
+            resolve_watchlist_view(&data, &WatchlistView::LocalFiles),
+            WatchlistView::WatchLater
+        );
+        assert_eq!(
+            resolve_watchlist_view(&data, &WatchlistView::Custom("list_missing".into())),
+            WatchlistView::WatchLater
+        );
+
+        let list = data.create_custom_list("Sci-Fi", 1_000).unwrap();
+        assert_eq!(
+            resolve_watchlist_view(&data, &WatchlistView::Custom(list.id.clone())),
+            WatchlistView::Custom(list.id.clone())
+        );
+
+        data.delete_custom_list(&list.id, 2_000);
+        assert_eq!(
+            resolve_watchlist_view(&data, &WatchlistView::Custom(list.id)),
+            WatchlistView::WatchLater
+        );
+
+        data.add_local_file(Meta {
+            id: "file:///tmp/movie.mkv".into(),
+            kind: "local".into(),
+            name: "movie.mkv".into(),
+            local: Some(PathBuf::from("/tmp/movie.mkv")),
+            ..Default::default()
+        });
+        assert_eq!(
+            resolve_watchlist_view(&data, &WatchlistView::LocalFiles),
+            WatchlistView::LocalFiles
+        );
+    }
+
+    #[test]
+    fn create_list_modal_action_validates_and_attaches_meta() {
+        use super::{Meta, store::Data, submit_create_list_action};
+
+        let mut data = Data::default();
+        assert!(submit_create_list_action(&mut data, "   ", None, 1_000).is_err());
+        assert!(submit_create_list_action(&mut data, "Watch Later", None, 1_000).is_err());
+
+        let movie = Meta {
+            id: "tt0133093".into(),
+            kind: "movie".into(),
+            name: "The Matrix".into(),
+            ..Default::default()
+        };
+        let (list, attached) =
+            submit_create_list_action(&mut data, "  Weekend Movies ", Some(movie.clone()), 2_000)
+                .unwrap();
+        assert_eq!(list.name, "Weekend Movies");
+        assert!(attached);
+        assert!(data.is_in_list(&list.id, "movie", "tt0133093"));
+
+        assert!(submit_create_list_action(&mut data, "weekend movies", None, 3_000).is_err());
     }
 }

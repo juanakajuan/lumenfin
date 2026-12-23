@@ -277,6 +277,13 @@ impl Session {
                     max_chars: Some(128),
                 },
             )),
+            ActiveInput::ListName => Some((
+                &mut self.list_name_input,
+                InputKind::Text {
+                    allow_space: true,
+                    max_chars: Some(crate::store::CUSTOM_LIST_NAME_MAX_CHARS),
+                },
+            )),
             ActiveInput::Search | ActiveInput::None => None,
         }
     }
@@ -292,6 +299,7 @@ impl Session {
             | ActiveInput::AccountNewPassword
             | ActiveInput::AccountConfirmPassword
             | ActiveInput::AccountDeletePassword => self.account_security_form.error = None,
+            ActiveInput::ListName => self.list_modal_error = None,
             _ => {}
         }
     }
@@ -670,8 +678,8 @@ impl Session {
             cx.notify();
             return;
         }
-        if k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform {
-            if k.key.as_str() == "/" && self.modal == Modal::Shortcuts {
+        if (k.modifiers.control || k.modifiers.platform) && !k.modifiers.alt {
+            if k.modifiers.control && k.key.as_str() == "/" && self.modal == Modal::Shortcuts {
                 self.close_modal();
                 cx.notify();
             } else if k.key.as_str() == "v"
@@ -764,6 +772,9 @@ impl Session {
                     Modal::ChangePassword => self.submit_change_password(),
                     Modal::ConfirmClearCloudHistory => self.confirm_clear_cloud_history(),
                     Modal::DeleteAccount => self.submit_delete_account(),
+                    Modal::CreateList { .. } => self.submit_create_list(),
+                    Modal::RenameList { .. } => self.submit_rename_list(),
+                    Modal::DeleteList { .. } => self.submit_delete_list(),
                     _ => {}
                 }
                 cx.notify();

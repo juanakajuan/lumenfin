@@ -142,12 +142,12 @@ pub fn tr_for(lang: InterfaceLanguage, key: TextKey) -> &'static str {
         (InterfaceLanguage::Pt, TextKey::NavDiscover) => "Descobrir",
         (InterfaceLanguage::Ja, TextKey::NavDiscover) => "見つける",
 
-        (InterfaceLanguage::En, TextKey::NavLibrary) => "Library",
-        (InterfaceLanguage::Es, TextKey::NavLibrary) => "Biblioteca",
-        (InterfaceLanguage::Fr, TextKey::NavLibrary) => "Bibliothèque",
-        (InterfaceLanguage::De, TextKey::NavLibrary) => "Bibliothek",
-        (InterfaceLanguage::Pt, TextKey::NavLibrary) => "Biblioteca",
-        (InterfaceLanguage::Ja, TextKey::NavLibrary) => "ライブラリ",
+        (InterfaceLanguage::En, TextKey::NavLibrary) => "Watchlist",
+        (InterfaceLanguage::Es, TextKey::NavLibrary) => "Por ver",
+        (InterfaceLanguage::Fr, TextKey::NavLibrary) => "À voir",
+        (InterfaceLanguage::De, TextKey::NavLibrary) => "Watchlist",
+        (InterfaceLanguage::Pt, TextKey::NavLibrary) => "Para ver",
+        (InterfaceLanguage::Ja, TextKey::NavLibrary) => "ウォッチリスト",
 
         (InterfaceLanguage::En, TextKey::NavCalendar) => "Calendar",
         (InterfaceLanguage::Es, TextKey::NavCalendar) => "Calendario",
@@ -364,12 +364,12 @@ pub fn tr_for(lang: InterfaceLanguage, key: TextKey) -> &'static str {
         (InterfaceLanguage::Pt, TextKey::DownloadsAddLocal) => "Adicionar arquivos locais",
         (InterfaceLanguage::Ja, TextKey::DownloadsAddLocal) => "ローカルファイルを追加",
 
-        (InterfaceLanguage::En, TextKey::DownloadsOpenLibrary) => "Open Library",
-        (InterfaceLanguage::Es, TextKey::DownloadsOpenLibrary) => "Abrir biblioteca",
-        (InterfaceLanguage::Fr, TextKey::DownloadsOpenLibrary) => "Ouvrir la bibliothèque",
-        (InterfaceLanguage::De, TextKey::DownloadsOpenLibrary) => "Bibliothek öffnen",
-        (InterfaceLanguage::Pt, TextKey::DownloadsOpenLibrary) => "Abrir biblioteca",
-        (InterfaceLanguage::Ja, TextKey::DownloadsOpenLibrary) => "ライブラリを開く",
+        (InterfaceLanguage::En, TextKey::DownloadsOpenLibrary) => "Open Watchlist",
+        (InterfaceLanguage::Es, TextKey::DownloadsOpenLibrary) => "Abrir Por ver",
+        (InterfaceLanguage::Fr, TextKey::DownloadsOpenLibrary) => "Ouvrir À voir",
+        (InterfaceLanguage::De, TextKey::DownloadsOpenLibrary) => "Watchlist öffnen",
+        (InterfaceLanguage::Pt, TextKey::DownloadsOpenLibrary) => "Abrir Para ver",
+        (InterfaceLanguage::Ja, TextKey::DownloadsOpenLibrary) => "ウォッチリストを開く",
 
         (InterfaceLanguage::En, TextKey::DetailsEpisodeNotifications) => "Episode Notifications",
         (InterfaceLanguage::Es, TextKey::DetailsEpisodeNotifications) => "Avisos de episodios",
@@ -435,9 +435,11 @@ mod tests {
             assert!(!tr_for(lang, TextKey::SettingsTheme).is_empty());
             assert!(!tr_for(lang, TextKey::PlayerDownloadVideo).is_empty());
         }
+        assert_eq!(tr_for(InterfaceLanguage::En, TextKey::NavLibrary), "Watchlist");
+        assert_eq!(tr_for(InterfaceLanguage::Es, TextKey::NavLibrary), "Por ver");
         assert_eq!(
-            tr_for(InterfaceLanguage::Es, TextKey::NavLibrary),
-            "Biblioteca"
+            tr_for(InterfaceLanguage::En, TextKey::DownloadsOpenLibrary),
+            "Open Watchlist"
         );
         assert_eq!(tr_for(InterfaceLanguage::Ja, TextKey::NavSettings), "設定");
         assert_eq!(

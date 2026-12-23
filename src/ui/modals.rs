@@ -128,6 +128,11 @@ impl Session {
             Modal::ActiveSessions => Some(self.render_active_sessions_modal(cx)),
             Modal::ConfirmClearCloudHistory => Some(self.render_clear_cloud_history_modal(cx)),
             Modal::DeleteAccount => Some(self.render_delete_account_modal(cx)),
+            Modal::CreateList { attach_meta } => {
+                Some(self.render_create_list_modal(attach_meta.map(|meta| *meta), cx))
+            }
+            Modal::RenameList { list_id } => Some(self.render_rename_list_modal(list_id, cx)),
+            Modal::DeleteList { list_id } => Some(self.render_delete_list_modal(list_id, cx)),
         }
     }
 
@@ -1220,7 +1225,7 @@ impl Session {
         let has_pin = meta.is_some_and(crate::profiles::ProfileMeta::has_pin);
         let (lib, hist, addons) = self.data.profile_counts(&profile_id);
         let counts_text = format!(
-            "Deleting \"{name}\" removes {lib} library {}, {hist} history {}, and {addons} {} on this device. This cannot be undone.",
+            "Deleting \"{name}\" removes {lib} saved {}, {hist} history {}, and {addons} {} on this device. This cannot be undone.",
             if lib == 1 { "title" } else { "titles" },
             if hist == 1 { "entry" } else { "entries" },
             if addons == 1 { "add-on" } else { "add-ons" },
@@ -2014,7 +2019,7 @@ impl Session {
                             .text_sm()
                             .text_color(ca(FG_PRIMARY))
                             .child(
-                                "This tombstones your synced watch history in Lumenfin Cloud and clears the active profile's local watch progress. Your library and installed add-ons will stay intact.",
+                                "This tombstones your synced watch history in Lumenfin Cloud and clears the active profile's local watch progress. Your lists and installed add-ons will stay intact.",
                             ),
                     ),
             )
@@ -2094,7 +2099,7 @@ impl Session {
                             .text_xs()
                             .text_color(ca(FG_PRIMARY))
                             .child(
-                                "This permanently removes your Lumenfin Cloud account, active sessions, synced watch history, and cloud library. Your local profiles on this device will remain intact.",
+                                "This permanently removes your Lumenfin Cloud account, active sessions, synced watch history, and cloud lists. Your local profiles on this device will remain intact.",
                             ),
                     ),
             )
@@ -2129,6 +2134,186 @@ impl Session {
             );
 
         self.modal_shell("Delete Lumenfin Account", 480., body, cx)
+    }
+
+    fn render_create_list_modal(
+        &self,
+        attach_meta: Option<crate::addon::Meta>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let body = column()
+            .gap(sp(16.))
+            .when_some(attach_meta, |d, meta| {
+                d.child(
+                    div()
+                        .text_sm()
+                        .text_color(ca(FG_SECONDARY))
+                        .child(format!("Create a list and add \"{}\" to it.", meta.name)),
+                )
+            })
+            .child(form_input_field(
+                InputFieldProps {
+                    id: "create-list-name",
+                    label: "List Name",
+                    placeholder: "e.g. Weekend Movies, Sci-Fi...",
+                    value: &self.list_name_input,
+                    masked: false,
+                    target: ActiveInput::ListName,
+                },
+                self.active_input == ActiveInput::ListName,
+                cx,
+            ))
+            .when_some(self.list_modal_error.as_deref(), |d, err| {
+                d.child(inline_error_banner(err))
+            })
+            .child(
+                row()
+                    .mt(sp(6.))
+                    .gap(sp(12.))
+                    .child(
+                        surface_pill_btn("create-list-cancel", None, "Cancel", cx, |s, _| {
+                            s.close_modal();
+                        })
+                        .flex_1()
+                        .h(sp(42.))
+                        .tip_with_shortcut("Cancel", "Esc"),
+                    )
+                    .child(
+                        accent_pill_btn(
+                            "create-list-submit",
+                            Some(icons::ADD),
+                            "Create",
+                            cx,
+                            |s, _| s.submit_create_list(),
+                        )
+                        .flex_1()
+                        .h(sp(42.))
+                        .tip("Create new custom list"),
+                    ),
+            );
+
+        self.modal_shell("New List", 440., body, cx)
+    }
+
+    fn render_rename_list_modal(&self, _list_id: String, cx: &Context<Self>) -> Stateful<Div> {
+        let body = column()
+            .gap(sp(16.))
+            .child(form_input_field(
+                InputFieldProps {
+                    id: "rename-list-name",
+                    label: "List Name",
+                    placeholder: "Enter list name",
+                    value: &self.list_name_input,
+                    masked: false,
+                    target: ActiveInput::ListName,
+                },
+                self.active_input == ActiveInput::ListName,
+                cx,
+            ))
+            .when_some(self.list_modal_error.as_deref(), |d, err| {
+                d.child(inline_error_banner(err))
+            })
+            .child(
+                row()
+                    .mt(sp(6.))
+                    .gap(sp(12.))
+                    .child(
+                        surface_pill_btn("rename-list-cancel", None, "Cancel", cx, |s, _| {
+                            s.close_modal();
+                        })
+                        .flex_1()
+                        .h(sp(42.))
+                        .tip_with_shortcut("Cancel", "Esc"),
+                    )
+                    .child(
+                        accent_pill_btn(
+                            "rename-list-submit",
+                            Some(icons::CHECK),
+                            "Save",
+                            cx,
+                            |s, _| s.submit_rename_list(),
+                        )
+                        .flex_1()
+                        .h(sp(42.))
+                        .tip("Save new list name"),
+                    ),
+            );
+
+        self.modal_shell("Rename List", 440., body, cx)
+    }
+
+    fn render_delete_list_modal(&self, list_id: String, cx: &Context<Self>) -> Stateful<Div> {
+        let name = self
+            .data
+            .custom_list_by_id(&list_id)
+            .map_or("this list", |list| list.name.as_str())
+            .to_owned();
+        let count = self.data.list_item_count(&list_id);
+        let detail = format!(
+            "This removes the list and its {count} saved {} from this list. Titles in other lists stay untouched.",
+            if count == 1 { "title" } else { "titles" },
+        );
+
+        let body = column()
+            .gap(sp(16.))
+            .child(
+                column()
+                    .w_full()
+                    .p(sp(14.))
+                    .rounded(sp(12.))
+                    .bg(ca(DANGER_SOFT))
+                    .border_1()
+                    .border_color(ca(DANGER_BORDER))
+                    .gap(sp(6.))
+                    .child(
+                        row()
+                            .gap(sp(8.))
+                            .child(icons::icon(icons::WARNING, 18., ch(DANGER)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(ca(FG_PRIMARY))
+                                    .child(format!("Delete \"{name}\"?")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(ca(FG_PRIMARY))
+                            .child(detail),
+                    ),
+            )
+            .child(
+                row()
+                    .mt(sp(6.))
+                    .gap(sp(12.))
+                    .child(
+                        surface_pill_btn("delete-list-cancel", None, "Cancel", cx, |s, _| {
+                            s.close_modal();
+                        })
+                        .flex_1()
+                        .h(sp(42.))
+                        .tip_with_shortcut("Cancel", "Esc"),
+                    )
+                    .child(
+                        danger_pill_btn(
+                            "delete-list-confirm",
+                            Some(icons::TRASH),
+                            "Delete",
+                            cx,
+                            |s, _| s.submit_delete_list(),
+                        )
+                        .flex_1()
+                        .h(sp(42.))
+                        .tip("Delete this custom list"),
+                    ),
+            );
+
+        self.modal_shell("Delete List", 440., body, cx)
     }
 }
 

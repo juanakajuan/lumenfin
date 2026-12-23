@@ -243,7 +243,7 @@ pub const SHORTCUTS_GENERAL: &[(&str, &[&str])] = &[
     ("Quick Search", &["0"]),
     ("Board", &["1"]),
     ("Discover", &["2"]),
-    ("Library", &["3"]),
+    ("Watchlist", &["3"]),
     ("Calendar", &["4"]),
     ("Add-ons", &["5"]),
     ("Settings", &["6"]),
@@ -1362,10 +1362,6 @@ impl Session {
         self.data.is_in_favorites(&m.kind, &m.id)
     }
 
-    pub fn is_in_library(&self, m: &Meta) -> bool {
-        self.is_in_watch_later(m)
-    }
-
     pub fn is_video_watched(&self, kind: &str, video_id: &str) -> bool {
         self.data.is_video_watched(kind, video_id)
     }
@@ -1405,25 +1401,46 @@ impl Session {
 
     pub fn toggle_list_item(&mut self, list_id: &str, meta: Meta) {
         let now = chrono::Utc::now().timestamp_millis();
-        let list_name = match list_id {
-            crate::store::LIST_WATCH_LATER => "Watch Later".to_owned(),
-            crate::store::LIST_FOLLOWING => "Following".to_owned(),
-            crate::store::LIST_FAVORITES => "Favorites".to_owned(),
-            other => self
-                .data
-                .custom_list_by_id(other)
-                .map(|l| l.name.clone())
-                .unwrap_or_else(|| "List".to_owned()),
-        };
         let added = self.data.toggle_list_item(list_id, meta, now);
         if list_id == crate::store::LIST_FOLLOWING {
             self.calendar_fetched = false;
         }
-        self.show_toast(if added {
-            format!("Added to {list_name}.")
-        } else {
-            format!("Removed from {list_name}.")
-        });
+        let toast = match list_id {
+            crate::store::LIST_WATCH_LATER => {
+                if added {
+                    "Added to Watch Later.".to_owned()
+                } else {
+                    "Removed from Watch Later.".to_owned()
+                }
+            }
+            crate::store::LIST_FOLLOWING => {
+                if added {
+                    "Following · Added to Calendar.".to_owned()
+                } else {
+                    "Unfollowed.".to_owned()
+                }
+            }
+            crate::store::LIST_FAVORITES => {
+                if added {
+                    "Added to Favorites.".to_owned()
+                } else {
+                    "Removed from Favorites.".to_owned()
+                }
+            }
+            other => {
+                let list_name = self
+                    .data
+                    .custom_list_by_id(other)
+                    .map(|l| l.name.clone())
+                    .unwrap_or_else(|| "List".to_owned());
+                if added {
+                    format!("Added to {list_name}.")
+                } else {
+                    format!("Removed from {list_name}.")
+                }
+            }
+        };
+        self.show_toast(toast);
         self.save();
         self.sync_now(true);
     }
@@ -1438,10 +1455,6 @@ impl Session {
 
     pub fn toggle_favorites(&mut self, meta: Meta) {
         self.toggle_list_item(crate::store::LIST_FAVORITES, meta);
-    }
-
-    pub fn toggle_library(&mut self, meta: Meta) {
-        self.toggle_watch_later(meta);
     }
 
     fn sync_playing_watched(&mut self, kind: &str, video_ids: &[String], watched: bool) {
@@ -1473,11 +1486,22 @@ impl Session {
         } else {
             self.push_records_to_sync(records);
         }
-        self.show_toast(if watched {
-            "Marked as watched."
-        } else {
-            "Marked as unwatched."
-        });
+        let toast = match transition {
+            crate::store::WatchLaterTransition::RemovedCompletedMovie => {
+                "Marked watched · Removed from Watch Later."
+            }
+            crate::store::WatchLaterTransition::MovedSeriesToFollowing => {
+                "Moved from Watch Later to Following."
+            }
+            crate::store::WatchLaterTransition::None => {
+                if watched {
+                    "Marked as watched."
+                } else {
+                    "Marked as unwatched."
+                }
+            }
+        };
+        self.show_toast(toast);
         self.save();
     }
 
@@ -1503,12 +1527,13 @@ impl Session {
         let now = chrono::Utc::now().timestamp_millis();
         let records = self.data.set_videos_watched(&meta, &released, watched, now);
         self.sync_playing_watched(&meta.kind, &released, watched);
-        if watched
-            && self
-                .data
+        let transition = if watched {
+            self.data
                 .apply_watch_later_auto_transition(&meta, true, true, now)
-                == crate::store::WatchLaterTransition::MovedSeriesToFollowing
-        {
+        } else {
+            crate::store::WatchLaterTransition::None
+        };
+        if transition == crate::store::WatchLaterTransition::MovedSeriesToFollowing {
             self.calendar_fetched = false;
         }
         self.push_records_to_sync(records);
@@ -1517,11 +1542,22 @@ impl Session {
         } else {
             format!("Season {season}")
         };
-        self.show_toast(if watched {
-            format!("Marked {label} as watched.")
-        } else {
-            format!("Marked {label} as unwatched.")
-        });
+        let toast = match transition {
+            crate::store::WatchLaterTransition::RemovedCompletedMovie => {
+                "Marked watched · Removed from Watch Later.".to_owned()
+            }
+            crate::store::WatchLaterTransition::MovedSeriesToFollowing => {
+                "Moved from Watch Later to Following.".to_owned()
+            }
+            crate::store::WatchLaterTransition::None => {
+                if watched {
+                    format!("Marked {label} as watched.")
+                } else {
+                    format!("Marked {label} as unwatched.")
+                }
+            }
+        };
+        self.show_toast(toast);
         self.save();
         self.sync_now(true);
     }
@@ -1555,20 +1591,32 @@ impl Session {
         let now = chrono::Utc::now().timestamp_millis();
         let records = self.data.set_videos_watched(&meta, &released, watched, now);
         self.sync_playing_watched(&meta.kind, &released, watched);
-        if watched
-            && self
-                .data
+        let transition = if watched {
+            self.data
                 .apply_watch_later_auto_transition(&meta, true, true, now)
-                == crate::store::WatchLaterTransition::MovedSeriesToFollowing
-        {
+        } else {
+            crate::store::WatchLaterTransition::None
+        };
+        if transition == crate::store::WatchLaterTransition::MovedSeriesToFollowing {
             self.calendar_fetched = false;
         }
         self.push_records_to_sync(records);
-        self.show_toast(if watched {
-            "Marked all episodes as watched."
-        } else {
-            "Marked series as unwatched."
-        });
+        let toast = match transition {
+            crate::store::WatchLaterTransition::RemovedCompletedMovie => {
+                "Marked watched · Removed from Watch Later."
+            }
+            crate::store::WatchLaterTransition::MovedSeriesToFollowing => {
+                "Moved from Watch Later to Following."
+            }
+            crate::store::WatchLaterTransition::None => {
+                if watched {
+                    "Marked all episodes as watched."
+                } else {
+                    "Marked series as unwatched."
+                }
+            }
+        };
+        self.show_toast(toast);
         self.save();
         self.sync_now(true);
     }

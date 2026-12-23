@@ -1,12 +1,12 @@
 use crate::{
     ActiveInput, ContinueWatchingDismissScope, Dropdown, LibrarySort, Page, Session,
-    SettingsSection,
+    SettingsSection, WatchlistView,
     addon::{Catalog, Meta},
     calendar::{self, CalendarEpisode},
     downloads::{DownloadKind, DownloadStatus, DownloadsFilter, format_bytes},
     i18n::{TextKey, tr},
     profiles::{LockReason, ProfileLockState},
-    store::display_path_with_tilde,
+    store::{LIST_FAVORITES, LIST_FOLLOWING, LIST_WATCH_LATER, display_path_with_tilde},
     ui::{
         GridLayout,
         board::{art_cover_rounded_chain, open_genre_in_discover},
@@ -696,7 +696,7 @@ impl Session {
             );
         };
 
-        let in_lib = self.is_in_library(&m);
+        let in_watch_later = self.is_in_watch_later(&m);
         let video_id = m.video_id().to_owned();
         let watched = self.is_meta_watched(&m);
         let can_toggle_watched = !(m.kind == "series" && m.videos.is_empty());
@@ -855,18 +855,18 @@ impl Session {
             ));
         }
 
-        let m_lib = m.clone();
+        let m_wl = m.clone();
         let m_watch = m.clone();
         let m_show = m;
-        let lib_icon = if in_lib {
-            icons::LIBRARY
+        let wl_icon = if in_watch_later {
+            icons::BOOKMARK
         } else {
-            icons::LIBRARY_OUTLINE
+            icons::BOOKMARK_OUTLINE
         };
-        let lib_tip = if in_lib {
-            "Remove from Library"
+        let wl_tip = if in_watch_later {
+            "Remove from Watch Later"
         } else {
-            "Add to Library"
+            "Add to Watch Later"
         };
 
         if can_toggle_watched {
@@ -883,11 +883,11 @@ impl Session {
             };
             left_actions = left_actions.child(joined_icon_pill(
                 IconHalf::new(
-                    "discover-preview-lib",
-                    lib_icon,
-                    in_lib,
-                    lib_tip,
-                    move |s, _| s.toggle_library(m_lib.clone()),
+                    "discover-preview-wl",
+                    wl_icon,
+                    in_watch_later,
+                    wl_tip,
+                    move |s, _| s.toggle_watch_later(m_wl.clone()),
                 ),
                 IconHalf::new(
                     "discover-preview-watched",
@@ -907,11 +907,11 @@ impl Session {
         } else {
             left_actions = left_actions.child(
                 div()
-                    .id("discover-preview-lib")
+                    .id("discover-preview-wl")
                     .relative()
                     .size(sp(44.))
                     .rounded_full()
-                    .bg(if in_lib {
+                    .bg(if in_watch_later {
                         ca(SURFACE_HOVER)
                     } else {
                         ca(SURFACE)
@@ -924,11 +924,15 @@ impl Session {
                     .cursor_pointer()
                     .hover(|s| s.bg(ca(SURFACE_STRONG)))
                     .child(icons::icon(
-                        lib_icon,
+                        wl_icon,
                         18.,
-                        if in_lib { ch(NOTICE) } else { cha(FG_PRIMARY) },
+                        if in_watch_later {
+                            ch(NOTICE)
+                        } else {
+                            cha(FG_PRIMARY)
+                        },
                     ))
-                    .when(in_lib, |d| {
+                    .when(in_watch_later, |d| {
                         d.child(
                             div()
                                 .absolute()
@@ -941,10 +945,10 @@ impl Session {
                     })
                     .on_click(cx.listener(move |s, _, _, cx| {
                         cx.stop_propagation();
-                        s.toggle_library(m_lib.clone());
+                        s.toggle_watch_later(m_wl.clone());
                         cx.notify();
                     }))
-                    .tip(lib_tip),
+                    .tip(wl_tip),
             );
         }
 
@@ -987,71 +991,312 @@ impl Session {
         )
     }
 
+    fn watchlist_switcher_pill(
+        id: impl Into<ElementId>,
+        icon_bytes: Option<&'static [u8]>,
+        label: impl Into<SharedString>,
+        count: usize,
+        active: bool,
+        cx: &Context<Self>,
+        action: impl Fn(&mut Session, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let mut pill = div()
+            .id(id)
+            .h(sp(38.))
+            .px(sp(14.))
+            .rounded_full()
+            .bg(if active { c(ACCENT) } else { ca(SURFACE) })
+            .border_1()
+            .border_color(if active {
+                c(ACCENT)
+            } else {
+                ca(BORDER_SUBTLE)
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(sp(8.))
+            .text_sm()
+            .font_weight(if active {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            })
+            .text_color(if active {
+                ca(FG_PRIMARY)
+            } else {
+                ca(FG_SECONDARY)
+            })
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(move |s| {
+                if active {
+                    s.bg(c(ACCENT_HOVER))
+                } else {
+                    s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
+                }
+            });
+
+        if let Some(ic) = icon_bytes {
+            pill = pill.child(icons::icon(
+                ic,
+                16.,
+                if active {
+                    cha(FG_PRIMARY)
+                } else {
+                    cha(FG_SECONDARY)
+                },
+            ));
+        }
+
+        pill = pill.child(label.into());
+
+        if count > 0 {
+            pill = pill.child(
+                div()
+                    .px(sp(6.))
+                    .py(sp(1.))
+                    .rounded_full()
+                    .bg(if active {
+                        ca(0xffffff26)
+                    } else {
+                        ca(SURFACE_HOVER)
+                    })
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if active {
+                        ca(FG_PRIMARY)
+                    } else {
+                        ca(FG_TERTIARY)
+                    })
+                    .child(count.to_string()),
+            );
+        }
+
+        pill.on_click(cx.listener(move |s, _, _, cx| {
+            action(s, cx);
+            cx.notify();
+        }))
+    }
+
     pub fn render_library(
         &mut self,
         continue_only: bool,
         layout: GridLayout,
         cx: &Context<Self>,
     ) -> Div {
-        let mut header_left = row().flex_wrap().gap(sp(10.));
-
-        let saved_titles: Vec<Meta> = if continue_only {
-            Vec::new()
+        let active_view = if continue_only {
+            WatchlistView::WatchLater
         } else {
-            let mut seen = std::collections::HashSet::new();
-            let mut titles = Vec::new();
-            for list_id in [
-                crate::store::LIST_WATCH_LATER,
-                crate::store::LIST_FOLLOWING,
-                crate::store::LIST_FAVORITES,
-            ] {
-                for (m, _) in self.data.list_metas(list_id) {
-                    if seen.insert((m.kind.clone(), m.id.clone())) {
-                        titles.push(m);
-                    }
-                }
-            }
-            let custom_ids: Vec<String> = self
-                .data
-                .active_custom_lists()
-                .into_iter()
-                .map(|l| l.id.clone())
-                .collect();
-            for list_id in custom_ids {
-                for (m, _) in self.data.list_metas(&list_id) {
-                    if seen.insert((m.kind.clone(), m.id.clone())) {
-                        titles.push(m);
-                    }
-                }
-            }
-            for m in &self.data.local_files {
-                if seen.insert((m.kind.clone(), m.id.clone())) {
-                    titles.push(m.clone());
-                }
-            }
-            titles
+            let resolved = self.active_watchlist_view();
+            self.screen.watchlist_view = resolved.clone();
+            resolved
         };
 
-        if continue_only {
-            header_left = header_left
+        let view_metas: Vec<Meta> = if continue_only {
+            Vec::new()
+        } else {
+            match &active_view {
+                WatchlistView::WatchLater => self
+                    .data
+                    .list_metas(LIST_WATCH_LATER)
+                    .into_iter()
+                    .map(|(m, _)| m)
+                    .collect(),
+                WatchlistView::Following => self
+                    .data
+                    .list_metas(LIST_FOLLOWING)
+                    .into_iter()
+                    .map(|(m, _)| m)
+                    .collect(),
+                WatchlistView::Favorites => self
+                    .data
+                    .list_metas(LIST_FAVORITES)
+                    .into_iter()
+                    .map(|(m, _)| m)
+                    .collect(),
+                WatchlistView::Custom(list_id) => self
+                    .data
+                    .list_metas(list_id)
+                    .into_iter()
+                    .map(|(m, _)| m)
+                    .collect(),
+                WatchlistView::LocalFiles => self.data.local_files.clone(),
+            }
+        };
+
+        let header = if continue_only {
+            let header_left = row()
+                .flex_wrap()
                 .gap(sp(16.))
                 .child(heading("Continue Watching"))
                 .child(
                     surface_pill_btn(
-                        "cw-go-library",
-                        Some(icons::LIBRARY_OUTLINE),
-                        "Go to Library",
+                        "cw-go-watchlist",
+                        Some(icons::BOOKMARK_OUTLINE),
+                        "Go to Watchlist",
                         cx,
                         |s, _| s.navigate(Page::Library),
                     )
-                    .tip("View all saved titles in Library"),
+                    .tip("View your Watchlist and lists"),
                 );
+
+            div()
+                .py(sp(12.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(sp(14.))
+                .child(header_left.flex_1().min_w_0())
         } else {
+            let wl_count = self.data.list_item_count(LIST_WATCH_LATER);
+            let fol_count = self.data.list_item_count(LIST_FOLLOWING);
+            let fav_count = self.data.list_item_count(LIST_FAVORITES);
+            let local_count = self.data.local_files.len();
+            let custom_tabs: Vec<(String, String, usize)> = self
+                .data
+                .active_custom_lists()
+                .into_iter()
+                .map(|list| {
+                    (
+                        list.id.clone(),
+                        list.name.clone(),
+                        self.data.list_item_count(&list.id),
+                    )
+                })
+                .collect();
+
+            let wl_active = active_view == WatchlistView::WatchLater;
+            let fol_active = active_view == WatchlistView::Following;
+            let fav_active = active_view == WatchlistView::Favorites;
+            let local_active = active_view == WatchlistView::LocalFiles;
+
+            let mut switcher = row()
+                .flex_wrap()
+                .gap(sp(8.))
+                .child(
+                    Self::watchlist_switcher_pill(
+                        "wl-tab-watch-later",
+                        Some(if wl_active {
+                            icons::BOOKMARK
+                        } else {
+                            icons::BOOKMARK_OUTLINE
+                        }),
+                        "Watch Later",
+                        wl_count,
+                        wl_active,
+                        cx,
+                        |s, _| {
+                            s.screen.watchlist_view = WatchlistView::WatchLater;
+                            s.screen.library_type = None;
+                            s.dropdown = Dropdown::None;
+                        },
+                    )
+                    .tip("Movies and series queued to watch later"),
+                )
+                .child(
+                    Self::watchlist_switcher_pill(
+                        "wl-tab-following",
+                        Some(if fol_active {
+                            icons::CALENDAR
+                        } else {
+                            icons::CALENDAR_OUTLINE
+                        }),
+                        "Following",
+                        fol_count,
+                        fol_active,
+                        cx,
+                        |s, _| {
+                            s.screen.watchlist_view = WatchlistView::Following;
+                            s.screen.library_type = None;
+                            s.dropdown = Dropdown::None;
+                        },
+                    )
+                    .tip("Followed TV series tracked on your Calendar"),
+                )
+                .child(
+                    Self::watchlist_switcher_pill(
+                        "wl-tab-favorites",
+                        Some(if fav_active {
+                            icons::HEART
+                        } else {
+                            icons::HEART_OUTLINE
+                        }),
+                        "Favorites",
+                        fav_count,
+                        fav_active,
+                        cx,
+                        |s, _| {
+                            s.screen.watchlist_view = WatchlistView::Favorites;
+                            s.screen.library_type = None;
+                            s.dropdown = Dropdown::None;
+                        },
+                    )
+                    .tip("Your favorite movies and series"),
+                );
+
+            for (idx, (list_id, list_name, count)) in custom_tabs.into_iter().enumerate() {
+                let is_active = active_view == WatchlistView::Custom(list_id.clone());
+                let target_id = list_id.clone();
+                switcher = switcher.child(
+                    Self::watchlist_switcher_pill(
+                        ("wl-tab-custom", idx),
+                        None,
+                        list_name.clone(),
+                        count,
+                        is_active,
+                        cx,
+                        move |s, _| {
+                            s.screen.watchlist_view = WatchlistView::Custom(target_id.clone());
+                            s.screen.library_type = None;
+                            s.dropdown = Dropdown::None;
+                        },
+                    )
+                    .tip(format!("Open \"{list_name}\" list")),
+                );
+            }
+
+            if local_count > 0 {
+                switcher = switcher.child(
+                    Self::watchlist_switcher_pill(
+                        "wl-tab-local-files",
+                        Some(icons::FOLDER),
+                        "Local Files",
+                        local_count,
+                        local_active,
+                        cx,
+                        |s, _| {
+                            s.screen.watchlist_view = WatchlistView::LocalFiles;
+                            s.screen.library_type = None;
+                            s.dropdown = Dropdown::None;
+                        },
+                    )
+                    .tip("Local video files imported on this device"),
+                );
+            }
+
+            switcher = switcher.child(
+                surface_pill_btn(
+                    "wl-new-list",
+                    Some(icons::ADD),
+                    "New List",
+                    cx,
+                    |s, _| s.open_create_list_modal(None),
+                )
+                .h(sp(38.))
+                .tip("Create a new custom list"),
+            );
+
             let mut kinds: Vec<String> = Vec::new();
-            for m in &saved_titles {
+            for m in &view_metas {
                 if !kinds.contains(&m.kind) {
                     kinds.push(m.kind.clone());
                 }
+            }
+            if let Some(wanted) = self.screen.library_type.as_deref()
+                && !kinds.iter().any(|k| k == wanted)
+            {
+                self.screen.library_type = None;
             }
 
             let type_open = self.dropdown == Dropdown::LibraryType;
@@ -1072,7 +1317,7 @@ impl Session {
                     cx,
                 )
                 .h(sp(40.))
-                .tip("Filter library by content type"),
+                .tip("Filter by content type"),
             );
             if type_open {
                 let mut list = div()
@@ -1122,33 +1367,91 @@ impl Session {
                         },
                     )
                     .h(sp(40.))
-                    .tip(format!("Sort library by {}", sort.label())),
+                    .tip(format!("Sort by {}", sort.label())),
                 );
             }
 
-            header_left = header_left.child(type_dropdown).child(sort_chips);
-        }
+            let toolbar_left = row()
+                .flex_1()
+                .min_w_0()
+                .flex_wrap()
+                .gap(sp(10.))
+                .child(type_dropdown)
+                .child(sort_chips);
 
-        let header = div()
-            .py(sp(12.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(sp(14.))
-            .child(header_left.flex_1().min_w_0())
-            .when(!continue_only, |d| {
-                d.child(
-                    surface_pill_btn(
-                        "library-add-local",
-                        Some(icons::ADD),
-                        "Add local files",
-                        cx,
-                        |s, cx| s.open_files(cx),
+            let toolbar_right: Option<Div> = match &active_view {
+                WatchlistView::Following => Some(
+                    row().flex_shrink_0().gap(sp(8.)).child(
+                        surface_pill_btn(
+                            "wl-open-calendar",
+                            Some(icons::CALENDAR_OUTLINE),
+                            "Calendar",
+                            cx,
+                            |s, _| s.navigate(Page::Calendar),
+                        )
+                        .tip("Open release Calendar for followed series"),
+                    ),
+                ),
+                WatchlistView::Custom(list_id) => {
+                    let rename_id = list_id.clone();
+                    let delete_id = list_id.clone();
+                    Some(
+                        row()
+                            .flex_shrink_0()
+                            .gap(sp(8.))
+                            .child(
+                                surface_pill_btn(
+                                    "wl-rename-list",
+                                    Some(icons::EDIT),
+                                    "Rename",
+                                    cx,
+                                    move |s, _| s.open_rename_list_modal(rename_id.clone()),
+                                )
+                                .tip("Rename this custom list"),
+                            )
+                            .child(
+                                surface_pill_btn(
+                                    "wl-delete-list",
+                                    Some(icons::TRASH),
+                                    "Delete",
+                                    cx,
+                                    move |s, _| s.open_delete_list_modal(delete_id.clone()),
+                                )
+                                .tip("Delete this custom list"),
+                            ),
                     )
-                    .flex_shrink_0()
-                    .tip("Import local video files into Library"),
-                )
-            });
+                }
+                WatchlistView::WatchLater | WatchlistView::LocalFiles => Some(
+                    row().flex_shrink_0().gap(sp(8.)).child(
+                        surface_pill_btn(
+                            "library-add-local",
+                            Some(icons::ADD),
+                            "Add local files",
+                            cx,
+                            |s, cx| s.open_files(cx),
+                        )
+                        .tip("Import local video files"),
+                    ),
+                ),
+                WatchlistView::Favorites => None,
+            };
+
+            let toolbar = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(sp(14.))
+                .child(toolbar_left)
+                .children(toolbar_right);
+
+            div()
+                .py(sp(12.))
+                .flex()
+                .flex_col()
+                .gap(sp(12.))
+                .child(switcher)
+                .child(toolbar)
+        };
 
         let mut grid_scroll = div()
             .id(("library-grid", self.generation))
@@ -1171,9 +1474,10 @@ impl Session {
             if entry_indices.is_empty() {
                 grid_scroll = grid_scroll.child(self.render_library_empty(
                     icons::PLAY,
-                    "Nothing in Continue Watching",
-                    "Movies and episodes you start playing will appear here so you can pick up right where you left off.",
+                    "Nothing in Continue Watching".into(),
+                    "Movies and episodes you start playing will appear here so you can pick up right where you left off.".into(),
                     false,
+                    &WatchlistView::WatchLater,
                     cx,
                 ));
             } else {
@@ -1217,7 +1521,7 @@ impl Session {
             let sort = self.screen.library_sort;
 
             let mut missing_art = Vec::new();
-            for m in &saved_titles {
+            for m in &view_metas {
                 if type_filter.as_deref().is_none_or(|wanted| m.kind == wanted)
                     && let Some(url) =
                         self.next_art_to_request(&[m.poster.as_ref(), m.background.as_ref()])
@@ -1230,7 +1534,7 @@ impl Session {
             }
 
             let history_index = HistoryIndex::build(&self.data);
-            let mut items: Vec<LibraryRow> = saved_titles
+            let mut items: Vec<LibraryRow> = view_metas
                 .iter()
                 .enumerate()
                 .filter(|(_, m)| type_filter.as_deref().is_none_or(|wanted| m.kind == wanted))
@@ -1260,8 +1564,8 @@ impl Session {
                 LibrarySort::Name => {
                     items.sort_by(|a, b| {
                         cmp_ignore_case(
-                            &saved_titles[a.orig_idx].name,
-                            &saved_titles[b.orig_idx].name,
+                            &view_metas[a.orig_idx].name,
+                            &view_metas[b.orig_idx].name,
                         )
                         .then_with(|| a.orig_idx.cmp(&b.orig_idx))
                     });
@@ -1269,8 +1573,8 @@ impl Session {
                 LibrarySort::NameReverse => {
                     items.sort_by(|a, b| {
                         cmp_ignore_case(
-                            &saved_titles[b.orig_idx].name,
-                            &saved_titles[a.orig_idx].name,
+                            &view_metas[b.orig_idx].name,
+                            &view_metas[a.orig_idx].name,
                         )
                         .then_with(|| a.orig_idx.cmp(&b.orig_idx))
                     });
@@ -1295,28 +1599,66 @@ impl Session {
 
             if items.is_empty() {
                 let filtered_empty =
-                    !saved_titles.is_empty() && self.screen.library_type.is_some();
-                let (title, subtitle) = if filtered_empty {
+                    !view_metas.is_empty() && self.screen.library_type.is_some();
+                let (icon_bytes, title, subtitle) = if filtered_empty {
+                    let ic = match &active_view {
+                        WatchlistView::WatchLater => icons::BOOKMARK_OUTLINE,
+                        WatchlistView::Following => icons::CALENDAR_OUTLINE,
+                        WatchlistView::Favorites => icons::HEART_OUTLINE,
+                        WatchlistView::Custom(_) => icons::LIST_PLUS,
+                        WatchlistView::LocalFiles => icons::FOLDER,
+                    };
                     (
-                        "No matching titles in your library",
-                        "No saved titles match the active type filter.",
-                    )
-                } else if self.data.sync_account.is_some() {
-                    (
-                        "Your library is empty",
-                        "Save movies and series from Discover or sync your library in Account Settings.",
+                        ic,
+                        "No matching titles".to_owned(),
+                        "No titles in this list match the active type filter.".to_owned(),
                     )
                 } else {
-                    (
-                        "Your library is empty",
-                        "Save movies and series from Discover or sign in to Cloud Sync in Account Settings.",
-                    )
+                    match &active_view {
+                        WatchlistView::WatchLater => (
+                            icons::BOOKMARK_OUTLINE,
+                            "Your Watch Later queue is empty".to_owned(),
+                            if self.data.sync_account.is_some() {
+                                "Bookmark movies and series from Discover or any title page to queue them up for later.".to_owned()
+                            } else {
+                                "Bookmark movies and series from Discover or sign in to Cloud Sync in Account Settings.".to_owned()
+                            },
+                        ),
+                        WatchlistView::Following => (
+                            icons::CALENDAR_OUTLINE,
+                            "Not following any series yet".to_owned(),
+                            "Follow TV series to track upcoming episodes on your Calendar. Series you start watching from Watch Later move here automatically.".to_owned(),
+                        ),
+                        WatchlistView::Favorites => (
+                            icons::HEART_OUTLINE,
+                            "No favorites yet".to_owned(),
+                            "Save titles you love to Favorites from any title page using the Save to List button.".to_owned(),
+                        ),
+                        WatchlistView::Custom(list_id) => {
+                            let list_name = self
+                                .data
+                                .custom_list_by_id(list_id)
+                                .map_or("This list", |l| l.name.as_str());
+                            (
+                                icons::LIST_PLUS,
+                                format!("\"{list_name}\" is empty"),
+                                "Open any movie or series and use Save to List to add titles here."
+                                    .to_owned(),
+                            )
+                        }
+                        WatchlistView::LocalFiles => (
+                            icons::FOLDER,
+                            "No local files added".to_owned(),
+                            "Import video files from your computer to play them directly in Lumenfin.".to_owned(),
+                        ),
+                    }
                 };
                 grid_scroll = grid_scroll.child(self.render_library_empty(
-                    icons::LIBRARY_OUTLINE,
+                    icon_bytes,
                     title,
                     subtitle,
                     filtered_empty,
+                    &active_view,
                     cx,
                 ));
             } else {
@@ -1326,11 +1668,11 @@ impl Session {
                     .grid_cols(layout.cols as u16)
                     .gap(sp(16.));
                 for (idx, item) in items.into_iter().enumerate() {
-                    let meta = &saved_titles[item.orig_idx];
+                    let meta = &view_metas[item.orig_idx];
                     let click_meta = meta.clone();
                     let dismiss_id = meta.id.clone();
                     let dismiss_kind = meta.kind.clone();
-                    let is_local = meta.kind == "local" || meta.local.is_some();
+                    let dismiss_view = active_view.clone();
                     let card = self.poster_card(
                         ("lib-card", idx),
                         meta,
@@ -1346,31 +1688,104 @@ impl Session {
                             s.details(click_meta.clone());
                         },
                         Some(Box::new(move |s, _| {
-                            if is_local {
-                                s.data.remove_local_file(&dismiss_kind, &dismiss_id);
-                            } else {
-                                let now = chrono::Utc::now().timestamp_millis();
-                                let lists = s.data.lists_containing(&dismiss_kind, &dismiss_id);
-                                for list_id in lists {
+                            let now = chrono::Utc::now().timestamp_millis();
+                            match &dismiss_view {
+                                WatchlistView::LocalFiles => {
+                                    s.data.remove_local_file(&dismiss_kind, &dismiss_id);
+                                    if s.data.local_files.is_empty() {
+                                        s.screen.watchlist_view = WatchlistView::WatchLater;
+                                        s.screen.library_type = None;
+                                    }
+                                    s.save();
+                                    s.show_toast("Removed from Local Files.");
+                                }
+                                WatchlistView::WatchLater => {
                                     s.data.remove_from_list(
-                                        &list_id,
+                                        LIST_WATCH_LATER,
                                         &dismiss_kind,
                                         &dismiss_id,
                                         now,
                                     );
+                                    if let Some(wanted) = s.screen.library_type.as_deref()
+                                        && !s
+                                            .data
+                                            .list_metas(LIST_WATCH_LATER)
+                                            .iter()
+                                            .any(|(m, _)| m.kind == wanted)
+                                    {
+                                        s.screen.library_type = None;
+                                    }
+                                    s.save();
+                                    s.sync_now(true);
+                                    s.show_toast("Removed from Watch Later.");
                                 }
-                                s.calendar_fetched = false;
+                                WatchlistView::Following => {
+                                    s.data.remove_from_list(
+                                        LIST_FOLLOWING,
+                                        &dismiss_kind,
+                                        &dismiss_id,
+                                        now,
+                                    );
+                                    s.calendar_fetched = false;
+                                    if let Some(wanted) = s.screen.library_type.as_deref()
+                                        && !s
+                                            .data
+                                            .list_metas(LIST_FOLLOWING)
+                                            .iter()
+                                            .any(|(m, _)| m.kind == wanted)
+                                    {
+                                        s.screen.library_type = None;
+                                    }
+                                    s.save();
+                                    s.sync_now(true);
+                                    s.show_toast("Unfollowed.");
+                                }
+                                WatchlistView::Favorites => {
+                                    s.data.remove_from_list(
+                                        LIST_FAVORITES,
+                                        &dismiss_kind,
+                                        &dismiss_id,
+                                        now,
+                                    );
+                                    if let Some(wanted) = s.screen.library_type.as_deref()
+                                        && !s
+                                            .data
+                                            .list_metas(LIST_FAVORITES)
+                                            .iter()
+                                            .any(|(m, _)| m.kind == wanted)
+                                    {
+                                        s.screen.library_type = None;
+                                    }
+                                    s.save();
+                                    s.sync_now(true);
+                                    s.show_toast("Removed from Favorites.");
+                                }
+                                WatchlistView::Custom(list_id) => {
+                                    let list_name = s
+                                        .data
+                                        .custom_list_by_id(list_id)
+                                        .map(|l| l.name.clone())
+                                        .unwrap_or_else(|| "List".to_owned());
+                                    s.data.remove_from_list(
+                                        list_id,
+                                        &dismiss_kind,
+                                        &dismiss_id,
+                                        now,
+                                    );
+                                    if let Some(wanted) = s.screen.library_type.as_deref()
+                                        && !s
+                                            .data
+                                            .list_metas(list_id)
+                                            .iter()
+                                            .any(|(m, _)| m.kind == wanted)
+                                    {
+                                        s.screen.library_type = None;
+                                    }
+                                    s.save();
+                                    s.sync_now(true);
+                                    s.show_toast(format!("Removed from {list_name}."));
+                                }
                             }
-                            if let Some(wanted) = s.screen.library_type.as_deref()
-                                && !s.data.all_saved_metas().any(|m| m.kind == wanted)
-                            {
-                                s.screen.library_type = None;
-                            }
-                            s.save();
-                            if !is_local {
-                                s.sync_now(true);
-                            }
-                            s.show_toast("Removed from Library.");
                         })),
                     );
                     grid = grid.child(card);
@@ -1392,9 +1807,10 @@ impl Session {
     fn render_library_empty(
         &self,
         icon_bytes: &'static [u8],
-        title: &'static str,
-        subtitle: &'static str,
+        title: String,
+        subtitle: String,
         filtered_empty: bool,
+        active_view: &WatchlistView,
         cx: &Context<Self>,
     ) -> Div {
         let mut actions = row().pt(sp(6.)).flex_wrap().justify_center().gap(sp(10.));
@@ -1403,34 +1819,79 @@ impl Session {
                 accent_pill_btn("empty-show-all", None, "Show all", cx, |s, _| {
                     s.screen.library_type = None
                 })
-                .tip("Clear type filter and show all library titles"),
+                .tip("Clear type filter and show all titles in this list"),
             );
         } else {
-            actions = actions.child(
-                accent_pill_btn(
-                    "empty-open-discover",
-                    Some(icons::DISCOVER_OUTLINE),
-                    "Open Discover",
-                    cx,
-                    |s, _| s.navigate(Page::Discover),
-                )
-                .tip("Browse catalogs in Discover"),
-            );
-            if self.data.sync_account.is_none() {
-                actions = actions.child(
-                    surface_pill_btn(
-                        "empty-open-sync-account",
-                        Some(icons::LINK),
-                        "Account Settings",
-                        cx,
-                        |s, _| {
-                            s.navigate(Page::Settings);
-                            s.screen.settings_section = SettingsSection::Account;
-                        },
-                    )
-                    .h(sp(44.))
-                    .tip("Sign in to Cloud Sync to sync your library"),
-                );
+            match active_view {
+                WatchlistView::Following => {
+                    actions = actions
+                        .child(
+                            accent_pill_btn(
+                                "empty-discover-series",
+                                Some(icons::DISCOVER_OUTLINE),
+                                "Discover Series",
+                                cx,
+                                |s, _| {
+                                    s.navigate(Page::Discover);
+                                    s.screen.discover_type = "series".into();
+                                },
+                            )
+                            .tip("Browse TV series in Discover"),
+                        )
+                        .child(
+                            surface_pill_btn(
+                                "empty-open-calendar",
+                                Some(icons::CALENDAR_OUTLINE),
+                                "Open Calendar",
+                                cx,
+                                |s, _| s.navigate(Page::Calendar),
+                            )
+                            .h(sp(44.))
+                            .tip("Open release Calendar"),
+                        );
+                }
+                WatchlistView::LocalFiles => {
+                    actions = actions.child(
+                        accent_pill_btn(
+                            "empty-add-local",
+                            Some(icons::ADD),
+                            "Add local files",
+                            cx,
+                            |s, cx| s.open_files(cx),
+                        )
+                        .tip("Import local video files"),
+                    );
+                }
+                WatchlistView::WatchLater | WatchlistView::Favorites | WatchlistView::Custom(_) => {
+                    actions = actions.child(
+                        accent_pill_btn(
+                            "empty-open-discover",
+                            Some(icons::DISCOVER_OUTLINE),
+                            "Open Discover",
+                            cx,
+                            |s, _| s.navigate(Page::Discover),
+                        )
+                        .tip("Browse catalogs in Discover"),
+                    );
+                    if *active_view == WatchlistView::WatchLater
+                        && self.data.sync_account.is_none()
+                    {
+                        actions = actions.child(
+                            surface_pill_btn(
+                                "empty-open-sync-account",
+                                Some(icons::LINK),
+                                "Account Settings",
+                                cx,
+                                |s, _| {
+                                    s.navigate(Page::Settings);
+                                    s.screen.settings_section = SettingsSection::Account;
+                                },
+                            )
+                            .h(sp(44.))
+                            .tip("Sign in to Cloud Sync to sync your lists"),
+                        );
+                    }
+                }
             }
         }
 
@@ -1595,7 +2056,7 @@ impl Session {
                 cx,
                 |s, _| s.refresh_calendar(),
             )
-            .tip("Refresh release schedules for library series")
+            .tip("Refresh release schedules for followed and in-progress series")
             .into_any_element()
         };
 
@@ -2061,7 +2522,7 @@ impl Session {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(ca(FG_PRIMARY))
                             .text_center()
-                            .child("No series in your Library"),
+                            .child("No followed or active series"),
                     )
                     .child(
                         div()
@@ -2069,33 +2530,55 @@ impl Session {
                             .text_color(ca(FG_SECONDARY))
                             .text_center()
                             .child(
-                                "Save TV series to your Library to populate your release calendar.",
+                                "Follow TV series or start watching one in Continue Watching to populate your release calendar.",
                             ),
                     )
                     .child(
-                        accent_pill_btn(
-                            "cal-discover-series",
-                            Some(icons::DISCOVER_OUTLINE),
-                            "Discover Series",
-                            cx,
-                            |s, _| {
-                                let series_cat = s
-                                    .catalogs()
-                                    .find(|(_, c)| {
-                                        c.kind == "series"
-                                            && c.required.iter().all(|r| r == "genre")
-                                    })
-                                    .or_else(|| s.catalogs().find(|(_, c)| c.kind == "series"))
-                                    .map(|(i, c)| (i, c.clone()));
-                                if let Some((addon_idx, cat)) = series_cat {
-                                    s.discover(addon_idx, cat, String::new());
-                                } else {
-                                    s.navigate(Page::Discover);
-                                    s.screen.discover_type = "series".into();
-                                }
-                            },
-                        )
-                        .tip("Browse TV series in Discover"),
+                        row()
+                            .flex_wrap()
+                            .justify_center()
+                            .gap(sp(8.))
+                            .child(
+                                accent_pill_btn(
+                                    "cal-discover-series",
+                                    Some(icons::DISCOVER_OUTLINE),
+                                    "Discover Series",
+                                    cx,
+                                    |s, _| {
+                                        let series_cat = s
+                                            .catalogs()
+                                            .find(|(_, c)| {
+                                                c.kind == "series"
+                                                    && c.required.iter().all(|r| r == "genre")
+                                            })
+                                            .or_else(|| {
+                                                s.catalogs().find(|(_, c)| c.kind == "series")
+                                            })
+                                            .map(|(i, c)| (i, c.clone()));
+                                        if let Some((addon_idx, cat)) = series_cat {
+                                            s.discover(addon_idx, cat, String::new());
+                                        } else {
+                                            s.navigate(Page::Discover);
+                                            s.screen.discover_type = "series".into();
+                                        }
+                                    },
+                                )
+                                .tip("Browse TV series in Discover"),
+                            )
+                            .child(
+                                surface_pill_btn(
+                                    "cal-open-watchlist",
+                                    Some(icons::BOOKMARK_OUTLINE),
+                                    "Open Watchlist",
+                                    cx,
+                                    |s, _| {
+                                        s.navigate(Page::Library);
+                                        s.screen.watchlist_view = WatchlistView::Following;
+                                    },
+                                )
+                                .h(sp(44.))
+                                .tip("Open your Watchlist and followed series"),
+                            ),
                     ),
             );
         } else {
@@ -2683,18 +3166,18 @@ impl Session {
                                         cx,
                                         |s, cx| s.open_files(cx),
                                     )
-                                    .tip("Import local video files into Library"),
+                                    .tip("Import local video files into Watchlist"),
                                 )
                                 .child(
                                     surface_pill_btn(
                                         "downloads-go-library",
-                                        Some(icons::LIBRARY_OUTLINE),
+                                        Some(icons::BOOKMARK_OUTLINE),
                                         tr(TextKey::DownloadsOpenLibrary),
                                         cx,
                                         |s, _| s.navigate(Page::Library),
                                     )
                                     .h(sp(44.))
-                                    .tip("Open Library"),
+                                    .tip("Open Watchlist"),
                                 ),
                         ),
                 )

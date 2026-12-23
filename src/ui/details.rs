@@ -652,7 +652,6 @@ impl Session {
         } else {
             self.screen.video.clone()
         };
-        let in_library = self.is_in_library(&meta);
         let is_watched = if is_series {
             self.is_meta_watched(&meta)
         } else {
@@ -865,7 +864,6 @@ impl Session {
         };
 
         let actions_menu = actions_open.then(|| {
-            let meta_lib = meta.clone();
             let meta_watch = meta.clone();
             let active_vid_watch = active_vid.clone();
             let mut list = div()
@@ -882,22 +880,6 @@ impl Session {
                 .flex_col()
                 .gap(sp(2.))
                 .on_click(|_, _, cx| cx.stop_propagation())
-                .child(details_dropdown_item(
-                    "details-act-library",
-                    if in_library {
-                        icons::LIBRARY
-                    } else {
-                        icons::LIBRARY_OUTLINE
-                    },
-                    if in_library {
-                        "Remove from Library"
-                    } else {
-                        "Add to Library"
-                    },
-                    in_library,
-                    cx,
-                    move |s, _| s.toggle_library((*meta_lib).clone()),
-                ))
                 .child(details_dropdown_item(
                     "details-act-watched",
                     icons::EYE,
@@ -1124,12 +1106,339 @@ impl Session {
                 })
         });
 
+        let watch_later_btn = meta.local.is_none().then(|| {
+            let active = self.is_in_watch_later(&meta);
+            let wl_meta = meta.clone();
+            div()
+                .id("details-watch-later-btn")
+                .size(sp(48.))
+                .rounded_full()
+                .bg(if active {
+                    ca(ACTION_SOFT)
+                } else {
+                    ca(0xffffff1a)
+                })
+                .border_1()
+                .border_color(if active {
+                    ca(ACTION_BORDER)
+                } else {
+                    ca(0xffffff24)
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| {
+                    s.bg(if active {
+                        ca(ACTION_BORDER)
+                    } else {
+                        ca(0xffffff2e)
+                    })
+                })
+                .child(icons::icon(
+                    if active {
+                        icons::BOOKMARK
+                    } else {
+                        icons::BOOKMARK_OUTLINE
+                    },
+                    20.,
+                    if active {
+                        ch(ACTION)
+                    } else {
+                        cha(FG_PRIMARY)
+                    },
+                ))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.toggle_watch_later((*wl_meta).clone());
+                    cx.notify();
+                }))
+                .tip(if active {
+                    "In Watch Later · Click to remove"
+                } else {
+                    "Add to Watch Later"
+                })
+        });
+
+        let follow_btn = (is_series && meta.local.is_none()).then(|| {
+            let active = self.is_following(&meta);
+            let follow_meta = meta.clone();
+            div()
+                .id("details-follow-btn")
+                .size(sp(48.))
+                .rounded_full()
+                .bg(if active {
+                    ca(ACTION_SOFT)
+                } else {
+                    ca(0xffffff1a)
+                })
+                .border_1()
+                .border_color(if active {
+                    ca(ACTION_BORDER)
+                } else {
+                    ca(0xffffff24)
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| {
+                    s.bg(if active {
+                        ca(ACTION_BORDER)
+                    } else {
+                        ca(0xffffff2e)
+                    })
+                })
+                .child(icons::icon(
+                    if active {
+                        icons::CALENDAR
+                    } else {
+                        icons::CALENDAR_OUTLINE
+                    },
+                    20.,
+                    if active {
+                        ch(ACTION)
+                    } else {
+                        cha(FG_PRIMARY)
+                    },
+                ))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    cx.stop_propagation();
+                    s.toggle_following((*follow_meta).clone());
+                    cx.notify();
+                }))
+                .tip(if active {
+                    "Following · Shown on Calendar"
+                } else {
+                    "Follow series for Calendar & new episodes"
+                })
+        });
+
+        let save_to_list_btn = meta.local.is_none().then(|| {
+            let lists_open = self.dropdown == Dropdown::DetailsLists;
+            let in_favorites = self.is_in_favorites(&meta);
+            let custom_lists: Vec<(String, String, bool)> = self
+                .data
+                .active_custom_lists()
+                .into_iter()
+                .map(|list| {
+                    (
+                        list.id.clone(),
+                        list.name.clone(),
+                        self.is_in_list(&list.id, &meta),
+                    )
+                })
+                .collect();
+            let saved_in_lists = in_favorites || custom_lists.iter().any(|(_, _, active)| *active);
+
+            let lists_popover = lists_open.then(|| {
+                let fav_meta = meta.clone();
+                let new_list_meta = meta.clone();
+                let mut custom_scroll = div()
+                    .id("details-lists-custom-scroll")
+                    .max_h(sp(220.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(sp(2.));
+
+                for (idx, (list_id, list_name, active)) in custom_lists.into_iter().enumerate() {
+                    let toggle_meta = meta.clone();
+                    custom_scroll = custom_scroll.child(
+                        div()
+                            .id(("details-list-row", idx))
+                            .w_full()
+                            .h(sp(36.))
+                            .px(sp(10.))
+                            .rounded(sp(8.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(sp(8.))
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if active { c(ACTION) } else { ca(FG_PRIMARY) })
+                            .cursor_pointer()
+                            .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                            .child(div().flex_1().min_w_0().truncate().child(list_name))
+                            .when(active, |d| {
+                                d.child(icons::icon(icons::CHECK, 15., ch(ACTION)))
+                            })
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.toggle_list_item(&list_id, (*toggle_meta).clone());
+                                cx.notify();
+                            })),
+                    );
+                }
+
+                let panel = div()
+                    .id("details-lists-popover")
+                    .w(sp(256.))
+                    .p(sp(8.))
+                    .rounded(sp(12.))
+                    .bg(glass_modal_bg())
+                    .border_1()
+                    .border_color(ca(BORDER_GLASS))
+                    .shadow(glass_shadow_lg())
+                    .occlude()
+                    .flex()
+                    .flex_col()
+                    .gap(sp(4.))
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .px(sp(10.))
+                            .py(sp(4.))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ca(FG_TERTIARY))
+                            .child("Save to list"),
+                    )
+                    .child(
+                        div()
+                            .id("details-list-favorites")
+                            .w_full()
+                            .h(sp(38.))
+                            .px(sp(10.))
+                            .rounded(sp(8.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(sp(8.))
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if in_favorites {
+                                c(ACTION)
+                            } else {
+                                ca(FG_PRIMARY)
+                            })
+                            .cursor_pointer()
+                            .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(sp(8.))
+                                    .child(icons::icon(
+                                        if in_favorites {
+                                            icons::HEART
+                                        } else {
+                                            icons::HEART_OUTLINE
+                                        },
+                                        16.,
+                                        if in_favorites {
+                                            ch(ACTION)
+                                        } else {
+                                            cha(FG_SECONDARY)
+                                        },
+                                    ))
+                                    .child("Favorites"),
+                            )
+                            .when(in_favorites, |d| {
+                                d.child(icons::icon(icons::CHECK, 15., ch(ACTION)))
+                            })
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.toggle_favorites((*fav_meta).clone());
+                                cx.notify();
+                            })),
+                    )
+                    .child(custom_scroll)
+                    .child(div().w_full().h(sp(1.)).my(sp(2.)).bg(ca(BORDER_SUBTLE)))
+                    .child(
+                        div()
+                            .id("details-list-new")
+                            .w_full()
+                            .h(sp(36.))
+                            .px(sp(10.))
+                            .rounded(sp(8.))
+                            .flex()
+                            .items_center()
+                            .gap(sp(8.))
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ca(FG_PRIMARY))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                            .child(icons::icon(icons::ADD, 15., cha(FG_SECONDARY)))
+                            .child("New list")
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.dropdown = Dropdown::None;
+                                s.open_create_list_modal(Some((*new_list_meta).clone()));
+                                cx.notify();
+                            })),
+                    );
+
+                deferred(div().absolute().top(sp(56.)).left_0().child(panel)).with_priority(2)
+            });
+
+            div()
+                .relative()
+                .child(
+                    div()
+                        .id("details-save-to-list-btn")
+                        .size(sp(48.))
+                        .rounded_full()
+                        .bg(if saved_in_lists {
+                            ca(ACTION_SOFT)
+                        } else if lists_open {
+                            ca(0xffffff30)
+                        } else {
+                            ca(0xffffff1a)
+                        })
+                        .border_1()
+                        .border_color(if saved_in_lists {
+                            ca(ACTION_BORDER)
+                        } else if lists_open {
+                            ca(0xffffff55)
+                        } else {
+                            ca(0xffffff24)
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(move |s| {
+                            s.bg(if saved_in_lists {
+                                ca(ACTION_BORDER)
+                            } else {
+                                ca(0xffffff2e)
+                            })
+                        })
+                        .child(icons::icon(
+                            icons::LIST_PLUS,
+                            20.,
+                            if saved_in_lists {
+                                ch(ACTION)
+                            } else {
+                                cha(FG_PRIMARY)
+                            },
+                        ))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.dropdown = if s.dropdown == Dropdown::DetailsLists {
+                                Dropdown::None
+                            } else {
+                                Dropdown::DetailsLists
+                            };
+                            cx.notify();
+                        }))
+                        .tip("Save to Favorites or custom lists"),
+                )
+                .children(lists_popover)
+        });
+
         let cta_row = div()
             .pt(sp(8.))
             .flex()
             .items_center()
             .gap(sp(12.))
             .child(primary_cta)
+            .children(watch_later_btn)
+            .children(follow_btn)
+            .children(save_to_list_btn)
             .child(more_btn)
             .children(release_notify_btn);
 

@@ -111,8 +111,8 @@ impl Session {
                     Page::Library,
                     tr(TextKey::NavLibrary),
                     "3",
-                    icons::LIBRARY,
-                    icons::LIBRARY_OUTLINE,
+                    icons::BOOKMARK,
+                    icons::BOOKMARK_OUTLINE,
                 ),
                 (
                     Page::Calendar,
@@ -738,8 +738,8 @@ impl Session {
                 Page::Library,
                 tr(TextKey::NavLibrary),
                 "3",
-                icons::LIBRARY,
-                icons::LIBRARY_OUTLINE,
+                icons::BOOKMARK,
+                icons::BOOKMARK_OUTLINE,
             ),
             (
                 Page::Calendar,
