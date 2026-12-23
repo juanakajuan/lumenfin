@@ -16,6 +16,9 @@ const MAX_FRAME_BYTES: usize = 1024 * 1024;
 const MAX_POSTER_URL_BYTES: usize = 256;
 const MIN_DISCORD_TEXT_CHARS: usize = 2;
 const MAX_DISCORD_TEXT_CHARS: usize = 128;
+const ACTIVITY_TYPE_WATCHING: u8 = 3;
+const STATUS_DISPLAY_APP_NAME: u8 = 0;
+const MAX_GENRES: usize = 2;
 const IPC_IO_TIMEOUT: Duration = Duration::from_secs(2);
 const SHUTDOWN_IO_TIMEOUT: Duration = Duration::from_millis(500);
 const RECONNECT_INTERVAL: Duration = Duration::from_secs(5);
@@ -97,6 +100,26 @@ pub enum Status {
     Error(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaKind {
+    Movie,
+    Series,
+    Other,
+}
+
+impl MediaKind {
+    pub fn parse(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("movie") {
+            Self::Movie
+        } else if trimmed.eq_ignore_ascii_case("series") {
+            Self::Series
+        } else {
+            Self::Other
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EpisodeInfo {
     pub season: u32,
@@ -107,9 +130,12 @@ pub struct EpisodeInfo {
 #[derive(Clone, Debug, PartialEq)]
 pub struct WatchingMedia {
     pub title: String,
-    pub kind: String,
+    pub kind: MediaKind,
     pub video_id: String,
+    pub imdb_id: Option<String>,
     pub year: Option<String>,
+    pub rating: Option<String>,
+    pub genres: Vec<String>,
     pub poster: Option<String>,
     pub episode: Option<EpisodeInfo>,
     pub position_secs: f64,
@@ -120,7 +146,7 @@ pub struct WatchingMedia {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PresenceSnapshot {
     Idle,
-    Watching(WatchingMedia),
+    Watching(Box<WatchingMedia>),
 }
 
 fn sanitize_secs(value: f64) -> f64 {
@@ -142,6 +168,50 @@ fn sanitize_poster_url(raw: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+fn sanitize_imdb_id(raw: &str) -> Option<String> {
+    let candidate = raw.split(':').next()?.trim();
+    let prefix = candidate.get(..2)?;
+    let digits = candidate.get(2..)?;
+    if prefix.eq_ignore_ascii_case("tt")
+        && (7..=10).contains(&digits.len())
+        && digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        Some(format!("tt{digits}"))
+    } else {
+        None
+    }
+}
+
+fn sanitize_rating(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let numeric = trimmed.strip_suffix("/10").map_or(trimmed, str::trim);
+    let val = numeric.parse::<f32>().ok()?;
+    if val.is_finite() && val > 0.0 && val <= 10.0 {
+        Some(format!("{val:.1}"))
+    } else {
+        None
+    }
+}
+
+fn sanitize_genres(raw: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(MAX_GENRES);
+    for genre in raw {
+        let trimmed = genre.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_lowercase();
+        if out.iter().any(|existing| existing.to_lowercase() == lower) {
+            continue;
+        }
+        out.push(trimmed.to_owned());
+        if out.len() == MAX_GENRES {
+            break;
+        }
+    }
+    out
 }
 
 fn parse_episode_from_video_id(video_id: &str) -> Option<EpisodeInfo> {
@@ -174,11 +244,8 @@ impl PresenceSnapshot {
         } else {
             raw_position
         };
-        let episode = entry
-            .meta
-            .videos
-            .iter()
-            .find(|v| v.id == entry.video_id)
+        let matched_video = entry.meta.videos.iter().find(|v| v.id == entry.video_id);
+        let episode = matched_video
             .and_then(|v| {
                 (v.season > 0 || v.episode > 0).then(|| EpisodeInfo {
                     season: v.season,
@@ -187,6 +254,12 @@ impl PresenceSnapshot {
                 })
             })
             .or_else(|| parse_episode_from_video_id(&entry.video_id));
+        let imdb_id = entry
+            .meta
+            .imdb_id
+            .as_deref()
+            .and_then(sanitize_imdb_id)
+            .or_else(|| sanitize_imdb_id(&entry.meta.id));
         let year = entry
             .meta
             .year
@@ -194,19 +267,39 @@ impl PresenceSnapshot {
             .map(str::trim)
             .filter(|y| !y.is_empty())
             .map(str::to_owned);
-        let poster = entry.meta.poster.as_deref().and_then(sanitize_poster_url);
+        let rating = entry.meta.rating.as_deref().and_then(sanitize_rating);
+        let genres = sanitize_genres(&entry.meta.genres);
+        let poster = matched_video
+            .and_then(|v| v.season_poster.as_deref())
+            .and_then(sanitize_poster_url)
+            .or_else(|| {
+                episode
+                    .as_ref()
+                    .and_then(|ep| entry.meta.season_posters.get(&ep.season))
+                    .map(String::as_str)
+                    .and_then(sanitize_poster_url)
+            })
+            .or_else(|| entry.meta.poster.as_deref().and_then(sanitize_poster_url))
+            .or_else(|| {
+                matched_video
+                    .and_then(|v| v.thumbnail.as_deref())
+                    .and_then(sanitize_poster_url)
+            });
 
-        Self::Watching(WatchingMedia {
+        Self::Watching(Box::new(WatchingMedia {
             title: entry.meta.name.trim().to_owned(),
-            kind: entry.meta.kind.trim().to_owned(),
+            kind: MediaKind::parse(&entry.meta.kind),
             video_id: entry.video_id.clone(),
+            imdb_id,
             year,
+            rating,
+            genres,
             poster,
             episode,
             position_secs,
             duration_secs,
             paused,
-        })
+        }))
     }
 }
 
@@ -237,20 +330,59 @@ fn truncate_discord_text(text: &str) -> String {
     }
 }
 
+fn clean_year(year: Option<&str>) -> Option<&str> {
+    year.map(str::trim).filter(|y| !y.is_empty())
+}
+
+fn title_with_year(title: &str, year: &str) -> String {
+    let suffix = format!("({year})");
+    if title.ends_with(&suffix) {
+        title.to_owned()
+    } else {
+        format!("{title} ({year})")
+    }
+}
+
+fn is_redundant_episode_title(title: &str, ep: &EpisodeInfo) -> bool {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("episode")
+        .or_else(|| lower.strip_prefix("ep."))
+        .or_else(|| lower.strip_prefix("ep"))
+        .or_else(|| lower.strip_prefix('e'));
+    if let Some(after) = rest {
+        let after_ws = after.trim_start();
+        let digits = after_ws.strip_prefix('#').unwrap_or(after_ws).trim();
+        if !digits.is_empty()
+            && digits.bytes().all(|b| b.is_ascii_digit())
+            && digits.parse::<u32>().ok() == Some(ep.episode)
+        {
+            return true;
+        }
+    }
+    lower == format!("s{:02}e{:02}", ep.season, ep.episode)
+        || lower == format!("s{}e{}", ep.season, ep.episode)
+}
+
 fn format_details(media: &WatchingMedia) -> String {
     let raw = media.title.trim();
+    let year = clean_year(media.year.as_deref());
     let enriched = if raw.is_empty() {
         "Lumenfin".to_owned()
+    } else if media.kind == MediaKind::Movie && media.episode.is_none() {
+        match year {
+            Some(y) => title_with_year(raw, y),
+            None if raw.chars().count() < MIN_DISCORD_TEXT_CHARS => format!("{raw} · Lumenfin"),
+            None => raw.to_owned(),
+        }
     } else if raw.chars().count() < MIN_DISCORD_TEXT_CHARS {
-        if let Some(year) = media
-            .year
-            .as_deref()
-            .map(str::trim)
-            .filter(|y| !y.is_empty())
-        {
-            format!("{raw} ({year})")
-        } else {
-            format!("{raw} · Lumenfin")
+        match year {
+            Some(y) => title_with_year(raw, y),
+            None => format!("{raw} · Lumenfin"),
         }
     } else {
         raw.to_owned()
@@ -274,7 +406,7 @@ fn format_state(media: &WatchingMedia) -> String {
                 }
             } else {
                 let ep_title = ep.title.trim();
-                if ep_title.is_empty() {
+                if is_redundant_episode_title(ep_title, ep) {
                     code
                 } else {
                     format!("{code} · {ep_title}")
@@ -293,27 +425,78 @@ fn format_state(media: &WatchingMedia) -> String {
                     "Paused".to_owned()
                 }
             } else {
-                let label = if media.kind.eq_ignore_ascii_case("movie") {
-                    "Movie"
-                } else if media.kind.eq_ignore_ascii_case("series") {
-                    "Series"
-                } else {
-                    "Watching on Lumenfin"
-                };
-                if let Some(year) = media
-                    .year
+                let genres: Vec<&str> = media
+                    .genres
+                    .iter()
+                    .map(String::as_str)
+                    .map(str::trim)
+                    .filter(|g| !g.is_empty())
+                    .take(MAX_GENRES)
+                    .collect();
+                let rating = media
+                    .rating
                     .as_deref()
                     .map(str::trim)
-                    .filter(|y| !y.is_empty())
-                {
-                    format!("{label} ({year})")
-                } else {
-                    label.to_owned()
+                    .filter(|r| !r.is_empty());
+                let year = clean_year(media.year.as_deref());
+                match media.kind {
+                    MediaKind::Movie => {
+                        if !genres.is_empty() {
+                            format!("Movie · {}", genres.join(", "))
+                        } else if let Some(r) = rating {
+                            format!("Movie · IMDb {r}")
+                        } else {
+                            "Movie".to_owned()
+                        }
+                    }
+                    MediaKind::Series => {
+                        if !genres.is_empty() {
+                            format!("Series · {}", genres.join(", "))
+                        } else if let Some(y) = year {
+                            format!("Series ({y})")
+                        } else {
+                            "Series".to_owned()
+                        }
+                    }
+                    MediaKind::Other => {
+                        if let Some(y) = year {
+                            format!("Watching on Lumenfin ({y})")
+                        } else {
+                            "Watching on Lumenfin".to_owned()
+                        }
+                    }
                 }
             }
         }
     };
     truncate_discord_text(&raw)
+}
+
+fn format_large_text(media: &WatchingMedia) -> String {
+    let base = media.title.trim();
+    let mut text = if base.is_empty() {
+        "Lumenfin".to_owned()
+    } else if let Some(year) = clean_year(media.year.as_deref()) {
+        title_with_year(base, year)
+    } else {
+        base.to_owned()
+    };
+    if let Some(ep) = &media.episode
+        && ep.season > 0
+    {
+        text.push_str(&format!(" · Season {}", ep.season));
+    } else if let Some(rating) = media
+        .rating
+        .as_deref()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+    {
+        text.push_str(&format!(" · IMDb {rating}"));
+    }
+    if text.chars().count() < MIN_DISCORD_TEXT_CHARS {
+        text.push_str(" · Lumenfin");
+    }
+    truncate_discord_text(&text)
 }
 
 fn expected_start_epoch(media: &WatchingMedia, now_epoch_secs: i64) -> i64 {
@@ -334,8 +517,8 @@ pub fn build_activity_payload(
     let details = format_details(media);
     let state = format_state(media);
     let mut activity = Map::new();
-    activity.insert("type".into(), json!(3));
-    activity.insert("status_display_type".into(), json!(2));
+    activity.insert("type".into(), json!(ACTIVITY_TYPE_WATCHING));
+    activity.insert("status_display_type".into(), json!(STATUS_DISPLAY_APP_NAME));
     activity.insert("details".into(), json!(details));
     activity.insert("state".into(), json!(state));
     activity.insert("instance".into(), json!(false));
@@ -356,8 +539,18 @@ pub fn build_activity_payload(
             "assets".into(),
             json!({
                 "large_image": poster_url,
-                "large_text": details,
+                "large_text": format_large_text(media),
             }),
+        );
+    }
+
+    if let Some(imdb_id) = media.imdb_id.as_deref().and_then(sanitize_imdb_id) {
+        activity.insert(
+            "buttons".into(),
+            json!([{
+                "label": "View on IMDb",
+                "url": format!("https://www.imdb.com/title/{imdb_id}/"),
+            }]),
         );
     }
 
@@ -406,6 +599,9 @@ pub fn should_publish(
                 || prev.media.poster != media.poster
                 || prev.media.kind != media.kind
                 || prev.media.year != media.year
+                || prev.media.imdb_id != media.imdb_id
+                || prev.media.rating != media.rating
+                || prev.media.genres != media.genres
                 || (prev.media.duration_secs - media.duration_secs).abs()
                     >= DURATION_CHANGE_DELTA_SECS
             {
@@ -1064,7 +1260,7 @@ impl WorkerState {
                             (!media.paused).then(|| expected_start_epoch(media, now_epoch));
                         self.published = Some((
                             PublishedPresence {
-                                media: media.clone(),
+                                media: media.as_ref().clone(),
                                 start_epoch_secs,
                             },
                             now_instant,
@@ -1406,11 +1602,22 @@ mod tests {
         );
 
         let mut series = sample_series_entry();
+        series.meta.rating = Some(" 9.5/10 ".into());
+        series.meta.genres = vec![
+            " Crime ".into(),
+            "crime".into(),
+            "Drama".into(),
+            "Thriller".into(),
+        ];
         let PresenceSnapshot::Watching(media) =
             PresenceSnapshot::from_session(Some(&series), false)
         else {
             panic!("expected Watching snapshot");
         };
+        assert_eq!(media.kind, MediaKind::Series);
+        assert_eq!(media.imdb_id.as_deref(), Some("tt0903747"));
+        assert_eq!(media.rating.as_deref(), Some("9.5"));
+        assert_eq!(media.genres, vec!["Crime".to_owned(), "Drama".to_owned()]);
         assert_eq!(
             media.episode,
             Some(EpisodeInfo {
@@ -1424,9 +1631,29 @@ mod tests {
             Some("https://images.example/bb.jpg")
         );
 
+        series.meta.id = "kitsu:42".into();
+        series.meta.imdb_id = Some("TT0903747:5:14".into());
+        let PresenceSnapshot::Watching(imdb_from_field) =
+            PresenceSnapshot::from_session(Some(&series), false)
+        else {
+            panic!("expected Watching snapshot");
+        };
+        assert_eq!(imdb_from_field.imdb_id.as_deref(), Some("tt0903747"));
+
+        series.meta.imdb_id = None;
+        series.meta.id = "TT0133093:1:1".into();
+        let PresenceSnapshot::Watching(imdb_from_id) =
+            PresenceSnapshot::from_session(Some(&series), false)
+        else {
+            panic!("expected Watching snapshot");
+        };
+        assert_eq!(imdb_from_id.imdb_id.as_deref(), Some("tt0133093"));
+
+        series.meta.id = "kitsu:42".into();
         series.meta.videos.clear();
         series.video_id = "kitsu:42:2:7".into();
         series.meta.poster = Some(format!("https://images.example/{}", "a".repeat(260)));
+        series.meta.rating = Some("11.0".into());
         series.position = 9999.0;
         series.duration = 2400.0;
         let PresenceSnapshot::Watching(fallback) =
@@ -1442,11 +1669,16 @@ mod tests {
                 title: String::new(),
             })
         );
+        assert!(fallback.imdb_id.is_none());
+        assert!(fallback.rating.is_none());
         assert!(fallback.poster.is_none());
         assert_eq!(fallback.position_secs, 2400.0);
         assert!(fallback.paused);
 
         let mut bad_numbers = sample_movie_entry();
+        bad_numbers.meta.id = "tt123456".into();
+        bad_numbers.meta.imdb_id = Some("tt12345678901".into());
+        bad_numbers.meta.rating = Some("0.0".into());
         bad_numbers.meta.poster = Some("ftp://invalid.example/poster.jpg".into());
         bad_numbers.position = f64::NAN;
         bad_numbers.duration = -15.0;
@@ -1455,15 +1687,71 @@ mod tests {
         else {
             panic!("expected Watching snapshot");
         };
+        assert!(sanitized.imdb_id.is_none());
+        assert!(sanitized.rating.is_none());
         assert!(sanitized.poster.is_none());
         assert_eq!(sanitized.position_secs, 0.0);
         assert_eq!(sanitized.duration_secs, 0.0);
     }
 
     #[test]
+    fn poster_precedence_prefers_video_season_poster_then_map_then_meta_then_thumbnail() {
+        let mut entry = sample_series_entry();
+        entry.meta.poster = Some("https://images.example/meta-poster.jpg".into());
+        entry
+            .meta
+            .season_posters
+            .insert(5, "https://images.example/map-s5.jpg".into());
+        entry.meta.videos[0].season_poster = Some("https://images.example/video-s5.jpg".into());
+        entry.meta.videos[0].thumbnail = Some("https://images.example/ep-thumb.jpg".into());
+
+        let PresenceSnapshot::Watching(p1) = PresenceSnapshot::from_session(Some(&entry), false)
+        else {
+            panic!("expected Watching");
+        };
+        assert_eq!(
+            p1.poster.as_deref(),
+            Some("https://images.example/video-s5.jpg")
+        );
+
+        entry.meta.videos[0].season_poster = Some("ftp://invalid.example/bad.jpg".into());
+        let PresenceSnapshot::Watching(p2) = PresenceSnapshot::from_session(Some(&entry), false)
+        else {
+            panic!("expected Watching");
+        };
+        assert_eq!(
+            p2.poster.as_deref(),
+            Some("https://images.example/map-s5.jpg")
+        );
+
+        entry.meta.season_posters.clear();
+        let PresenceSnapshot::Watching(p3) = PresenceSnapshot::from_session(Some(&entry), false)
+        else {
+            panic!("expected Watching");
+        };
+        assert_eq!(
+            p3.poster.as_deref(),
+            Some("https://images.example/meta-poster.jpg")
+        );
+
+        entry.meta.poster = None;
+        let PresenceSnapshot::Watching(p4) = PresenceSnapshot::from_session(Some(&entry), false)
+        else {
+            panic!("expected Watching");
+        };
+        assert_eq!(
+            p4.poster.as_deref(),
+            Some("https://images.example/ep-thumb.jpg")
+        );
+    }
+
+    #[test]
     fn activity_payload_formats_movies_series_paused_short_and_long_utf8_titles() {
+        let mut movie_entry = sample_movie_entry();
+        movie_entry.meta.rating = Some("8.7/10".into());
+        movie_entry.meta.genres = vec!["Sci-Fi".into(), "Action".into(), "Thriller".into()];
         let PresenceSnapshot::Watching(movie) =
-            PresenceSnapshot::from_session(Some(&sample_movie_entry()), false)
+            PresenceSnapshot::from_session(Some(&movie_entry), false)
         else {
             panic!("expected movie snapshot");
         };
@@ -1473,24 +1761,75 @@ mod tests {
         assert_eq!(payload["nonce"], "n1");
         let activity = &payload["args"]["activity"];
         assert_eq!(activity["type"], 3);
-        assert_eq!(activity["status_display_type"], 2);
+        assert_eq!(activity["status_display_type"], 0);
         assert_eq!(activity["instance"], false);
-        assert_eq!(activity["details"], "The Matrix");
-        assert_eq!(activity["state"], "Movie (1999)");
+        assert_eq!(activity["details"], "The Matrix (1999)");
+        assert_eq!(activity["state"], "Movie · Sci-Fi, Action");
         assert_eq!(activity["timestamps"]["start"], 1_700_000_000 - 615);
         assert_eq!(activity["timestamps"]["end"], 1_700_000_000 - 615 + 8160);
         assert_eq!(
             activity["assets"]["large_image"],
             "https://images.example/matrix.jpg"
         );
-        assert_eq!(activity["assets"]["large_text"], "The Matrix");
+        assert_eq!(
+            activity["assets"]["large_text"],
+            "The Matrix (1999) · IMDb 8.7"
+        );
+        assert_eq!(
+            activity["buttons"],
+            json!([{
+                "label": "View on IMDb",
+                "url": "https://www.imdb.com/title/tt0133093/",
+            }])
+        );
 
+        let movie_with_year_in_title = WatchingMedia {
+            title: "The Matrix (1999)".into(),
+            genres: Vec::new(),
+            ..(*movie).clone()
+        };
+        let rating_fallback_payload =
+            build_activity_payload(&movie_with_year_in_title, 1_700_000_000, 4242, "n1b");
+        assert_eq!(
+            rating_fallback_payload["args"]["activity"]["details"],
+            "The Matrix (1999)"
+        );
+        assert_eq!(
+            rating_fallback_payload["args"]["activity"]["state"],
+            "Movie · IMDb 8.7"
+        );
+        assert_eq!(
+            rating_fallback_payload["args"]["activity"]["assets"]["large_text"],
+            "The Matrix (1999) · IMDb 8.7"
+        );
+
+        let plain_movie = WatchingMedia {
+            genres: Vec::new(),
+            rating: None,
+            imdb_id: None,
+            ..*movie
+        };
+        let plain_movie_payload = build_activity_payload(&plain_movie, 1_700_000_000, 4242, "n1c");
+        assert_eq!(plain_movie_payload["args"]["activity"]["state"], "Movie");
+        assert_eq!(
+            plain_movie_payload["args"]["activity"]["assets"]["large_text"],
+            "The Matrix (1999)"
+        );
+        assert!(
+            plain_movie_payload["args"]["activity"]
+                .get("buttons")
+                .is_none()
+        );
+
+        let mut series_entry = sample_series_entry();
+        series_entry.meta.rating = Some("9.5".into());
         let PresenceSnapshot::Watching(series_playing) =
-            PresenceSnapshot::from_session(Some(&sample_series_entry()), false)
+            PresenceSnapshot::from_session(Some(&series_entry), false)
         else {
             panic!("expected series snapshot");
         };
         let series_payload = build_activity_payload(&series_playing, 1_700_001_000, 100, "n2");
+        assert_eq!(series_payload["args"]["activity"]["status_display_type"], 0);
         assert_eq!(
             series_payload["args"]["activity"]["details"],
             "Breaking Bad"
@@ -1498,6 +1837,51 @@ mod tests {
         assert_eq!(
             series_payload["args"]["activity"]["state"],
             "S05E14 · Ozymandias"
+        );
+        assert_eq!(
+            series_payload["args"]["activity"]["assets"]["large_text"],
+            "Breaking Bad (2008) · Season 5"
+        );
+        assert_eq!(
+            series_payload["args"]["activity"]["buttons"],
+            json!([{
+                "label": "View on IMDb",
+                "url": "https://www.imdb.com/title/tt0903747/",
+            }])
+        );
+
+        for redundant in [
+            "Episode 14",
+            "EPISODE 14",
+            "ep 14",
+            "Ep. 14",
+            "e14",
+            "E014",
+            "S05E14",
+        ] {
+            let mut ep_media = series_playing.clone();
+            ep_media.episode.as_mut().unwrap().title = redundant.into();
+            let p = build_activity_payload(&ep_media, 1_700_001_000, 100, "n2r");
+            assert_eq!(
+                p["args"]["activity"]["state"], "S05E14",
+                "expected redundant title {redundant:?} to be omitted"
+            );
+        }
+
+        let mut ep_special = series_playing.clone();
+        ep_special.episode = Some(EpisodeInfo {
+            season: 0,
+            episode: 1,
+            title: "Episode 1: Pilot".into(),
+        });
+        let special_payload = build_activity_payload(&ep_special, 1_700_001_000, 100, "n2s");
+        assert_eq!(
+            special_payload["args"]["activity"]["state"],
+            "S00E01 · Episode 1: Pilot"
+        );
+        assert_eq!(
+            special_payload["args"]["activity"]["assets"]["large_text"],
+            "Breaking Bad (2008) · IMDb 9.5"
         );
 
         let PresenceSnapshot::Watching(series_paused) =
@@ -1518,9 +1902,12 @@ mod tests {
 
         let short_with_year = WatchingMedia {
             title: "M".into(),
-            kind: "movie".into(),
+            kind: MediaKind::Movie,
             video_id: "tt0022100".into(),
+            imdb_id: Some("tt0022100".into()),
             year: Some("1931".into()),
+            rating: None,
+            genres: Vec::new(),
             poster: None,
             episode: None,
             position_secs: 30.0,
@@ -1545,12 +1932,48 @@ mod tests {
         let short_no_year = WatchingMedia {
             title: "X".into(),
             year: None,
+            poster: Some("https://images.example/x.jpg".into()),
             ..short_with_year.clone()
         };
         let short_plain_payload = build_activity_payload(&short_no_year, 1_700_000_100, 7, "n5");
         assert_eq!(
             short_plain_payload["args"]["activity"]["details"],
             "X · Lumenfin"
+        );
+        assert_eq!(
+            short_plain_payload["args"]["activity"]["assets"]["large_text"],
+            "X · Lumenfin"
+        );
+
+        let series_no_ep = WatchingMedia {
+            title: "Dark".into(),
+            kind: MediaKind::Series,
+            year: Some("2017".into()),
+            genres: vec!["Sci-Fi".into(), "Mystery".into()],
+            ..short_with_year.clone()
+        };
+        assert_eq!(
+            build_activity_payload(&series_no_ep, 1_700_000_100, 7, "n5s1")["args"]["activity"]["state"],
+            "Series · Sci-Fi, Mystery"
+        );
+        let series_no_ep_no_genres = WatchingMedia {
+            genres: Vec::new(),
+            ..series_no_ep.clone()
+        };
+        assert_eq!(
+            build_activity_payload(&series_no_ep_no_genres, 1_700_000_100, 7, "n5s2")["args"]["activity"]
+                ["state"],
+            "Series (2017)"
+        );
+        let other_kind = WatchingMedia {
+            title: "Live Concert".into(),
+            kind: MediaKind::Other,
+            year: Some("2024".into()),
+            ..short_with_year.clone()
+        };
+        assert_eq!(
+            build_activity_payload(&other_kind, 1_700_000_100, 7, "n5o")["args"]["activity"]["state"],
+            "Watching on Lumenfin (2024)"
         );
 
         let long_utf8 = WatchingMedia {
@@ -1593,7 +2016,7 @@ mod tests {
         ));
 
         let published = PublishedPresence {
-            media: base.clone(),
+            media: (*base).clone(),
             start_epoch_secs: Some(expected_start_epoch(&base, 1_000)),
         };
 
@@ -1638,7 +2061,7 @@ mod tests {
         ));
 
         let published_paused = PublishedPresence {
-            media: paused.clone(),
+            media: (*paused).clone(),
             start_epoch_secs: None,
         };
         let mut tiny_seek = paused.clone();
@@ -1658,11 +2081,38 @@ mod tests {
             Duration::from_secs(2)
         ));
 
-        let mut duration_changed = base;
+        let mut duration_changed = base.clone();
         duration_changed.duration_secs += 2.0;
         assert!(should_publish(
             Some(&published),
             &PresenceSnapshot::Watching(duration_changed),
+            1_000,
+            Duration::ZERO
+        ));
+
+        let mut imdb_hydrated = base.clone();
+        imdb_hydrated.imdb_id = Some("tt9999999".into());
+        assert!(should_publish(
+            Some(&published),
+            &PresenceSnapshot::Watching(imdb_hydrated),
+            1_000,
+            Duration::ZERO
+        ));
+
+        let mut rating_hydrated = base.clone();
+        rating_hydrated.rating = Some("8.7".into());
+        assert!(should_publish(
+            Some(&published),
+            &PresenceSnapshot::Watching(rating_hydrated),
+            1_000,
+            Duration::ZERO
+        ));
+
+        let mut genres_hydrated = base;
+        genres_hydrated.genres = vec!["Sci-Fi".into()];
+        assert!(should_publish(
+            Some(&published),
+            &PresenceSnapshot::Watching(genres_hydrated),
             1_000,
             Duration::ZERO
         ));
@@ -1739,8 +2189,23 @@ mod tests {
         let (op, playing_msg) = received_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(op, Opcode::Frame);
         assert_eq!(playing_msg["cmd"], "SET_ACTIVITY");
-        assert_eq!(playing_msg["args"]["activity"]["details"], "The Matrix");
-        assert_eq!(playing_msg["args"]["activity"]["state"], "Movie (1999)");
+        assert_eq!(playing_msg["args"]["activity"]["status_display_type"], 0);
+        assert_eq!(
+            playing_msg["args"]["activity"]["details"],
+            "The Matrix (1999)"
+        );
+        assert_eq!(playing_msg["args"]["activity"]["state"], "Movie");
+        assert_eq!(
+            playing_msg["args"]["activity"]["assets"]["large_text"],
+            "The Matrix (1999)"
+        );
+        assert_eq!(
+            playing_msg["args"]["activity"]["buttons"],
+            json!([{
+                "label": "View on IMDb",
+                "url": "https://www.imdb.com/title/tt0133093/",
+            }])
+        );
         assert!(playing_msg["args"]["activity"].get("timestamps").is_some());
 
         presence.update(PresenceSnapshot::from_session(Some(&movie), true));
@@ -1760,7 +2225,10 @@ mod tests {
 
         presence.update(PresenceSnapshot::from_session(Some(&movie), false));
         let (_, resumed_msg) = received_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert_eq!(resumed_msg["args"]["activity"]["details"], "The Matrix");
+        assert_eq!(
+            resumed_msg["args"]["activity"]["details"],
+            "The Matrix (1999)"
+        );
 
         presence.configure_with_source(false, ClientIdSource::Missing);
         wait_for_status(&status_rx, &Status::Disabled);
@@ -2063,7 +2531,7 @@ mod tests {
         ));
         assert_eq!(
             ack_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-            "The Matrix"
+            "The Matrix (1999)"
         );
 
         presence.shutdown();

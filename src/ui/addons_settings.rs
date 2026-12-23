@@ -204,7 +204,7 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
     },
     SettingsSearchItem {
         title: "Discord Rich Presence",
-        subtitle: "Show your current title, episode, and playback progress on Discord",
+        subtitle: "Show Lumenfin with your current title, episode, progress, and IMDb link on Discord",
         keywords: "desktop app discord rich presence rpc status activity watching client application id",
         section: SettingsSection::Device,
     },
@@ -3318,7 +3318,10 @@ impl Session {
             });
         let discord_row_subtitle = match &self.discord_status {
             DiscordStatus::Error(err) => format!("Discord IPC error: {err}"),
-            _ => "Show your current title, episode, and playback progress on Discord".to_owned(),
+            _ => {
+                "Show Lumenfin with your current title, episode, progress, and IMDb link on Discord"
+                    .to_owned()
+            }
         };
 
         let discord_id_focused = self.active_input == ActiveInput::DiscordClientId;
@@ -3341,7 +3344,7 @@ impl Session {
                 "LUMENFIN_DISCORD_CLIENT_ID is invalid; fix or unset it to use a saved Application ID"
             }
             _ => {
-                "Paste your Discord Application ID from discord.com/developers/applications (or set LUMENFIN_DISCORD_CLIENT_ID)"
+                "Name your app \"Lumenfin\" at discord.com/developers/applications, then paste its Application ID (or set LUMENFIN_DISCORD_CLIENT_ID)"
             }
         };
         let discord_env_badge = discord_env_override.then(|| {
