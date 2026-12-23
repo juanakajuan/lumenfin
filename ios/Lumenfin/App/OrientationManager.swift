@@ -1,4 +1,7 @@
 import UIKit
+#if canImport(UserNotifications)
+@preconcurrency import UserNotifications
+#endif
 
 @MainActor
 public final class OrientationManager {
@@ -231,6 +234,14 @@ public final class LumenfinAppDelegate: NSObject, UIApplicationDelegate {
             diskCapacity: 250 * 1024 * 1024,
             diskPath: "lumenfin-url-cache"
         )
+        #if canImport(UserNotifications)
+        UNUserNotificationCenter.current().delegate = self
+        #endif
+        #if canImport(BackgroundTasks)
+        DigitalReleaseBackgroundRefresh.registerHandler {
+            await AppStore.runBackgroundReleaseCheck()
+        }
+        #endif
         return true
     }
 
@@ -242,3 +253,14 @@ public final class LumenfinAppDelegate: NSObject, UIApplicationDelegate {
         OrientationManager.shared.allowedOrientations
     }
 }
+
+#if canImport(UserNotifications)
+extension LumenfinAppDelegate: UNUserNotificationCenterDelegate {
+    nonisolated public func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .sound, .list]
+    }
+}
+#endif

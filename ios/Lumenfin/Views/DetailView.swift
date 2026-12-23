@@ -72,6 +72,14 @@ public struct DetailView: View {
         fullMeta.isSeries && store.episodeNotificationsEnabled(for: fullMeta)
     }
 
+    private var isReleaseNotificationsEnabled: Bool {
+        !fullMeta.isSeries && store.releaseNotificationsEnabled(for: fullMeta)
+    }
+
+    private var isReleaseNotificationDelivered: Bool {
+        !fullMeta.isSeries && store.releaseNotificationDelivered(for: fullMeta)
+    }
+
     private var mergedCastMembers: [CastMember] {
         enrichment.mergedCast(for: fullMeta)
     }
@@ -361,6 +369,9 @@ public struct DetailView: View {
                         if fullMeta.isSeries {
                             episodesSection
                                 .padding(.horizontal, 16)
+                        } else {
+                            digitalReleaseNotificationsRow
+                                .padding(.horizontal, 16)
                         }
 
                         if !mergedCastMembers.isEmpty {
@@ -636,6 +647,17 @@ public struct DetailView: View {
                                 ? L10n.tr(.detailsEpisodeNotificationsOn)
                                 : L10n.tr(.detailsEpisodeNotificationsOff),
                             systemImage: isEpisodeNotificationsEnabled ? "bell.fill" : "bell"
+                        )
+                    }
+                } else {
+                    Button {
+                        handleToggleReleaseNotifications()
+                    } label: {
+                        Label(
+                            isReleaseNotificationsEnabled
+                                ? L10n.tr(.detailsDigitalReleaseNotificationsOn)
+                                : L10n.tr(.detailsDigitalReleaseNotificationsOff),
+                            systemImage: isReleaseNotificationsEnabled ? "bell.fill" : "bell"
                         )
                     }
                 }
@@ -1269,6 +1291,76 @@ public struct DetailView: View {
                 ? L10n.tr(.detailsEpisodeNotificationsOn)
                 : L10n.tr(.detailsEpisodeNotificationsOff)
         )
+    }
+
+    private var digitalReleaseNotificationsRow: some View {
+        let enabled = isReleaseNotificationsEnabled
+        let delivered = enabled && isReleaseNotificationDelivered
+        let statusText: String = {
+            if delivered {
+                return L10n.tr(.detailsDigitalReleaseAvailable)
+            }
+            return enabled
+                ? L10n.tr(.detailsDigitalReleaseNotificationsOn)
+                : L10n.tr(.detailsDigitalReleaseNotificationsOff)
+        }()
+        let tintColor = delivered ? LumenfinTheme.action : (enabled ? LumenfinTheme.accent : LumenfinTheme.fgSecondary)
+        let softColor = delivered ? LumenfinTheme.actionSoft : (enabled ? LumenfinTheme.accentSoft : LumenfinTheme.surfaceHover)
+        let borderColor = delivered ? LumenfinTheme.actionBorder : (enabled ? LumenfinTheme.accentBorder : LumenfinTheme.borderSubtle)
+
+        return Button(action: handleToggleReleaseNotifications) {
+            HStack(spacing: 10) {
+                Image(systemName: enabled ? "bell.fill" : "bell")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(tintColor)
+                    .frame(width: 30, height: 30)
+                    .background(
+                        Circle()
+                            .fill(softColor)
+                    )
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(L10n.tr(.detailsDigitalReleaseNotifications))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(LumenfinTheme.fgPrimary)
+                        .lineLimit(1)
+
+                    Text(statusText)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(tintColor)
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule()
+                                .fill(softColor)
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(borderColor, lineWidth: 0.75)
+                                )
+                        )
+                }
+
+                Spacer(minLength: 8)
+
+                Image(systemName: enabled ? "checkmark.circle.fill" : "bell.badge")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(enabled ? tintColor : LumenfinTheme.fgMuted)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(LumenfinTheme.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(borderColor, lineWidth: 0.75)
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(L10n.tr(.detailsDigitalReleaseNotifications))
+        .accessibilityValue(statusText)
     }
 
     private var seasonPostersRail: some View {
@@ -2047,6 +2139,15 @@ public struct DetailView: View {
         let targetMeta = fullMeta
         Task { @MainActor in
             _ = await appStore.toggleEpisodeNotifications(for: targetMeta)
+        }
+    }
+
+    private func handleToggleReleaseNotifications() {
+        triggerLightHaptic()
+        let appStore = store
+        let targetMeta = fullMeta
+        Task { @MainActor in
+            _ = await appStore.toggleReleaseNotifications(for: targetMeta)
         }
     }
 

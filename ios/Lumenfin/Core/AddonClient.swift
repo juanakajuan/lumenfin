@@ -1051,7 +1051,7 @@ public final class AddonClient: Sendable {
         return SubtitleTrack(lang: lang, url: url)
     }
 
-    private func parseStream(_ value: JSONValue, addonName: String, providerURL: URL?) -> StreamSource? {
+    internal func parseStream(_ value: JSONValue, addonName: String, providerURL: URL?) -> StreamSource? {
         let resolvedURL: URL
         let isExternal: Bool
 
@@ -1084,6 +1084,8 @@ public final class AddonClient: Sendable {
         let label = description.isEmpty ? name : "\(name)  ·  \(description)"
         let bingeGroup = value["behaviorHints"]?["bingeGroup"]?.nonEmptyString
         let subtitles = (value["subtitles"]?.arrayValue ?? []).compactMap(parseSubtitle)
+        let streamType = value["streamData"]?["type"]?.nonEmptyString?.lowercased()
+        let informational = streamType == "error" || streamType == "statistic" || streamType == "info"
 
         return StreamSource(
             addonName: addonName,
@@ -1093,6 +1095,7 @@ public final class AddonClient: Sendable {
             label: label,
             url: resolvedURL,
             external: isExternal,
+            informational: informational,
             headers: headers,
             subtitles: subtitles,
             providerURL: providerURL

@@ -79,6 +79,16 @@ public struct Addon: Codable, Hashable, Identifiable, Sendable {
         self.resources = resources
     }
 
+    public var isAIOStreams: Bool {
+        if name.localizedCaseInsensitiveContains("aiostreams") {
+            return true
+        }
+        if let host = url.host, host.localizedCaseInsensitiveContains("aiostreams") {
+            return true
+        }
+        return url.path.localizedCaseInsensitiveContains("aiostreams")
+    }
+
     public func supports(resource: String, kind: String, id: String) -> Bool {
         if resource == "catalog" {
             return catalogs.contains { $0.kind == kind && $0.id == id }
@@ -592,9 +602,14 @@ public struct StreamSource: Identifiable, Hashable, Sendable {
     public let label: String
     public let url: URL
     public let external: Bool
+    public let informational: Bool
     public let headers: [String: String]
     public let subtitles: [SubtitleTrack]
     public let providerURL: URL?
+
+    public var isPlayableReleaseStream: Bool {
+        !external && !informational
+    }
 
     public static func findMatchIndex(in streams: [StreamSource], saved: SavedStream) -> Int? {
         if let savedURL = saved.url,
@@ -675,6 +690,7 @@ public struct StreamSource: Identifiable, Hashable, Sendable {
         label: String,
         url: URL,
         external: Bool = false,
+        informational: Bool = false,
         headers: [String: String] = [:],
         subtitles: [SubtitleTrack] = [],
         providerURL: URL? = nil
@@ -687,6 +703,7 @@ public struct StreamSource: Identifiable, Hashable, Sendable {
         self.label = label
         self.url = url
         self.external = external
+        self.informational = informational
         self.headers = headers
         self.subtitles = subtitles
         self.providerURL = providerURL
@@ -1597,6 +1614,8 @@ public struct ProfileData: Codable, Equatable, Sendable {
     public var searchHistory: [String]
     public var episodeNotifications: Set<String>
     public var notifiedEpisodes: Set<String>
+    public var releaseNotifications: Set<String>
+    public var notifiedReleases: Set<String>
     public var libraryUpdatedAtMs: [String: Int64]
     public var libraryRemovedAtMs: [String: Int64]
     public var lastSyncedAtMs: Int64?
@@ -1639,6 +1658,8 @@ public struct ProfileData: Codable, Equatable, Sendable {
         searchHistory: [String] = [],
         episodeNotifications: Set<String> = [],
         notifiedEpisodes: Set<String> = [],
+        releaseNotifications: Set<String> = [],
+        notifiedReleases: Set<String> = [],
         libraryUpdatedAtMs: [String: Int64] = [:],
         libraryRemovedAtMs: [String: Int64] = [:],
         lastSyncedAtMs: Int64? = nil
@@ -1680,6 +1701,8 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.searchHistory = searchHistory
         self.episodeNotifications = episodeNotifications
         self.notifiedEpisodes = notifiedEpisodes
+        self.releaseNotifications = releaseNotifications
+        self.notifiedReleases = notifiedReleases
         self.libraryUpdatedAtMs = libraryUpdatedAtMs
         self.libraryRemovedAtMs = libraryRemovedAtMs
         self.lastSyncedAtMs = lastSyncedAtMs
@@ -1696,6 +1719,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
         case primarySubLanguage, secondarySubLanguage, assStyling, audioChannels
         case subtitleBackgroundColor, subtitleOutlineColor, searchHistory
         case episodeNotifications, notifiedEpisodes
+        case releaseNotifications, notifiedReleases
         case libraryUpdatedAtMs, libraryRemovedAtMs, lastSyncedAtMs
     }
 
@@ -1738,6 +1762,8 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.searchHistory = try c.decodeIfPresent([String].self, forKey: .searchHistory) ?? []
         self.episodeNotifications = try c.decodeIfPresent(Set<String>.self, forKey: .episodeNotifications) ?? []
         self.notifiedEpisodes = try c.decodeIfPresent(Set<String>.self, forKey: .notifiedEpisodes) ?? []
+        self.releaseNotifications = try c.decodeIfPresent(Set<String>.self, forKey: .releaseNotifications) ?? []
+        self.notifiedReleases = try c.decodeIfPresent(Set<String>.self, forKey: .notifiedReleases) ?? []
         self.libraryUpdatedAtMs = try c.decodeIfPresent([String: Int64].self, forKey: .libraryUpdatedAtMs) ?? [:]
         self.libraryRemovedAtMs = try c.decodeIfPresent([String: Int64].self, forKey: .libraryRemovedAtMs) ?? [:]
         self.lastSyncedAtMs = try c.decodeIfPresent(Int64.self, forKey: .lastSyncedAtMs)

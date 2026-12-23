@@ -7,6 +7,11 @@
     <key>UIBackgroundModes</key>
     <array>
         <string>audio</string>
+        <string>fetch</string>
+    </array>
+    <key>BGTaskSchedulerPermittedIdentifiers</key>
+    <array>
+        <string>com.juanix.lumenfin.release-check</string>
     </array>
     <key>LSApplicationQueriesSchemes</key>
     <array>

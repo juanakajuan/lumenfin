@@ -142,9 +142,22 @@ public struct RootTabView: View {
 
             await store.bootstrap()
             store.startSyncPollingIfNeeded()
+            Task {
+                await store.evaluateReleaseNotifications(force: false)
+            }
 
             if let addonURL = verifyOptions.addonManifestURL {
                 await store.installAddon(from: addonURL)
+            }
+        }
+        .task(id: scenePhase == .active) {
+            guard scenePhase == .active else {
+                return
+            }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30 * 60))
+                guard !Task.isCancelled else { break }
+                await store.evaluateReleaseNotifications(force: false)
             }
         }
         .task(id: inactivityMonitorKey) {
@@ -167,14 +180,24 @@ public struct RootTabView: View {
                     OrientationManager.shared.lock(presentedPlayback != nil ? .landscape : .portrait)
                 }
                 store.startSyncPollingIfNeeded()
-                if oldPhase != .active && store.isSyncSignedIn {
+                if oldPhase != .active {
+                    if store.isSyncSignedIn {
+                        Task {
+                            await store.syncNow(backgroundPoll: true)
+                        }
+                    }
                     Task {
-                        await store.syncNow(backgroundPoll: true)
+                        await store.evaluateReleaseNotifications(force: false)
                     }
                 }
             } else {
                 store.pauseSyncPolling()
                 store.flushPendingSave()
+                #if canImport(BackgroundTasks)
+                DigitalReleaseBackgroundRefresh.scheduleIfNeeded(
+                    hasPendingTargets: !store.pendingReleaseTargets().isEmpty
+                )
+                #endif
             }
         }
         .onChange(of: store.activePlayback?.id) { _, _ in

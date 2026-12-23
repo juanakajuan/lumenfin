@@ -36,6 +36,7 @@ public final class AppStore {
     public static let defaultSyncServerURL = "https://lumenfin-sync.juanix.workers.dev"
     public static let coreCinemetaManifestId = "com.linvo.cinemeta"
     private static let maxSearchHistoryCount = 12
+    private static let releaseCheckCooldownSeconds: TimeInterval = 15 * 60
 
     public private(set) var profiles: [StoredProfile] = [StoredProfile(meta: .mainDefault())]
     public private(set) var activeProfileId: ProfileId = .main
@@ -66,6 +67,8 @@ public final class AppStore {
     public private(set) var rememberedSeasons: [String: Int] = [:]
     public private(set) var episodeNotifications: Set<String> = []
     public private(set) var notifiedEpisodes: Set<String> = []
+    public private(set) var releaseNotifications: Set<String> = []
+    public private(set) var notifiedReleases: Set<String> = []
     public let downloadManager = DownloadManager()
 
     public var preferredPlayer: PreferredPlayer = .inApp {
@@ -322,6 +325,9 @@ public final class AppStore {
     @ObservationIgnored private var libraryUpdatedAtMs: [String: Int64] = [:]
     @ObservationIgnored private var libraryRemovedAtMs: [String: Int64] = [:]
     @ObservationIgnored private var lastActivityDate: Date = Date()
+    @ObservationIgnored private var lastReleaseCheckAt: Date?
+    @ObservationIgnored private var isCheckingReleaseNotifications: Bool = false
+    @ObservationIgnored private var releaseCheckGeneration: UInt64 = 0
 
     @ObservationIgnored private var libraryIndexDirty: Bool = true
     @ObservationIgnored private var cachedLibraryKeySet: Set<String> = []
@@ -1316,6 +1322,230 @@ public final class AppStore {
         #else
         _ = alerts
         _ = upcoming
+        #endif
+    }
+
+    public func releaseNotificationsEnabled(for meta: MediaMeta) -> Bool {
+        let key = DigitalReleaseNotificationEngine.libraryKey(kind: meta.kind, id: meta.id)
+        return releaseNotifications.contains(key)
+    }
+
+    public func releaseNotificationDelivered(for meta: MediaMeta) -> Bool {
+        let key = DigitalReleaseNotificationEngine.libraryKey(kind: meta.kind, id: meta.id)
+        return notifiedReleases.contains(key)
+    }
+
+    public func pendingReleaseTargets(
+        onlyKey: String? = nil
+    ) -> [DigitalReleaseNotificationEngine.ReleaseTarget] {
+        DigitalReleaseNotificationEngine.collectPendingTargets(
+            library: library,
+            history: history,
+            subscribedKeys: releaseNotifications,
+            alreadyNotifiedKeys: notifiedReleases,
+            onlyKey: onlyKey
+        )
+    }
+
+    @discardableResult
+    public func toggleReleaseNotifications(for meta: MediaMeta) async -> Bool {
+        let key = DigitalReleaseNotificationEngine.libraryKey(kind: meta.kind, id: meta.id)
+        if releaseNotifications.contains(key) {
+            releaseNotifications.remove(key)
+            notifiedReleases.remove(key)
+            scheduleSave()
+            updateReleaseBackgroundRefreshSchedule()
+            return false
+        }
+        releaseNotifications.insert(key)
+        notifiedReleases.remove(key)
+        if !isInLibrary(meta) {
+            toggleLibrary(meta)
+        }
+        scheduleSave()
+        #if canImport(UserNotifications)
+        _ = await DigitalReleaseNotificationScheduler.shared.requestAuthorizationIfNeeded()
+        #endif
+        await evaluateReleaseNotifications(onlyKey: key, force: true)
+        updateReleaseBackgroundRefreshSchedule()
+        return true
+    }
+
+    public func evaluateReleaseNotifications(onlyKey: String? = nil, force: Bool = false) async {
+        let isFullSweep = onlyKey == nil
+        if isFullSweep {
+            if isCheckingReleaseNotifications {
+                return
+            }
+            if !force,
+               let lastCheck = lastReleaseCheckAt,
+               Date().timeIntervalSince(lastCheck) < Self.releaseCheckCooldownSeconds
+            {
+                return
+            }
+        }
+
+        let targets = pendingReleaseTargets(onlyKey: onlyKey)
+        guard !targets.isEmpty else {
+            if isFullSweep {
+                lastReleaseCheckAt = Date()
+            }
+            updateReleaseBackgroundRefreshSchedule()
+            return
+        }
+
+        let capturedProfileId = activeProfileId
+        let capturedGeneration = releaseCheckGeneration
+        let addonsSnapshot = addons
+        let client = addonClient
+
+        if isFullSweep {
+            isCheckingReleaseNotifications = true
+        }
+        defer {
+            if isFullSweep && releaseCheckGeneration == capturedGeneration {
+                isCheckingReleaseNotifications = false
+            }
+        }
+
+        let available = await DigitalReleaseNotificationEngine.probeTargets(
+            targets,
+            addons: addonsSnapshot,
+            client: client
+        )
+
+        guard activeProfileId == capturedProfileId,
+              releaseCheckGeneration == capturedGeneration
+        else {
+            return
+        }
+
+        if isFullSweep {
+            lastReleaseCheckAt = Date()
+        }
+
+        let deliverable = available.filter {
+            releaseNotifications.contains($0.key) && !notifiedReleases.contains($0.key)
+        }
+
+        #if canImport(UserNotifications)
+        if !deliverable.isEmpty {
+            let deliveredKeys = await DigitalReleaseNotificationScheduler.shared.deliverAlerts(deliverable)
+            guard activeProfileId == capturedProfileId,
+                  releaseCheckGeneration == capturedGeneration
+            else {
+                return
+            }
+            if !deliveredKeys.isEmpty {
+                for key in deliveredKeys {
+                    notifiedReleases.insert(key)
+                }
+                scheduleSave()
+            }
+        }
+        #else
+        _ = deliverable
+        #endif
+
+        updateReleaseBackgroundRefreshSchedule()
+    }
+
+    private func updateReleaseBackgroundRefreshSchedule() {
+        #if canImport(BackgroundTasks)
+        DigitalReleaseBackgroundRefresh.scheduleIfNeeded(
+            hasPendingTargets: !pendingReleaseTargets().isEmpty
+        )
+        #endif
+    }
+
+    nonisolated public static func runBackgroundReleaseCheck() async {
+        await runBackgroundReleaseCheck(profileURL: nil, client: AddonClient())
+    }
+
+    nonisolated internal static func runBackgroundReleaseCheck(
+        profileURL: URL?,
+        client: AddonClient
+    ) async {
+        let resolvedURL = profileURL ?? makeProfileURL()
+        let initialStore: MultiProfileStoreData? = await withCheckedContinuation { continuation in
+            Self.profileWriter.async {
+                let data = try? Data(contentsOf: resolvedURL)
+                let decoded = data.flatMap { Self.decodeMultiProfileStore(from: $0) }
+                continuation.resume(returning: decoded)
+            }
+        }
+
+        guard let storeData = initialStore,
+              let activeProfile = storeData.profiles.first(where: { $0.id == storeData.activeProfileId })
+                  ?? storeData.profiles.first
+        else {
+            #if canImport(BackgroundTasks)
+            DigitalReleaseBackgroundRefresh.scheduleIfNeeded(hasPendingTargets: false)
+            #endif
+            return
+        }
+
+        let activeData = activeProfile.data
+        let targets = DigitalReleaseNotificationEngine.collectPendingTargets(
+            library: activeData.library,
+            history: activeData.history,
+            subscribedKeys: activeData.releaseNotifications,
+            alreadyNotifiedKeys: activeData.notifiedReleases
+        )
+        guard !targets.isEmpty else {
+            #if canImport(BackgroundTasks)
+            DigitalReleaseBackgroundRefresh.scheduleIfNeeded(hasPendingTargets: false)
+            #endif
+            return
+        }
+
+        let available = await DigitalReleaseNotificationEngine.probeTargets(
+            targets,
+            addons: activeData.addons,
+            client: client
+        )
+
+        var deliveredKeys: [String] = []
+        #if canImport(UserNotifications)
+        if !available.isEmpty {
+            deliveredKeys = await DigitalReleaseNotificationScheduler.shared.deliverAlerts(available)
+        }
+        #else
+        _ = available
+        #endif
+
+        let hasRemainingPending: Bool
+        if !deliveredKeys.isEmpty {
+            let activeProfileId = activeProfile.id
+            let deliveredSet = Set(deliveredKeys)
+            hasRemainingPending = await withCheckedContinuation { continuation in
+                Self.profileWriter.async {
+                    let latestData = try? Data(contentsOf: resolvedURL)
+                    var updatedStore = latestData.flatMap { Self.decodeMultiProfileStore(from: $0) } ?? storeData
+                    if let index = updatedStore.profiles.firstIndex(where: { $0.id == activeProfileId }) {
+                        for key in deliveredSet where updatedStore.profiles[index].data.releaseNotifications.contains(key) {
+                            updatedStore.profiles[index].data.notifiedReleases.insert(key)
+                        }
+                        Self.writeProfile(updatedStore, to: resolvedURL)
+                        let refreshed = updatedStore.profiles[index].data
+                        let remaining = DigitalReleaseNotificationEngine.collectPendingTargets(
+                            library: refreshed.library,
+                            history: refreshed.history,
+                            subscribedKeys: refreshed.releaseNotifications,
+                            alreadyNotifiedKeys: refreshed.notifiedReleases
+                        )
+                        continuation.resume(returning: !remaining.isEmpty)
+                    } else {
+                        continuation.resume(returning: false)
+                    }
+                }
+            }
+        } else {
+            hasRemainingPending = !targets.isEmpty
+        }
+
+        #if canImport(BackgroundTasks)
+        DigitalReleaseBackgroundRefresh.scheduleIfNeeded(hasPendingTargets: hasRemainingPending)
         #endif
     }
 
@@ -3005,7 +3235,7 @@ public final class AppStore {
         #endif
     }
 
-    private static func makeProfileURL() -> URL {
+    nonisolated private static func makeProfileURL() -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return base
@@ -3013,8 +3243,26 @@ public final class AppStore {
             .appendingPathComponent("profile.json", isDirectory: false)
     }
 
+    nonisolated private static func decodeMultiProfileStore(from data: Data) -> MultiProfileStoreData? {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        if let multi = try? decoder.decode(MultiProfileStoreData.self, from: data) {
+            return multi
+        }
+        if let legacy = try? decoder.decode(ProfileData.self, from: data) {
+            return MultiProfileStoreData(
+                activeProfileId: .main,
+                profiles: [StoredProfile(meta: .mainDefault(), data: legacy)]
+            )
+        }
+        return nil
+    }
+
     private func resetTransientProfileState() {
         syncGeneration &+= 1
+        releaseCheckGeneration &+= 1
+        lastReleaseCheckAt = nil
+        isCheckingReleaseNotifications = false
         syncPollTask?.cancel()
         syncPollTask = nil
         isSyncing = false
@@ -3094,6 +3342,8 @@ public final class AppStore {
             searchHistory: Array(searchHistory.prefix(Self.maxSearchHistoryCount)),
             episodeNotifications: episodeNotifications,
             notifiedEpisodes: notifiedEpisodes,
+            releaseNotifications: releaseNotifications,
+            notifiedReleases: notifiedReleases,
             libraryUpdatedAtMs: libraryUpdatedAtMs,
             libraryRemovedAtMs: libraryRemovedAtMs,
             lastSyncedAtMs: lastSyncedAtMs
@@ -3192,6 +3442,8 @@ public final class AppStore {
         searchHistory = dedupedSearch
         episodeNotifications = profile.episodeNotifications
         notifiedEpisodes = profile.notifiedEpisodes
+        releaseNotifications = profile.releaseNotifications
+        notifiedReleases = profile.notifiedReleases
 
         libraryUpdatedAtMs = profile.libraryUpdatedAtMs
         libraryRemovedAtMs = profile.libraryRemovedAtMs
@@ -3297,7 +3549,7 @@ public final class AppStore {
         }
     }
 
-    private static let profileWriter = DispatchQueue(label: "com.juanix.lumenfin.profile-writer", qos: .utility)
+    nonisolated private static let profileWriter = DispatchQueue(label: "com.juanix.lumenfin.profile-writer", qos: .utility)
 
     private func saveProfile() {
         pendingSaveTask?.cancel()

@@ -87,6 +87,10 @@ public enum L10nKey: CaseIterable, Hashable, Sendable {
     case detailsEpisodeNotifications
     case detailsEpisodeNotificationsOn
     case detailsEpisodeNotificationsOff
+    case detailsDigitalReleaseNotifications
+    case detailsDigitalReleaseNotificationsOn
+    case detailsDigitalReleaseNotificationsOff
+    case detailsDigitalReleaseAvailable
     case detailsCast
     case detailsTrailers
     case detailsEpisodes
@@ -467,6 +471,34 @@ public enum L10n {
         case (.de, .detailsEpisodeNotificationsOff): return "Episoden-Benachrichtigungen aus"
         case (.pt, .detailsEpisodeNotificationsOff): return "Notificações de episódios desativadas"
         case (.ja, .detailsEpisodeNotificationsOff): return "エピソード通知オフ"
+
+        case (.en, .detailsDigitalReleaseNotifications): return "Digital Release Notifications"
+        case (.es, .detailsDigitalReleaseNotifications): return "Avisos de estreno digital"
+        case (.fr, .detailsDigitalReleaseNotifications): return "Notifications de sortie numérique"
+        case (.de, .detailsDigitalReleaseNotifications): return "Digital-Release-Benachrichtigungen"
+        case (.pt, .detailsDigitalReleaseNotifications): return "Notificações de lançamento digital"
+        case (.ja, .detailsDigitalReleaseNotifications): return "デジタル配信通知"
+
+        case (.en, .detailsDigitalReleaseNotificationsOn): return "Digital Release Notifications On"
+        case (.es, .detailsDigitalReleaseNotificationsOn): return "Avisos de estreno digital activados"
+        case (.fr, .detailsDigitalReleaseNotificationsOn): return "Notifications de sortie numérique activées"
+        case (.de, .detailsDigitalReleaseNotificationsOn): return "Digital-Release-Benachrichtigungen ein"
+        case (.pt, .detailsDigitalReleaseNotificationsOn): return "Notificações de lançamento digital ativadas"
+        case (.ja, .detailsDigitalReleaseNotificationsOn): return "デジタル配信通知オン"
+
+        case (.en, .detailsDigitalReleaseNotificationsOff): return "Digital Release Notifications Off"
+        case (.es, .detailsDigitalReleaseNotificationsOff): return "Avisos de estreno digital desactivados"
+        case (.fr, .detailsDigitalReleaseNotificationsOff): return "Notifications de sortie numérique désactivées"
+        case (.de, .detailsDigitalReleaseNotificationsOff): return "Digital-Release-Benachrichtigungen aus"
+        case (.pt, .detailsDigitalReleaseNotificationsOff): return "Notificações de lançamento digital desativadas"
+        case (.ja, .detailsDigitalReleaseNotificationsOff): return "デジタル配信通知オフ"
+
+        case (.en, .detailsDigitalReleaseAvailable): return "Digital Release Available"
+        case (.es, .detailsDigitalReleaseAvailable): return "Estreno digital disponible"
+        case (.fr, .detailsDigitalReleaseAvailable): return "Sortie numérique disponible"
+        case (.de, .detailsDigitalReleaseAvailable): return "Digitaler Release verfügbar"
+        case (.pt, .detailsDigitalReleaseAvailable): return "Lançamento digital disponível"
+        case (.ja, .detailsDigitalReleaseAvailable): return "デジタル配信中"
 
         case (.en, .detailsCast): return "Cast"
         case (.es, .detailsCast): return "Reparto"
