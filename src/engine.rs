@@ -1,4 +1,15 @@
 use crate::store::TorrentProfile;
+
+impl TorrentProfile {
+    pub fn peer_limit(self) -> usize {
+        match self {
+            Self::Soft => 35,
+            Self::Default => 60,
+            Self::Fast => 120,
+            Self::UltraFast => 220,
+        }
+    }
+}
 use librqbit::{
     AddTorrent, AddTorrentOptions, DhtSessionConfig, ManagedTorrent, Session as RqSession,
     SessionOptions, api::TorrentIdOrHash,
@@ -237,11 +248,37 @@ impl StreamingEngine {
         Url::parse(&format!("{}/", self.endpoint())).expect("valid localhost URL")
     }
 
-    pub fn resolve_playback_url(&self, raw: &Url) -> Url {
-        if let Some(rewritten) = rewrite_local_torrent_url(raw, &self.base_url()) {
-            rewritten
-        } else {
-            raw.clone()
+    pub fn url_for_torrent(
+        &self,
+        info_hash: &str,
+        file_idx: Option<usize>,
+        trackers: &[String],
+        file_filters: &[String],
+    ) -> Url {
+        torrent_url(
+            &self.base_url(),
+            info_hash,
+            file_idx,
+            trackers,
+            file_filters,
+        )
+    }
+
+    pub fn resolve_stream_source(
+        &self,
+        source: &crate::addon::StreamSource,
+    ) -> Result<Url, String> {
+        match source {
+            crate::addon::StreamSource::Direct(url) => Ok(url.clone()),
+            crate::addon::StreamSource::Torrent {
+                info_hash,
+                file_idx,
+                trackers,
+                file_filters,
+            } => Ok(self.url_for_torrent(info_hash, *file_idx, trackers, file_filters)),
+            crate::addon::StreamSource::External(_) => {
+                Err("External streams cannot be played directly.".to_owned())
+            }
         }
     }
 
@@ -460,22 +497,11 @@ pub fn default_cache_dir() -> PathBuf {
         .join("torrents")
 }
 
-pub fn is_local_torrent_url(url: &Url) -> bool {
-    extract_torrent_route(url).is_some()
-}
-
 fn is_valid_hex_hash(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn extract_torrent_route(url: &Url) -> Option<(String, String)> {
-    if url.scheme() != "http" {
-        return None;
-    }
-    let host = url.host_str()?;
-    if host != "127.0.0.1" && host != "localhost" {
-        return None;
-    }
+fn parse_engine_torrent_path(url: &Url) -> Option<(String, String)> {
     let segs: Vec<&str> = url.path_segments()?.collect();
     match segs.as_slice() {
         ["torrent", hash, idx] if is_valid_hex_hash(hash) => {
@@ -488,16 +514,30 @@ fn extract_torrent_route(url: &Url) -> Option<(String, String)> {
     }
 }
 
-pub fn rewrite_local_torrent_url(raw: &Url, engine_base: &Url) -> Option<Url> {
-    let (hash, idx) = extract_torrent_route(raw)?;
-    let mut target = engine_base.clone();
-    target
-        .path_segments_mut()
-        .ok()?
-        .clear()
-        .extend(["torrent", hash.as_str(), idx.as_str()]);
-    target.set_query(raw.query());
-    Some(target)
+pub fn torrent_url(
+    engine_base: &Url,
+    info_hash: &str,
+    file_idx: Option<usize>,
+    trackers: &[String],
+    file_filters: &[String],
+) -> Url {
+    let idx = file_idx.map_or_else(|| "-1".to_owned(), |i| i.to_string());
+    let mut url = engine_base.clone();
+    {
+        let mut segs = url.path_segments_mut().expect("valid engine base URL");
+        segs.clear();
+        segs.extend(["torrent", &info_hash.to_ascii_lowercase(), idx.as_str()]);
+    }
+    if !trackers.is_empty() || !file_filters.is_empty() {
+        let mut qp = url.query_pairs_mut();
+        for tr in trackers {
+            qp.append_pair("tr", tr);
+        }
+        for filter in file_filters {
+            qp.append_pair("f", filter);
+        }
+    }
+    url
 }
 
 pub fn magnet_to_engine_url(magnet: &str, engine_base: &Url) -> Result<Url, String> {
@@ -528,18 +568,10 @@ pub fn magnet_to_engine_url(magnet: &str, engine_base: &Url) -> Result<Url, Stri
     }
     let hash = info_hash
         .ok_or_else(|| "Magnet link is missing a valid BitTorrent infoHash.".to_owned())?;
-    let mut out = engine_base.clone();
-    out.path_segments_mut()
-        .map_err(|_| "Invalid engine base URL.".to_owned())?
-        .clear()
-        .extend(["torrent", hash.as_str(), "-1"]);
-    if !trackers.is_empty() {
-        let mut qp = out.query_pairs_mut();
-        for tr in trackers {
-            qp.append_pair("tr", &tr);
-        }
+    if engine_base.cannot_be_a_base() {
+        return Err("Invalid engine base URL.".to_owned());
     }
-    Ok(out)
+    Ok(torrent_url(engine_base, &hash, None, &trackers, &[]))
 }
 
 fn decode_base32_btih(input: &str) -> Option<String> {
@@ -665,23 +697,7 @@ fn is_video_filename(name: &str) -> bool {
 }
 
 fn mime_for_filename(name: &str) -> &'static str {
-    let ext = Path::new(name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase);
-    match ext.as_deref() {
-        Some("mkv") => "video/x-matroska",
-        Some("mp4" | "m4v") => "video/mp4",
-        Some("webm") => "video/webm",
-        Some("avi") => "video/x-msvideo",
-        Some("mov") => "video/quicktime",
-        Some("ts" | "m2ts") => "video/mp2t",
-        Some("wmv") => "video/x-ms-wmv",
-        Some("flv") => "video/x-flv",
-        Some("mpg" | "mpeg") => "video/mpeg",
-        Some("ogv") => "video/ogg",
-        _ => "application/octet-stream",
-    }
+    crate::media_id::mime_for_path_or_url(name, "application/octet-stream")
 }
 
 fn select_target_file(
@@ -1029,7 +1045,7 @@ async fn handle_http_connection(
         return Ok(());
     }
 
-    let Some((info_hash, idx_str)) = extract_torrent_route(&full_url) else {
+    let Some((info_hash, idx_str)) = parse_engine_torrent_path(&full_url) else {
         let _ = write_simple_response(&mut write_half, "404 Not Found", "text/plain", b"Not found")
             .await;
         return Ok(());
@@ -1628,25 +1644,22 @@ mod tests {
     };
 
     #[test]
-    fn rewrites_local_torrent_and_magnet_urls() {
+    fn builds_torrent_and_magnet_engine_urls() {
         let base = Url::parse("http://127.0.0.1:41234/").unwrap();
         let hash = "0123456789abcdef0123456789abcdef01234567";
-        let local_torrent_url = Url::parse(&format!(
-            "http://127.0.0.1:11470/{hash}/2?tr=tracker%3Audp%3A%2F%2Fexample.com%3A80&f=S01E02"
-        ))
-        .unwrap();
-        let rewritten = rewrite_local_torrent_url(&local_torrent_url, &base).unwrap();
+        let built = torrent_url(
+            &base,
+            hash,
+            Some(2),
+            &["tracker:udp://example.com:80".into()],
+            &["S01E02".into()],
+        );
         assert_eq!(
-            rewritten.as_str(),
+            built.as_str(),
             format!(
                 "http://127.0.0.1:41234/torrent/{hash}/2?tr=tracker%3Audp%3A%2F%2Fexample.com%3A80&f=S01E02"
             )
         );
-        assert!(is_local_torrent_url(&local_torrent_url));
-        assert!(is_local_torrent_url(&rewritten));
-        assert!(!is_local_torrent_url(
-            &Url::parse("https://cdn.example.org/video.mp4").unwrap()
-        ));
 
         let magnet_hex = format!("magnet:?xt=urn:btih:{hash}&tr=udp://tracker.test:1337/announce");
         let resolved = magnet_to_engine_url(&magnet_hex, &base).unwrap();
@@ -1780,11 +1793,7 @@ mod tests {
         )
         .unwrap();
 
-        let client = reqwest::blocking::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(20))
-            .build()
-            .unwrap();
+        let client = crate::http::lan_no_redirect(Some(Duration::from_secs(20))).unwrap();
 
         let health = client
             .get(format!("{}/health", engine.endpoint()))
@@ -1792,11 +1801,10 @@ mod tests {
             .unwrap();
         assert_eq!(health.status(), 200);
 
-        let local_style = Url::parse(&format!(
-            "http://127.0.0.1:11470/{info_hash}/-1?peer={peer_addr}"
-        ))
-        .unwrap();
-        let stream_url = engine.resolve_playback_url(&local_style);
+        let mut stream_url = engine.url_for_torrent(&info_hash, None, &[], &[]);
+        stream_url
+            .query_pairs_mut()
+            .append_pair("peer", &peer_addr.to_string());
 
         let head = client.head(stream_url.clone()).send().unwrap();
         assert_eq!(head.status(), 200);

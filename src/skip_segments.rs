@@ -1,3 +1,4 @@
+use crate::media_id::ImdbId;
 use serde::Deserialize;
 use std::{
     collections::HashMap,
@@ -302,10 +303,7 @@ impl SkipLookupQuery {
     }
 
     pub fn is_valid_imdb_id(raw: &str) -> bool {
-        let Some(digits) = raw.strip_prefix("tt") else {
-            return false;
-        };
-        (5..=10).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+        ImdbId::parse(raw).is_some_and(|parsed| parsed.as_str() == raw)
     }
 }
 
@@ -765,12 +763,7 @@ fn shared_http_client() -> Option<&'static reqwest::blocking::Client> {
                 reqwest::header::ACCEPT,
                 reqwest::header::HeaderValue::from_static("application/json"),
             );
-            reqwest::blocking::Client::builder()
-                .timeout(SKIP_HTTP_TIMEOUT)
-                .user_agent("Lumenfin-Desktop/1.0")
-                .default_headers(headers)
-                .build()
-                .ok()
+            crate::http::external_with_headers(SKIP_HTTP_TIMEOUT, headers).ok()
         })
         .as_ref()
 }
@@ -1023,7 +1016,6 @@ fn fetch_json_outcome(
     url: &str,
     query: &[(&str, String)],
 ) -> FetchJsonOutcome {
-    use std::io::Read;
     let Ok(response) = client.get(url).query(query).send() else {
         return FetchJsonOutcome::TransientFailure;
     };
@@ -1034,19 +1026,12 @@ fn fetch_json_outcome(
     if !status.is_success() {
         return FetchJsonOutcome::ConfirmedEmpty;
     }
-    let mut bytes = Vec::new();
-    if response
-        .take((MAX_SKIP_RESPONSE_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .is_err()
-    {
+    let Ok(bytes) = crate::http::read_bounded_bytes(response, MAX_SKIP_RESPONSE_BYTES as u64)
+    else {
         return FetchJsonOutcome::TransientFailure;
-    }
+    };
     if bytes.is_empty() {
         return FetchJsonOutcome::ConfirmedEmpty;
-    }
-    if bytes.len() > MAX_SKIP_RESPONSE_BYTES {
-        return FetchJsonOutcome::TransientFailure;
     }
     FetchJsonOutcome::Payload(bytes)
 }
@@ -1678,10 +1663,7 @@ mod tests {
             }
         });
 
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(3))
-            .build()
-            .unwrap();
+        let client = crate::http::external(Duration::from_secs(3)).unwrap();
         let bases = SkipApiBases {
             intro_db: base.clone(),
             the_intro_db: base.clone(),
@@ -1731,10 +1713,7 @@ mod tests {
             }
         });
 
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(3))
-            .build()
-            .unwrap();
+        let client = crate::http::external(Duration::from_secs(3)).unwrap();
         let bases = SkipApiBases {
             intro_db: base.clone(),
             the_intro_db: base.clone(),
@@ -1787,10 +1766,7 @@ mod tests {
             }
         });
 
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(3))
-            .build()
-            .unwrap();
+        let client = crate::http::external(Duration::from_secs(3)).unwrap();
         let bases = SkipApiBases {
             intro_db: base.clone(),
             the_intro_db: base.clone(),
@@ -1847,10 +1823,7 @@ mod tests {
             }
         });
 
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(3))
-            .build()
-            .unwrap();
+        let client = crate::http::external(Duration::from_secs(3)).unwrap();
         let bases = SkipApiBases {
             intro_db: base.clone(),
             the_intro_db: base.clone(),

@@ -2168,11 +2168,7 @@ impl Session {
                     }),
             );
 
-        let has_next = entry
-            .meta
-            .videos
-            .windows(2)
-            .any(|w| w[0].id == entry.video_id);
+        let has_next = entry.meta.next_video(&entry.video_id).is_some();
         let seek_secs = self.data.seek_seconds.max(1);
         let vol = if state.muted { 0.0 } else { state.volume };
         let vol_frac = (vol / 100.0).clamp(0.0, 1.0) as f32;

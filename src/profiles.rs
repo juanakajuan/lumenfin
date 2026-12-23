@@ -3,19 +3,16 @@ use crate::{
     store::{CustomList, Data, Entry, ListMembership, PlayerPrefs, ProfilePayload},
     sync::{CloudAccountExport, SyncAccount},
 };
+use pbkdf2::pbkdf2_hmac;
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 use std::{
     collections::BTreeMap,
-    fmt,
-    fs::{self, File},
-    hint::black_box,
-    io::{BufWriter, Read, Write},
-    os::unix::fs::PermissionsExt,
+    fmt, fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
-use tempfile::NamedTempFile;
+use subtle::ConstantTimeEq;
 
 pub const MAIN_PROFILE_ID: &str = "main";
 pub const PROFILE_NAME_MAX_CHARS: usize = 32;
@@ -27,356 +24,6 @@ const PIN_HASH_ITERATIONS: u32 = 10_000;
 const PIN_HASH_MAX_ITERATIONS: u32 = 200_000;
 const PIN_SALT_LEN: usize = 16;
 const PIN_DERIVED_LEN: usize = 32;
-
-static FALLBACK_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
-
-const SHA256_INIT: [u32; 8] = [
-    0x6a09_e667,
-    0xbb67_ae85,
-    0x3c6e_f372,
-    0xa54f_f53a,
-    0x510e_527f,
-    0x9b05_688c,
-    0x1f83_d9ab,
-    0x5be0_cd19,
-];
-
-const SHA256_K: [u32; 64] = [
-    0x428a_2f98,
-    0x7137_4491,
-    0xb5c0_fbcf,
-    0xe9b5_dba5,
-    0x3956_c25b,
-    0x59f1_11f1,
-    0x923f_82a4,
-    0xab1c_5ed5,
-    0xd807_aa98,
-    0x1283_5b01,
-    0x2431_85be,
-    0x550c_7dc3,
-    0x72be_5d74,
-    0x80de_b1fe,
-    0x9bdc_06a7,
-    0xc19b_f174,
-    0xe49b_69c1,
-    0xefbe_4786,
-    0x0fc1_9dc6,
-    0x240c_a1cc,
-    0x2de9_2c6f,
-    0x4a74_84aa,
-    0x5cb0_a9dc,
-    0x76f9_88da,
-    0x983e_5152,
-    0xa831_c66d,
-    0xb003_27c8,
-    0xbf59_7fc7,
-    0xc6e0_0bf3,
-    0xd5a7_9147,
-    0x06ca_6351,
-    0x1429_2967,
-    0x27b7_0a85,
-    0x2e1b_2138,
-    0x4d2c_6dfc,
-    0x5338_0d13,
-    0x650a_7354,
-    0x766a_0abb,
-    0x81c2_c92e,
-    0x9272_2c85,
-    0xa2bf_e8a1,
-    0xa81a_664b,
-    0xc24b_8b70,
-    0xc76c_51a3,
-    0xd192_e819,
-    0xd699_0624,
-    0xf40e_3585,
-    0x106a_a070,
-    0x19a4_c116,
-    0x1e37_6c08,
-    0x2748_774c,
-    0x34b0_bcb5,
-    0x391c_0cb3,
-    0x4ed8_aa4a,
-    0x5b9c_ca4f,
-    0x682e_6ff3,
-    0x748f_82ee,
-    0x78a5_636f,
-    0x84c8_7814,
-    0x8cc7_0208,
-    0x90be_fffa,
-    0xa450_6ceb,
-    0xbef9_a3f7,
-    0xc671_78f2,
-];
-
-#[derive(Clone, Copy)]
-struct Sha256 {
-    state: [u32; 8],
-    buffer: [u8; 64],
-    buffer_len: usize,
-    total_len: u64,
-}
-
-impl Sha256 {
-    fn new() -> Self {
-        Self {
-            state: SHA256_INIT,
-            buffer: [0u8; 64],
-            buffer_len: 0,
-            total_len: 0,
-        }
-    }
-
-    fn digest(data: &[u8]) -> [u8; 32] {
-        let mut hasher = Self::new();
-        hasher.update(data);
-        hasher.finalize()
-    }
-
-    fn update(&mut self, mut data: &[u8]) {
-        self.total_len = self.total_len.wrapping_add(data.len() as u64);
-
-        if self.buffer_len > 0 {
-            let take = (64 - self.buffer_len).min(data.len());
-            self.buffer[self.buffer_len..self.buffer_len + take].copy_from_slice(&data[..take]);
-            self.buffer_len += take;
-            data = &data[take..];
-            if self.buffer_len == 64 {
-                let block = self.buffer;
-                self.compress(&block);
-                self.buffer_len = 0;
-            }
-        }
-
-        let (chunks, remainder) = data.as_chunks::<64>();
-        for block in chunks {
-            self.compress(block);
-        }
-
-        if !remainder.is_empty() {
-            self.buffer[..remainder.len()].copy_from_slice(remainder);
-            self.buffer_len = remainder.len();
-        }
-    }
-
-    fn finalize(mut self) -> [u8; 32] {
-        let bit_len = self.total_len.wrapping_mul(8);
-        self.buffer[self.buffer_len] = 0x80;
-        self.buffer_len += 1;
-
-        if self.buffer_len > 56 {
-            self.buffer[self.buffer_len..64].fill(0);
-            let block = self.buffer;
-            self.compress(&block);
-            self.buffer_len = 0;
-        }
-
-        self.buffer[self.buffer_len..56].fill(0);
-        self.buffer[56..64].copy_from_slice(&bit_len.to_be_bytes());
-        let block = self.buffer;
-        self.compress(&block);
-
-        let mut out = [0u8; 32];
-        for (idx, word) in self.state.iter().enumerate() {
-            out[idx * 4..(idx + 1) * 4].copy_from_slice(&word.to_be_bytes());
-        }
-        out
-    }
-
-    fn compress(&mut self, block: &[u8; 64]) {
-        let mut w = [0u32; 64];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([
-                block[i * 4],
-                block[i * 4 + 1],
-                block[i * 4 + 2],
-                block[i * 4 + 3],
-            ]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = h
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(SHA256_K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-
-        self.state[0] = self.state[0].wrapping_add(a);
-        self.state[1] = self.state[1].wrapping_add(b);
-        self.state[2] = self.state[2].wrapping_add(c);
-        self.state[3] = self.state[3].wrapping_add(d);
-        self.state[4] = self.state[4].wrapping_add(e);
-        self.state[5] = self.state[5].wrapping_add(f);
-        self.state[6] = self.state[6].wrapping_add(g);
-        self.state[7] = self.state[7].wrapping_add(h);
-    }
-}
-
-#[derive(Clone, Copy)]
-struct HmacSha256 {
-    inner_base: Sha256,
-    outer_base: Sha256,
-}
-
-impl HmacSha256 {
-    fn new(key: &[u8]) -> Self {
-        let mut key_block = [0u8; 64];
-        if key.len() > 64 {
-            let hashed = Sha256::digest(key);
-            key_block[..32].copy_from_slice(&hashed);
-        } else {
-            key_block[..key.len()].copy_from_slice(key);
-        }
-
-        let mut ipad = [0u8; 64];
-        let mut opad = [0u8; 64];
-        for i in 0..64 {
-            ipad[i] = key_block[i] ^ 0x36;
-            opad[i] = key_block[i] ^ 0x5c;
-        }
-
-        let mut inner_base = Sha256::new();
-        inner_base.update(&ipad);
-        let mut outer_base = Sha256::new();
-        outer_base.update(&opad);
-
-        Self {
-            inner_base,
-            outer_base,
-        }
-    }
-
-    fn mac(&self, data: &[u8]) -> [u8; 32] {
-        let mut inner = self.inner_base;
-        inner.update(data);
-        let inner_hash = inner.finalize();
-
-        let mut outer = self.outer_base;
-        outer.update(&inner_hash);
-        outer.finalize()
-    }
-
-    fn mac_two(&self, first: &[u8], second: &[u8]) -> [u8; 32] {
-        let mut inner = self.inner_base;
-        inner.update(first);
-        inner.update(second);
-        let inner_hash = inner.finalize();
-
-        let mut outer = self.outer_base;
-        outer.update(&inner_hash);
-        outer.finalize()
-    }
-}
-
-fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32, out: &mut [u8]) {
-    let hmac = HmacSha256::new(password);
-    let mut block_index = 1u32;
-
-    for chunk in out.chunks_mut(32) {
-        let mut u = hmac.mac_two(salt, &block_index.to_be_bytes());
-        let mut acc = u;
-        for _ in 1..iterations {
-            u = hmac.mac(&u);
-            for (dst, src) in acc.iter_mut().zip(u.iter()) {
-                *dst ^= *src;
-            }
-        }
-        chunk.copy_from_slice(&acc[..chunk.len()]);
-        block_index = block_index.wrapping_add(1);
-    }
-}
-
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&a, &b) in left.iter().zip(right.iter()) {
-        diff |= a ^ b;
-    }
-    black_box(diff) == 0
-}
-
-fn bytes_to_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    out
-}
-
-fn hex_nibble(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
-}
-
-fn decode_hex_array<const N: usize>(hex: &str) -> Option<[u8; N]> {
-    let bytes = hex.as_bytes();
-    if bytes.len() != N * 2 {
-        return None;
-    }
-    let mut out = [0u8; N];
-    for (idx, dst) in out.iter_mut().enumerate() {
-        let hi = hex_nibble(bytes[idx * 2])?;
-        let lo = hex_nibble(bytes[idx * 2 + 1])?;
-        *dst = (hi << 4) | lo;
-    }
-    Some(out)
-}
-
-fn fill_os_random(out: &mut [u8]) -> Result<(), String> {
-    let mut file = File::open("/dev/urandom")
-        .map_err(|_| "Cannot access OS random number generator.".to_owned())?;
-    file.read_exact(out)
-        .map_err(|_| "Cannot read OS random bytes.".to_owned())
-}
-
-fn fallback_random_8() -> [u8; 8] {
-    let seq = FALLBACK_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0u128, |d| d.as_nanos());
-    let pid = std::process::id();
-
-    let mut hasher = Sha256::new();
-    hasher.update(&seq.to_be_bytes());
-    hasher.update(&nanos.to_be_bytes());
-    hasher.update(&pid.to_be_bytes());
-    let digest = hasher.finalize();
-
-    let mut out = [0u8; 8];
-    out.copy_from_slice(&digest[..8]);
-    out
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -432,10 +79,8 @@ impl ProfileId {
 
 pub(crate) fn generate_random_hex_id(prefix: &str) -> String {
     let mut raw = [0u8; 8];
-    if fill_os_random(&mut raw).is_err() {
-        raw = fallback_random_8();
-    }
-    format!("{prefix}_{}", bytes_to_hex(&raw))
+    getrandom::fill(&mut raw).expect("OS random number generator unavailable");
+    format!("{prefix}_{}", hex::encode(raw))
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -468,13 +113,14 @@ pub struct PinHash(String);
 impl PinHash {
     pub fn from_pin(pin: &PinCode) -> Result<Self, String> {
         let mut salt = [0u8; PIN_SALT_LEN];
-        fill_os_random(&mut salt)?;
+        getrandom::fill(&mut salt)
+            .map_err(|_| "Cannot read OS random bytes.".to_owned())?;
         let mut derived = [0u8; PIN_DERIVED_LEN];
-        pbkdf2_hmac_sha256(pin.as_bytes(), &salt, PIN_HASH_ITERATIONS, &mut derived);
+        pbkdf2_hmac::<Sha256>(pin.as_bytes(), &salt, PIN_HASH_ITERATIONS, &mut derived);
         Ok(Self(format!(
             "{PIN_HASH_SCHEME}${PIN_HASH_ITERATIONS}${}${}",
-            bytes_to_hex(&salt),
-            bytes_to_hex(&derived)
+            hex::encode(salt),
+            hex::encode(derived)
         )))
     }
 
@@ -504,10 +150,12 @@ impl PinHash {
         if !(1..=PIN_HASH_MAX_ITERATIONS).contains(&iterations) {
             return Err("PIN hash iteration count is out of range.".to_owned());
         }
-        let salt = decode_hex_array::<PIN_SALT_LEN>(salt_hex)
-            .ok_or_else(|| "Invalid PIN hash salt.".to_owned())?;
-        let expected = decode_hex_array::<PIN_DERIVED_LEN>(hash_hex)
-            .ok_or_else(|| "Invalid PIN hash digest.".to_owned())?;
+        let mut salt = [0u8; PIN_SALT_LEN];
+        hex::decode_to_slice(salt_hex, &mut salt)
+            .map_err(|_| "Invalid PIN hash salt.".to_owned())?;
+        let mut expected = [0u8; PIN_DERIVED_LEN];
+        hex::decode_to_slice(hash_hex, &mut expected)
+            .map_err(|_| "Invalid PIN hash digest.".to_owned())?;
         Ok((iterations, salt, expected))
     }
 
@@ -520,8 +168,8 @@ impl PinHash {
             return false;
         };
         let mut actual = [0u8; PIN_DERIVED_LEN];
-        pbkdf2_hmac_sha256(pin.as_bytes(), &salt, iterations, &mut actual);
-        constant_time_eq(&actual, &expected)
+        pbkdf2_hmac::<Sha256>(pin.as_bytes(), &salt, iterations, &mut actual);
+        bool::from(actual.ct_eq(&expected))
     }
 
     #[cfg(test)]
@@ -832,46 +480,7 @@ pub struct AccountExport {
     pub cloud: Option<CloudAccountExport>,
 }
 
-fn export_active_profile(meta: &ProfileMeta, data: &Data) -> ExportProfileSummary {
-    ExportProfileSummary {
-        id: meta.id.clone(),
-        name: meta.name.clone(),
-        avatar_color: meta.avatar_color,
-        is_admin: meta.is_admin,
-        pin_locked: meta.has_pin(),
-        lock_timeout: meta.lock_timeout,
-        sync_account: data.sync_account.as_ref().map(ExportSyncSummary::from),
-        addons: data.addons.clone(),
-        library: data.all_saved_metas().cloned().collect(),
-        custom_lists: data.custom_lists.clone(),
-        list_items: data.list_items.clone(),
-        local_files: data.local_files.clone(),
-        history: data.history.clone(),
-        search_history: data.search_history.clone(),
-        language: data.language.clone(),
-        autoplay: data.autoplay,
-        show_spotlight: data.show_spotlight,
-        blur_unwatched: data.blur_unwatched,
-        show_player_clock: data.show_player_clock,
-        show_player_stats: data.show_player_stats,
-        skip_segments_enabled: data.skip_segments_enabled,
-        seek_seconds: data.seek_seconds,
-        player_prefs: data.player_prefs.clone(),
-    }
-}
-
-fn export_inactive_profile(
-    meta: &ProfileMeta,
-    payload: Option<&ProfilePayload>,
-) -> ExportProfileSummary {
-    let default_payload;
-    let payload = match payload {
-        Some(existing) => existing,
-        None => {
-            default_payload = ProfilePayload::default();
-            &default_payload
-        }
-    };
+fn export_profile(meta: &ProfileMeta, payload: &ProfilePayload) -> ExportProfileSummary {
     ExportProfileSummary {
         id: meta.id.clone(),
         name: meta.name.clone(),
@@ -881,12 +490,7 @@ fn export_inactive_profile(
         lock_timeout: meta.lock_timeout,
         sync_account: payload.sync_account.as_ref().map(ExportSyncSummary::from),
         addons: payload.addons.clone(),
-        library: payload
-            .saved_metas
-            .values()
-            .chain(payload.local_files.iter())
-            .cloned()
-            .collect(),
+        library: payload.all_saved_metas().cloned().collect(),
         custom_lists: payload.custom_lists.clone(),
         list_items: payload.list_items.clone(),
         local_files: payload.local_files.clone(),
@@ -909,17 +513,15 @@ pub fn build_account_export(
     cloud: Option<CloudAccountExport>,
     now_ms: i64,
 ) -> AccountExport {
+    let default_payload = ProfilePayload::default();
     let profiles = if data.profiles.is_empty() {
-        vec![export_active_profile(&ProfileMeta::main_default(), data)]
+        vec![export_profile(&ProfileMeta::main_default(), &data.active)]
     } else {
         data.profiles
             .iter()
             .map(|stored| {
-                if stored.meta.id == data.active_profile_id {
-                    export_active_profile(&stored.meta, data)
-                } else {
-                    export_inactive_profile(&stored.meta, stored.payload.as_ref())
-                }
+                let payload = data.payload(&stored.meta.id).unwrap_or(&default_payload);
+                export_profile(&stored.meta, payload)
             })
             .collect()
     };
@@ -941,21 +543,8 @@ pub fn write_account_export(dir: &Path, export: &AccountExport) -> Result<PathBu
         return Err(failure.to_owned());
     }
 
-    let mut tmp = NamedTempFile::new_in(dir).map_err(|_| failure)?;
-    tmp.as_file()
-        .set_permissions(fs::Permissions::from_mode(0o600))
-        .map_err(|_| failure)?;
-    {
-        let mut writer = BufWriter::new(&mut tmp);
-        serde_json::to_writer_pretty(&mut writer, export).map_err(|_| failure)?;
-        writer.flush().map_err(|_| failure)?;
-    }
-    tmp.as_file().sync_all().map_err(|_| failure)?;
     let target = dir.join(ACCOUNT_EXPORT_FILE);
-    tmp.persist(&target).map_err(|_| failure)?;
-    if let Ok(folder) = File::open(dir) {
-        let _ = folder.sync_all();
-    }
+    crate::media_id::write_json_atomic(&target, export, true).map_err(|_| failure)?;
     Ok(target)
 }
 
@@ -971,88 +560,18 @@ mod tests {
     use url::Url;
 
     #[test]
-    fn sha256_matches_fips_180_4_vectors() {
-        assert_eq!(
-            bytes_to_hex(&Sha256::digest(b"")),
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    fn pin_hash_verifies_existing_disk_format_vector() {
+        let salt = [0x01u8; PIN_SALT_LEN];
+        let mut derived = [0u8; PIN_DERIVED_LEN];
+        pbkdf2_hmac::<Sha256>(b"1234", &salt, 10_000, &mut derived);
+        let serialized = format!(
+            "pbkdf2_sha256$10000${}${}",
+            hex::encode(salt),
+            hex::encode(derived)
         );
-        assert_eq!(
-            bytes_to_hex(&Sha256::digest(b"abc")),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-        assert_eq!(
-            bytes_to_hex(&Sha256::digest(
-                b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
-            )),
-            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
-        );
-
-        let mut streamed = Sha256::new();
-        for chunk in b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".chunks(7) {
-            streamed.update(chunk);
-        }
-        assert_eq!(
-            bytes_to_hex(&streamed.finalize()),
-            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
-        );
-    }
-
-    #[test]
-    fn hmac_sha256_matches_rfc_4231_vectors() {
-        let key1 = [0x0bu8; 20];
-        assert_eq!(
-            bytes_to_hex(&HmacSha256::new(&key1).mac(b"Hi There")),
-            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
-        );
-
-        assert_eq!(
-            bytes_to_hex(&HmacSha256::new(b"Jefe").mac(b"what do ya want for nothing?")),
-            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
-        );
-
-        let key6 = [0xaau8; 131];
-        assert_eq!(
-            bytes_to_hex(
-                &HmacSha256::new(&key6)
-                    .mac(b"Test Using Larger Than Block-Size Key - Hash Key First")
-            ),
-            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
-        );
-    }
-
-    #[test]
-    fn pbkdf2_hmac_sha256_matches_standard_vectors() {
-        let mut out32 = [0u8; 32];
-
-        pbkdf2_hmac_sha256(b"password", b"salt", 1, &mut out32);
-        assert_eq!(
-            bytes_to_hex(&out32),
-            "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
-        );
-
-        pbkdf2_hmac_sha256(b"password", b"salt", 2, &mut out32);
-        assert_eq!(
-            bytes_to_hex(&out32),
-            "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"
-        );
-
-        pbkdf2_hmac_sha256(b"password", b"salt", 4096, &mut out32);
-        assert_eq!(
-            bytes_to_hex(&out32),
-            "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"
-        );
-
-        let mut out40 = [0u8; 40];
-        pbkdf2_hmac_sha256(
-            b"passwordPASSWORDpassword",
-            b"saltSALTsaltSALTsaltSALTsaltSALTsalt",
-            4096,
-            &mut out40,
-        );
-        assert_eq!(
-            bytes_to_hex(&out40),
-            "348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1c635518c7dac47e9"
-        );
+        let parsed: PinHash = serde_json::from_value(serde_json::json!(serialized)).unwrap();
+        assert!(parsed.verify(&PinCode::parse("1234").unwrap()));
+        assert!(!parsed.verify(&PinCode::parse("4321").unwrap()));
     }
 
     #[test]

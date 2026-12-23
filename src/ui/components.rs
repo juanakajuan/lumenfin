@@ -12,32 +12,7 @@ use std::{
     time::Duration,
 };
 
-pub fn cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
-    if a.is_ascii() && b.is_ascii() {
-        for (ba, bb) in a.bytes().zip(b.bytes()) {
-            let ord = ba.to_ascii_lowercase().cmp(&bb.to_ascii_lowercase());
-            if ord != std::cmp::Ordering::Equal {
-                return ord;
-            }
-        }
-        return a.len().cmp(&b.len());
-    }
-    let mut ca = a.chars().flat_map(char::to_lowercase);
-    let mut cb = b.chars().flat_map(char::to_lowercase);
-    loop {
-        match (ca.next(), cb.next()) {
-            (Some(x), Some(y)) => {
-                let ord = x.cmp(&y);
-                if ord != std::cmp::Ordering::Equal {
-                    return ord;
-                }
-            }
-            (None, None) => return std::cmp::Ordering::Equal,
-            (None, Some(_)) => return std::cmp::Ordering::Less,
-            (Some(_), None) => return std::cmp::Ordering::Greater,
-        }
-    }
-}
+pub use crate::media_id::cmp_ignore_case;
 
 #[derive(Default, Clone, Copy)]
 pub struct TitleHistoryAgg {

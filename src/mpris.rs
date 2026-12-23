@@ -1,3 +1,7 @@
+use crate::media_id::{
+    EpisodeInfo, format_episode_code, is_redundant_episode_title, parse_episode_from_video_id,
+    sanitize_http_url,
+};
 use std::{
     collections::HashMap,
     sync::{Arc, RwLock, mpsc as std_mpsc},
@@ -67,13 +71,6 @@ pub enum MprisCommand {
     Quit,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct EpisodeInfo {
-    season: u32,
-    episode: u32,
-    title: String,
-}
-
 fn encode_dbus_segment(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for byte in raw.as_bytes() {
@@ -95,35 +92,8 @@ pub fn track_id_for_entry(entry: &crate::store::Entry) -> String {
     format!("/org/lumenfin/track/t{kind}__{video_id}")
 }
 
-fn parse_episode_from_video_id(video_id: &str) -> Option<EpisodeInfo> {
-    let (rest, ep_str) = video_id.rsplit_once(':')?;
-    let (prefix, season_str) = rest.rsplit_once(':')?;
-    if prefix.is_empty() {
-        return None;
-    }
-    let season = season_str.parse::<u32>().ok()?;
-    let episode = ep_str.parse::<u32>().ok()?;
-    if season == 0 && episode == 0 {
-        return None;
-    }
-    Some(EpisodeInfo {
-        season,
-        episode,
-        title: String::new(),
-    })
-}
-
 fn sanitize_art_url(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > MAX_ART_URL_BYTES {
-        return None;
-    }
-    let parsed = url::Url::parse(trimmed).ok()?;
-    if matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some() {
-        Some(trimmed.to_owned())
-    } else {
-        None
-    }
+    sanitize_http_url(raw, MAX_ART_URL_BYTES)
 }
 
 fn secs_to_micros(seconds: f64) -> i64 {
@@ -159,12 +129,6 @@ fn sanitize_rate(speed: f64) -> f64 {
     }
 }
 
-fn is_redundant_episode_title(ep_title: &str, code: &str, show_name: &str) -> bool {
-    ep_title.is_empty()
-        || ep_title.eq_ignore_ascii_case(code)
-        || (!show_name.is_empty() && ep_title.eq_ignore_ascii_case(show_name))
-}
-
 impl MprisSnapshot {
     pub fn from_session(
         playing: Option<&crate::store::Entry>,
@@ -193,9 +157,9 @@ impl MprisSnapshot {
         let show_name = entry.meta.name.trim();
         let (title, artist, album) = match episode {
             Some(ep) => {
-                let code = format!("S{:02}E{:02}", ep.season, ep.episode);
+                let code = format_episode_code(ep.season, ep.episode);
                 let ep_title = ep.title.trim();
-                let title = if is_redundant_episode_title(ep_title, &code, show_name) {
+                let title = if is_redundant_episode_title(ep_title, &ep, Some(show_name)) {
                     code
                 } else {
                     format!("{code} · {ep_title}")
@@ -249,16 +213,8 @@ impl MprisSnapshot {
         } else {
             crate::store::sanitize_volume(playback_state.volume) / 100.0
         };
-        let can_go_next = entry
-            .meta
-            .videos
-            .windows(2)
-            .any(|v| v[0].id == entry.video_id);
-        let can_go_previous = entry
-            .meta
-            .videos
-            .windows(2)
-            .any(|v| v[1].id == entry.video_id);
+        let can_go_next = entry.meta.next_video(&entry.video_id).is_some();
+        let can_go_previous = entry.meta.prev_video(&entry.video_id).is_some();
         let can_seek = length_us.is_some();
 
         Self::Active(MprisMedia {

@@ -288,14 +288,7 @@ pub fn format_bytes(bytes: u64) -> String {
 
 fn http_client() -> Result<Client, String> {
     static SHARED: OnceLock<Result<Client, String>> = OnceLock::new();
-    SHARED
-        .get_or_init(|| {
-            Client::builder()
-                .connect_timeout(Duration::from_secs(20))
-                .build()
-                .map_err(|e| format!("Could not initialize download client: {e}"))
-        })
-        .clone()
+    SHARED.get_or_init(crate::http::streaming).clone()
 }
 
 pub fn download_http_to_file<F>(

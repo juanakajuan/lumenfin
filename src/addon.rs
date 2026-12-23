@@ -1,8 +1,12 @@
+use crate::{
+    http::{ReadBoundedError, is_loopback_url, read_bounded_bytes},
+    media_id::{ImdbId, contains_ascii_ignore_case},
+};
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeMap, io::Read, sync::OnceLock, time::Duration};
-use url::{Host, Url};
+use std::{collections::BTreeMap, sync::OnceLock, time::Duration};
+use url::Url;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Addon {
@@ -115,19 +119,72 @@ pub struct Video {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub season_poster: Option<String>,
 }
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StreamSource {
+    Direct(Url),
+    External(Url),
+    Torrent {
+        info_hash: String,
+        file_idx: Option<usize>,
+        trackers: Vec<String>,
+        file_filters: Vec<String>,
+    },
+}
+
+impl StreamSource {
+    pub fn is_direct(&self) -> bool {
+        matches!(self, Self::Direct(_))
+    }
+
+    pub fn is_external(&self) -> bool {
+        matches!(self, Self::External(_))
+    }
+
+    pub fn is_torrent(&self) -> bool {
+        matches!(self, Self::Torrent { .. })
+    }
+
+    pub fn direct_url(&self) -> Option<&Url> {
+        match self {
+            Self::Direct(url) => Some(url),
+            _ => None,
+        }
+    }
+
+    pub fn external_url(&self) -> Option<&Url> {
+        match self {
+            Self::External(url) => Some(url),
+            _ => None,
+        }
+    }
+
+    pub fn canonical_key(&self) -> String {
+        match self {
+            Self::Direct(url) | Self::External(url) => url.as_str().to_owned(),
+            Self::Torrent {
+                info_hash,
+                file_idx,
+                ..
+            } => {
+                let idx = file_idx.map_or_else(|| "-1".to_owned(), |i| i.to_string());
+                format!("torrent:{}:{}", info_hash.to_ascii_lowercase(), idx)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct Stream {
     pub binge_group: Option<String>,
     pub name: String,
     pub description: String,
     pub label: String,
-    pub url: Url,
-    pub external: bool,
+    pub source: StreamSource,
     pub informational: bool,
     pub headers: BTreeMap<String, String>,
     pub subtitles: Vec<Subtitle>,
 }
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Subtitle {
     pub lang: String,
     pub url: Url,
@@ -232,57 +289,11 @@ fn push_trailer_item(out: &mut Vec<TrailerItem>, item: TrailerItem) {
         out.push(item);
     }
 }
-pub(crate) fn is_loopback_url(url: &Url) -> bool {
-    match url.host() {
-        Some(Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
-        Some(Host::Ipv6(ip)) => {
-            ip.is_loopback()
-                || ip.is_unspecified()
-                || ip
-                    .to_ipv4_mapped()
-                    .is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
-        }
-        Some(Host::Domain(host)) => {
-            host.eq_ignore_ascii_case("localhost")
-                || host.to_ascii_lowercase().ends_with(".localhost")
-        }
-        None => false,
-    }
-}
-
-pub(crate) fn redirect_allowed(previous: &[Url], next: &Url) -> Result<(), &'static str> {
-    const MAX_REDIRECTS: usize = 5;
-    if previous.len() > MAX_REDIRECTS {
-        return Err("Too many redirects");
-    }
-    if !matches!(next.scheme(), "http" | "https") {
-        return Err("Unsupported redirect scheme");
-    }
-    if previous.iter().any(|u| u.scheme() == "https") && next.scheme() != "https" {
-        return Err("Blocked HTTPS-to-HTTP redirect");
-    }
-    if previous.iter().any(|u| !is_loopback_url(u)) && is_loopback_url(next) {
-        return Err("Blocked redirect to loopback host");
-    }
-    Ok(())
-}
-
 fn fetch(url: &Url) -> Result<Value, String> {
     static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
     let client = CLIENT
         .get_or_init(|| {
-            Client::builder()
-                .connect_timeout(Duration::from_secs(10))
-                .timeout(Duration::from_secs(90))
-                .redirect(reqwest::redirect::Policy::custom(
-                    |attempt| match redirect_allowed(attempt.previous(), attempt.url()) {
-                        Ok(()) => attempt.follow(),
-                        Err(reason) => attempt.error(reason),
-                    },
-                ))
-                .referer(false)
-                .user_agent("Lumenfin/0.1")
-                .build()
+            crate::http::external(Duration::from_secs(90))
                 .map_err(|_| "Cannot start HTTP client".to_owned())
         })
         .as_ref()
@@ -300,15 +311,11 @@ fn fetch(url: &Url) -> Result<Value, String> {
             response.status().as_u16()
         ));
     }
-    let mut buf = Vec::new();
     const MAX: u64 = 16 * 1024 * 1024;
-    response
-        .take(MAX + 1)
-        .read_to_end(&mut buf)
-        .map_err(|_| "Cannot read add-on response")?;
-    if buf.len() > 16 * 1024 * 1024 {
-        return Err("Add-on response too large".into());
-    }
+    let buf = read_bounded_bytes(response, MAX).map_err(|err| match err {
+        ReadBoundedError::Io => "Cannot read add-on response".to_owned(),
+        ReadBoundedError::TooLarge => "Add-on response too large".to_owned(),
+    })?;
     serde_json::from_slice(&buf).map_err(|_| "Invalid add-on response".into())
 }
 
@@ -319,7 +326,7 @@ fn manifest(input: &str) -> Result<Url, String> {
         .map(|s| format!("https://{s}"));
     let mut url =
         Url::parse(value.as_deref().unwrap_or(input)).map_err(|_| "Invalid manifest URL")?;
-    let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    let local = is_loopback_url(&url);
     if !(url.scheme() == "https" || (local && url.scheme() == "http"))
         || !url.path().ends_with("/manifest.json")
     {
@@ -407,15 +414,15 @@ impl Addon {
         Self::parse_manifest(url, &v)
     }
     pub fn is_aiostreams(&self) -> bool {
-        contains_ascii_ignore_case(&self.name, b"aiostreams")
+        contains_ascii_ignore_case(&self.name, "aiostreams")
             || self
                 .url
                 .host_str()
-                .is_some_and(|h| contains_ascii_ignore_case(h, b"aiostreams"))
+                .is_some_and(|h| contains_ascii_ignore_case(h, "aiostreams"))
             || self
                 .url
                 .path_segments()
-                .is_some_and(|mut parts| parts.any(|p| contains_ascii_ignore_case(p, b"aiostreams")))
+                .is_some_and(|mut parts| parts.any(|p| contains_ascii_ignore_case(p, "aiostreams")))
     }
 
     pub fn supports(&self, resource: &str, kind: &str, id: &str) -> bool {
@@ -510,6 +517,38 @@ impl Addon {
 impl Meta {
     pub fn video_id(&self) -> &str {
         self.default_video.as_deref().unwrap_or(&self.id)
+    }
+
+    pub fn imdb_id(&self) -> Option<ImdbId> {
+        self.imdb_id
+            .as_deref()
+            .and_then(ImdbId::parse)
+            .or_else(|| ImdbId::parse(&self.id))
+    }
+
+    pub fn is_episodic(&self) -> bool {
+        self.local.is_none()
+            && (self.kind == "series"
+                || self.kind == "anime"
+                || (self.kind != "movie" && !self.videos.is_empty()))
+    }
+
+    pub fn is_movie_candidate(&self) -> bool {
+        self.local.is_none() && !self.is_episodic() && self.videos.is_empty()
+    }
+
+    pub fn next_video(&self, video_id: &str) -> Option<&Video> {
+        self.videos
+            .windows(2)
+            .find(|w| w[0].id == video_id)
+            .map(|w| &w[1])
+    }
+
+    pub fn prev_video(&self, video_id: &str) -> Option<&Video> {
+        self.videos
+            .windows(2)
+            .find(|w| w[1].id == video_id)
+            .map(|w| &w[0])
     }
 
     fn parse(v: &Value, kind: &str) -> Option<Self> {
@@ -695,110 +734,101 @@ impl Subtitle {
         })
     }
 }
-fn parse_file_idx(v: &Value) -> Option<String> {
+fn parse_file_idx(v: &Value) -> Option<Option<usize>> {
     if v.is_null() {
-        return Some("-1".into());
+        return Some(None);
     }
     if let Some(n) = v.as_i64() {
         if n == -1 {
-            return Some("-1".into());
+            return Some(None);
         }
-        return u16::try_from(n).ok().map(|idx| idx.to_string());
+        return u16::try_from(n).ok().map(|idx| Some(usize::from(idx)));
     }
     if let Some(n) = v.as_u64() {
-        return u16::try_from(n).ok().map(|idx| idx.to_string());
+        return u16::try_from(n).ok().map(|idx| Some(usize::from(idx)));
     }
     if let Some(s) = text(v) {
         if s == "-1" {
-            return Some("-1".into());
+            return Some(None);
         }
-        return s.parse::<u16>().ok().map(|idx| idx.to_string());
+        return s.parse::<u16>().ok().map(|idx| Some(usize::from(idx)));
     }
     None
 }
 
-fn torrent(v: &Value) -> Option<Url> {
+fn torrent(v: &Value) -> Option<StreamSource> {
     let hash = v["infoHash"].as_str()?;
     if hash.len() != 40 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    let index = parse_file_idx(&v["fileIdx"])?;
-    let mut url = Url::parse(&format!(
-        "{}{}/{index}",
-        crate::server::LOCAL,
-        hash.to_ascii_lowercase()
-    ))
-    .ok()?;
-    let trackers = if v["announce"].is_array() {
+    let file_idx = parse_file_idx(&v["fileIdx"])?;
+    let trackers_val = if v["announce"].is_array() {
         &v["announce"]
     } else {
         &v["sources"]
     };
-    for value in items(trackers).filter_map(text) {
-        url.query_pairs_mut().append_pair("tr", &value);
-    }
-    let mut filters = if let Some(single) = text(&v["fileMustInclude"]) {
+    let trackers: Vec<String> = items(trackers_val).filter_map(text).collect();
+    let mut file_filters = if let Some(single) = text(&v["fileMustInclude"]) {
         vec![single]
     } else {
         strings(&v["fileMustInclude"])
     };
-    if filters.is_empty()
+    if file_filters.is_empty()
         && let Some(filename) = text(&v["behaviorHints"]["filename"])
     {
-        filters.push(filename);
+        file_filters.push(filename);
     }
-    for value in filters {
-        url.query_pairs_mut().append_pair("f", &value);
-    }
-    Some(url)
-}
-fn contains_ascii_ignore_case(haystack: &str, needle: &[u8]) -> bool {
-    let bytes = haystack.as_bytes();
-    if needle.is_empty() {
-        return true;
-    }
-    if bytes.len() < needle.len() {
-        return false;
-    }
-    bytes.windows(needle.len()).any(|w| {
-        w.iter()
-            .zip(needle)
-            .all(|(a, b)| a.to_ascii_lowercase() == *b)
+    Some(StreamSource::Torrent {
+        info_hash: hash.to_ascii_lowercase(),
+        file_idx,
+        trackers,
+        file_filters,
     })
 }
-
 impl Stream {
+    pub fn is_external(&self) -> bool {
+        self.source.is_external()
+    }
+
+    pub fn direct_url(&self) -> Option<&Url> {
+        self.source.direct_url()
+    }
+
+    pub fn external_url(&self) -> Option<&Url> {
+        self.source.external_url()
+    }
+
     pub fn is_torbox(&self) -> bool {
-        contains_ascii_ignore_case(&self.label, b"torbox")
-            || contains_ascii_ignore_case(&self.label, b"tor box")
-            || self
-                .url
-                .host_str()
-                .is_some_and(|h| h == "torbox.app" || h.ends_with(".torbox.app"))
-            || self
-                .url
-                .path_segments()
-                .is_some_and(|mut parts| parts.any(|p| p.eq_ignore_ascii_case("torbox")))
+        let url = self
+            .source
+            .direct_url()
+            .or_else(|| self.source.external_url());
+        contains_ascii_ignore_case(&self.label, "torbox")
+            || contains_ascii_ignore_case(&self.label, "tor box")
+            || url.is_some_and(|u| {
+                u.host_str()
+                    .is_some_and(|h| h == "torbox.app" || h.ends_with(".torbox.app"))
+                    || u.path_segments()
+                        .is_some_and(|mut parts| parts.any(|p| p.eq_ignore_ascii_case("torbox")))
+            })
     }
     pub fn is_playable_release_stream(&self) -> bool {
-        !self.external && !self.informational
+        !self.is_external() && !self.informational
     }
 
     pub fn can_continue(&self, group: &str) -> bool {
-        !self.external
-            && !self.url.as_str().starts_with(crate::server::LOCAL)
-            && self.binge_group.as_deref() == Some(group)
+        self.source.is_direct() && self.binge_group.as_deref() == Some(group)
     }
 
     fn parse(v: &Value) -> Option<Self> {
-        let (url, external) = http(&v["url"])
+        let source = http(&v["url"])
+            .map(StreamSource::Direct)
             .or_else(|| torrent(v))
-            .map(|u| (u, false))
             .or_else(|| {
                 http(&v["externalUrl"])
                     .or_else(|| http(&v["playerFrameUrl"]))
                     .or_else(|| youtube(&v["ytId"]))
-                    .map(|u| (u, true))
+                    .map(StreamSource::External)
             })?;
         let mut headers = BTreeMap::new();
         if let Some(request) = v["behaviorHints"]["proxyHeaders"]["request"].as_object() {
@@ -810,7 +840,7 @@ impl Stream {
             }
         }
         let mut name = text(&v["name"]).unwrap_or_else(|| "Play".into());
-        if v["infoHash"].is_string() && !v["url"].is_string() {
+        if source.is_torrent() {
             name = format!("P2P Torrent · {name}");
         }
         let description = text(&v["description"])
@@ -831,8 +861,7 @@ impl Stream {
             name,
             description,
             label,
-            url,
-            external,
+            source,
             informational,
             headers,
             subtitles: items(&v["subtitles"]).filter_map(Subtitle::parse).collect(),
@@ -975,16 +1004,25 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            stream.url.as_str(),
-            format!("http://127.0.0.1:11470/{hash}/-1?tr=tracker%3Ahttp%3A%2F%2Ftest%2F&f=A+B")
+            stream.source,
+            StreamSource::Torrent {
+                info_hash: hash.to_owned(),
+                file_idx: None,
+                trackers: vec!["tracker:http://test/".into()],
+                file_filters: vec!["A B".into()],
+            }
         );
         assert!(Stream::parse(&json!({"infoHash":"invalid"})).is_none());
-        assert!(
+        assert_eq!(
             Stream::parse(&json!({"infoHash":hash,"fileIdx":2}))
                 .unwrap()
-                .url
-                .path()
-                .ends_with("/2")
+                .source,
+            StreamSource::Torrent {
+                info_hash: hash.to_owned(),
+                file_idx: Some(2),
+                trackers: vec![],
+                file_filters: vec![],
+            }
         );
     }
     #[test]
@@ -1037,9 +1075,12 @@ mod tests {
         let result = addon.streams("series", id).unwrap();
         serve.join().unwrap();
         let s = &result[0];
-        assert!(!s.external);
+        assert!(!s.is_external());
         assert!(s.label.contains("TorBox"));
-        assert_eq!(s.url.as_str(), "https://nightly.example/play?id=1%2F2");
+        assert_eq!(
+            s.direct_url().map(Url::as_str),
+            Some("https://nightly.example/play?id=1%2F2")
+        );
         assert_eq!(s.headers["Referer"], "https://example.org/");
         assert_eq!(s.subtitles[0].lang, "eng");
     }
@@ -1120,8 +1161,13 @@ mod tests {
         .unwrap();
         assert_eq!(s_str.name, "P2P Torrent · 4K");
         assert_eq!(
-            s_str.url.as_str(),
-            format!("http://127.0.0.1:11470/{hash}/-1?f=S01E02.*1080p")
+            s_str.source,
+            StreamSource::Torrent {
+                info_hash: hash.to_owned(),
+                file_idx: None,
+                trackers: vec![],
+                file_filters: vec!["S01E02.*1080p".into()],
+            }
         );
 
         let s_num_str = Stream::parse(&json!({
@@ -1131,8 +1177,13 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            s_num_str.url.as_str(),
-            format!("http://127.0.0.1:11470/{hash}/7?f=Show.S01E07.mkv")
+            s_num_str.source,
+            StreamSource::Torrent {
+                info_hash: hash.to_owned(),
+                file_idx: Some(7),
+                trackers: vec![],
+                file_filters: vec!["Show.S01E07.mkv".into()],
+            }
         );
 
         let s_neg_str = Stream::parse(&json!({
@@ -1140,7 +1191,15 @@ mod tests {
             "fileIdx": "-1"
         }))
         .unwrap();
-        assert!(s_neg_str.url.path().ends_with("/-1"));
+        assert_eq!(
+            s_neg_str.source,
+            StreamSource::Torrent {
+                info_hash: hash.to_owned(),
+                file_idx: None,
+                trackers: vec![],
+                file_filters: vec![],
+            }
+        );
 
         assert!(Stream::parse(&json!({"infoHash": hash, "fileIdx": -2})).is_none());
         assert!(Stream::parse(&json!({"infoHash": hash, "fileIdx": "abc"})).is_none());
@@ -1197,6 +1256,7 @@ mod tests {
 
     #[test]
     fn redirect_policy_blocks_downgrades_ssrf_and_excess_hops() {
+        use crate::http::redirect_allowed;
         let ext_https = Url::parse("https://addon.example/manifest.json").unwrap();
         let ext_https_2 = Url::parse("https://cdn.example/manifest.json").unwrap();
         let ext_http = Url::parse("http://cdn.example/manifest.json").unwrap();

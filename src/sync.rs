@@ -1,14 +1,14 @@
 use crate::{
     addon::Meta,
     store::{
-        CustomList, Data, Entry, LIST_FOLLOWING, LIST_WATCH_LATER, ListMembership,
+        CustomList, Data, Entry, ListMembership, classify_legacy_library_target,
         is_builtin_list_id, library_key, list_item_key,
     },
 };
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{io::Read, sync::OnceLock, time::Duration};
+use std::{sync::OnceLock, time::Duration};
 use url::Url;
 
 pub const DEFAULT_SYNC_URL: &str = "https://lumenfin-sync.juanix.workers.dev";
@@ -234,10 +234,6 @@ pub struct MergeSummary {
     pub list_items_removed: usize,
 }
 
-fn is_loopback_host(host: Option<&str>) -> bool {
-    matches!(host, Some("127.0.0.1" | "localhost" | "[::1]"))
-}
-
 pub fn normalize_server_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -259,7 +255,7 @@ pub fn normalize_server_url(raw: &str) -> Result<String, String> {
     let host = parsed.host_str();
     match parsed.scheme() {
         "https" if host.is_some() => {}
-        "http" if is_loopback_host(host) => {}
+        "http" if crate::http::is_loopback_url(&parsed) => {}
         "http" => {
             return Err(
                 "Use https:// for remote sync servers (http:// is allowed only for localhost)."
@@ -321,100 +317,11 @@ fn extract_api_error(val: &Value) -> Option<String> {
     sanitize_api_error(raw)
 }
 
-fn parse_json_response<T: DeserializeOwned>(bytes: &[u8], status_ok: bool) -> Result<T, String> {
-    if !status_ok {
-        if let Ok(val) = serde_json::from_slice::<Value>(bytes)
-            && let Some(msg) = extract_api_error(&val)
-        {
-            return Err(msg);
-        }
-        return Err(FAILURE.to_owned());
-    }
-    if let Ok(val) = serde_json::from_slice::<Value>(bytes) {
-        if let Some(msg) = extract_api_error(&val) {
-            return Err(msg);
-        }
-        return serde_json::from_value(val).map_err(|_| FAILURE.to_owned());
-    }
-    Err(FAILURE.to_owned())
-}
-
-fn shared_client(loopback: bool) -> Result<Client, String> {
-    static REMOTE: OnceLock<Result<Client, String>> = OnceLock::new();
-    static LOOPBACK: OnceLock<Result<Client, String>> = OnceLock::new();
-    let slot = if loopback { &LOOPBACK } else { &REMOTE };
-    slot.get_or_init(|| {
-        let mut builder = Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none());
-        if loopback {
-            builder = builder.no_proxy();
-        }
-        builder.build().map_err(|_| FAILURE.to_owned())
-    })
-    .clone()
-}
-
-fn client_for(base_url: &str) -> Result<Client, String> {
-    let loopback = Url::parse(base_url).is_ok_and(|u| is_loopback_host(u.host_str()));
-    shared_client(loopback)
-}
-
-fn send_json<T: DeserializeOwned>(req: RequestBuilder) -> Result<T, String> {
-    let res = req.send().map_err(|_| FAILURE.to_owned())?;
-    let status_ok = res.status().is_success();
-    let mut buf = Vec::new();
-    res.take(MAX_SYNC_BYTES + 1)
-        .read_to_end(&mut buf)
-        .map_err(|_| FAILURE.to_owned())?;
-    if buf.len() as u64 > MAX_SYNC_BYTES {
-        return Err(FAILURE.to_owned());
-    }
-    parse_json_response(&buf, status_ok)
-}
-
-fn send_empty(req: RequestBuilder) -> Result<(), String> {
-    let res = req.send().map_err(|_| FAILURE.to_owned())?;
-    let status_ok = res.status().is_success();
-    let mut buf = Vec::new();
-    res.take(MAX_SYNC_BYTES + 1)
-        .read_to_end(&mut buf)
-        .map_err(|_| FAILURE.to_owned())?;
-    if buf.len() as u64 > MAX_SYNC_BYTES {
-        return Err(FAILURE.to_owned());
-    }
-    if !status_ok {
-        if let Ok(val) = serde_json::from_slice::<Value>(&buf)
-            && let Some(msg) = extract_api_error(&val)
-        {
-            return Err(msg);
-        }
-        return Err(FAILURE.to_owned());
-    }
-    if !buf.is_empty()
-        && let Ok(val) = serde_json::from_slice::<Value>(&buf)
-        && let Some(msg) = extract_api_error(&val)
-    {
-        return Err(msg);
-    }
-    Ok(())
-}
-
-fn require_token(account: &SyncAccount) -> Result<&str, String> {
-    let token = account.token.trim();
-    if token.is_empty() {
-        return Err("Sign in to your sync account first.".to_owned());
-    }
-    Ok(token)
-}
-
-pub fn register(
-    server_url: &str,
+pub fn validate_registration(
     email: &str,
     password: &str,
     confirm_password: &str,
-) -> Result<SyncAccount, String> {
-    let base = normalize_server_url(server_url)?;
+) -> Result<String, String> {
     let email = normalize_email(email)?;
     if password.len() < 8 {
         return Err("Password must be at least 8 characters.".to_owned());
@@ -422,132 +329,14 @@ pub fn register(
     if password != confirm_password {
         return Err("Passwords do not match.".to_owned());
     }
-    let body = serde_json::to_vec(&json!({
-        "email": email,
-        "password": password,
-        "confirm_password": confirm_password,
-    }))
-    .map_err(|_| FAILURE.to_owned())?;
-    let auth: AuthResponse = send_json(
-        client_for(&base)?
-            .post(format!("{base}/v1/auth/register"))
-            .header("Content-Type", "application/json")
-            .body(body),
-    )?;
-    if auth.token.trim().is_empty() || auth.account.id.trim().is_empty() {
-        return Err(FAILURE.to_owned());
-    }
-    Ok(SyncAccount {
-        server_url: base,
-        account_id: auth.account.id,
-        email: auth.account.email,
-        token: auth.token,
-        cursor: 0,
-        last_synced_at_ms: 0,
-    })
+    Ok(email)
 }
 
-pub fn login(server_url: &str, email: &str, password: &str) -> Result<SyncAccount, String> {
-    let base = normalize_server_url(server_url)?;
-    let email = normalize_email(email)?;
-    if password.is_empty() {
-        return Err("Enter your password.".to_owned());
-    }
-    let body = serde_json::to_vec(&json!({
-        "email": email,
-        "password": password,
-    }))
-    .map_err(|_| FAILURE.to_owned())?;
-    let auth: AuthResponse = send_json(
-        client_for(&base)?
-            .post(format!("{base}/v1/auth/login"))
-            .header("Content-Type", "application/json")
-            .body(body),
-    )?;
-    if auth.token.trim().is_empty() || auth.account.id.trim().is_empty() {
-        return Err(FAILURE.to_owned());
-    }
-    Ok(SyncAccount {
-        server_url: base,
-        account_id: auth.account.id,
-        email: auth.account.email,
-        token: auth.token,
-        cursor: 0,
-        last_synced_at_ms: 0,
-    })
-}
-
-pub fn logout(account: &SyncAccount) -> Result<(), String> {
-    let base = normalize_server_url(&account.server_url)?;
-    let token = require_token(account)?;
-    send_empty(
-        client_for(&base)?
-            .post(format!("{base}/v1/auth/logout"))
-            .header("Authorization", format!("Bearer {token}")),
-    )
-}
-
-pub fn push_progress(
-    account: &SyncAccount,
-    record: &ProgressRecord,
-) -> Result<ProgressPutResponse, String> {
-    let base = normalize_server_url(&account.server_url)?;
-    let token = require_token(account)?;
-    let body = serde_json::to_vec(record).map_err(|_| FAILURE.to_owned())?;
-    send_json(
-        client_for(&base)?
-            .put(format!("{base}/v1/sync/progress"))
-            .header("Authorization", format!("Bearer {token}"))
-            .header("Content-Type", "application/json")
-            .body(body),
-    )
-}
-
-pub fn push_batch(
-    account: &SyncAccount,
-    progress: &[ProgressRecord],
-    library: &[LibraryRecord],
-    lists: &[ListRecord],
-    list_items: &[ListItemRecord],
-) -> Result<SyncPushResponse, String> {
-    let base = normalize_server_url(&account.server_url)?;
-    let token = require_token(account)?;
-    let body = serde_json::to_vec(&json!({
-        "progress": progress,
-        "library": library,
-        "lists": lists,
-        "list_items": list_items,
-    }))
-    .map_err(|_| FAILURE.to_owned())?;
-    send_json(
-        client_for(&base)?
-            .post(format!("{base}/v1/sync/push"))
-            .header("Authorization", format!("Bearer {token}"))
-            .header("Content-Type", "application/json")
-            .body(body),
-    )
-}
-
-pub fn pull_since(account: &SyncAccount, since: i64) -> Result<SyncPullResponse, String> {
-    let base = normalize_server_url(&account.server_url)?;
-    let token = require_token(account)?;
-    send_json(
-        client_for(&base)?
-            .get(format!("{base}/v1/sync/pull"))
-            .query(&[("since", since.max(0))])
-            .header("Authorization", format!("Bearer {token}")),
-    )
-}
-
-pub fn change_password(
-    account: &SyncAccount,
+pub fn validate_password_change(
     current_password: &str,
     new_password: &str,
     confirm_password: &str,
-    revoke_other_sessions: bool,
-) -> Result<ChangePasswordResponse, String> {
-    let base = normalize_server_url(&account.server_url)?;
-    let token = require_token(account)?;
+) -> Result<(), String> {
     if current_password.is_empty() {
         return Err("Enter your current password.".to_owned());
     }
@@ -566,99 +355,317 @@ pub fn change_password(
     if new_password == current_password {
         return Err("New password must be different from your current password.".to_owned());
     }
-    let body = serde_json::to_vec(&json!({
-        "current_password": current_password,
-        "new_password": new_password,
-        "confirm_password": confirm_password,
-        "revoke_other_sessions": revoke_other_sessions,
-    }))
-    .map_err(|_| FAILURE.to_owned())?;
-    send_json(
-        client_for(&base)?
-            .post(format!("{base}/v1/auth/password"))
-            .header("Authorization", format!("Bearer {token}"))
-            .header("Content-Type", "application/json")
-            .body(body),
+    Ok(())
+}
+
+fn shared_client(loopback: bool) -> Result<Client, String> {
+    static REMOTE: OnceLock<Result<Client, String>> = OnceLock::new();
+    static LOOPBACK: OnceLock<Result<Client, String>> = OnceLock::new();
+    let slot = if loopback { &LOOPBACK } else { &REMOTE };
+    slot.get_or_init(|| {
+        crate::http::no_redirect(REQUEST_TIMEOUT, loopback).map_err(|_| FAILURE.to_owned())
+    })
+    .clone()
+}
+
+fn client_for(base_url: &str) -> Result<Client, String> {
+    let loopback = Url::parse(base_url).is_ok_and(|u| crate::http::is_loopback_url(&u));
+    shared_client(loopback)
+}
+
+struct SyncClient {
+    client: Client,
+    base: String,
+    token: Option<String>,
+}
+
+impl SyncClient {
+    fn unauthenticated(server_url: &str) -> Result<Self, String> {
+        let base = normalize_server_url(server_url)?;
+        let client = client_for(&base)?;
+        Ok(Self {
+            client,
+            base,
+            token: None,
+        })
+    }
+
+    fn from_account(account: &SyncAccount) -> Result<Self, String> {
+        let base = normalize_server_url(&account.server_url)?;
+        let token = require_token(account)?.to_owned();
+        let client = client_for(&base)?;
+        Ok(Self {
+            client,
+            base,
+            token: Some(token),
+        })
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+
+    fn authed(&self, req: RequestBuilder) -> RequestBuilder {
+        match &self.token {
+            Some(token) => req.header("Authorization", format!("Bearer {token}")),
+            None => req,
+        }
+    }
+
+    fn read_checked_response(req: RequestBuilder) -> Result<Vec<u8>, String> {
+        let res = req.send().map_err(|_| FAILURE.to_owned())?;
+        let status_ok = res.status().is_success();
+        let buf = crate::http::read_bounded_bytes(res, MAX_SYNC_BYTES)
+            .map_err(|_| FAILURE.to_owned())?;
+        if !status_ok {
+            if let Ok(val) = serde_json::from_slice::<Value>(&buf)
+                && let Some(msg) = extract_api_error(&val)
+            {
+                return Err(msg);
+            }
+            return Err(FAILURE.to_owned());
+        }
+        if !buf.is_empty()
+            && let Ok(val) = serde_json::from_slice::<Value>(&buf)
+            && let Some(msg) = extract_api_error(&val)
+        {
+            return Err(msg);
+        }
+        Ok(buf)
+    }
+
+    fn send_json<T: DeserializeOwned>(&self, req: RequestBuilder) -> Result<T, String> {
+        let buf = Self::read_checked_response(self.authed(req))?;
+        serde_json::from_slice(&buf).map_err(|_| FAILURE.to_owned())
+    }
+
+    fn send_empty(&self, req: RequestBuilder) -> Result<(), String> {
+        Self::read_checked_response(self.authed(req))?;
+        Ok(())
+    }
+
+    fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {
+        self.send_json(self.client.get(self.url(path)))
+    }
+
+    fn get_query<T: DeserializeOwned, Q: Serialize + ?Sized>(
+        &self,
+        path: &str,
+        query: &Q,
+    ) -> Result<T, String> {
+        self.send_json(self.client.get(self.url(path)).query(query))
+    }
+
+    fn post_json<T: DeserializeOwned, B: Serialize>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<T, String> {
+        let encoded = serde_json::to_vec(body).map_err(|_| FAILURE.to_owned())?;
+        self.send_json(
+            self.client
+                .post(self.url(path))
+                .header("Content-Type", "application/json")
+                .body(encoded),
+        )
+    }
+
+    fn post_no_body<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {
+        self.send_json(self.client.post(self.url(path)))
+    }
+
+    fn post_empty(&self, path: &str) -> Result<(), String> {
+        self.send_empty(self.client.post(self.url(path)))
+    }
+
+    fn put_json<T: DeserializeOwned, B: Serialize>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<T, String> {
+        let encoded = serde_json::to_vec(body).map_err(|_| FAILURE.to_owned())?;
+        self.send_json(
+            self.client
+                .put(self.url(path))
+                .header("Content-Type", "application/json")
+                .body(encoded),
+        )
+    }
+
+    fn delete<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {
+        self.send_json(self.client.delete(self.url(path)))
+    }
+
+    fn delete_json_empty<B: Serialize>(&self, path: &str, body: &B) -> Result<(), String> {
+        let encoded = serde_json::to_vec(body).map_err(|_| FAILURE.to_owned())?;
+        self.send_empty(
+            self.client
+                .delete(self.url(path))
+                .header("Content-Type", "application/json")
+                .body(encoded),
+        )
+    }
+}
+
+fn require_token(account: &SyncAccount) -> Result<&str, String> {
+    let token = account.token.trim();
+    if token.is_empty() {
+        return Err("Sign in to your sync account first.".to_owned());
+    }
+    Ok(token)
+}
+
+pub fn register(
+    server_url: &str,
+    email: &str,
+    password: &str,
+    confirm_password: &str,
+) -> Result<SyncAccount, String> {
+    let api = SyncClient::unauthenticated(server_url)?;
+    let email = validate_registration(email, password, confirm_password)?;
+    let auth: AuthResponse = api.post_json(
+        "/v1/auth/register",
+        &json!({
+            "email": email,
+            "password": password,
+            "confirm_password": confirm_password,
+        }),
+    )?;
+    if auth.token.trim().is_empty() || auth.account.id.trim().is_empty() {
+        return Err(FAILURE.to_owned());
+    }
+    Ok(SyncAccount {
+        server_url: api.base,
+        account_id: auth.account.id,
+        email: auth.account.email,
+        token: auth.token,
+        cursor: 0,
+        last_synced_at_ms: 0,
+    })
+}
+
+pub fn login(server_url: &str, email: &str, password: &str) -> Result<SyncAccount, String> {
+    let api = SyncClient::unauthenticated(server_url)?;
+    let email = normalize_email(email)?;
+    if password.is_empty() {
+        return Err("Enter your password.".to_owned());
+    }
+    let auth: AuthResponse = api.post_json(
+        "/v1/auth/login",
+        &json!({
+            "email": email,
+            "password": password,
+        }),
+    )?;
+    if auth.token.trim().is_empty() || auth.account.id.trim().is_empty() {
+        return Err(FAILURE.to_owned());
+    }
+    Ok(SyncAccount {
+        server_url: api.base,
+        account_id: auth.account.id,
+        email: auth.account.email,
+        token: auth.token,
+        cursor: 0,
+        last_synced_at_ms: 0,
+    })
+}
+
+pub fn logout(account: &SyncAccount) -> Result<(), String> {
+    SyncClient::from_account(account)?.post_empty("/v1/auth/logout")
+}
+
+pub fn push_progress(
+    account: &SyncAccount,
+    record: &ProgressRecord,
+) -> Result<ProgressPutResponse, String> {
+    SyncClient::from_account(account)?.put_json("/v1/sync/progress", record)
+}
+
+pub fn push_batch(
+    account: &SyncAccount,
+    progress: &[ProgressRecord],
+    library: &[LibraryRecord],
+    lists: &[ListRecord],
+    list_items: &[ListItemRecord],
+) -> Result<SyncPushResponse, String> {
+    SyncClient::from_account(account)?.post_json(
+        "/v1/sync/push",
+        &json!({
+            "progress": progress,
+            "library": library,
+            "lists": lists,
+            "list_items": list_items,
+        }),
+    )
+}
+
+pub fn pull_since(account: &SyncAccount, since: i64) -> Result<SyncPullResponse, String> {
+    SyncClient::from_account(account)?.get_query("/v1/sync/pull", &[("since", since.max(0))])
+}
+
+pub fn change_password(
+    account: &SyncAccount,
+    current_password: &str,
+    new_password: &str,
+    confirm_password: &str,
+    revoke_other_sessions: bool,
+) -> Result<ChangePasswordResponse, String> {
+    let api = SyncClient::from_account(account)?;
+    validate_password_change(current_password, new_password, confirm_password)?;
+    api.post_json(
+        "/v1/auth/password",
+        &json!({
+            "current_password": current_password,
+            "new_password": new_password,
+            "confirm_password": confirm_password,
+            "revoke_other_sessions": revoke_other_sessions,
+        }),
     )
 }
 
 pub fn list_sessions(account: &SyncAccount) -> Result<Vec<SessionInfo>, String> {
-    let base = normalize_server_url(&account.server_url)?;
-    let token = require_token(account)?;
-    let response: SessionsListResponse = send_json(
-        client_for(&base)?
-            .get(format!("{base}/v1/auth/sessions"))
-            .header("Authorization", format!("Bearer {token}")),
-    )?;
+    let response: SessionsListResponse =
+        SyncClient::from_account(account)?.get("/v1/auth/sessions")?;
     Ok(response.sessions)
 }
 
 pub fn revoke_other_sessions(account: &SyncAccount) -> Result<RevokeSessionsResponse, String> {
-    let base = normalize_server_url(&account.server_url)?;
-    let token = require_token(account)?;
-    send_json(
-        client_for(&base)?
-            .delete(format!("{base}/v1/auth/sessions"))
-            .header("Authorization", format!("Bearer {token}")),
-    )
+    SyncClient::from_account(account)?.delete("/v1/auth/sessions")
 }
 
 pub fn revoke_session(
     account: &SyncAccount,
     session_id: &str,
 ) -> Result<RevokeSessionResponse, String> {
-    let base = normalize_server_url(&account.server_url)?;
-    let token = require_token(account)?;
+    let api = SyncClient::from_account(account)?;
     if session_id.len() != 24 || !session_id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("Invalid session ID.".to_owned());
     }
     let normalized_id = session_id.to_ascii_lowercase();
-    send_json(
-        client_for(&base)?
-            .delete(format!("{base}/v1/auth/sessions/{normalized_id}"))
-            .header("Authorization", format!("Bearer {token}")),
-    )
+    api.delete(&format!("/v1/auth/sessions/{normalized_id}"))
 }
 
 pub fn clear_cloud_history(account: &SyncAccount) -> Result<ClearHistoryResponse, String> {
-    let base = normalize_server_url(&account.server_url)?;
-    let token = require_token(account)?;
-    send_json(
-        client_for(&base)?
-            .post(format!("{base}/v1/sync/history/clear"))
-            .header("Authorization", format!("Bearer {token}")),
-    )
+    SyncClient::from_account(account)?.post_no_body("/v1/sync/history/clear")
 }
 
 pub fn export_cloud_account(account: &SyncAccount) -> Result<CloudAccountExport, String> {
-    let base = normalize_server_url(&account.server_url)?;
-    let token = require_token(account)?;
-    send_json(
-        client_for(&base)?
-            .get(format!("{base}/v1/account/export"))
-            .header("Authorization", format!("Bearer {token}")),
-    )
+    SyncClient::from_account(account)?.get("/v1/account/export")
 }
 
 pub fn delete_account(account: &SyncAccount, password: &str) -> Result<(), String> {
-    let base = normalize_server_url(&account.server_url)?;
-    let token = require_token(account)?;
+    let api = SyncClient::from_account(account)?;
     if password.is_empty() {
         return Err("Enter your password to confirm account deletion.".to_owned());
     }
     if password.len() > 128 {
         return Err("Password is too long.".to_owned());
     }
-    let body = serde_json::to_vec(&json!({
-        "password": password,
-    }))
-    .map_err(|_| FAILURE.to_owned())?;
-    send_empty(
-        client_for(&base)?
-            .delete(format!("{base}/v1/account"))
-            .header("Authorization", format!("Bearer {token}"))
-            .header("Content-Type", "application/json")
-            .body(body),
+    api.delete_json_empty(
+        "/v1/account",
+        &json!({
+            "password": password,
+        }),
     )
 }
 
@@ -673,7 +680,7 @@ fn secs_to_ms(secs: f64) -> u64 {
 fn sanitize_poster(poster: Option<String>) -> Option<String> {
     poster.filter(|s| {
         Url::parse(s).is_ok_and(|u| {
-            u.scheme() == "https" || (u.scheme() == "http" && is_loopback_host(u.host_str()))
+            u.scheme() == "https" || (u.scheme() == "http" && crate::http::is_loopback_url(&u))
         })
     })
 }
@@ -867,20 +874,11 @@ pub fn merge_remote(
                 existing.updated_at_ms = rec.updated_at_ms;
                 summary.lists_updated += 1;
                 if became_removed {
-                    let mut affected = Vec::new();
-                    for item in data.list_items.values_mut() {
-                        if item.list_id == list_id
-                            && !item.removed
-                            && item.updated_at_ms <= removed_ts
-                        {
-                            item.removed = true;
-                            item.updated_at_ms = removed_ts;
-                            affected.push((item.kind.clone(), item.meta_id.clone()));
-                        }
-                    }
-                    for (kind, meta_id) in affected {
-                        data.prune_saved_meta_if_orphaned(&kind, &meta_id);
-                    }
+                    data.tombstone_list_items_for_deleted_list(
+                        &list_id,
+                        removed_ts,
+                        Some(removed_ts),
+                    );
                 }
             }
         } else {
@@ -1044,27 +1042,14 @@ pub fn merge_remote(
                 continue;
             }
             let is_series = rec.kind == "series" || rec.kind == "anime";
-            let target_list = if is_series
-                && (data
-                    .history
-                    .iter()
-                    .any(|entry| entry.meta.kind == rec.kind && entry.meta.id == rec.meta_id)
-                    || data
-                        .episode_notifications
-                        .contains(&library_key(&rec.kind, &rec.meta_id)))
-            {
-                LIST_FOLLOWING
-            } else if !is_series
-                && data.history.iter().any(|entry| {
-                    entry.watched
-                        && entry.meta.kind == rec.kind
-                        && (entry.video_id == rec.meta_id || entry.meta.id == rec.meta_id)
-                })
-            {
-                crate::store::LIST_FAVORITES
-            } else {
-                LIST_WATCH_LATER
-            };
+            let target_list = classify_legacy_library_target(
+                &rec.kind,
+                &rec.meta_id,
+                &rec.meta_id,
+                is_series,
+                &data.history,
+                &data.episode_notifications,
+            );
             ensure_remote_saved_meta(data, &rec.kind, &rec.meta_id, rec.title, rec.poster);
             let key = list_item_key(target_list, &rec.kind, &rec.meta_id);
             data.list_items.insert(
@@ -1090,7 +1075,10 @@ pub fn merge_remote(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{addon::Video, store::SavedStream};
+    use crate::{
+        addon::Video,
+        store::{LIST_FOLLOWING, LIST_WATCH_LATER, SavedStream},
+    };
     use std::{
         collections::BTreeMap,
         io::{BufRead, BufReader, Read, Write},
@@ -1212,7 +1200,9 @@ mod tests {
     #[test]
     fn lww_merge_preserves_last_stream_and_rich_meta_and_blocks_older_remote() {
         let saved_stream = SavedStream {
-            url: Url::parse("https://cdn.example/stream.mkv").unwrap(),
+            source: crate::addon::StreamSource::Direct(
+                Url::parse("https://cdn.example/stream.mkv").unwrap(),
+            ),
             name: "1080p".into(),
             description: "Show.S01E01.mkv".into(),
             label: "1080p\nShow.S01E01.mkv".into(),

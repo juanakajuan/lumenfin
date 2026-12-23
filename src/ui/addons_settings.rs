@@ -8,8 +8,7 @@ use crate::{
         AudioChannels, AudioLeveler, HwdecMode, NEXT_VIDEO_COUNTDOWN_OPTIONS, NavStyle,
         PLAYBACK_SPEED_PRESETS, SUB_BG_COLORS, SUB_OFFSET_MAX, SUB_OFFSET_MIN, SUB_OFFSET_STEP,
         SUB_OUTLINE_COLORS, SUB_SIZE_MAX, SUB_SIZE_MIN, SUB_SIZE_STEP, SUB_TEXT_COLORS,
-        TorrentProfile, UI_SCALE_MAX, UI_SCALE_MIN, custom_mpv_config_path,
-        display_path_with_tilde, parse_css_hex_rgba,
+        TorrentProfile, UI_SCALE_MAX, UI_SCALE_MIN, display_path_with_tilde, parse_css_hex_rgba,
     },
     ui::{components::*, icons, theme::*},
 };
@@ -3124,7 +3123,8 @@ impl Session {
 
     fn render_settings_device(&self, cx: &Context<Self>) -> Div {
         let prefs = self.data.player_prefs.sanitized();
-        let config_display = custom_mpv_config_path().map(|p| display_path_with_tilde(&p));
+        let config_display =
+            crate::player::custom_mpv_config_path().map(|p| display_path_with_tilde(&p));
         let custom_config_note = match (prefs.custom_mpv_config, config_display.as_deref()) {
             (true, Some(display)) => {
                 format!("Custom mpv.conf ({display}) is enabled for both modes.")

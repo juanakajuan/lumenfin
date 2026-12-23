@@ -1,3 +1,8 @@
+pub use crate::media_id::EpisodeInfo;
+use crate::media_id::{
+    ImdbId, format_episode_code, is_redundant_episode_title, parse_episode_from_video_id,
+    sanitize_http_url,
+};
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashSet,
@@ -120,13 +125,6 @@ impl MediaKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EpisodeInfo {
-    pub season: u32,
-    pub episode: u32,
-    pub title: String,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct WatchingMedia {
     pub title: String,
@@ -158,30 +156,7 @@ fn sanitize_secs(value: f64) -> f64 {
 }
 
 fn sanitize_poster_url(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > MAX_POSTER_URL_BYTES {
-        return None;
-    }
-    let parsed = url::Url::parse(trimmed).ok()?;
-    if matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some() {
-        Some(trimmed.to_owned())
-    } else {
-        None
-    }
-}
-
-fn sanitize_imdb_id(raw: &str) -> Option<String> {
-    let candidate = raw.split(':').next()?.trim();
-    let prefix = candidate.get(..2)?;
-    let digits = candidate.get(2..)?;
-    if prefix.eq_ignore_ascii_case("tt")
-        && (7..=10).contains(&digits.len())
-        && digits.bytes().all(|b| b.is_ascii_digit())
-    {
-        Some(format!("tt{digits}"))
-    } else {
-        None
-    }
+    sanitize_http_url(raw, MAX_POSTER_URL_BYTES)
 }
 
 fn sanitize_rating(raw: &str) -> Option<String> {
@@ -214,24 +189,6 @@ fn sanitize_genres(raw: &[String]) -> Vec<String> {
     out
 }
 
-fn parse_episode_from_video_id(video_id: &str) -> Option<EpisodeInfo> {
-    let (rest, ep_str) = video_id.rsplit_once(':')?;
-    let (prefix, season_str) = rest.rsplit_once(':')?;
-    if prefix.is_empty() {
-        return None;
-    }
-    let season = season_str.parse::<u32>().ok()?;
-    let episode = ep_str.parse::<u32>().ok()?;
-    if season == 0 && episode == 0 {
-        return None;
-    }
-    Some(EpisodeInfo {
-        season,
-        episode,
-        title: String::new(),
-    })
-}
-
 impl PresenceSnapshot {
     pub fn from_session(playing: Option<&crate::store::Entry>, paused: bool) -> Self {
         let Some(entry) = playing else {
@@ -254,12 +211,7 @@ impl PresenceSnapshot {
                 })
             })
             .or_else(|| parse_episode_from_video_id(&entry.video_id));
-        let imdb_id = entry
-            .meta
-            .imdb_id
-            .as_deref()
-            .and_then(sanitize_imdb_id)
-            .or_else(|| sanitize_imdb_id(&entry.meta.id));
+        let imdb_id = entry.meta.imdb_id().map(ImdbId::into_inner);
         let year = entry
             .meta
             .year
@@ -343,31 +295,6 @@ fn title_with_year(title: &str, year: &str) -> String {
     }
 }
 
-fn is_redundant_episode_title(title: &str, ep: &EpisodeInfo) -> bool {
-    let trimmed = title.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    let rest = lower
-        .strip_prefix("episode")
-        .or_else(|| lower.strip_prefix("ep."))
-        .or_else(|| lower.strip_prefix("ep"))
-        .or_else(|| lower.strip_prefix('e'));
-    if let Some(after) = rest {
-        let after_ws = after.trim_start();
-        let digits = after_ws.strip_prefix('#').unwrap_or(after_ws).trim();
-        if !digits.is_empty()
-            && digits.bytes().all(|b| b.is_ascii_digit())
-            && digits.parse::<u32>().ok() == Some(ep.episode)
-        {
-            return true;
-        }
-    }
-    lower == format!("s{:02}e{:02}", ep.season, ep.episode)
-        || lower == format!("s{}e{}", ep.season, ep.episode)
-}
-
 fn format_details(media: &WatchingMedia) -> String {
     let raw = media.title.trim();
     let year = clean_year(media.year.as_deref());
@@ -393,7 +320,7 @@ fn format_details(media: &WatchingMedia) -> String {
 fn format_state(media: &WatchingMedia) -> String {
     let raw = match &media.episode {
         Some(ep) => {
-            let code = format!("S{:02}E{:02}", ep.season, ep.episode);
+            let code = format_episode_code(ep.season, ep.episode);
             if media.paused {
                 if media.duration_secs > 0.0 {
                     format!(
@@ -406,7 +333,7 @@ fn format_state(media: &WatchingMedia) -> String {
                 }
             } else {
                 let ep_title = ep.title.trim();
-                if is_redundant_episode_title(ep_title, ep) {
+                if is_redundant_episode_title(ep_title, ep, None) {
                     code
                 } else {
                     format!("{code} · {ep_title}")
@@ -544,7 +471,7 @@ pub fn build_activity_payload(
         );
     }
 
-    if let Some(imdb_id) = media.imdb_id.as_deref().and_then(sanitize_imdb_id) {
+    if let Some(imdb_id) = media.imdb_id.as_deref().and_then(ImdbId::parse) {
         activity.insert(
             "buttons".into(),
             json!([{

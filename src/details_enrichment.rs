@@ -1,14 +1,13 @@
-use crate::addon::{CastMember, Meta, redirect_allowed};
+use crate::{
+    addon::{CastMember, Meta},
+    http::{get_json, parallel_map_bounded, post_json},
+    media_id::ImdbId,
+};
 use reqwest::blocking::Client;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    io::Read,
-    sync::{
-        Mutex, OnceLock,
-        atomic::{AtomicUsize, Ordering},
-    },
-    thread,
+    sync::{Mutex, OnceLock},
     time::Duration,
 };
 use url::Url;
@@ -82,20 +81,8 @@ pub(crate) struct CastPhotoBases<'a> {
     pub(crate) tvmaze: &'a str,
 }
 
-fn normalize_imdb_candidate(raw: &str) -> Option<String> {
-    let head = raw.trim().split(':').next()?.trim();
-    let digits = head.strip_prefix("tt")?;
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    Some(head.to_owned())
-}
-
 pub fn resolve_imdb_id(meta: &Meta) -> Option<String> {
-    meta.imdb_id
-        .as_deref()
-        .and_then(normalize_imdb_candidate)
-        .or_else(|| normalize_imdb_candidate(&meta.id))
+    meta.imdb_id().map(ImdbId::into_inner)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,7 +101,7 @@ impl CertificationQuery {
         }
         Some(Self {
             title: title.to_owned(),
-            is_series: meta.kind == "series" || !meta.videos.is_empty(),
+            is_series: meta.is_episodic() || !meta.videos.is_empty(),
             imdb_id: resolve_imdb_id(meta),
             release_year: parse_release_year(meta.year.as_deref()),
         })
@@ -142,7 +129,11 @@ fn match_justwatch_certification(
         return CertificationMatch::NoMatch;
     };
     let expected_type = if query.is_series { "SHOW" } else { "MOVIE" };
-    let target_imdb = query.imdb_id.as_deref().and_then(normalize_imdb_candidate);
+    let target_imdb = query
+        .imdb_id
+        .as_deref()
+        .and_then(ImdbId::parse)
+        .map(ImdbId::into_inner);
 
     struct Candidate {
         age_cert: Option<String>,
@@ -163,7 +154,8 @@ fn match_justwatch_certification(
                 age_cert: trimmed_text(&content["ageCertification"]),
                 imdb_id: trimmed_text(&content["externalIds"]["imdbId"])
                     .as_deref()
-                    .and_then(normalize_imdb_candidate),
+                    .and_then(ImdbId::parse)
+                    .map(ImdbId::into_inner),
                 title: trimmed_text(&content["title"]),
                 year: content["originalReleaseYear"]
                     .as_u64()
@@ -472,21 +464,7 @@ pub fn parse_tvmaze_show(show: &Value) -> DetailsEnrichment {
 fn enrichment_client() -> Option<&'static Client> {
     static CLIENT: OnceLock<Option<Client>> = OnceLock::new();
     CLIENT
-        .get_or_init(|| {
-            Client::builder()
-                .connect_timeout(Duration::from_secs(6))
-                .timeout(Duration::from_secs(6))
-                .redirect(reqwest::redirect::Policy::custom(
-                    |attempt| match redirect_allowed(attempt.previous(), attempt.url()) {
-                        Ok(()) => attempt.follow(),
-                        Err(reason) => attempt.error(reason),
-                    },
-                ))
-                .referer(false)
-                .user_agent("Lumenfin/0.1")
-                .build()
-                .ok()
-        })
+        .get_or_init(|| crate::http::external(Duration::from_secs(6)).ok())
         .as_ref()
 }
 
@@ -498,38 +476,6 @@ fn cast_photo_cache() -> &'static Mutex<HashMap<String, String>> {
 fn certification_cache() -> &'static Mutex<HashMap<String, Option<String>>> {
     static CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn fetch_json(client: &Client, url: &Url, max_bytes: u64) -> Option<Value> {
-    let response = client.get(url.clone()).send().ok()?;
-    if !response.status().is_success() {
-        return None;
-    }
-    let mut buf = Vec::new();
-    response.take(max_bytes + 1).read_to_end(&mut buf).ok()?;
-    if buf.len() as u64 > max_bytes {
-        return None;
-    }
-    serde_json::from_slice(&buf).ok()
-}
-
-fn post_json(client: &Client, url: &Url, body: &Value, max_bytes: u64) -> Option<Value> {
-    let encoded = serde_json::to_vec(body).ok()?;
-    let response = client
-        .post(url.clone())
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body(encoded)
-        .send()
-        .ok()?;
-    if !response.status().is_success() {
-        return None;
-    }
-    let mut buf = Vec::new();
-    response.take(max_bytes + 1).read_to_end(&mut buf).ok()?;
-    if buf.len() as u64 > max_bytes {
-        return None;
-    }
-    serde_json::from_slice(&buf).ok()
 }
 
 const JUSTWATCH_CERTIFICATION_QUERY: &str = r#"query GetCertification($country: Country!, $language: Language!, $first: Int!, $filter: TitleFilter) {
@@ -610,7 +556,7 @@ pub(crate) fn fetch_certification_with_url(
 }
 
 fn certification_cache_key(query: &CertificationQuery) -> String {
-    if let Some(imdb_id) = query.imdb_id.as_deref().and_then(normalize_imdb_candidate) {
+    if let Some(imdb_id) = query.imdb_id.as_deref().and_then(ImdbId::parse) {
         return format!("imdb:{imdb_id}");
     }
     let kind = if query.is_series { "series" } else { "movie" };
@@ -678,13 +624,13 @@ fn lookup_single_cast_photo(
     actor_name: &str,
 ) -> Option<String> {
     if let Some(url) = imdb_suggestion_url(bases.imdb_suggestion, actor_name)
-        && let Some(json) = fetch_json(client, &url, CAST_PHOTO_RESPONSE_LIMIT)
+        && let Some(json) = get_json(client, &url, CAST_PHOTO_RESPONSE_LIMIT)
         && let Some(photo) = parse_imdb_person_photo(&json, actor_name)
     {
         return Some(photo);
     }
     if let Some(url) = tvmaze_person_search_url(bases.tvmaze, actor_name)
-        && let Some(json) = fetch_json(client, &url, CAST_PHOTO_RESPONSE_LIMIT)
+        && let Some(json) = get_json(client, &url, CAST_PHOTO_RESPONSE_LIMIT)
         && let Some(photo) = parse_tvmaze_person_photo(&json, actor_name)
     {
         return Some(photo);
@@ -707,28 +653,9 @@ pub(crate) fn fetch_cast_photos_with_bases(
         return Vec::new();
     }
 
-    let slots = Mutex::new(vec![None; targets.len()]);
-    let next_index = AtomicUsize::new(0);
-    let worker_count = targets.len().min(MAX_CAST_PHOTO_WORKERS);
-
-    thread::scope(|scope| {
-        for _ in 0..worker_count {
-            scope.spawn(|| {
-                loop {
-                    let idx = next_index.fetch_add(1, Ordering::Relaxed);
-                    if idx >= targets.len() {
-                        break;
-                    }
-                    let photo = lookup_single_cast_photo(client, bases, &targets[idx]);
-                    if let Ok(mut guard) = slots.lock() {
-                        guard[idx] = photo;
-                    }
-                }
-            });
-        }
+    let resolved = parallel_map_bounded(&targets, MAX_CAST_PHOTO_WORKERS, |name| {
+        lookup_single_cast_photo(client, bases, name)
     });
-
-    let resolved = slots.into_inner().unwrap_or_default();
     if !resolved.iter().any(Option::is_some) {
         return Vec::new();
     }
@@ -823,19 +750,19 @@ pub fn fetch_cast_photos(names: &[String]) -> Vec<CastMember> {
 }
 
 pub fn fetch_tvmaze_enrichment(imdb_id: &str) -> Option<DetailsEnrichment> {
-    let normalized = normalize_imdb_candidate(imdb_id)?;
+    let normalized = ImdbId::parse(imdb_id)?;
     let client = enrichment_client()?;
     let lookup_url = Url::parse(&format!(
         "{DEFAULT_TVMAZE_BASE}/lookup/shows?imdb={normalized}"
     ))
     .ok()?;
-    let lookup_json = fetch_json(client, &lookup_url, 2 * 1024 * 1024)?;
+    let lookup_json = get_json(client, &lookup_url, 2 * 1024 * 1024)?;
     let show_id = lookup_json["id"].as_u64()?;
     let show_url = Url::parse(&format!(
         "{DEFAULT_TVMAZE_BASE}/shows/{show_id}?embed[]=seasons&embed[]=cast&embed[]=episodes"
     ))
     .ok()?;
-    let show_json = fetch_json(client, &show_url, 8 * 1024 * 1024)?;
+    let show_json = get_json(client, &show_url, 8 * 1024 * 1024)?;
     Some(parse_tvmaze_show(&show_json))
 }
 
@@ -846,6 +773,7 @@ mod tests {
     use std::{
         io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
+        thread,
     };
 
     #[test]
@@ -1195,10 +1123,7 @@ mod tests {
             }
         });
 
-        let client = Client::builder()
-            .timeout(Duration::from_secs(3))
-            .build()
-            .unwrap();
+        let client = crate::http::external(Duration::from_secs(3)).unwrap();
         let bases = CastPhotoBases {
             imdb_suggestion: &format!("http://{addr}/suggestion"),
             tvmaze: &format!("http://{addr}"),
@@ -1525,10 +1450,7 @@ mod tests {
             }
         });
 
-        let client = Client::builder()
-            .timeout(Duration::from_secs(3))
-            .build()
-            .unwrap();
+        let client = crate::http::external(Duration::from_secs(3)).unwrap();
         let endpoint = format!("http://{addr}/graphql");
 
         let direct_query = CertificationQuery {

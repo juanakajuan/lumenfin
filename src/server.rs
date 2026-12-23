@@ -1,21 +1,19 @@
+use crate::http::{is_loopback_url, parallel_map_bounded, read_bounded_bytes};
 use reqwest::blocking::Client;
 use std::{
-    collections::{HashSet, hash_map::RandomState},
-    hash::{BuildHasher, Hasher},
+    collections::HashSet,
     io::{ErrorKind, Read, Write},
     net::{
         IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket,
     },
     sync::{
         Arc, OnceLock, RwLock,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 use url::{Host, Url};
-
-pub const LOCAL: &str = "http://127.0.0.1:11470/";
 
 const SSDP_MULTICAST: &str = "239.255.255.250:1900";
 const SSDP_TARGETS: [&str; 2] = [
@@ -26,7 +24,6 @@ const SSDP_MX_SECS: u64 = 1;
 const SSDP_LISTEN_WINDOW: Duration = Duration::from_millis(1800);
 const SSDP_READ_TIMEOUT: Duration = Duration::from_millis(200);
 const DESCRIPTOR_TIMEOUT: Duration = Duration::from_secs(2);
-const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const SOAP_TIMEOUT: Duration = Duration::from_secs(10);
 const RELAY_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const RELAY_UPSTREAM_READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -61,37 +58,17 @@ impl Device {
 fn shared_http_client() -> Result<Client, String> {
     static SHARED: OnceLock<Result<Client, String>> = OnceLock::new();
     SHARED
-        .get_or_init(|| {
-            Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(HTTP_CONNECT_TIMEOUT)
-                .build()
-                .map_err(|e| format!("Cannot initialize HTTP client: {e}"))
-        })
+        .get_or_init(|| crate::http::lan_no_redirect(None))
         .clone()
 }
 
 #[cfg(test)]
 fn http_client(timeout: Duration) -> Result<Client, String> {
-    Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(timeout)
-        .build()
-        .map_err(|e| format!("Cannot initialize HTTP client: {e}"))
+    crate::http::lan_no_redirect(Some(timeout))
 }
 
 fn relay_http_client() -> Result<Client, String> {
-    Client::builder()
-        .no_proxy()
-        .no_gzip()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(RELAY_UPSTREAM_READ_TIMEOUT)
-        .tcp_keepalive(Some(Duration::from_secs(30)))
-        .build()
-        .map_err(|e| format!("Cannot initialize relay HTTP client: {e}"))
+    crate::http::lan_relay(RELAY_UPSTREAM_READ_TIMEOUT)
 }
 
 pub fn devices() -> Result<Vec<Device>, String> {
@@ -189,42 +166,9 @@ fn discover_dlna() -> Result<Vec<Device>, String> {
     }
 
     let client = shared_http_client()?;
-    let fetched: Vec<Option<Device>> = if locations.len() <= 1 {
-        locations
-            .iter()
-            .map(|location| fetch_dlna_device(&client, location))
-            .collect()
-    } else {
-        let worker_count = locations.len().min(8);
-        let next_idx = AtomicUsize::new(0);
-        let results: Vec<std::sync::Mutex<Option<Device>>> = (0..locations.len())
-            .map(|_| std::sync::Mutex::new(None))
-            .collect();
-        thread::scope(|scope| {
-            for _ in 0..worker_count {
-                let client = &client;
-                let locations = &locations;
-                let next_idx = &next_idx;
-                let results = &results;
-                scope.spawn(move || {
-                    loop {
-                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                        let Some(location) = locations.get(idx) else {
-                            break;
-                        };
-                        let device = fetch_dlna_device(client, location);
-                        if let Ok(mut slot) = results[idx].lock() {
-                            *slot = device;
-                        }
-                    }
-                });
-            }
-        });
-        results
-            .into_iter()
-            .map(|slot| slot.into_inner().ok().flatten())
-            .collect()
-    };
+    let fetched = parallel_map_bounded(&locations, 8, |location| {
+        fetch_dlna_device(&client, location)
+    });
     let mut seen_ids = HashSet::new();
     let mut devices = Vec::new();
     for device in fetched.into_iter().flatten() {
@@ -247,14 +191,7 @@ fn fetch_dlna_device(client: &Client, location: &Url) -> Option<Device> {
     if !response.status().is_success() {
         return None;
     }
-    let mut body = Vec::new();
-    response
-        .take((MAX_DESCRIPTOR_BYTES + 1) as u64)
-        .read_to_end(&mut body)
-        .ok()?;
-    if body.len() > MAX_DESCRIPTOR_BYTES {
-        return None;
-    }
+    let body = read_bounded_bytes(response, MAX_DESCRIPTOR_BYTES as u64).ok()?;
     let xml = String::from_utf8_lossy(&body);
     parse_upnp_device_description(&xml, location)
 }
@@ -352,15 +289,6 @@ fn is_lan_or_loopback_ipv6(ip: Ipv6Addr) -> bool {
     ip.is_loopback() || (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80
 }
 
-fn is_loopback_url(url: &Url) -> bool {
-    match url.host() {
-        Some(Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
-        Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
-        None => false,
-    }
-}
-
 fn cast_dlna(control_url: &Url, service_type: &str, media_url: &Url) -> Result<(), String> {
     if !matches!(media_url.scheme(), "http" | "https") {
         return Err("Invalid casting URL.".into());
@@ -446,28 +374,7 @@ fn build_didl_lite(media_url: &Url) -> String {
 }
 
 fn mime_for_url(url: &Url) -> &'static str {
-    let ext = url
-        .path()
-        .rsplit('/')
-        .next()
-        .and_then(|segment| segment.rsplit_once('.'))
-        .map(|(_, ext)| ext.to_ascii_lowercase());
-    match ext.as_deref() {
-        Some("mkv") => "video/x-matroska",
-        Some("mp4") => "video/mp4",
-        Some("m4v") => "video/x-m4v",
-        Some("webm") => "video/webm",
-        Some("m3u8") => "application/vnd.apple.mpegurl",
-        Some("avi") => "video/x-msvideo",
-        Some("mov") => "video/quicktime",
-        Some("ts" | "m2ts") => "video/mp2t",
-        Some("wmv") => "video/x-ms-wmv",
-        Some("flv") => "video/x-flv",
-        Some("mpg" | "mpeg") => "video/mpeg",
-        Some("ogv") => "video/ogg",
-        Some("3gp") => "video/3gpp",
-        _ => "video/mp4",
-    }
+    crate::media_id::mime_for_path_or_url(url.as_str(), "video/mp4")
 }
 
 fn build_set_av_transport_uri_soap(service_type: &str, media_url: &Url) -> String {
@@ -881,30 +788,8 @@ fn local_ip_for_renderer(renderer_url: &Url) -> Result<IpAddr, String> {
 
 fn random_hex_token() -> String {
     let mut bytes = [0u8; 16];
-    let filled = std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .is_ok();
-    if !filled {
-        static COUNTER: AtomicU64 = AtomicU64::new(1);
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos() as u64);
-        let c1 = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let mut h1 = RandomState::new().build_hasher();
-        h1.write_u64(now);
-        h1.write_u64(c1);
-        let mut h2 = RandomState::new().build_hasher();
-        h2.write_u64(now.rotate_left(17));
-        h2.write_u64(c1.wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        bytes[..8].copy_from_slice(&h1.finish().to_ne_bytes());
-        bytes[8..].copy_from_slice(&h2.finish().to_ne_bytes());
-    }
-    let mut hex = String::with_capacity(32);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(&mut hex, "{b:02x}");
-    }
-    hex
+    getrandom::fill(&mut bytes).expect("OS random number generator unavailable");
+    hex::encode(bytes)
 }
 
 fn handle_relay_connection(

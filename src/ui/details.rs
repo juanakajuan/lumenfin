@@ -94,7 +94,11 @@ fn focus_episode_index(
             .get(&ep.id)
             .copied()
             .is_some_and(EpisodeWatchState::is_watched);
-        let upcoming = parse_release_date(ep.released.as_deref()).is_some_and(|d| d > today);
+        let upcoming = ep
+            .released
+            .as_deref()
+            .and_then(crate::calendar::parse_ymd)
+            .is_some_and(|d| d > today);
         !watched && !upcoming
     }) {
         return pos;
@@ -181,14 +185,8 @@ fn season_label(season: u32) -> String {
     }
 }
 
-fn parse_release_date(raw: Option<&str>) -> Option<NaiveDate> {
-    let text = raw?.trim();
-    let date_part = text.get(..10)?;
-    NaiveDate::parse_from_str(date_part, "%Y-%m-%d").ok()
-}
-
 pub(crate) fn format_release_date(raw: Option<&str>) -> Option<String> {
-    let parsed = parse_release_date(raw)?;
+    let parsed = raw.and_then(crate::calendar::parse_ymd)?;
     Some(parsed.format("%-d %b %Y").to_string())
 }
 
@@ -839,7 +837,7 @@ impl Session {
                                 .screen
                                 .sources
                                 .iter()
-                                .find(|(_, st)| !st.external)
+                                .find(|(_, st)| !st.is_external())
                                 .cloned()
                         {
                             s.select_stream(prov, stream);
@@ -2024,7 +2022,11 @@ impl Session {
             let progress = watch_state.progress();
             let is_active = !active_video_id.is_empty() && active_video_id == ep.id;
 
-            let upcoming = parse_release_date(ep.released.as_deref()).is_some_and(|d| d > today);
+            let upcoming = ep
+            .released
+            .as_deref()
+            .and_then(crate::calendar::parse_ymd)
+            .is_some_and(|d| d > today);
             let date_label = format_release_date(ep.released.as_deref());
 
             let runtime = ep.runtime.as_deref().or_else(|| {
@@ -3285,9 +3287,9 @@ impl Session {
                     })
                     .and_then(|e| e.last_stream.as_ref())
                     .and_then(|saved| saved.find_match_index(&shown_pairs, &self.data.addons));
-                let top_direct: Option<(url::Url, String)> = filtered
+                let top_direct: Option<(crate::addon::StreamSource, String)> = filtered
                     .iter()
-                    .find(|(_, _, s)| !s.external)
+                    .find(|(_, _, s)| !s.is_external())
                     .map(|(_, _, s)| {
                         let label = if !s.name.trim().is_empty() {
                             s.name.clone()
@@ -3296,7 +3298,7 @@ impl Session {
                         } else {
                             "Top stream".into()
                         };
-                        (s.url.clone(), label)
+                        (s.source.clone(), label)
                     });
 
                 let mut group_order: Vec<usize> = Vec::new();
@@ -3336,7 +3338,7 @@ impl Session {
 
                         let is_last_used = last_used_idx == Some(shown_idx);
                         let is_torbox = stream.is_torbox();
-                        let is_external = stream.external;
+                        let is_external = stream.is_external();
                         let desc_lines: Vec<String> = stream
                             .description
                             .lines()
@@ -3490,8 +3492,8 @@ impl Session {
                                     if let Some((prov, stream)) =
                                         s.screen.sources.get(source_idx).cloned()
                                     {
-                                        if stream.external {
-                                            cx.open_url(stream.url.as_str());
+                                        if let Some(ext_url) = stream.external_url() {
+                                            cx.open_url(ext_url.as_str());
                                         } else {
                                             s.select_stream(prov, stream);
                                             cx.notify();
@@ -3597,7 +3599,7 @@ impl Session {
                         let mut device_pills = div().flex().flex_wrap().gap(sp(6.));
                         for (d_idx, device) in self.screen.devices.iter().enumerate() {
                             let dev_owned = device.clone();
-                            let url_owned = cast_url.clone();
+                            let source_owned = cast_url.clone();
                             device_pills = device_pills.child(
                                 div()
                                     .id(("cast-device", d_idx))
@@ -3618,10 +3620,21 @@ impl Session {
                                     .child(icons::icon(icons::CAST, 13., cha(FG_PRIMARY)))
                                     .child(device.name.clone())
                                     .on_click(cx.listener(move |s, _, _, cx| {
-                                        let resolved =
-                                            if crate::engine::is_local_torrent_url(&url_owned) {
+                                        let resolved = match &source_owned {
+                                            crate::addon::StreamSource::Direct(url) => url.clone(),
+                                            crate::addon::StreamSource::Torrent {
+                                                info_hash,
+                                                file_idx,
+                                                trackers,
+                                                file_filters,
+                                            } => {
                                                 if let Some(eng) = s.engine.as_ref() {
-                                                    eng.resolve_playback_url(&url_owned)
+                                                    eng.url_for_torrent(
+                                                        info_hash,
+                                                        *file_idx,
+                                                        trackers,
+                                                        file_filters,
+                                                    )
                                                 } else {
                                                     let reason = s
                                                         .engine_stats
@@ -3635,9 +3648,9 @@ impl Session {
                                                     cx.notify();
                                                     return;
                                                 }
-                                            } else {
-                                                url_owned.clone()
-                                            };
+                                            }
+                                            crate::addon::StreamSource::External(_) => return,
+                                        };
                                         s.cast_to_device(dev_owned.clone(), resolved);
                                         cx.notify();
                                     }))

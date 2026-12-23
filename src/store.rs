@@ -1,5 +1,5 @@
 use crate::{
-    addon::{Addon, Meta, Stream, Video},
+    addon::{Addon, Meta, Stream, StreamSource, Video},
     profiles::{
         CloneAddonsMode, CloneAddonsResult, MAIN_PROFILE_ID, PROFILE_NAME_MAX_CHARS, PinCode,
         PinHash, ProfileAvatarColor, ProfileId, ProfileLockTimeout, ProfileMeta,
@@ -9,14 +9,13 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    fs::{self, File, OpenOptions},
-    io::{BufReader, BufWriter, ErrorKind, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    fs::{self, File},
+    io::{BufReader, ErrorKind},
+    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, OnceLock},
     thread,
 };
-use tempfile::NamedTempFile;
 use url::Url;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,21 +55,6 @@ impl AudioLeveler {
             Self::Strong => "Night mode compression + subtle vocal boost",
         }
     }
-
-    pub fn mpv_af(self) -> &'static str {
-        match self {
-            Self::Off => "",
-            Self::Light => {
-                "lavfi=[acompressor=threshold=-20dB:ratio=2.5:attack=25:release=350:makeup=1.6:knee=6:link=maximum,alimiter=limit=0.85:attack=5:release=50:level=disabled]"
-            }
-            Self::Medium => {
-                "lavfi=[acompressor=threshold=-24dB:ratio=4:attack=25:release=350:makeup=2.5:knee=6:link=maximum,alimiter=limit=0.85:attack=5:release=50:level=disabled]"
-            }
-            Self::Strong => {
-                "lavfi=[acompressor=threshold=-28dB:ratio=6:attack=25:release=350:makeup=3.5:knee=6:link=maximum,equalizer=f=2500:t=o:w=1.5:g=2.5,alimiter=limit=0.85:attack=5:release=50:level=disabled]"
-            }
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,15 +90,6 @@ impl AudioChannels {
             Self::Surround71 => "Output 7.1 surround channels",
         }
     }
-
-    pub fn mpv_value(self) -> &'static str {
-        match self {
-            Self::Auto => "auto-safe",
-            Self::Stereo => "stereo",
-            Self::Surround51 => "5.1",
-            Self::Surround71 => "7.1",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,24 +122,6 @@ impl HwdecMode {
             Self::Nvdec => "Use NVDEC hardware decoding (NVIDIA)",
         }
     }
-
-    pub fn mpv_embedded_value(self) -> &'static str {
-        match self {
-            Self::Auto => "auto-copy-safe",
-            Self::Off => "no",
-            Self::Vaapi => "vaapi-copy",
-            Self::Nvdec => "nvdec-copy",
-        }
-    }
-
-    pub fn mpv_external_value(self) -> &'static str {
-        match self {
-            Self::Auto => "auto-safe",
-            Self::Off => "no",
-            Self::Vaapi => "vaapi",
-            Self::Nvdec => "nvdec",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,15 +142,6 @@ impl TorrentProfile {
             Self::Soft => "Soft",
             Self::Fast => "Fast",
             Self::UltraFast => "Ultra Fast",
-        }
-    }
-
-    pub fn peer_limit(self) -> usize {
-        match self {
-            Self::Soft => 35,
-            Self::Default => 60,
-            Self::Fast => 120,
-            Self::UltraFast => 220,
         }
     }
 }
@@ -355,7 +303,7 @@ pub fn clamp_ui_scale(scale: u16) -> u16 {
     scale.clamp(UI_SCALE_MIN, UI_SCALE_MAX)
 }
 
-fn normalize_css_hex(hex: &str) -> Option<String> {
+pub(crate) fn normalize_css_hex(hex: &str) -> Option<String> {
     let raw = hex.trim().strip_prefix('#')?;
     if (raw.len() == 6 || raw.len() == 8) && raw.bytes().all(|b| b.is_ascii_hexdigit()) {
         Some(format!("#{}", raw.to_ascii_uppercase()))
@@ -374,33 +322,6 @@ pub fn parse_css_hex_rgba(hex: &str) -> Option<u32> {
         6 => u32::from_str_radix(raw, 16).ok().map(|v| (v << 8) | 0xFF),
         8 => u32::from_str_radix(raw, 16).ok(),
         _ => None,
-    }
-}
-
-// EXTERNAL(mpv https://mpv.io/manual/stable/): 8-digit mpv colors use #AARRGGBB (alpha first), opposite CSS #RRGGBBAA.
-pub fn css_hex_to_mpv_argb(hex: &str) -> String {
-    let Some(normalized) = normalize_css_hex(hex) else {
-        return "#FFFFFF".to_owned();
-    };
-    let digits = &normalized[1..];
-    if digits.len() == 8 {
-        let rgb = &digits[0..6];
-        let alpha = &digits[6..8];
-        format!("#{alpha}{rgb}")
-    } else {
-        normalized
-    }
-}
-
-fn join_mpv_langs(primary: &str, secondary: &str) -> String {
-    let p = primary.trim();
-    let s = secondary.trim();
-    match (p.is_empty(), s.is_empty()) {
-        (true, true) => String::new(),
-        (false, true) => p.to_owned(),
-        (true, false) => s.to_owned(),
-        (false, false) if p.eq_ignore_ascii_case(s) => p.to_owned(),
-        (false, false) => format!("{p},{s}"),
     }
 }
 
@@ -502,42 +423,6 @@ impl PlayerPrefs {
         }
         self.volume = next;
         true
-    }
-
-    pub fn mpv_slang(&self, primary: &str) -> String {
-        join_mpv_langs(primary, &self.secondary_sub_language)
-    }
-
-    pub fn mpv_alang(&self, primary: &str) -> String {
-        join_mpv_langs(primary, &self.secondary_audio_language)
-    }
-
-    pub fn mpv_sub_pos(&self) -> i64 {
-        100 - i64::from(self.sub_offset_pct.clamp(SUB_OFFSET_MIN, SUB_OFFSET_MAX))
-    }
-
-    pub fn mpv_sub_scale(&self) -> f64 {
-        f64::from(self.sub_size_pct.clamp(SUB_SIZE_MIN, SUB_SIZE_MAX)) / 100.0
-    }
-
-    pub fn mpv_sub_ass_override(&self) -> &'static str {
-        if self.ass_styling { "no" } else { "force" }
-    }
-
-    pub fn mpv_sub_color(&self) -> String {
-        css_hex_to_mpv_argb(&self.sub_color)
-    }
-
-    pub fn mpv_sub_back_color(&self) -> String {
-        css_hex_to_mpv_argb(&self.sub_bg_color)
-    }
-
-    pub fn mpv_sub_border_color(&self) -> String {
-        css_hex_to_mpv_argb(&self.sub_outline_color)
-    }
-
-    pub fn mpv_af(&self) -> &'static str {
-        self.audio_leveler.mpv_af()
     }
 }
 
@@ -685,6 +570,98 @@ impl Default for ProfilePayload {
     }
 }
 
+impl ProfilePayload {
+    pub fn is_empty(&self) -> bool {
+        self.sync_account.is_none()
+            && self.addons.is_empty()
+            && self.library.is_empty()
+            && self.list_items.is_empty()
+            && self.custom_lists.is_empty()
+            && self.local_files.is_empty()
+            && self.history.is_empty()
+    }
+
+    pub fn sanitize(&mut self) {
+        self.player_prefs = self.player_prefs.sanitized();
+        if self.seek_seconds <= 0 {
+            self.seek_seconds = default_seek();
+        }
+    }
+
+    pub fn total_saved_titles_count(&self) -> usize {
+        count_saved_titles(&self.custom_lists, &self.list_items, &self.local_files)
+    }
+
+    pub fn all_saved_metas(&self) -> impl Iterator<Item = &Meta> {
+        self.saved_metas.values().chain(self.local_files.iter())
+    }
+
+    pub fn migrate_legacy_library(&mut self, now_ms: i64) -> bool {
+        if self.library_migrated_v2 && self.library.is_empty() {
+            return false;
+        }
+        let fallback_ts = if now_ms > 0 {
+            now_ms
+        } else {
+            chrono::Utc::now().timestamp_millis().max(1)
+        };
+        for meta in std::mem::take(&mut self.library) {
+            if meta.kind == "local" || meta.local.is_some() {
+                if !self
+                    .local_files
+                    .iter()
+                    .any(|existing| existing.kind == meta.kind && existing.id == meta.id)
+                {
+                    self.local_files.push(meta);
+                }
+                continue;
+            }
+            if meta.kind.is_empty() || meta.id.is_empty() {
+                continue;
+            }
+            let key = library_key(&meta.kind, &meta.id);
+            let ts = self
+                .library_updated_at
+                .get(&key)
+                .copied()
+                .filter(|&t| t > 0)
+                .unwrap_or(fallback_ts);
+            let target_list = classify_legacy_library_target(
+                &meta.kind,
+                &meta.id,
+                meta.video_id(),
+                meta.is_episodic(),
+                &self.history,
+                &self.episode_notifications,
+            );
+            let kind = meta.kind.clone();
+            let meta_id = meta.id.clone();
+            upsert_meta_into_map(&mut self.saved_metas, meta);
+            let item_key = list_item_key(target_list, &kind, &meta_id);
+            match self.list_items.get(&item_key) {
+                Some(existing) if existing.updated_at_ms >= ts => {}
+                _ => {
+                    self.list_items.insert(
+                        item_key,
+                        ListMembership {
+                            list_id: target_list.to_owned(),
+                            kind,
+                            meta_id,
+                            added_at_ms: ts,
+                            updated_at_ms: ts,
+                            removed: false,
+                        },
+                    );
+                }
+            }
+        }
+        self.library_updated_at.clear();
+        self.library_removed.clear();
+        self.library_migrated_v2 = true;
+        true
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StoredProfile {
     #[serde(flatten)]
@@ -699,56 +676,14 @@ pub struct Data {
     pub active_profile_id: ProfileId,
     #[serde(default = "default_profiles")]
     pub profiles: Vec<StoredProfile>,
-    #[serde(default)]
-    pub sync_account: Option<crate::sync::SyncAccount>,
-    pub addons: Vec<Addon>,
-    #[serde(default)]
-    pub library: Vec<Meta>,
-    #[serde(default)]
-    pub library_updated_at: BTreeMap<String, i64>,
-    #[serde(default)]
-    pub library_removed: BTreeMap<String, i64>,
-    #[serde(default)]
-    pub custom_lists: Vec<CustomList>,
-    #[serde(default)]
-    pub list_items: BTreeMap<String, ListMembership>,
-    #[serde(default)]
-    pub saved_metas: BTreeMap<String, Meta>,
-    #[serde(default)]
-    pub local_files: Vec<Meta>,
-    #[serde(default)]
-    pub library_migrated_v2: bool,
-    pub history: Vec<Entry>,
-    pub language: String,
-    pub autoplay: bool,
+    #[serde(flatten)]
+    pub active: ProfilePayload,
     #[serde(default)]
     pub external_player: bool,
     #[serde(default)]
     pub nav_style: NavStyle,
     #[serde(default = "default_true")]
-    pub show_spotlight: bool,
-    #[serde(default = "default_true")]
     pub spotlight_autoplay: bool,
-    #[serde(default)]
-    pub blur_unwatched: bool,
-    #[serde(default)]
-    pub show_player_clock: bool,
-    #[serde(default)]
-    pub show_player_stats: bool,
-    #[serde(default = "default_true")]
-    pub skip_segments_enabled: bool,
-    #[serde(default = "default_seek")]
-    pub seek_seconds: i64,
-    #[serde(default)]
-    pub search_history: Vec<String>,
-    #[serde(default)]
-    pub episode_notifications: BTreeSet<String>,
-    #[serde(default)]
-    pub notified_episodes: BTreeSet<String>,
-    #[serde(default)]
-    pub release_notifications: BTreeSet<String>,
-    #[serde(default)]
-    pub notified_releases: BTreeSet<String>,
     #[serde(default)]
     pub dismissed_server_warning: bool,
     #[serde(default = "default_theme")]
@@ -764,8 +699,6 @@ pub struct Data {
     #[serde(default = "default_cache_size_gb")]
     pub cache_size_gb: Option<u32>,
     #[serde(default)]
-    pub player_prefs: PlayerPrefs,
-    #[serde(default)]
     pub discord_rich_presence: bool,
     #[serde(default)]
     pub discord_client_id: String,
@@ -773,38 +706,29 @@ pub struct Data {
     pub downloads: Vec<crate::downloads::DownloadItem>,
 }
 
+impl std::ops::Deref for Data {
+    type Target = ProfilePayload;
+
+    fn deref(&self) -> &Self::Target {
+        &self.active
+    }
+}
+
+impl std::ops::DerefMut for Data {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.active
+    }
+}
+
 impl Default for Data {
     fn default() -> Self {
         let mut data = Self {
             active_profile_id: default_active_profile_id(),
             profiles: default_profiles(),
-            sync_account: None,
-            addons: vec![],
-            library: vec![],
-            library_updated_at: BTreeMap::new(),
-            library_removed: BTreeMap::new(),
-            custom_lists: vec![],
-            list_items: BTreeMap::new(),
-            saved_metas: BTreeMap::new(),
-            local_files: vec![],
-            library_migrated_v2: true,
-            history: vec![],
-            language: String::new(),
-            autoplay: false,
+            active: ProfilePayload::default(),
             external_player: false,
             nav_style: NavStyle::Minimalistic,
-            show_spotlight: true,
             spotlight_autoplay: true,
-            blur_unwatched: false,
-            show_player_clock: false,
-            show_player_stats: false,
-            skip_segments_enabled: true,
-            seek_seconds: 10,
-            search_history: vec![],
-            episode_notifications: BTreeSet::new(),
-            notified_episodes: BTreeSet::new(),
-            release_notifications: BTreeSet::new(),
-            notified_releases: BTreeSet::new(),
             dismissed_server_warning: false,
             theme_id: default_theme(),
             interface_language: crate::i18n::InterfaceLanguage::default(),
@@ -812,7 +736,6 @@ impl Default for Data {
             window: WindowState::default(),
             torrent_profile: TorrentProfile::Default,
             cache_size_gb: default_cache_size_gb(),
-            player_prefs: PlayerPrefs::default(),
             discord_rich_presence: false,
             discord_client_id: String::new(),
             downloads: vec![],
@@ -822,9 +745,9 @@ impl Default for Data {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SavedStream {
-    pub url: Url,
+    pub source: StreamSource,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -839,25 +762,96 @@ pub struct SavedStream {
     pub provider_url: Option<Url>,
 }
 
-fn canonical_stream_key(url: &Url) -> String {
-    if url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "localhost")) {
-        let segs: Vec<&str> = url.path_segments().map(|s| s.collect()).unwrap_or_default();
+fn legacy_url_to_stream_source(url: Url) -> StreamSource {
+    if url.scheme() == "http" && crate::http::is_loopback_url(&url) {
+        let segs: Vec<&str> = url
+            .path_segments()
+            .map(|s| s.collect())
+            .unwrap_or_default();
         let route = match segs.as_slice() {
-            ["torrent", hash, idx] if hash.len() == 40 => Some((*hash, *idx)),
-            [hash, idx] if hash.len() == 40 => Some((*hash, *idx)),
+            ["torrent", hash, idx]
+                if hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            {
+                Some((*hash, *idx))
+            }
+            [hash, idx] if hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                Some((*hash, *idx))
+            }
             _ => None,
         };
         if let Some((hash, idx)) = route {
-            return format!("torrent:{}:{}", hash.to_ascii_lowercase(), idx);
+            let file_idx = if idx == "-1" {
+                None
+            } else {
+                idx.parse::<usize>().ok()
+            };
+            let mut trackers = Vec::new();
+            let mut file_filters = Vec::new();
+            for (k, v) in url.query_pairs() {
+                match k.as_ref() {
+                    "tr" => trackers.push(v.into_owned()),
+                    "f" => file_filters.push(v.into_owned()),
+                    _ => {}
+                }
+            }
+            return StreamSource::Torrent {
+                info_hash: hash.to_ascii_lowercase(),
+                file_idx,
+                trackers,
+                file_filters,
+            };
         }
     }
-    url.as_str().to_owned()
+    StreamSource::Direct(url)
+}
+
+impl<'de> Deserialize<'de> for SavedStream {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct SavedStreamWire {
+            #[serde(default)]
+            source: Option<StreamSource>,
+            #[serde(default)]
+            url: Option<Url>,
+            #[serde(default)]
+            name: String,
+            #[serde(default)]
+            description: String,
+            #[serde(default)]
+            label: String,
+            #[serde(default)]
+            binge_group: Option<String>,
+            #[serde(default)]
+            headers: BTreeMap<String, String>,
+            #[serde(default)]
+            provider_url: Option<Url>,
+        }
+
+        let wire = SavedStreamWire::deserialize(deserializer)?;
+        let source = match (wire.source, wire.url) {
+            (Some(source), _) => source,
+            (None, Some(url)) => legacy_url_to_stream_source(url),
+            (None, None) => return Err(serde::de::Error::missing_field("source")),
+        };
+        Ok(Self {
+            source,
+            name: wire.name,
+            description: wire.description,
+            label: wire.label,
+            binge_group: wire.binge_group,
+            headers: wire.headers,
+            provider_url: wire.provider_url,
+        })
+    }
 }
 
 impl SavedStream {
     pub fn from_stream(stream: &Stream, provider_url: Option<Url>) -> Self {
         Self {
-            url: stream.url.clone(),
+            source: stream.source.clone(),
             name: stream.name.clone(),
             description: stream.description.clone(),
             label: stream.label.clone(),
@@ -873,8 +867,7 @@ impl SavedStream {
             name: self.name.clone(),
             description: self.description.clone(),
             label: self.label.clone(),
-            url: self.url.clone(),
-            external: false,
+            source: self.source.clone(),
             informational: false,
             headers: self.headers.clone(),
             subtitles: vec![],
@@ -886,7 +879,7 @@ impl SavedStream {
         streams: &[(usize, &Stream)],
         addons: &[Addon],
     ) -> Option<usize> {
-        let target_key = canonical_stream_key(&self.url);
+        let target_key = self.source.canonical_key();
         let same_provider = |provider: usize| -> bool {
             self.provider_url
                 .as_ref()
@@ -895,27 +888,27 @@ impl SavedStream {
 
         if let Some(i) = streams
             .iter()
-            .position(|(_, s)| !s.external && canonical_stream_key(&s.url) == target_key)
+            .position(|(_, s)| !s.is_external() && s.source.canonical_key() == target_key)
         {
             return Some(i);
         }
         if !self.label.is_empty() {
             if let Some(i) = streams
                 .iter()
-                .position(|(p, s)| !s.external && same_provider(*p) && s.label == self.label)
+                .position(|(p, s)| !s.is_external() && same_provider(*p) && s.label == self.label)
             {
                 return Some(i);
             }
             if let Some(i) = streams
                 .iter()
-                .position(|(_, s)| !s.external && s.label == self.label)
+                .position(|(_, s)| !s.is_external() && s.label == self.label)
             {
                 return Some(i);
             }
         }
         if !self.name.is_empty() {
             if let Some(i) = streams.iter().position(|(p, s)| {
-                !s.external
+                !s.is_external()
                     && same_provider(*p)
                     && s.name == self.name
                     && s.description == self.description
@@ -923,7 +916,7 @@ impl SavedStream {
                 return Some(i);
             }
             if let Some(i) = streams.iter().position(|(_, s)| {
-                !s.external && s.name == self.name && s.description == self.description
+                !s.is_external() && s.name == self.name && s.description == self.description
             }) {
                 return Some(i);
             }
@@ -1121,14 +1114,39 @@ pub fn library_key(kind: &str, id: &str) -> String {
     format!("{kind}:{id}")
 }
 
+pub fn classify_legacy_library_target(
+    kind: &str,
+    meta_id: &str,
+    video_id: &str,
+    is_series: bool,
+    history: &[Entry],
+    episode_notifications: &BTreeSet<String>,
+) -> &'static str {
+    let key = library_key(kind, meta_id);
+    if is_series
+        && (history
+            .iter()
+            .any(|entry| entry.meta.kind == kind && entry.meta.id == meta_id)
+            || episode_notifications.contains(&key))
+    {
+        LIST_FOLLOWING
+    } else if !is_series
+        && history.iter().any(|entry| {
+            entry.watched
+                && entry.meta.kind == kind
+                && (entry.video_id == video_id || entry.meta.id == meta_id)
+        })
+    {
+        LIST_FAVORITES
+    } else {
+        LIST_WATCH_LATER
+    }
+}
+
 fn directory() -> Result<PathBuf, String> {
     dirs::data_local_dir()
         .map(|base| base.join("lumenfin"))
         .ok_or_else(|| "Cannot find your local data folder.".to_owned())
-}
-
-pub fn custom_mpv_config_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|base| base.join("lumenfin").join("mpv.conf"))
 }
 
 fn format_path_with_tilde(path: &Path, home: Option<&Path>) -> String {
@@ -1146,49 +1164,6 @@ fn format_path_with_tilde(path: &Path, home: Option<&Path>) -> String {
 
 pub fn display_path_with_tilde(path: &Path) -> String {
     format_path_with_tilde(path, dirs::home_dir().as_deref())
-}
-
-pub fn ensure_custom_mpv_config_file(path: &Path) -> Result<(), String> {
-    const STARTER: &str = "# Lumenfin custom mpv.conf\n# Applied on next playback.\n";
-
-    if !path.is_absolute() {
-        return Err("Custom mpv config path must be absolute.".to_owned());
-    }
-    let Some(parent) = path.parent() else {
-        return Err("Custom mpv config path must point to a file.".to_owned());
-    };
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(parent)
-        .map_err(|_| "Cannot create your Lumenfin config folder.".to_owned())?;
-
-    match OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-    {
-        Ok(mut file) => {
-            if file
-                .write_all(STARTER.as_bytes())
-                .and_then(|()| file.sync_all())
-                .is_err()
-            {
-                let _ = fs::remove_file(path);
-                return Err("Cannot write your custom mpv config file.".to_owned());
-            }
-            Ok(())
-        }
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-            if path.is_file() {
-                Ok(())
-            } else {
-                Err("Custom mpv config path must be a regular file.".to_owned())
-            }
-        }
-        Err(_) => Err("Cannot create your custom mpv config file.".to_owned()),
-    }
 }
 
 const FILE: &str = "profile.json";
@@ -1364,100 +1339,6 @@ fn validate_custom_list_name(
     Ok(trimmed.to_owned())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "shared migration helper across active Data and inactive ProfilePayload"
-)]
-fn migrate_legacy_library_fields(
-    library: &mut Vec<Meta>,
-    library_updated_at: &mut BTreeMap<String, i64>,
-    library_removed: &mut BTreeMap<String, i64>,
-    list_items: &mut BTreeMap<String, ListMembership>,
-    saved_metas: &mut BTreeMap<String, Meta>,
-    local_files: &mut Vec<Meta>,
-    library_migrated_v2: &mut bool,
-    history: &[Entry],
-    episode_notifications: &BTreeSet<String>,
-    now_ms: i64,
-) -> bool {
-    if *library_migrated_v2 && library.is_empty() {
-        return false;
-    }
-    let fallback_ts = if now_ms > 0 {
-        now_ms
-    } else {
-        chrono::Utc::now().timestamp_millis().max(1)
-    };
-    for meta in std::mem::take(library) {
-        if meta.kind == "local" || meta.local.is_some() {
-            if !local_files
-                .iter()
-                .any(|existing| existing.kind == meta.kind && existing.id == meta.id)
-            {
-                local_files.push(meta);
-            }
-            continue;
-        }
-        if meta.kind.is_empty() || meta.id.is_empty() {
-            continue;
-        }
-        let key = library_key(&meta.kind, &meta.id);
-        let ts = library_updated_at
-            .get(&key)
-            .copied()
-            .filter(|&t| t > 0)
-            .unwrap_or(fallback_ts);
-        let is_series = is_calendar_series_meta(&meta);
-        let target_list = if is_series
-            && (history
-                .iter()
-                .any(|entry| entry.meta.kind == meta.kind && entry.meta.id == meta.id)
-                || episode_notifications.contains(&key))
-        {
-            LIST_FOLLOWING
-        } else if !is_series
-            && history.iter().any(|entry| {
-                entry.watched && entry.meta.kind == meta.kind && entry.video_id == meta.video_id()
-            })
-        {
-            LIST_FAVORITES
-        } else {
-            LIST_WATCH_LATER
-        };
-        let kind = meta.kind.clone();
-        let meta_id = meta.id.clone();
-        upsert_meta_into_map(saved_metas, meta);
-        let item_key = list_item_key(target_list, &kind, &meta_id);
-        match list_items.get(&item_key) {
-            Some(existing) if existing.updated_at_ms >= ts => {}
-            _ => {
-                list_items.insert(
-                    item_key,
-                    ListMembership {
-                        list_id: target_list.to_owned(),
-                        kind,
-                        meta_id,
-                        added_at_ms: ts,
-                        updated_at_ms: ts,
-                        removed: false,
-                    },
-                );
-            }
-        }
-    }
-    library_updated_at.clear();
-    library_removed.clear();
-    *library_migrated_v2 = true;
-    true
-}
-
-fn is_calendar_series_meta(meta: &Meta) -> bool {
-    meta.local.is_none()
-        && (meta.kind == "series"
-            || meta.kind == "anime"
-            || (meta.kind != "movie" && !meta.videos.is_empty()))
-}
-
 fn resolved_timestamp(now_ms: i64) -> i64 {
     if now_ms > 0 {
         now_ms
@@ -1467,19 +1348,50 @@ fn resolved_timestamp(now_ms: i64) -> i64 {
 }
 
 impl Data {
-    pub fn migrate_legacy_library_to_lists(&mut self, now_ms: i64) -> bool {
-        migrate_legacy_library_fields(
-            &mut self.library,
-            &mut self.library_updated_at,
-            &mut self.library_removed,
-            &mut self.list_items,
-            &mut self.saved_metas,
-            &mut self.local_files,
-            &mut self.library_migrated_v2,
-            &self.history,
-            &self.episode_notifications,
-            now_ms,
+    pub fn payload(&self, id: &ProfileId) -> Option<&ProfilePayload> {
+        let stored = self.profiles.iter().find(|p| &p.meta.id == id)?;
+        if stored.meta.id == self.active_profile_id {
+            Some(&self.active)
+        } else {
+            stored.payload.as_ref()
+        }
+    }
+
+    pub fn payload_mut(&mut self, id: &ProfileId) -> Option<&mut ProfilePayload> {
+        let idx = self.profiles.iter().position(|p| &p.meta.id == id)?;
+        if self.profiles[idx].meta.id == self.active_profile_id {
+            Some(&mut self.active)
+        } else {
+            Some(
+                self.profiles[idx]
+                    .payload
+                    .get_or_insert_with(ProfilePayload::default),
+            )
+        }
+    }
+
+    pub fn all_payloads(&self) -> impl Iterator<Item = &ProfilePayload> {
+        let active_id = &self.active_profile_id;
+        std::iter::once(&self.active).chain(
+            self.profiles
+                .iter()
+                .filter(move |p| &p.meta.id != active_id)
+                .filter_map(|p| p.payload.as_ref()),
         )
+    }
+
+    pub fn all_payloads_mut(&mut self) -> impl Iterator<Item = &mut ProfilePayload> {
+        let active_id = &self.active_profile_id;
+        std::iter::once(&mut self.active).chain(
+            self.profiles
+                .iter_mut()
+                .filter(move |p| &p.meta.id != active_id)
+                .filter_map(|p| p.payload.as_mut()),
+        )
+    }
+
+    pub fn migrate_legacy_library_to_lists(&mut self, now_ms: i64) -> bool {
+        self.active.migrate_legacy_library(now_ms)
     }
 
     pub fn normalize_profiles(&mut self) {
@@ -1526,46 +1438,18 @@ impl Data {
                 .position(|p| p.meta.id.as_str() == MAIN_PROFILE_ID)
                 .unwrap_or(0);
             self.active_profile_id = normalized[fallback_idx].meta.id.clone();
-            let top_level_empty = self.sync_account.is_none()
-                && self.addons.is_empty()
-                && self.library.is_empty()
-                && self.list_items.is_empty()
-                && self.custom_lists.is_empty()
-                && self.local_files.is_empty()
-                && self.history.is_empty();
-            if top_level_empty && let Some(payload) = normalized[fallback_idx].payload.take() {
-                self.apply_active_payload(payload);
+            if self.active.is_empty()
+                && let Some(payload) = normalized[fallback_idx].payload.take()
+            {
+                self.active = payload;
             }
-        }
-
-        let migration_now_ms = chrono::Utc::now().timestamp_millis().max(1);
-        self.migrate_legacy_library_to_lists(migration_now_ms);
-        self.player_prefs = self.player_prefs.sanitized();
-        if self.seek_seconds <= 0 {
-            self.seek_seconds = default_seek();
         }
 
         for profile in &mut normalized {
             if profile.meta.id == self.active_profile_id {
                 profile.payload = None;
             } else {
-                let payload = profile.payload.get_or_insert_with(ProfilePayload::default);
-                migrate_legacy_library_fields(
-                    &mut payload.library,
-                    &mut payload.library_updated_at,
-                    &mut payload.library_removed,
-                    &mut payload.list_items,
-                    &mut payload.saved_metas,
-                    &mut payload.local_files,
-                    &mut payload.library_migrated_v2,
-                    &payload.history,
-                    &payload.episode_notifications,
-                    migration_now_ms,
-                );
-                payload.player_prefs = payload.player_prefs.sanitized();
-                if payload.seek_seconds <= 0 {
-                    payload.seek_seconds = default_seek();
-                }
+                profile.payload.get_or_insert_with(ProfilePayload::default);
             }
         }
 
@@ -1581,38 +1465,12 @@ impl Data {
         }
 
         self.profiles = normalized;
-    }
 
-    fn apply_active_payload(&mut self, payload: ProfilePayload) {
-        self.sync_account = payload.sync_account;
-        self.addons = payload.addons;
-        self.library = payload.library;
-        self.library_updated_at = payload.library_updated_at;
-        self.library_removed = payload.library_removed;
-        self.custom_lists = payload.custom_lists;
-        self.list_items = payload.list_items;
-        self.saved_metas = payload.saved_metas;
-        self.local_files = payload.local_files;
-        self.library_migrated_v2 = payload.library_migrated_v2;
-        self.history = payload.history;
-        self.language = payload.language;
-        self.autoplay = payload.autoplay;
-        self.show_spotlight = payload.show_spotlight;
-        self.blur_unwatched = payload.blur_unwatched;
-        self.show_player_clock = payload.show_player_clock;
-        self.show_player_stats = payload.show_player_stats;
-        self.skip_segments_enabled = payload.skip_segments_enabled;
-        self.seek_seconds = if payload.seek_seconds > 0 {
-            payload.seek_seconds
-        } else {
-            default_seek()
-        };
-        self.search_history = payload.search_history;
-        self.episode_notifications = payload.episode_notifications;
-        self.notified_episodes = payload.notified_episodes;
-        self.release_notifications = payload.release_notifications;
-        self.notified_releases = payload.notified_releases;
-        self.player_prefs = payload.player_prefs.sanitized();
+        let migration_now_ms = chrono::Utc::now().timestamp_millis().max(1);
+        for payload in self.all_payloads_mut() {
+            payload.migrate_legacy_library(migration_now_ms);
+            payload.sanitize();
+        }
     }
 
     pub fn is_in_list(&self, list_id: &str, kind: &str, id: &str) -> bool {
@@ -1715,10 +1573,6 @@ impl Data {
             .values()
             .filter(|item| !item.removed && item.list_id == list_id)
             .count()
-    }
-
-    pub fn total_saved_titles_count(&self) -> usize {
-        count_saved_titles(&self.custom_lists, &self.list_items, &self.local_files)
     }
 
     pub fn saved_meta(&self, kind: &str, id: &str) -> Option<&Meta> {
@@ -1856,6 +1710,32 @@ impl Data {
         Ok(())
     }
 
+    pub(crate) fn tombstone_list_items_for_deleted_list(
+        &mut self,
+        list_id: &str,
+        removed_at_ms: i64,
+        max_item_ts: Option<i64>,
+    ) {
+        let mut affected = Vec::new();
+        for item in self.list_items.values_mut() {
+            if item.list_id == list_id
+                && !item.removed
+                && max_item_ts.is_none_or(|limit| item.updated_at_ms <= limit)
+            {
+                item.removed = true;
+                item.updated_at_ms = if max_item_ts.is_some() {
+                    removed_at_ms
+                } else {
+                    removed_at_ms.max(item.updated_at_ms.saturating_add(1))
+                };
+                affected.push((item.kind.clone(), item.meta_id.clone()));
+            }
+        }
+        for (kind, meta_id) in affected {
+            self.prune_saved_meta_if_orphaned(&kind, &meta_id);
+        }
+    }
+
     pub fn delete_custom_list(&mut self, id: &str, now_ms: i64) -> bool {
         if is_builtin_list_id(id) {
             return false;
@@ -1871,17 +1751,7 @@ impl Data {
         list.removed = true;
         list.updated_at_ms = ts.max(list.updated_at_ms.saturating_add(1));
 
-        let mut affected = Vec::new();
-        for item in self.list_items.values_mut() {
-            if item.list_id == id && !item.removed {
-                item.removed = true;
-                item.updated_at_ms = ts.max(item.updated_at_ms.saturating_add(1));
-                affected.push((item.kind.clone(), item.meta_id.clone()));
-            }
-        }
-        for (kind, meta_id) in affected {
-            self.prune_saved_meta_if_orphaned(&kind, &meta_id);
-        }
+        self.tombstone_list_items_for_deleted_list(id, ts, None);
         true
     }
 
@@ -1908,7 +1778,7 @@ impl Data {
         if !self.is_in_watch_later(&meta.kind, &meta.id) {
             return WatchLaterTransition::None;
         }
-        let is_series = is_calendar_series_meta(meta);
+        let is_series = meta.is_episodic();
         if is_series && started_or_watched {
             self.add_to_list(LIST_FOLLOWING, meta.clone(), now_ms);
             self.remove_from_list(LIST_WATCH_LATER, &meta.kind, &meta.id, now_ms);
@@ -1926,7 +1796,7 @@ impl Data {
         let mut best: HashMap<(String, String), (Meta, bool)> = HashMap::new();
 
         let mut consider = |meta: Meta, from_saved: bool| {
-            if !is_calendar_series_meta(&meta) {
+            if !meta.is_episodic() {
                 return;
             }
             let key = (meta.kind.clone(), meta.id.clone());
@@ -1952,7 +1822,7 @@ impl Data {
             consider(meta, true);
         }
         for entry in &self.history {
-            if entry.watched || !is_calendar_series_meta(&entry.meta) {
+            if entry.watched || !entry.meta.is_episodic() {
                 continue;
             }
             consider(entry.meta.clone(), false);
@@ -1981,10 +1851,6 @@ impl Data {
             }
         }
         metas
-    }
-
-    pub fn all_saved_metas(&self) -> impl Iterator<Item = &Meta> {
-        self.saved_metas.values().chain(self.local_files.iter())
     }
 
     pub fn episode_notifications_enabled(&self, kind: &str, id: &str) -> bool {
@@ -2227,7 +2093,6 @@ impl Data {
     }
 
     fn validate(&self) -> Result<(), String> {
-        validate_history_entries(&self.history)?;
         if self.profiles.is_empty() {
             return Err("The profile list cannot be empty.".into());
         }
@@ -2247,12 +2112,12 @@ impl Data {
                     .validate_format()
                     .map_err(|_| "The profile contains an invalid PIN hash.")?;
             }
-            if let Some(payload) = &profile.payload {
-                validate_history_entries(&payload.history)?;
-            }
         }
         if !has_active {
             return Err("The active profile does not exist.".into());
+        }
+        for payload in self.all_payloads() {
+            validate_history_entries(&payload.history)?;
         }
         Ok(())
     }
@@ -2269,11 +2134,8 @@ impl Data {
             .map_err(|_| "Cannot read your profile. Check profile.json.")?;
         data.normalize_profiles();
         data.validate()?;
-        promote_completed_history_entries(&mut data.history);
-        for profile in &mut data.profiles {
-            if let Some(payload) = profile.payload.as_mut() {
-                promote_completed_history_entries(&mut payload.history);
-            }
+        for payload in data.all_payloads_mut() {
+            promote_completed_history_entries(&mut payload.history);
         }
         Ok(data)
     }
@@ -2293,22 +2155,8 @@ impl Data {
         if info.mode() & 0o777 != 0o700 {
             fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|_| private)?;
         }
-        let failure = "Cannot save your Lumenfin profile.";
-        let mut tmp = NamedTempFile::new_in(dir).map_err(|_| failure)?;
-        #[cfg(unix)]
-        tmp.as_file()
-            .set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(|_| failure)?;
-        {
-            let mut writer = BufWriter::new(&mut tmp);
-            serde_json::to_writer(&mut writer, self).map_err(|_| failure)?;
-            writer.flush().map_err(|_| failure)?;
-        }
-        tmp.as_file().sync_all().map_err(|_| failure)?;
-        tmp.persist(dir.join(FILE)).map_err(|_| failure)?;
-        File::open(dir)
-            .and_then(|folder| folder.sync_all())
-            .map_err(|_| failure.to_owned())
+        crate::media_id::write_json_atomic(&dir.join(FILE), self, false)
+            .map_err(|_| "Cannot save your Lumenfin profile.".to_owned())
     }
 }
 
@@ -2442,36 +2290,6 @@ impl Drop for ProfileSaver {
 }
 
 impl Data {
-    fn take_active_payload(&mut self) -> ProfilePayload {
-        ProfilePayload {
-            sync_account: self.sync_account.take(),
-            addons: std::mem::take(&mut self.addons),
-            library: std::mem::take(&mut self.library),
-            library_updated_at: std::mem::take(&mut self.library_updated_at),
-            library_removed: std::mem::take(&mut self.library_removed),
-            custom_lists: std::mem::take(&mut self.custom_lists),
-            list_items: std::mem::take(&mut self.list_items),
-            saved_metas: std::mem::take(&mut self.saved_metas),
-            local_files: std::mem::take(&mut self.local_files),
-            library_migrated_v2: std::mem::replace(&mut self.library_migrated_v2, true),
-            history: std::mem::take(&mut self.history),
-            language: std::mem::take(&mut self.language),
-            autoplay: std::mem::take(&mut self.autoplay),
-            show_spotlight: std::mem::replace(&mut self.show_spotlight, true),
-            blur_unwatched: std::mem::take(&mut self.blur_unwatched),
-            show_player_clock: std::mem::take(&mut self.show_player_clock),
-            show_player_stats: std::mem::take(&mut self.show_player_stats),
-            skip_segments_enabled: std::mem::replace(&mut self.skip_segments_enabled, true),
-            seek_seconds: std::mem::replace(&mut self.seek_seconds, default_seek()),
-            search_history: std::mem::take(&mut self.search_history),
-            episode_notifications: std::mem::take(&mut self.episode_notifications),
-            notified_episodes: std::mem::take(&mut self.notified_episodes),
-            release_notifications: std::mem::take(&mut self.release_notifications),
-            notified_releases: std::mem::take(&mut self.notified_releases),
-            player_prefs: std::mem::take(&mut self.player_prefs),
-        }
-    }
-
     pub fn active_profile(&self) -> &ProfileMeta {
         static FALLBACK: OnceLock<ProfileMeta> = OnceLock::new();
         self.profiles
@@ -2490,28 +2308,13 @@ impl Data {
     }
 
     pub fn profile_counts(&self, id: &ProfileId) -> (usize, usize, usize) {
-        let Some(stored) = self.profiles.iter().find(|p| &p.meta.id == id) else {
-            return (0, 0, 0);
-        };
-        if stored.meta.id == self.active_profile_id {
+        self.payload(id).map_or((0, 0, 0), |payload| {
             (
-                self.total_saved_titles_count(),
-                self.history.len(),
-                self.addons.len(),
+                payload.total_saved_titles_count(),
+                payload.history.len(),
+                payload.addons.len(),
             )
-        } else {
-            stored.payload.as_ref().map_or((0, 0, 0), |payload| {
-                (
-                    count_saved_titles(
-                        &payload.custom_lists,
-                        &payload.list_items,
-                        &payload.local_files,
-                    ),
-                    payload.history.len(),
-                    payload.addons.len(),
-                )
-            })
-        }
+        })
     }
 
     pub fn create_profile(
@@ -2679,12 +2482,12 @@ impl Data {
             .profiles
             .iter()
             .position(|p| p.meta.id == self.active_profile_id);
-        let outgoing = self.take_active_payload();
+        let mut incoming = self.profiles[target_idx].payload.take().unwrap_or_default();
+        incoming.sanitize();
+        std::mem::swap(&mut self.active, &mut incoming);
         if let Some(idx) = current_idx {
-            self.profiles[idx].payload = Some(outgoing);
+            self.profiles[idx].payload = Some(incoming);
         }
-        let incoming = self.profiles[target_idx].payload.take().unwrap_or_default();
-        self.apply_active_payload(incoming);
         self.active_profile_id = target_id.clone();
         Ok(true)
     }
@@ -2711,8 +2514,9 @@ impl Data {
                 .position(|p| p.meta.id.as_str() == MAIN_PROFILE_ID)
                 .or_else(|| self.profiles.iter().position(|p| p.meta.is_admin))
                 .unwrap_or(0);
-            let incoming = self.profiles[next_idx].payload.take().unwrap_or_default();
-            self.apply_active_payload(incoming);
+            let mut incoming = self.profiles[next_idx].payload.take().unwrap_or_default();
+            incoming.sanitize();
+            self.active = incoming;
             self.active_profile_id = self.profiles[next_idx].meta.id.clone();
         }
 
@@ -2743,35 +2547,22 @@ impl Data {
         if source_id == target_id {
             return Err("Source and target profiles must be different.".to_owned());
         }
-        let source_idx = self
-            .profiles
-            .iter()
-            .position(|p| &p.meta.id == source_id)
-            .ok_or_else(|| "Source profile not found.".to_owned())?;
-        let target_idx = self
-            .profiles
-            .iter()
-            .position(|p| &p.meta.id == target_id)
-            .ok_or_else(|| "Target profile not found.".to_owned())?;
+        if self.profile_meta(source_id).is_none() {
+            return Err("Source profile not found.".to_owned());
+        }
+        if self.profile_meta(target_id).is_none() {
+            return Err("Target profile not found.".to_owned());
+        }
 
-        let source_addons = if *source_id == self.active_profile_id {
-            self.addons.clone()
-        } else {
-            self.profiles[source_idx]
-                .payload
-                .as_ref()
-                .map(|payload| payload.addons.clone())
-                .unwrap_or_default()
-        };
+        let source_addons = self
+            .payload(source_id)
+            .map(|payload| payload.addons.clone())
+            .unwrap_or_default();
 
-        let target_addons = if *target_id == self.active_profile_id {
-            &mut self.addons
-        } else {
-            &mut self.profiles[target_idx]
-                .payload
-                .get_or_insert_with(ProfilePayload::default)
-                .addons
-        };
+        let target_addons = &mut self
+            .payload_mut(target_id)
+            .ok_or_else(|| "Target profile not found.".to_owned())?
+            .addons;
 
         let (mut copied, mut updated) = (0usize, 0usize);
         match mode {
@@ -2831,7 +2622,9 @@ mod tests {
     fn saved_stream_persists_and_matches_rotated_tokens_and_torrents() {
         let mut data = Data::default();
         let saved = SavedStream {
-            url: Url::parse("https://aio.example/resolve/old-token-123").unwrap(),
+            source: StreamSource::Direct(
+                Url::parse("https://aio.example/resolve/old-token-123").unwrap(),
+            ),
             name: "[TB] 4K HDR".into(),
             description: "Movie.2025.2160p.mkv".into(),
             label: "[TB] 4K HDR\nMovie.2025.2160p.mkv".into(),
@@ -2850,8 +2643,9 @@ mod tests {
             name: "[TB] 1080p".into(),
             description: "Movie.2025.1080p.mkv".into(),
             label: "[TB] 1080p\nMovie.2025.1080p.mkv".into(),
-            url: Url::parse("https://aio.example/resolve/other-token").unwrap(),
-            external: false,
+            source: StreamSource::Direct(
+                Url::parse("https://aio.example/resolve/other-token").unwrap(),
+            ),
             informational: false,
             headers: BTreeMap::new(),
             subtitles: vec![],
@@ -2861,8 +2655,9 @@ mod tests {
             name: "[TB] 4K HDR".into(),
             description: "Movie.2025.2160p.mkv".into(),
             label: "[TB] 4K HDR\nMovie.2025.2160p.mkv".into(),
-            url: Url::parse("https://aio.example/resolve/brand-new-token-999").unwrap(),
-            external: false,
+            source: StreamSource::Direct(
+                Url::parse("https://aio.example/resolve/brand-new-token-999").unwrap(),
+            ),
             informational: false,
             headers: BTreeMap::new(),
             subtitles: vec![],
@@ -2871,22 +2666,31 @@ mod tests {
         assert_eq!(saved.find_match_index(&list, &[]), Some(1));
 
         let hash = "0123456789abcdef0123456789abcdef01234567";
-        let saved_tor = SavedStream {
-            url: Url::parse(&format!("http://127.0.0.1:11470/{hash}/2")).unwrap(),
-            name: "P2P".into(),
-            description: String::new(),
-            label: String::new(),
-            binge_group: None,
-            headers: BTreeMap::new(),
-            provider_url: None,
-        };
+        let legacy_tor_json = serde_json::json!({
+            "url": format!("http://127.0.0.1:11470/{hash}/2"),
+            "name": "P2P",
+        });
+        let saved_tor: SavedStream = serde_json::from_value(legacy_tor_json).unwrap();
+        assert_eq!(
+            saved_tor.source,
+            StreamSource::Torrent {
+                info_hash: hash.to_owned(),
+                file_idx: Some(2),
+                trackers: vec![],
+                file_filters: vec![],
+            }
+        );
         let fresh_tor = Stream {
             binge_group: None,
             name: "Different label".into(),
             description: String::new(),
             label: String::new(),
-            url: Url::parse(&format!("http://127.0.0.1:44123/torrent/{hash}/2")).unwrap(),
-            external: false,
+            source: StreamSource::Torrent {
+                info_hash: hash.to_owned(),
+                file_idx: Some(2),
+                trackers: vec![],
+                file_filters: vec![],
+            },
             informational: false,
             headers: BTreeMap::new(),
             subtitles: vec![],
@@ -2967,12 +2771,12 @@ mod tests {
 
     #[test]
     fn css_hex_converts_to_mpv_argb_and_gpui_rgba() {
-        assert_eq!(css_hex_to_mpv_argb("#000000B3"), "#B3000000");
-        assert_eq!(css_hex_to_mpv_argb("#00000000"), "#00000000");
-        assert_eq!(css_hex_to_mpv_argb("#000000FF"), "#FF000000");
-        assert_eq!(css_hex_to_mpv_argb("#151515cc"), "#CC151515");
-        assert_eq!(css_hex_to_mpv_argb("#f6c700"), "#F6C700");
-        assert_eq!(css_hex_to_mpv_argb("invalid"), "#FFFFFF");
+        assert_eq!(crate::player::css_hex_to_mpv_argb("#000000B3"), "#B3000000");
+        assert_eq!(crate::player::css_hex_to_mpv_argb("#00000000"), "#00000000");
+        assert_eq!(crate::player::css_hex_to_mpv_argb("#000000FF"), "#FF000000");
+        assert_eq!(crate::player::css_hex_to_mpv_argb("#151515cc"), "#CC151515");
+        assert_eq!(crate::player::css_hex_to_mpv_argb("#f6c700"), "#F6C700");
+        assert_eq!(crate::player::css_hex_to_mpv_argb("invalid"), "#FFFFFF");
 
         assert_eq!(parse_css_hex_rgba("#000000B3"), Some(0x000000B3));
         assert_eq!(parse_css_hex_rgba("#FFFFFF"), Some(0xFFFFFFFF));
@@ -3177,7 +2981,7 @@ mod tests {
         let nested_dir = root.path().join("config").join("lumenfin");
         let conf_path = nested_dir.join("mpv.conf");
 
-        ensure_custom_mpv_config_file(&conf_path).unwrap();
+        crate::player::ensure_custom_mpv_config_file(&conf_path).unwrap();
         assert_eq!(fs::metadata(&nested_dir).unwrap().mode() & 0o777, 0o700);
         assert_eq!(fs::metadata(&conf_path).unwrap().mode() & 0o777, 0o600);
         assert_eq!(
@@ -3189,14 +2993,16 @@ mod tests {
         fs::write(&conf_path, user_edit).unwrap();
         let original_ino = fs::metadata(&conf_path).unwrap().ino();
 
-        ensure_custom_mpv_config_file(&conf_path).unwrap();
+        crate::player::ensure_custom_mpv_config_file(&conf_path).unwrap();
         assert_eq!(fs::read_to_string(&conf_path).unwrap(), user_edit);
         assert_eq!(fs::metadata(&conf_path).unwrap().ino(), original_ino);
 
-        assert!(ensure_custom_mpv_config_file(Path::new("lumenfin/mpv.conf")).is_err());
-        assert!(ensure_custom_mpv_config_file(&nested_dir).is_err());
+        assert!(
+            crate::player::ensure_custom_mpv_config_file(Path::new("lumenfin/mpv.conf")).is_err()
+        );
+        assert!(crate::player::ensure_custom_mpv_config_file(&nested_dir).is_err());
 
-        if let Some(default_path) = custom_mpv_config_path() {
+        if let Some(default_path) = crate::player::custom_mpv_config_path() {
             assert!(default_path.is_absolute());
             assert!(default_path.ends_with(Path::new("lumenfin").join("mpv.conf")));
         }
@@ -3883,11 +3689,17 @@ mod tests {
         );
 
         let first = Data {
-            language: "fra".into(),
+            active: ProfilePayload {
+                language: "fra".into(),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let second = Data {
-            language: "jpn".into(),
+            active: ProfilePayload {
+                language: "jpn".into(),
+                ..Default::default()
+            },
             ..Default::default()
         };
         saver.enqueue(first);
@@ -4114,7 +3926,7 @@ mod tests {
             ..Meta::default()
         };
         let saved_stream = SavedStream {
-            url: Url::parse("https://cdn.example/s01e01.mkv").unwrap(),
+            source: StreamSource::Direct(Url::parse("https://cdn.example/s01e01.mkv").unwrap()),
             name: "1080p".into(),
             description: "Direct".into(),
             label: "1080p Direct".into(),
@@ -4249,7 +4061,10 @@ mod tests {
     #[test]
     fn smart_migration_routes_legacy_library_to_lists_and_local_files_and_is_idempotent() {
         let mut data = Data {
-            library_migrated_v2: false,
+            active: ProfilePayload {
+                library_migrated_v2: false,
+                ..Default::default()
+            },
             ..Data::default()
         };
         let local_video = Meta {
@@ -4885,5 +4700,81 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn flattened_data_preserves_top_level_profile_json_schema() {
+        let raw_json = serde_json::json!({
+            "active_profile_id": "main",
+            "profiles": [
+                {
+                    "id": "main",
+                    "name": "Main Profile",
+                    "avatar_color": "accent",
+                    "is_admin": true,
+                    "pin_hash": null,
+                    "lock_timeout": "never"
+                }
+            ],
+            "sync_account": null,
+            "addons": [],
+            "library": [],
+            "library_updated_at": {},
+            "library_removed": {},
+            "custom_lists": [],
+            "list_items": {},
+            "saved_metas": {},
+            "local_files": [],
+            "library_migrated_v2": true,
+            "history": [],
+            "language": "spa",
+            "autoplay": true,
+            "external_player": false,
+            "nav_style": "Standard",
+            "show_spotlight": false,
+            "spotlight_autoplay": false,
+            "blur_unwatched": true,
+            "show_player_clock": true,
+            "show_player_stats": true,
+            "skip_segments_enabled": false,
+            "seek_seconds": 15,
+            "search_history": ["dune"],
+            "episode_notifications": [],
+            "notified_episodes": [],
+            "release_notifications": [],
+            "notified_releases": [],
+            "dismissed_server_warning": true,
+            "theme_id": "monochrome",
+            "interface_language": "en",
+            "ui_scale": 110,
+            "window": { "width": 1280.0, "height": 820.0, "maximized": false },
+            "torrent_profile": "Fast",
+            "cache_size_gb": 4,
+            "player_prefs": PlayerPrefs::default(),
+            "discord_rich_presence": true,
+            "discord_client_id": "123456789012345678",
+            "downloads": []
+        });
+
+        let parsed: Data = serde_json::from_value(raw_json).unwrap();
+        assert_eq!(parsed.language, "spa");
+        assert!(parsed.autoplay);
+        assert!(!parsed.show_spotlight);
+        assert!(parsed.blur_unwatched);
+        assert_eq!(parsed.seek_seconds, 15);
+        assert_eq!(parsed.search_history, vec!["dune"]);
+        assert_eq!(parsed.nav_style, NavStyle::Standard);
+        assert_eq!(parsed.ui_scale, 110);
+
+        let reserialized = serde_json::to_value(&parsed).unwrap();
+        let obj = reserialized.as_object().unwrap();
+        assert!(!obj.contains_key("active"));
+        assert_eq!(obj.get("language"), Some(&serde_json::json!("spa")));
+        assert_eq!(obj.get("autoplay"), Some(&serde_json::json!(true)));
+        assert_eq!(obj.get("show_spotlight"), Some(&serde_json::json!(false)));
+        assert_eq!(obj.get("seek_seconds"), Some(&serde_json::json!(15)));
+        assert_eq!(obj.get("search_history"), Some(&serde_json::json!(["dune"])));
+        assert_eq!(obj.get("ui_scale"), Some(&serde_json::json!(110)));
+        assert_eq!(obj.get("nav_style"), Some(&serde_json::json!("Standard")));
     }
 }

@@ -4,7 +4,9 @@ mod details_enrichment;
 mod discord;
 mod downloads;
 mod engine;
+mod http;
 mod i18n;
+mod media_id;
 mod mpris;
 mod player;
 mod profiles;
@@ -21,7 +23,6 @@ use chrono::Datelike;
 use gpui::{prelude::*, *};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
-    io::Read,
     rc::Rc,
     sync::{
         Arc, Mutex,
@@ -234,7 +235,7 @@ impl std::fmt::Debug for ContinueWatchingResumePlan {
                 .debug_struct("StartSavedStream")
                 .field("meta_id", &meta.id)
                 .field("video_id", video_id)
-                .field("stream_url", &stream.url)
+                .field("stream_source", &stream.source)
                 .field("provider_url", provider_url)
                 .field("autoplay_group", autoplay_group)
                 .finish(),
@@ -246,7 +247,7 @@ impl std::fmt::Debug for ContinueWatchingResumePlan {
                 .debug_struct("StartLocalFile")
                 .field("meta_id", &meta.id)
                 .field("video_id", video_id)
-                .field("stream_url", &stream.url)
+                .field("stream_source", &stream.source)
                 .finish(),
             Self::MissingLocalFile => f.write_str("MissingLocalFile"),
             Self::FallbackToDetails { meta, video_id } => f
@@ -306,8 +307,7 @@ pub(crate) fn resolve_continue_watching_resume(
                     name: "Local file".into(),
                     description: path.display().to_string(),
                     label: entry.meta.name.clone(),
-                    url,
-                    external: false,
+                    source: addon::StreamSource::Direct(url),
                     informational: false,
                     headers: Default::default(),
                     subtitles: vec![],
@@ -1684,12 +1684,12 @@ fn pick_fallback_stream(
     if let Some(target) = preferred_provider
         && let Some(found) = sources
             .iter()
-            .find(|(p, s)| *p == target && !s.external)
+            .find(|(p, s)| *p == target && !s.is_external())
             .cloned()
     {
         return Some(found);
     }
-    sources.iter().find(|(_, s)| !s.external).cloned()
+    sources.iter().find(|(_, s)| !s.is_external()).cloned()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1730,11 +1730,13 @@ fn is_advancing_to_next_episode(
 ) -> bool {
     playing.meta.kind == target_meta.kind
         && playing.meta.id == target_meta.id
-        && target_meta
-            .videos
-            .windows(2)
-            .chain(playing.meta.videos.windows(2))
-            .any(|w| w[0].id == playing.video_id && w[1].id == target_video_id)
+        && (target_meta
+            .next_video(&playing.video_id)
+            .is_some_and(|v| v.id == target_video_id)
+            || playing
+                .meta
+                .next_video(&playing.video_id)
+                .is_some_and(|v| v.id == target_video_id))
 }
 
 fn dismiss_continue_watching_history(
@@ -1965,10 +1967,9 @@ fn fetch_art(
     if !response.status().is_success() {
         return ArtFetchResult::Failed;
     }
-    let mut bytes = vec![];
-    if response.take(8_000_001).read_to_end(&mut bytes).is_err() || bytes.len() > 8_000_000 {
+    let Ok(bytes) = crate::http::read_bounded_bytes(response, 8_000_000) else {
         return ArtFetchResult::Failed;
-    }
+    };
     let format = match bytes.as_slice() {
         [255, 216, ..] => ImageFormat::Jpeg,
         [137, 80, 78, 71, ..] => ImageFormat::Png,
@@ -2002,10 +2003,7 @@ impl Session {
             thread::spawn(move || {
                 while let Ok(url) = requests.recv_blocking() {
                     let Some(client) = shared_client.get_or_init(|| {
-                        reqwest::blocking::Client::builder()
-                            .timeout(Duration::from_secs(14))
-                            .build()
-                            .ok()
+                        crate::http::external(Duration::from_secs(14)).ok()
                     }) else {
                         break;
                     };
@@ -2076,7 +2074,7 @@ impl Session {
                         s.shutdown_mpris();
                         s.shutdown_discord();
                         s.shutdown_engine();
-                        let _ = s.profile_saver.flush();
+                        let _ = s.flush_saves();
                     });
                     cx.update(|cx| {
                         cx.quit();
@@ -2394,7 +2392,7 @@ impl Session {
                     let _ = this.update(cx, |s, _| {
                         if s.window_save_dirty && s.window_save_gen == save_gen {
                             s.window_save_dirty = false;
-                            s.save_async();
+                            s.save();
                         }
                     });
                 })
@@ -2515,7 +2513,7 @@ impl Session {
         self.shutdown_discord();
         self.flush_window_state(window);
         self.shutdown_engine();
-        let _ = self.profile_saver.flush();
+        let _ = self.flush_saves();
         match spawn_restarted_app(&exe) {
             Ok(()) => cx.quit(),
             Err(err) => {
@@ -3077,8 +3075,7 @@ impl Session {
             name: "Downloaded".into(),
             description: item.file_path.display().to_string(),
             label: item.title,
-            url,
-            external: false,
+            source: addon::StreamSource::Direct(url),
             informational: false,
             headers: BTreeMap::new(),
             subtitles: vec![],
@@ -4007,22 +4004,8 @@ impl Session {
         let next = self.account_security_form.new_password.clone();
         let confirm = self.account_security_form.confirm_password.clone();
         let revoke_others = self.account_security_form.revoke_other_sessions;
-        if current.is_empty() {
-            self.account_security_form.error = Some("Enter your current password.".into());
-            return;
-        }
-        if next.len() < 8 {
-            self.account_security_form.error =
-                Some("New password must be at least 8 characters.".into());
-            return;
-        }
-        if next != confirm {
-            self.account_security_form.error = Some("New passwords do not match.".into());
-            return;
-        }
-        if next == current {
-            self.account_security_form.error =
-                Some("New password must be different from your current password.".into());
+        if let Err(err) = sync::validate_password_change(&current, &next, &confirm) {
+            self.account_security_form.error = Some(err);
             return;
         }
         self.account_security_form.busy = true;
@@ -4192,7 +4175,7 @@ impl Session {
                 if s.volume_save_dirty {
                     s.volume_save_dirty = false;
                     s.volume_save_timer = None;
-                    s.save_async();
+                    s.save();
                 }
             });
         }));
@@ -4339,8 +4322,10 @@ impl Session {
             self.show_toast("Enter your email and password.");
             return;
         }
-        if register_mode && password != confirm {
-            self.show_toast("Passwords do not match.");
+        if register_mode
+            && let Err(err) = sync::validate_registration(&email, &password, &confirm)
+        {
+            self.show_toast(err);
             return;
         }
         self.sync_generation = self.sync_generation.wrapping_add(1);
@@ -4903,11 +4888,11 @@ impl Session {
     }
 
     pub fn open_custom_mpv_config(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = store::custom_mpv_config_path() else {
+        let Some(path) = player::custom_mpv_config_path() else {
             self.show_toast("Cannot find your config directory.");
             return;
         };
-        if let Err(msg) = store::ensure_custom_mpv_config_file(&path) {
+        if let Err(msg) = player::ensure_custom_mpv_config_file(&path) {
             self.show_toast(msg);
             return;
         }
@@ -4967,12 +4952,7 @@ impl Session {
         if !(0.0..=f64::from(countdown_secs)).contains(&remaining) {
             return None;
         }
-        let next = entry
-            .meta
-            .videos
-            .windows(2)
-            .find(|w| w[0].id == entry.video_id)
-            .map(|w| &w[1])?;
+        let next = entry.meta.next_video(&entry.video_id)?;
         Some((next, remaining.ceil().max(1.0) as u64))
     }
 
@@ -4980,7 +4960,7 @@ impl Session {
         self.start_engine();
     }
 
-    pub fn save_async(&mut self) {
+    pub fn save(&mut self) {
         if self.read_only {
             self.status = "Could not load your profile. Changes are temporary.".into();
         } else {
@@ -4988,8 +4968,8 @@ impl Session {
         }
     }
 
-    pub fn save(&mut self) {
-        self.save_async();
+    pub fn flush_saves(&self) -> Result<(), String> {
+        self.profile_saver.flush()
     }
 
     pub fn set_player_stats_open(&mut self, open: bool) {
@@ -5375,8 +5355,7 @@ impl Session {
                 name: "Direct URL".into(),
                 description: url.to_string(),
                 label: url.to_string(),
-                url,
-                external: false,
+                source: addon::StreamSource::Direct(url),
                 informational: false,
                 headers: Default::default(),
                 subtitles: vec![],
@@ -6339,7 +6318,7 @@ impl Session {
         self.data
             .addons
             .iter()
-            .any(|a| a.supports("meta", &meta.kind, &meta.id) && !addon::is_loopback_url(&a.url))
+            .any(|a| a.supports("meta", &meta.kind, &meta.id) && !http::is_loopback_url(&a.url))
     }
 
     fn maybe_fetch_cast_photos(&mut self, meta: &Meta) {
@@ -6502,8 +6481,7 @@ impl Session {
                     name: "Local file".into(),
                     description: path.display().to_string(),
                     label: m.name.clone(),
-                    url,
-                    external: false,
+                    source: addon::StreamSource::Direct(url),
                     informational: false,
                     headers: Default::default(),
                     subtitles: vec![],
@@ -6730,19 +6708,32 @@ impl Session {
         self.pending_episode = None;
         let hydrate_meta = should_hydrate_playing_meta(&meta, &id);
         let saved_stream = store::SavedStream::from_stream(&stream, provider_url);
-        if engine::is_local_torrent_url(&stream.url) {
-            if let Some(eng) = &self.engine {
-                stream.url = eng.resolve_playback_url(&stream.url);
-            } else {
-                let reason = self
-                    .engine_stats
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "Built-in streaming engine is still starting.".into());
-                self.show_toast(reason);
+        let playback_url = match &stream.source {
+            addon::StreamSource::Direct(url) => url.clone(),
+            addon::StreamSource::Torrent {
+                info_hash,
+                file_idx,
+                trackers,
+                file_filters,
+            } => {
+                if let Some(eng) = &self.engine {
+                    eng.url_for_torrent(info_hash, *file_idx, trackers, file_filters)
+                } else {
+                    let reason = self
+                        .engine_stats
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "Built-in streaming engine is still starting.".into());
+                    self.show_toast(reason);
+                    return;
+                }
+            }
+            addon::StreamSource::External(_) => {
+                self.show_toast("Unsupported stream link.");
                 return;
             }
-        }
+        };
+        stream.source = addon::StreamSource::Direct(playback_url.clone());
         let existing = self.data.history_entry(&meta.kind, &id);
         let (start, prev_duration) = existing
             .filter(|e| !e.watched)
@@ -6775,7 +6766,7 @@ impl Session {
         self.playing = Some(entry);
         self.playing_auto_watch = AutoWatchState::Armed;
         self.player_pip = false;
-        self.playing_stream_url = Some(stream.url.to_string());
+        self.playing_stream_url = Some(playback_url.to_string());
         self.playing_stream_label = Some(stream.label.clone());
         self.playing_stream_headers = stream.headers.clone();
         self.playing_subtitles = stream.subtitles.clone();
@@ -6930,10 +6921,8 @@ impl Session {
         };
         let Some((next_meta, next_id, next_season)) = current
             .meta
-            .videos
-            .windows(2)
-            .find(|v| v[0].id == current.video_id)
-            .map(|v| (Arc::new(current.meta.clone()), v[1].id.clone(), v[1].season))
+            .next_video(&current.video_id)
+            .map(|v| (Arc::new(current.meta.clone()), v.id.clone(), v.season))
         else {
             self.show_toast("No next episode available.");
             return;
@@ -6947,10 +6936,8 @@ impl Session {
         };
         let Some((prev_meta, prev_id, prev_season)) = current
             .meta
-            .videos
-            .windows(2)
-            .find(|v| v[1].id == current.video_id)
-            .map(|v| (Arc::new(current.meta.clone()), v[0].id.clone(), v[0].season))
+            .prev_video(&current.video_id)
+            .map(|v| (Arc::new(current.meta.clone()), v.id.clone(), v.season))
         else {
             self.show_toast("No previous episode available.");
             return;
@@ -7085,10 +7072,10 @@ impl Session {
             && self.data.autoplay
             && (self.screen.video.is_empty() || self.screen.video == e.video_id)
             && dismissed_for.as_deref() != Some(e.video_id.as_str())
-            && let Some(next) = e.meta.videos.windows(2).find(|v| v[0].id == e.video_id)
+            && let Some(next) = e.meta.next_video(&e.video_id)
         {
-            let id = next[1].id.clone();
-            let season = next[1].season;
+            let id = next.id.clone();
+            let season = next.season;
             self.switch_to_episode(Arc::new(e.meta.clone()), id, season);
         }
         let is_terminal = matches!(event, Ended | Stopped);
@@ -7101,11 +7088,7 @@ impl Session {
             now,
         );
         self.data.record(e);
-        if is_terminal || transition != store::WatchLaterTransition::None {
-            self.save();
-        } else {
-            self.save_async();
-        }
+        self.save();
         let saved_entry = self.data.history.first().cloned();
         if let Some(saved_entry) = saved_entry.as_ref()
             && let Some(playing) = self.playing.as_mut()
@@ -7243,6 +7226,7 @@ fn import_addon(check: bool) -> Result<(), String> {
     data.install(addon.clone());
     data.save()?;
     let saved = Data::load()?
+        .active
         .addons
         .into_iter()
         .find(|a| a.url == addon.url)
@@ -7259,7 +7243,7 @@ fn import_addon(check: bool) -> Result<(), String> {
         let streams = saved.streams("movie", "tt0133093")?;
         let direct: Vec<_> = streams
             .iter()
-            .filter(|s| !s.external && !s.url.as_str().starts_with(server::LOCAL))
+            .filter(|s| s.source.is_direct())
             .collect();
         let torbox = direct.iter().filter(|s| s.is_torbox()).count();
         println!(
@@ -7409,7 +7393,7 @@ fn main() {
                             s.shutdown_discord();
                             s.flush_window_state(w);
                             s.shutdown_engine();
-                            let _ = s.profile_saver.flush();
+                            let _ = s.flush_saves();
                         });
                         true
                     });
@@ -7439,14 +7423,17 @@ mod tests {
 
         for push_first in [false, true] {
             let mut data = Data {
-                sync_account: Some(sync::SyncAccount {
-                    server_url: "https://sync.example".into(),
-                    account_id: "test".into(),
-                    email: "test@example.org".into(),
-                    token: "test".into(),
-                    cursor: 10,
-                    last_synced_at_ms: 0,
-                }),
+                active: store::ProfilePayload {
+                    sync_account: Some(sync::SyncAccount {
+                        server_url: "https://sync.example".into(),
+                        account_id: "test".into(),
+                        email: "test@example.org".into(),
+                        token: "test".into(),
+                        cursor: 10,
+                        last_synced_at_ms: 0,
+                    }),
+                    ..Default::default()
+                },
                 ..Data::default()
             };
             let remote_cursor = 12;
@@ -7506,14 +7493,17 @@ mod tests {
         use super::{apply_sync_pull, sync};
 
         let mut data = Data {
-            sync_account: Some(sync::SyncAccount {
-                server_url: "https://sync.example".into(),
-                account_id: "test".into(),
-                email: "test@example.org".into(),
-                token: "test".into(),
-                cursor: 5,
-                last_synced_at_ms: 0,
-            }),
+            active: store::ProfilePayload {
+                sync_account: Some(sync::SyncAccount {
+                    server_url: "https://sync.example".into(),
+                    account_id: "test".into(),
+                    email: "test@example.org".into(),
+                    token: "test".into(),
+                    cursor: 5,
+                    last_synced_at_ms: 0,
+                }),
+                ..Default::default()
+            },
             ..Data::default()
         };
 
@@ -7532,14 +7522,17 @@ mod tests {
         use super::{apply_sync_pull, sync};
 
         let mut data = Data {
-            sync_account: Some(sync::SyncAccount {
-                server_url: "https://sync.example".into(),
-                account_id: "test".into(),
-                email: "test@example.org".into(),
-                token: "test".into(),
-                cursor: 3,
-                last_synced_at_ms: 0,
-            }),
+            active: store::ProfilePayload {
+                sync_account: Some(sync::SyncAccount {
+                    server_url: "https://sync.example".into(),
+                    account_id: "test".into(),
+                    email: "test@example.org".into(),
+                    token: "test".into(),
+                    cursor: 3,
+                    last_synced_at_ms: 0,
+                }),
+                ..Default::default()
+            },
             ..Data::default()
         };
 
@@ -8326,16 +8319,23 @@ mod tests {
     fn pick_fallback_stream_prefers_provider_and_skips_external() {
         use super::{Stream, pick_fallback_stream};
 
-        let make_stream = |label: &str, external: bool| Stream {
-            binge_group: None,
-            name: label.into(),
-            description: String::new(),
-            label: label.into(),
-            url: url::Url::parse("https://example.com/video.mp4").unwrap(),
-            external,
-            informational: false,
-            headers: Default::default(),
-            subtitles: vec![],
+        let make_stream = |label: &str, external: bool| {
+            let parsed = url::Url::parse("https://example.com/video.mp4").unwrap();
+            let source = if external {
+                crate::addon::StreamSource::External(parsed)
+            } else {
+                crate::addon::StreamSource::Direct(parsed)
+            };
+            Stream {
+                binge_group: None,
+                name: label.into(),
+                description: String::new(),
+                label: label.into(),
+                source,
+                informational: false,
+                headers: Default::default(),
+                subtitles: vec![],
+            }
         };
 
         let sources = vec![
@@ -8385,7 +8385,7 @@ mod tests {
         };
         let stream_url = url::Url::parse("https://cdn.example/video.mkv").unwrap();
         let saved_with_binge = SavedStream {
-            url: stream_url.clone(),
+            source: crate::addon::StreamSource::Direct(stream_url.clone()),
             name: "1080p".into(),
             description: "WEB-DL".into(),
             label: "1080p WEB-DL".into(),
@@ -8444,7 +8444,7 @@ mod tests {
                 ..
             } => {
                 assert_eq!(video_id, "tt100:1:2");
-                assert_eq!(stream.url, stream_url);
+                assert_eq!(stream.direct_url(), Some(&stream_url));
                 assert_eq!(got_provider, Some(provider_url.clone()));
                 assert_eq!(autoplay_group, Some((0, "binge-1".into())));
             }
@@ -8553,8 +8553,8 @@ mod tests {
                 assert_eq!(stream.name, "Local file");
                 assert_eq!(stream.label, "Local Clip");
                 assert_eq!(
-                    stream.url,
-                    url::Url::from_file_path(&existing_path).unwrap()
+                    stream.direct_url(),
+                    Some(&url::Url::from_file_path(&existing_path).unwrap())
                 );
             }
             other => panic!("expected StartLocalFile, got {other:?}"),
@@ -8582,7 +8582,7 @@ mod tests {
                 autoplay_group,
                 ..
             } => {
-                assert_eq!(stream.url, stream_url);
+                assert_eq!(stream.direct_url(), Some(&stream_url));
                 assert_eq!(autoplay_group, None);
             }
             other => panic!("expected StartSavedStream for local file, got {other:?}"),
@@ -8874,7 +8874,9 @@ mod tests {
             ..Default::default()
         };
         let saved_stream = SavedStream {
-            url: url::Url::parse("https://cdn.example.com/ep3.mkv").unwrap(),
+            source: crate::addon::StreamSource::Direct(
+                url::Url::parse("https://cdn.example.com/ep3.mkv").unwrap(),
+            ),
             name: "1080p".into(),
             description: String::new(),
             label: "Show S01E03".into(),
@@ -8884,28 +8886,31 @@ mod tests {
         };
 
         let mut data = Data {
-            history: vec![
-                Entry {
-                    meta: slim.clone(),
-                    video_id: "tt777:1:3".into(),
-                    position: 412.5,
-                    duration: 2800.0,
-                    watched: false,
-                    times_watched: 2,
-                    last_stream: Some(saved_stream.clone()),
-                    updated_at: 1_700_000_123,
-                },
-                Entry {
-                    meta: other_kind.clone(),
-                    video_id: "tt777".into(),
-                    position: 100.0,
-                    duration: 5000.0,
-                    watched: false,
-                    times_watched: 0,
-                    last_stream: None,
-                    updated_at: 1_700_000_000,
-                },
-            ],
+            active: store::ProfilePayload {
+                history: vec![
+                    Entry {
+                        meta: slim.clone(),
+                        video_id: "tt777:1:3".into(),
+                        position: 412.5,
+                        duration: 2800.0,
+                        watched: false,
+                        times_watched: 2,
+                        last_stream: Some(saved_stream.clone()),
+                        updated_at: 1_700_000_123,
+                    },
+                    Entry {
+                        meta: other_kind.clone(),
+                        video_id: "tt777".into(),
+                        position: 100.0,
+                        duration: 5000.0,
+                        watched: false,
+                        times_watched: 0,
+                        last_stream: None,
+                        updated_at: 1_700_000_000,
+                    },
+                ],
+                ..Default::default()
+            },
             ..Default::default()
         };
         data.add_to_list(crate::store::LIST_FOLLOWING, slim, 1_700_000_000);
