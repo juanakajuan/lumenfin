@@ -15,30 +15,30 @@ const { D1SyncDatabase } = await import(
 function createHookedD1() {
   const { d1, close } = createSqliteD1(":memory:");
   const hooks = [];
+  const wrapStatement = (query, inner) => {
+    const wrapMethod = (method) => async () => {
+      for (let i = 0; i < hooks.length; i++) {
+        if (hooks[i].match(query, method)) {
+          const hook = hooks.splice(i, 1)[0];
+          await hook.before();
+          break;
+        }
+      }
+      return inner[method]();
+    };
+    return {
+      bind(...vals) {
+        return wrapStatement(query, inner.bind(...vals));
+      },
+      first: wrapMethod("first"),
+      all: wrapMethod("all"),
+      run: wrapMethod("run"),
+      _inner: inner,
+    };
+  };
   const wrapped = {
     prepare(query) {
-      const inner = d1.prepare(query);
-      const wrapMethod = (method) => async () => {
-        for (let i = 0; i < hooks.length; i++) {
-          if (hooks[i].match(query, method)) {
-            const hook = hooks.splice(i, 1)[0];
-            await hook.before();
-            break;
-          }
-        }
-        return inner[method]();
-      };
-      const stmt = {
-        bind(...vals) {
-          inner.bind(...vals);
-          return stmt;
-        },
-        first: wrapMethod("first"),
-        all: wrapMethod("all"),
-        run: wrapMethod("run"),
-        _inner: inner,
-      };
-      return stmt;
+      return wrapStatement(query, d1.prepare(query));
     },
     async batch(statements) {
       return d1.batch(statements.map((s) => s._inner ?? s));

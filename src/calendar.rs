@@ -1,16 +1,14 @@
 use crate::{
     addon::{Addon, Meta, Video},
+    http::parallel_map_bounded,
+    media_id::cmp_ignore_case,
     store::{Entry, library_key},
 };
 use chrono::{Datelike, NaiveDate, TimeDelta};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     process::{Command, Stdio},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
-    thread,
+    sync::Arc,
 };
 
 const MAX_SERIES_FETCH: usize = 40;
@@ -53,33 +51,6 @@ fn watched_video_ids(history: &[Entry]) -> HashSet<(&str, &str)> {
         .filter(|entry| entry.watched)
         .map(|entry| (entry.meta.kind.as_str(), entry.video_id.as_str()))
         .collect()
-}
-
-fn cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
-    if a.is_ascii() && b.is_ascii() {
-        for (ba, bb) in a.bytes().zip(b.bytes()) {
-            let ord = ba.to_ascii_lowercase().cmp(&bb.to_ascii_lowercase());
-            if ord != std::cmp::Ordering::Equal {
-                return ord;
-            }
-        }
-        return a.len().cmp(&b.len());
-    }
-    let mut ca = a.chars().flat_map(char::to_lowercase);
-    let mut cb = b.chars().flat_map(char::to_lowercase);
-    loop {
-        match (ca.next(), cb.next()) {
-            (Some(x), Some(y)) => {
-                let ord = x.cmp(&y);
-                if ord != std::cmp::Ordering::Equal {
-                    return ord;
-                }
-            }
-            (None, None) => return std::cmp::Ordering::Equal,
-            (None, Some(_)) => return std::cmp::Ordering::Less,
-            (Some(_), None) => return std::cmp::Ordering::Greater,
-        }
-    }
 }
 
 fn compare_episode_asc(a: &CalendarEpisode, b: &CalendarEpisode) -> std::cmp::Ordering {
@@ -285,12 +256,7 @@ pub fn fetch_library_series_metas_report(
     let mut seen = HashSet::new();
     let targets: Vec<(String, String)> = library
         .iter()
-        .filter(|meta| {
-            meta.local.is_none()
-                && (meta.kind == "series"
-                    || meta.kind == "anime"
-                    || (meta.kind != "movie" && !meta.videos.is_empty()))
-        })
+        .filter(|meta| meta.is_episodic())
         .filter(|meta| seen.insert((meta.kind.clone(), meta.id.clone())))
         .take(MAX_SERIES_FETCH)
         .map(|meta| (meta.kind.clone(), meta.id.clone()))
@@ -308,39 +274,23 @@ pub fn fetch_library_series_metas_report(
         };
     }
 
-    let worker_count = attempted.min(FETCH_WORKERS);
-    let next_index = AtomicUsize::new(0);
-    let failed = AtomicUsize::new(0);
-    let results: Mutex<Vec<(String, String, Vec<Video>)>> = Mutex::new(Vec::new());
-
-    thread::scope(|scope| {
-        for _ in 0..worker_count {
-            let targets = &targets;
-            let next_index = &next_index;
-            let failed = &failed;
-            let results = &results;
-            scope.spawn(move || {
-                loop {
-                    let idx = next_index.fetch_add(1, Ordering::Relaxed);
-                    let Some((kind, id)) = targets.get(idx) else {
-                        break;
-                    };
-                    if let Some(meta) = fetch_series_meta(addons, kind, id) {
-                        if let Ok(mut guard) = results.lock() {
-                            guard.push((meta.kind, meta.id, meta.videos));
-                        }
-                    } else {
-                        failed.fetch_add(1, Ordering::Relaxed);
-                    }
-                }
-            });
-        }
+    let outcomes = parallel_map_bounded(&targets, FETCH_WORKERS, |(kind, id)| {
+        fetch_series_meta(addons, kind, id).map(|meta| (meta.kind, meta.id, meta.videos))
     });
+    let mut updated = Vec::new();
+    let mut failed = 0usize;
+    for outcome in outcomes {
+        if let Some(entry) = outcome {
+            updated.push(entry);
+        } else {
+            failed += 1;
+        }
+    }
 
     CalendarFetchReport {
-        updated: results.into_inner().unwrap_or_default(),
+        updated,
         attempted,
-        failed: failed.load(Ordering::Relaxed),
+        failed,
     }
 }
 
@@ -351,6 +301,7 @@ mod tests {
     use std::{
         io::{BufRead, BufReader, Write},
         net::TcpListener,
+        thread,
     };
 
     fn sample_video(

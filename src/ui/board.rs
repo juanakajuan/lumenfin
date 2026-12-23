@@ -17,44 +17,6 @@ fn capitalize_kind(kind: &str) -> String {
     }
 }
 
-pub(crate) fn art_cover_rounded_chain_loaded(
-    session: &Session,
-    candidates: &[Option<&String>],
-    radius: f32,
-    fallback_icon: Option<(&'static [u8], f32)>,
-) -> Div {
-    let mut node = div()
-        .size_full()
-        .rounded(sp(radius))
-        .bg(c(CARD_BG))
-        .overflow_hidden();
-    if let Some(image) = session.loaded_art_chain(candidates).cloned() {
-        node = node.child(
-            img(image)
-                .size_full()
-                .rounded(sp(radius))
-                .object_fit(ObjectFit::Cover),
-        );
-    } else if let Some((icon, size)) = fallback_icon {
-        node = node
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(icons::icon(icon, size, cha(FG_MUTED)));
-    }
-    node
-}
-
-pub(crate) fn art_cover_rounded_chain(
-    session: &mut Session,
-    candidates: &[Option<&String>],
-    radius: f32,
-    fallback_icon: Option<(&'static [u8], f32)>,
-) -> Div {
-    session.request_art_chain(candidates);
-    art_cover_rounded_chain_loaded(session, candidates, radius, fallback_icon)
-}
-
 pub(crate) fn open_genre_in_discover(s: &mut Session, kind: &str, genre: String) {
     let target = s
         .catalogs()

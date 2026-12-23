@@ -9,65 +9,6 @@ use std::{
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct RawWaylandGeometry {
-    x: i32,
-    y: i32,
-    logical_width: u32,
-    logical_height: u32,
-    physical_width: u32,
-    physical_height: u32,
-    buffer_scale: i32,
-    above: bool,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-struct RawWaylandTelemetry {
-    presented_frames: u64,
-    presented_fps: f64,
-    frame_ms_avg: f64,
-    frame_ms_max: f64,
-    late_frames_recent: u64,
-    late_frames_total: u64,
-    first_frame_ready: bool,
-}
-
-type FirstFrameCallback = Option<unsafe extern "C" fn(*mut c_void, bool)>;
-
-#[repr(C)]
-struct RawWaylandConfig {
-    wl_display: *mut c_void,
-    wl_surface: *mut c_void,
-    geometry: RawWaylandGeometry,
-    ipc_fd: c_int,
-    hwdec_mode: *const c_char,
-    config_file: *const c_char,
-    no_audio: bool,
-    on_first_frame: FirstFrameCallback,
-    on_first_frame_data: *mut c_void,
-}
-
-#[repr(C)]
-struct OpaqueWaylandPlayer {
-    _private: [u8; 0],
-}
-
-unsafe extern "C" {
-    fn lumenfin_wayland_player_start(cfg: *const RawWaylandConfig) -> *mut OpaqueWaylandPlayer;
-    fn lumenfin_wayland_player_set_geometry(
-        player: *mut OpaqueWaylandPlayer,
-        geom: RawWaylandGeometry,
-    );
-    fn lumenfin_wayland_player_set_target_fps(player: *mut OpaqueWaylandPlayer, target_fps: f64);
-    fn lumenfin_wayland_player_reset_gap(player: *mut OpaqueWaylandPlayer);
-    fn lumenfin_wayland_player_telemetry(
-        player: *mut OpaqueWaylandPlayer,
-        out: *mut RawWaylandTelemetry,
-    );
-    fn lumenfin_wayland_player_destroy(player: *mut OpaqueWaylandPlayer);
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SurfaceGeometry {
     pub x: i32,
     pub y: i32,
@@ -107,22 +48,9 @@ impl SurfaceGeometry {
             above: self.above,
         }
     }
-
-    fn into_raw(self) -> RawWaylandGeometry {
-        let s = self.sanitized();
-        RawWaylandGeometry {
-            x: s.x,
-            y: s.y,
-            logical_width: s.logical_width,
-            logical_height: s.logical_height,
-            physical_width: s.physical_width,
-            physical_height: s.physical_height,
-            buffer_scale: s.buffer_scale,
-            above: s.above,
-        }
-    }
 }
 
+#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct NativeFrameTelemetry {
     pub presented_frames: u64,
@@ -132,6 +60,41 @@ pub struct NativeFrameTelemetry {
     pub late_frames_recent: u64,
     pub late_frames_total: u64,
     pub first_frame_ready: bool,
+}
+
+type FirstFrameCallback = Option<unsafe extern "C" fn(*mut c_void, bool)>;
+
+#[repr(C)]
+struct RawWaylandConfig {
+    wl_display: *mut c_void,
+    wl_surface: *mut c_void,
+    geometry: SurfaceGeometry,
+    ipc_fd: c_int,
+    hwdec_mode: *const c_char,
+    config_file: *const c_char,
+    no_audio: bool,
+    on_first_frame: FirstFrameCallback,
+    on_first_frame_data: *mut c_void,
+}
+
+#[repr(C)]
+struct OpaqueWaylandPlayer {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn lumenfin_wayland_player_start(cfg: *const RawWaylandConfig) -> *mut OpaqueWaylandPlayer;
+    fn lumenfin_wayland_player_set_geometry(
+        player: *mut OpaqueWaylandPlayer,
+        geom: SurfaceGeometry,
+    );
+    fn lumenfin_wayland_player_set_target_fps(player: *mut OpaqueWaylandPlayer, target_fps: f64);
+    fn lumenfin_wayland_player_reset_gap(player: *mut OpaqueWaylandPlayer);
+    fn lumenfin_wayland_player_telemetry(
+        player: *mut OpaqueWaylandPlayer,
+        out: *mut NativeFrameTelemetry,
+    );
+    fn lumenfin_wayland_player_destroy(player: *mut OpaqueWaylandPlayer);
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -236,7 +199,7 @@ impl WaylandVideoHandle {
         let cfg = RawWaylandConfig {
             wl_display: target.display.as_ptr(),
             wl_surface: target.surface.as_ptr(),
-            geometry: geometry.into_raw(),
+            geometry: geometry.sanitized(),
             ipc_fd: ipc_fd.as_raw_fd(),
             hwdec_mode: c_hwdec.as_ptr(),
             config_file: c_config.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
@@ -260,11 +223,11 @@ impl WaylandVideoHandle {
     }
 
     pub fn set_geometry(&self, geometry: SurfaceGeometry) {
-        let raw_geom = geometry.into_raw();
+        let sanitized = geometry.sanitized();
         let guard = self.inner.player.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ptr) = guard.as_ref() {
             unsafe {
-                lumenfin_wayland_player_set_geometry(ptr.raw.as_ptr(), raw_geom);
+                lumenfin_wayland_player_set_geometry(ptr.raw.as_ptr(), sanitized);
             }
         }
     }
@@ -288,22 +251,14 @@ impl WaylandVideoHandle {
     }
 
     pub fn telemetry(&self) -> NativeFrameTelemetry {
-        let mut raw_out = RawWaylandTelemetry::default();
+        let mut out = NativeFrameTelemetry::default();
         let guard = self.inner.player.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ptr) = guard.as_ref() {
             unsafe {
-                lumenfin_wayland_player_telemetry(ptr.raw.as_ptr(), &mut raw_out);
+                lumenfin_wayland_player_telemetry(ptr.raw.as_ptr(), &mut out);
             }
         }
-        NativeFrameTelemetry {
-            presented_frames: raw_out.presented_frames,
-            presented_fps: raw_out.presented_fps,
-            frame_ms_avg: raw_out.frame_ms_avg,
-            frame_ms_max: raw_out.frame_ms_max,
-            late_frames_recent: raw_out.late_frames_recent,
-            late_frames_total: raw_out.late_frames_total,
-            first_frame_ready: raw_out.first_frame_ready,
-        }
+        out
     }
 
     pub fn shutdown(&self) {

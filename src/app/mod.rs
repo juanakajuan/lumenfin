@@ -1,0 +1,665 @@
+mod art_cache;
+mod downloads;
+mod integrations;
+mod navigation;
+mod playback;
+mod playback_types;
+mod player_controls;
+mod profiles;
+mod receive;
+mod state;
+mod sync;
+mod window;
+
+#[cfg(test)]
+mod tests_art_meta;
+#[cfg(test)]
+mod tests_nav;
+#[cfg(test)]
+mod tests_playback;
+#[cfg(test)]
+mod tests_resume;
+#[cfg(test)]
+mod tests_sync;
+
+pub use art_cache::*;
+pub use integrations::*;
+pub(crate) use navigation::*;
+pub use playback_types::*;
+pub use state::*;
+use sync::*;
+
+use crate::{
+    addon::Subtitle,
+    discord,
+    downloads::DownloadStatus,
+    engine, i18n, mpris, player, profiles as user_profiles, release_notifications, skip_segments,
+    store::{self, Data, Entry},
+    sync as cloud_sync, ui,
+};
+use async_channel::{Receiver, Sender};
+use gpui::{prelude::*, *};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    rc::Rc,
+    sync::{Arc, Mutex, atomic::AtomicBool},
+    thread,
+    time::{Duration, Instant},
+};
+
+pub const CINEMA: &str = "https://v3-cinemeta.strem.io/manifest.json";
+pub const APP_ID: &str = "lumenfin";
+pub const PLAYER_OVERLAY_IDLE_TIMEOUT: Duration = Duration::from_secs(3);
+pub const TOAST_AUTO_DISMISS: Duration = Duration::from_millis(3500);
+const VOLUME_SAVE_DEBOUNCE: Duration = Duration::from_millis(350);
+const MAX_NAV_HISTORY: usize = 64;
+const UPDATE_POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+pub struct Session {
+    pub data: Data,
+    pub sync_server_input: String,
+    pub sync_email_input: String,
+    pub sync_password_input: String,
+    pub sync_confirm_password_input: String,
+    pub sync_register_mode: bool,
+    pub sync_busy: bool,
+    sync_pending: bool,
+    sync_pending_silent: bool,
+    pub sync_status_text: Option<String>,
+    pub discord_client_id_input: String,
+    pub discord_status: discord::Status,
+    discord: discord::DiscordPresence,
+    mpris: mpris::MprisService,
+    sync_generation: u64,
+    last_sync_push_at: Option<Instant>,
+    pub calendar_loading: bool,
+    pub calendar_fetched: bool,
+    calendar_generation: u64,
+    calendar_fetched_series: Vec<(String, String)>,
+    release_check_generation: u64,
+    release_check_in_flight: bool,
+    pub screen: Screen,
+    pub nav_history: NavigationHistory,
+    pub update_watch: UpdateWatchState,
+    pub generation: u64,
+    pub streams_generation: u64,
+    pub playback_generation: u64,
+    pub devices_generation: u64,
+    pub cast_generation: u64,
+    pub focus: FocusHandle,
+    pub tx: Sender<Message>,
+    pub art_tx: Sender<String>,
+    pub art: HashMap<String, ArtEntry>,
+    art_order: VecDeque<String>,
+    hydrated_cw_meta: HashSet<(String, String)>,
+    hydrated_watched_meta: HashSet<(String, String)>,
+    pub status: String,
+    pub toast: Option<String>,
+    toast_seq: u64,
+    toast_armed_seq: u64,
+    toast_timer: Option<Task<()>>,
+    pub installing: bool,
+    pub playing: Option<Entry>,
+    pub(crate) playing_auto_watch: AutoWatchState,
+    pub pending_episode: Option<PendingEpisodeTransition>,
+    pub playing_stream_url: Option<String>,
+    pub playing_stream_label: Option<String>,
+    pub playing_stream_headers: BTreeMap<String, String>,
+    pub playing_subtitles: Vec<Subtitle>,
+    download_cancels: HashMap<String, Arc<AtomicBool>>,
+    download_seq: u64,
+    pub frame: Option<Arc<RenderImage>>,
+    stale_frames: Vec<Arc<RenderImage>>,
+    pub(crate) video_rx: Option<async_channel::Receiver<image::RgbaImage>>,
+    pub(crate) video_viewport: Option<(u32, u32)>,
+    wayland_target: Option<wayland_video::WaylandTarget>,
+    window_video_geometry: wayland_video::SurfaceGeometry,
+    native_video_handle: Arc<Mutex<Option<wayland_video::WaylandVideoHandle>>>,
+    pub native_video_ready: bool,
+    pub controls: Option<std::sync::mpsc::Sender<player::Control>>,
+    player_thread: Option<thread::JoinHandle<()>>,
+    pub playback_state: player::PlaybackState,
+    pub player_stats: player::PlayerStats,
+    pub frame_metrics: FrameMetrics,
+    pub player_menu: PlayerMenu,
+    pub player_overlay: PlayerOverlayIdle,
+    pub player_hud_hovered: bool,
+    pub player_volume_scroll_accum: f32,
+    player_overlay_timer: Option<Task<()>>,
+    pub player_stats_open: bool,
+    pub player_time_remaining: bool,
+    pub player_pip: bool,
+    pub player_pip_corner: PipCorner,
+    pub next_episode_dismissed_for: Option<String>,
+    pub skip_segments: skip_segments::SkipSessionState,
+    pub platform: Rc<dyn Platform>,
+    pub(crate) dev_launch: bool,
+    pub input: String,
+    pub(crate) search_state: ui::search::SearchState,
+    pub(crate) spotlight: ui::spotlight::SpotlightState,
+    pub addon_url_input: String,
+    pub list_name_input: String,
+    pub list_modal_error: Option<String>,
+    pub active_input: ActiveInput,
+    pub dropdown: Dropdown,
+    pub cw_context_menu: Option<ContinueWatchingContextMenu>,
+    pub modal: Modal,
+    pub profile_lock: user_profiles::ProfileLockState,
+    pub lock_pin_input: String,
+    pub lock_pin_error: Option<String>,
+    pub profile_form: ProfileFormState,
+    pub pin_form: PinFormState,
+    pub clone_addons_form: CloneAddonsFormState,
+    pub account_security_form: AccountSecurityFormState,
+    pub server_online: Option<bool>,
+    pub engine: Option<Arc<engine::StreamingEngine>>,
+    pub engine_starting: bool,
+    pub engine_stats: engine::EngineStats,
+    pub read_only: bool,
+    opened_at: Instant,
+    awaiting_initial_maximize: bool,
+    pub(crate) window_visibility: WindowVisibility,
+    window_save_dirty: bool,
+    window_save_gen: u64,
+    volume_save_dirty: bool,
+    volume_save_gen: u64,
+    volume_save_timer: Option<Task<()>>,
+    profile_saver: store::ProfileSaver,
+    applied_window_bg: WindowBackgroundAppearance,
+}
+
+fn normalize_loaded_data(loaded_data: Result<Data, String>) -> (Data, String, bool) {
+    let (mut data, status, read_only) = match loaded_data {
+        Ok(data) => (data, String::new(), false),
+        Err(e) => (Data::default(), e, true),
+    };
+    data.ui_scale = store::clamp_ui_scale(data.ui_scale);
+    let active_theme = ui::theme::set_active_theme_id(&data.theme_id);
+    data.theme_id = active_theme.id().to_owned();
+    i18n::set_active_language(data.interface_language);
+    data.window = data.window.sanitized();
+    data.player_prefs = data.player_prefs.sanitized();
+    data.discord_client_id = data.discord_client_id.trim().to_owned();
+    for item in &mut data.downloads {
+        if matches!(item.status, DownloadStatus::InProgress) {
+            item.status = DownloadStatus::Failed("Interrupted when Lumenfin closed.".into());
+        }
+    }
+    if data.seek_seconds <= 0 {
+        data.seek_seconds = 10;
+    }
+    (data, status, read_only)
+}
+
+impl Session {
+    pub(crate) fn new(
+        platform: Rc<dyn Platform>,
+        dev_launch: bool,
+        loaded_data: Result<Data, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (tx, rx) = async_channel::unbounded();
+        let (art_tx, requests) = async_channel::bounded::<String>(256);
+        art_cache::spawn_art_workers(requests, tx.clone(), cx.svg_renderer());
+        Self::spawn_message_loop(rx, cx);
+
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let (data, status, read_only) = normalize_loaded_data(loaded_data);
+        let awaiting_initial_maximize = data.window.maximized;
+        window.set_rem_size(px(ui::theme::BASE_REM_PX * f32::from(data.ui_scale) / 100.0));
+
+        let show_stats_default = data.show_player_stats;
+        let spotlight_autoplay = data.spotlight_autoplay;
+        let initial_volume = data.player_prefs.volume;
+        let initial_discord_client_id = data.discord_client_id.clone();
+        let discord_tx = tx.clone();
+        let discord = discord::DiscordPresence::new(move |status| {
+            let _ = discord_tx.send_blocking(Message::DiscordStatus(status));
+        });
+        let mpris_tx = tx.clone();
+        let mpris = mpris::MprisService::new(move |cmd| {
+            let _ = mpris_tx.send_blocking(Message::Mpris(cmd));
+        });
+        let initial_sync_url = data
+            .sync_account
+            .as_ref()
+            .map(|a| a.server_url.clone())
+            .unwrap_or_else(|| cloud_sync::DEFAULT_SYNC_URL.to_owned());
+        let has_sync_account = data.sync_account.is_some();
+        let wayland_target = wayland_video::WaylandTarget::from_window(window);
+        let window_video_geometry = compute_video_geometry(window);
+        let save_tx = tx.clone();
+        let profile_saver = store::ProfileSaver::new(move |err| {
+            let _ = save_tx.send_blocking(Message::SaveError(err));
+        });
+        let initial_profile_lock =
+            user_profiles::ProfileLockState::initial_for(data.active_profile(), Instant::now());
+
+        let mut s = Self {
+            data,
+            sync_server_input: initial_sync_url,
+            sync_email_input: String::new(),
+            sync_password_input: String::new(),
+            sync_confirm_password_input: String::new(),
+            sync_register_mode: false,
+            sync_busy: false,
+            sync_pending: false,
+            sync_pending_silent: true,
+            sync_status_text: None,
+            discord_client_id_input: initial_discord_client_id,
+            discord_status: discord::Status::Disabled,
+            discord,
+            mpris,
+            sync_generation: 0,
+            last_sync_push_at: None,
+            calendar_loading: false,
+            calendar_fetched: false,
+            calendar_generation: 0,
+            calendar_fetched_series: vec![],
+            release_check_generation: 0,
+            release_check_in_flight: false,
+            screen: Screen::new(Page::Board),
+            nav_history: NavigationHistory::default(),
+            update_watch: UpdateWatchState::capture_current_exe(),
+            generation: 0,
+            streams_generation: 0,
+            playback_generation: 0,
+            devices_generation: 0,
+            cast_generation: 0,
+            focus,
+            tx,
+            art_tx,
+            art: HashMap::new(),
+            art_order: VecDeque::new(),
+            hydrated_cw_meta: HashSet::new(),
+            hydrated_watched_meta: HashSet::new(),
+            status,
+            toast: None,
+            toast_seq: 0,
+            toast_armed_seq: 0,
+            toast_timer: None,
+            installing: false,
+            playing: None,
+            playing_auto_watch: AutoWatchState::Armed,
+            pending_episode: None,
+            playing_stream_url: None,
+            playing_stream_label: None,
+            playing_stream_headers: BTreeMap::new(),
+            playing_subtitles: vec![],
+            download_cancels: HashMap::new(),
+            download_seq: 0,
+            frame: None,
+            stale_frames: vec![],
+            video_rx: None,
+            video_viewport: None,
+            wayland_target,
+            window_video_geometry,
+            native_video_handle: Arc::new(Mutex::new(None)),
+            native_video_ready: false,
+            controls: None,
+            player_thread: None,
+            playback_state: player::PlaybackState {
+                volume: initial_volume,
+                ..Default::default()
+            },
+            player_stats: player::PlayerStats::default(),
+            frame_metrics: FrameMetrics::default(),
+            player_menu: PlayerMenu::None,
+            player_overlay: PlayerOverlayIdle::default(),
+            player_hud_hovered: false,
+            player_volume_scroll_accum: 0.0,
+            player_overlay_timer: None,
+            player_stats_open: show_stats_default,
+            player_time_remaining: false,
+            player_pip: false,
+            player_pip_corner: PipCorner::default(),
+            next_episode_dismissed_for: None,
+            skip_segments: skip_segments::SkipSessionState::default(),
+            platform,
+            dev_launch,
+            input: String::new(),
+            search_state: Default::default(),
+            spotlight: ui::spotlight::SpotlightState::new(spotlight_autoplay),
+            addon_url_input: String::new(),
+            list_name_input: String::new(),
+            list_modal_error: None,
+            active_input: ActiveInput::None,
+            dropdown: Dropdown::None,
+            cw_context_menu: None,
+            modal: Modal::None,
+            profile_lock: initial_profile_lock,
+            lock_pin_input: String::new(),
+            lock_pin_error: None,
+            profile_form: ProfileFormState::default(),
+            pin_form: PinFormState::default(),
+            clone_addons_form: CloneAddonsFormState::default(),
+            account_security_form: AccountSecurityFormState::default(),
+            server_online: None,
+            engine: None,
+            engine_starting: false,
+            engine_stats: engine::EngineStats::default(),
+            read_only,
+            opened_at: Instant::now(),
+            awaiting_initial_maximize,
+            window_visibility: window.visibility(),
+            window_save_dirty: false,
+            window_save_gen: 0,
+            volume_save_dirty: false,
+            volume_save_gen: 0,
+            volume_save_timer: None,
+            profile_saver,
+            applied_window_bg: WindowBackgroundAppearance::Blurred,
+        };
+        if has_sync_account {
+            s.sync_now(true);
+        }
+        s.start_background_timers(cx);
+        Self::install_window_observers(window, cx);
+        s.reconfigure_discord();
+        s.start_engine();
+        if !s.read_only && s.data.addons.is_empty() {
+            s.install(CINEMA.into(), true)
+        } else if !s.read_only {
+            s.navigate_root(Page::Board)
+        }
+        s
+    }
+
+    fn spawn_message_loop(rx: Receiver<Message>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            while let Ok(first_msg) = rx.recv().await {
+                let mut mpris_raise = false;
+                let mut mpris_quit = false;
+                if this
+                    .update(cx, |s, cx| {
+                        let vol_gen_before = s.volume_save_gen;
+                        let toast_seq_before = s.toast_seq;
+                        let playing_before = s.playing.is_some();
+                        let native_ready_before = s.native_video_ready;
+                        let active_skip_before = s.active_skip_segment_id();
+                        let mut should_notify = false;
+                        let mut process = |s: &mut Self, msg: Message| {
+                            let msg_kind = classify_message_for_notify(&msg);
+                            match msg {
+                                Message::Mpris(mpris::MprisCommand::Raise) => mpris_raise = true,
+                                Message::Mpris(mpris::MprisCommand::Quit) => mpris_quit = true,
+                                other => s.receive(other),
+                            }
+                            if s.should_notify_after_receive(
+                                msg_kind,
+                                toast_seq_before,
+                                playing_before,
+                                native_ready_before,
+                                active_skip_before.as_deref(),
+                            ) {
+                                should_notify = true;
+                            }
+                        };
+                        process(s, first_msg);
+                        for _ in 0..63 {
+                            match rx.try_recv() {
+                                Ok(next_msg) => process(s, next_msg),
+                                Err(_) => break,
+                            }
+                        }
+                        if s.volume_save_dirty
+                            && (vol_gen_before != s.volume_save_gen
+                                || s.volume_save_timer.is_none())
+                        {
+                            s.schedule_volume_save(cx);
+                        }
+                        if s.playing.is_none() {
+                            s.clear_frame();
+                        }
+                        s.flush_stale_frames(cx);
+                        if should_notify {
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                if mpris_quit {
+                    let _ = this.update(cx, |s, _| {
+                        s.shutdown_player();
+                        s.shutdown_mpris();
+                        s.shutdown_discord();
+                        s.shutdown_engine();
+                        let _ = s.flush_saves();
+                    });
+                    cx.update(|cx| {
+                        cx.quit();
+                    });
+                    break;
+                }
+                if mpris_raise {
+                    cx.update(|cx| {
+                        cx.activate(true);
+                        for window in cx.windows() {
+                            let _ = window.update(cx, |_, window, _| {
+                                window.activate_window();
+                            });
+                        }
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn start_background_timers(&self, cx: &mut Context<Self>) {
+        if let Some(exe_path) = self
+            .update_watch
+            .exe_path()
+            .map(std::path::Path::to_path_buf)
+        {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(UPDATE_POLL_INTERVAL).await;
+                    let exe = exe_path.clone();
+                    let current = cx
+                        .background_executor()
+                        .spawn(async move { BinaryIdentity::from_path(&exe) })
+                        .await;
+                    if this
+                        .update(cx, |s, cx| {
+                            if s.update_watch.observe(current) {
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                if this
+                    .update(cx, |s, cx| {
+                        if s.check_profile_inactivity() {
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(15))
+                    .await;
+                if this
+                    .update(cx, |s, _| {
+                        if s.data.sync_account.is_some() && !s.sync_busy && s.playing.is_none() {
+                            s.sync_pull_background();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(release_notifications::RELEASE_STARTUP_DELAY)
+                .await;
+            loop {
+                if this
+                    .update(cx, |s, _| {
+                        s.check_release_notifications(None);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(release_notifications::RELEASE_POLL_INTERVAL)
+                    .await;
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1200))
+                    .await;
+                let engine_to_poll = this
+                    .update(cx, |s, _| {
+                        let wants_stats = (s.screen.page == Page::Settings
+                            && matches!(
+                                s.screen.settings_section,
+                                SettingsSection::Streaming | SettingsSection::Help
+                            ))
+                            || (s.playing.is_some() && s.player_stats_open);
+                        if wants_stats { s.engine.clone() } else { None }
+                    })
+                    .ok()
+                    .flatten();
+                if let Some(eng) = engine_to_poll {
+                    let stats = cx
+                        .background_executor()
+                        .spawn(async move { eng.stats() })
+                        .await;
+                    if this
+                        .update(cx, |s, cx| {
+                            s.engine_stats = stats;
+                            let shm_active_unpaused = s.playing.is_some()
+                                && !s.data.external_player
+                                && !s.playback_state.paused
+                                && !s.native_video_ready
+                                && s.frame.is_some();
+                            if !shm_active_unpaused {
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn task(&self, f: impl FnOnce() -> Message + Send + 'static) {
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send_blocking(f());
+        });
+    }
+
+    pub fn start_engine(&mut self) {
+        if self.engine_starting {
+            return;
+        }
+        if let Some(eng) = self.engine.clone() {
+            self.task(move || Message::EngineStats(eng.stats()));
+            return;
+        }
+        let profile = self.data.torrent_profile;
+        let cache_gb = self.data.cache_size_gb;
+        let cache_dir = engine::default_cache_dir();
+        self.engine_starting = true;
+        self.server_online = None;
+        self.task(move || {
+            Message::EngineReady(engine::StreamingEngine::start(cache_dir, profile, cache_gb))
+        });
+    }
+
+    pub fn set_torrent_profile(&mut self, profile: store::TorrentProfile) {
+        if self.data.torrent_profile == profile {
+            return;
+        }
+        self.data.torrent_profile = profile;
+        self.save();
+        if let Some(eng) = &self.engine {
+            eng.set_profile(profile);
+        }
+        self.show_toast(format!("Torrent profile: {}", profile.label()));
+    }
+
+    pub fn set_cache_size_gb(&mut self, cache_size_gb: Option<u32>) {
+        if self.data.cache_size_gb == cache_size_gb {
+            return;
+        }
+        self.data.cache_size_gb = cache_size_gb;
+        self.save();
+        if let Some(eng) = &self.engine {
+            eng.set_cache_size_gb(cache_size_gb);
+        }
+        let label = match cache_size_gb {
+            Some(0) => "No Caching".to_owned(),
+            Some(gb) => format!("{gb} GB"),
+            None => "Unlimited".to_owned(),
+        };
+        self.show_toast(format!("Torrent cache limit: {label}"));
+    }
+
+    pub fn clear_torrent_cache(&mut self) {
+        if self.playing.is_some() {
+            self.show_toast("Stop current playback before clearing the torrent cache.");
+            return;
+        }
+        let Some(eng) = self.engine.clone() else {
+            self.show_toast("Built-in streaming engine is not running.");
+            return;
+        };
+        self.task(move || Message::CacheCleared(eng.clear_cache()));
+    }
+
+    pub fn shutdown_engine(&mut self) {
+        if let Some(eng) = self.engine.take() {
+            eng.shutdown();
+        }
+    }
+
+    pub fn check_server(&mut self) {
+        self.start_engine();
+    }
+
+    pub fn save(&mut self) {
+        if self.read_only {
+            self.status = "Could not load your profile. Changes are temporary.".into();
+        } else {
+            self.profile_saver.enqueue(self.data.clone());
+        }
+    }
+
+    pub fn flush_saves(&self) -> Result<(), String> {
+        self.profile_saver.flush()
+    }
+}

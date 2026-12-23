@@ -414,7 +414,7 @@ impl Session {
                             let color = if selection.is_empty() {
                                 ca(FG_PRIMARY)
                             } else {
-                                ca(0x8866ff99)
+                                ca(ACCENT_SOFT)
                             };
                             window.paint_quad(fill(
                                 Bounds::new(
@@ -449,7 +449,7 @@ impl Session {
             .right_0()
             .p(sp(10.))
             .rounded(sp(16.))
-            .bg(c(0x1b1b20))
+            .bg(glass_modal_bg())
             .border_1()
             .border_color(ca(BORDER_GLASS))
             .shadow(glass_shadow_lg())

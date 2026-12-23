@@ -19,11 +19,11 @@ import {
   parseSinceCursor,
   type AccountPublic,
   type AuthSessionResponse,
-  type ChangePasswordResponse,
   type D1DatabaseLike,
   type ParseResult,
   type RevokeSessionResponse,
   type RevokeSessionsResponse,
+  type SessionAccount,
   type SessionInfo,
   type SessionsListResponse,
 } from "./types.ts";
@@ -32,14 +32,43 @@ export interface WorkerEnv {
   readonly DB: D1DatabaseLike;
 }
 
-const CORS_HEADERS: Record<string, string> = {
+export const MAX_BODY_BYTES = 16 * 1024 * 1024;
+
+export const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Authorization",
   "Access-Control-Max-Age": "86400",
 };
 
-const SESSIONS_PATH_PREFIX = "/v1/auth/sessions/";
+const SESSION_BY_ID_PATTERN = /^\/v1\/auth\/sessions\/([^/]+)$/;
+
+type HttpMethod = "GET" | "POST" | "PUT" | "DELETE";
+
+type ReadJsonResult =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly status: 400 | 413; readonly error: string };
+
+interface AuthenticatedContext {
+  readonly account: AccountPublic;
+  readonly tokenHash: string;
+  readonly expiresAtMs: number;
+}
+
+interface RouteContext {
+  readonly request: Request;
+  readonly url: URL;
+  readonly params: readonly string[];
+  readonly nowMs: number;
+}
+
+type RouteHandler = (ctx: RouteContext) => Promise<Response> | Response;
+
+interface Route {
+  readonly method: HttpMethod;
+  readonly path: string | RegExp;
+  readonly handler: RouteHandler;
+}
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -55,21 +84,57 @@ function errorResponse(error: string, status: number): Response {
   return jsonResponse({ error }, status);
 }
 
-async function readJsonBody(request: Request): Promise<ParseResult<unknown>> {
-  let raw: string;
-  try {
-    raw = await request.text();
-  } catch {
-    return { ok: false, error: "failed to read request body" };
+async function readJsonBody(request: Request): Promise<ReadJsonResult> {
+  const contentLengthHeader = request.headers.get("Content-Length");
+  if (contentLengthHeader !== null) {
+    const contentLength = Number(contentLengthHeader);
+    if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
+      return { ok: false, status: 413, error: "Payload too large" };
+    }
   }
+  if (request.body === null) {
+    return { ok: false, status: 400, error: "request body is required" };
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_BODY_BYTES) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, status: 413, error: "Payload too large" };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return { ok: false, status: 400, error: "failed to read request body" };
+  }
+
+  if (totalBytes === 0) {
+    return { ok: false, status: 400, error: "request body is required" };
+  }
+
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  const raw = new TextDecoder().decode(combined);
   if (raw.trim().length === 0) {
-    return { ok: false, error: "request body is required" };
+    return { ok: false, status: 400, error: "request body is required" };
   }
   try {
     const parsed: unknown = JSON.parse(raw);
     return { ok: true, value: parsed };
   } catch {
-    return { ok: false, error: "invalid JSON body" };
+    return { ok: false, status: 400, error: "invalid JSON body" };
   }
 }
 
@@ -85,11 +150,6 @@ function extractBearerToken(request: Request): string | null {
   return match[1];
 }
 
-interface AuthenticatedContext {
-  readonly account: AccountPublic;
-  readonly tokenHash: string;
-}
-
 async function authenticate(
   request: Request,
   db: SyncDatabase,
@@ -100,11 +160,15 @@ async function authenticate(
     return null;
   }
   const tokenHash = await hashSessionToken(token);
-  const account = await db.findSessionAccount(tokenHash, nowMs);
-  if (account === null) {
+  const sessionAccount = await db.findSessionAccount(tokenHash, nowMs);
+  if (sessionAccount === null) {
     return null;
   }
-  return { account, tokenHash };
+  return {
+    account: sessionAccount.account,
+    tokenHash,
+    expiresAtMs: sessionAccount.expires_at_ms,
+  };
 }
 
 async function issueSession(
@@ -128,160 +192,155 @@ async function issueSession(
   };
 }
 
+function matchPath(
+  pattern: string | RegExp,
+  path: string,
+): readonly string[] | null {
+  if (typeof pattern === "string") {
+    return pattern === path ? [] : null;
+  }
+  const match = pattern.exec(path);
+  return match === null ? null : match.slice(1);
+}
+
 export function createRouter(
   db: SyncDatabase,
   clock: () => number = () => Date.now(),
 ): (request: Request) => Promise<Response> {
-  return async (request: Request): Promise<Response> => {
-    if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: CORS_HEADERS });
-    }
-
-    const url = new URL(request.url);
-    const path = url.pathname;
-    const method = request.method.toUpperCase();
-
-    if (path === "/v1/health") {
-      if (method !== "GET") {
-        return errorResponse("Method not allowed", 405);
+  const authed = (
+    handler: (
+      ctx: RouteContext,
+      auth: AuthenticatedContext,
+    ) => Promise<Response> | Response,
+  ): RouteHandler => {
+    return async (ctx) => {
+      const auth = await authenticate(ctx.request, db, ctx.nowMs);
+      if (auth === null) {
+        return errorResponse("Unauthorized", 401);
       }
-      return jsonResponse({ ok: true, service: "lumenfin-sync" }, 200);
-    }
+      return handler(ctx, auth);
+    };
+  };
 
-    if (path === "/v1/auth/register") {
-      if (method !== "POST") {
-        return errorResponse("Method not allowed", 405);
-      }
-      const json = await readJsonBody(request);
+  const withJsonBody = <TBody, TExtra extends readonly unknown[]>(
+    parse: (input: unknown) => ParseResult<TBody>,
+    handler: (
+      ctx: RouteContext,
+      body: TBody,
+      ...extra: TExtra
+    ) => Promise<Response> | Response,
+  ): ((ctx: RouteContext, ...extra: TExtra) => Promise<Response>) => {
+    return async (ctx, ...extra) => {
+      const json = await readJsonBody(ctx.request);
       if (!json.ok) {
-        return errorResponse(json.error, 400);
+        return errorResponse(json.error, json.status);
       }
-      const parsed = parseRegisterRequest(json.value);
+      const parsed = parse(json.value);
       if (!parsed.ok) {
         return errorResponse(parsed.error, 400);
       }
-      const nowMs = clock();
-      const passwordHash = await hashPassword(parsed.value.password);
-      const created = await db.createAccount({
-        id: generateAccountId(),
-        email: parsed.value.email,
-        passwordHash,
-        createdAtMs: nowMs,
-      });
-      if (!created.ok) {
-        return errorResponse("Email is already registered", 409);
-      }
-      const session = await issueSession(db, created.account, nowMs);
-      return jsonResponse(session, 201);
-    }
+      return handler(ctx, parsed.value, ...extra);
+    };
+  };
 
-    if (path === "/v1/auth/login") {
-      if (method !== "POST") {
-        return errorResponse("Method not allowed", 405);
-      }
-      const json = await readJsonBody(request);
-      if (!json.ok) {
-        return errorResponse(json.error, 400);
-      }
-      const parsed = parseLoginRequest(json.value);
-      if (!parsed.ok) {
-        return errorResponse(parsed.error, 400);
-      }
-      const account = await db.findAccountByEmail(parsed.value.email);
-      if (account === null) {
-        return errorResponse("Invalid email or password", 401);
-      }
-      const valid = await verifyPassword(
-        parsed.value.password,
-        account.password_hash,
-      );
-      if (!valid) {
-        return errorResponse("Invalid email or password", 401);
-      }
-      const nowMs = clock();
-      const publicAccount: AccountPublic = {
-        id: account.id,
-        email: account.email,
-        created_at_ms: account.created_at_ms,
-      };
-      const session = await issueSession(db, publicAccount, nowMs);
-      return jsonResponse(session, 200);
-    }
-
-    if (path === "/v1/auth/logout") {
-      if (method !== "POST") {
-        return errorResponse("Method not allowed", 405);
-      }
-      const auth = await authenticate(request, db, clock());
-      if (auth === null) {
-        return errorResponse("Unauthorized", 401);
-      }
-      await db.deleteSession(auth.tokenHash);
-      return jsonResponse({ ok: true }, 200);
-    }
-
-    if (path === "/v1/auth/me") {
-      if (method !== "GET") {
-        return errorResponse("Method not allowed", 405);
-      }
-      const auth = await authenticate(request, db, clock());
-      if (auth === null) {
-        return errorResponse("Unauthorized", 401);
-      }
-      return jsonResponse({ account: auth.account }, 200);
-    }
-
-    if (path === "/v1/auth/password") {
-      if (method !== "POST") {
-        return errorResponse("Method not allowed", 405);
-      }
-      const nowMs = clock();
-      const auth = await authenticate(request, db, nowMs);
-      if (auth === null) {
-        return errorResponse("Unauthorized", 401);
-      }
-      const json = await readJsonBody(request);
-      if (!json.ok) {
-        return errorResponse(json.error, 400);
-      }
-      const parsed = parseChangePasswordRequest(json.value);
-      if (!parsed.ok) {
-        return errorResponse(parsed.error, 400);
-      }
-      const account = await db.findAccountById(auth.account.id);
-      if (account === null) {
-        return errorResponse("Unauthorized", 401);
-      }
-      const valid = await verifyPassword(
-        parsed.value.current_password,
-        account.password_hash,
-      );
-      if (!valid) {
-        return errorResponse("Current password is incorrect", 401);
-      }
-      const nextPasswordHash = await hashPassword(parsed.value.new_password);
-      await db.updateAccountPassword(account.id, nextPasswordHash);
-      const revokedSessions = parsed.value.revoke_other_sessions
-        ? await db.deleteOtherSessions(account.id, auth.tokenHash, nowMs)
-        : 0;
-      const response: ChangePasswordResponse = {
-        ok: true,
-        revoked_sessions: revokedSessions,
-      };
-      return jsonResponse(response, 200);
-    }
-
-    if (path === "/v1/auth/sessions") {
-      if (method !== "GET" && method !== "DELETE") {
-        return errorResponse("Method not allowed", 405);
-      }
-      const nowMs = clock();
-      const auth = await authenticate(request, db, nowMs);
-      if (auth === null) {
-        return errorResponse("Unauthorized", 401);
-      }
-      if (method === "GET") {
-        const active = await db.listActiveSessions(auth.account.id, nowMs);
+  const routes: readonly Route[] = [
+    {
+      method: "GET",
+      path: "/v1/health",
+      handler: () => jsonResponse({ ok: true, service: "lumenfin-sync" }, 200),
+    },
+    {
+      method: "POST",
+      path: "/v1/auth/register",
+      handler: withJsonBody(parseRegisterRequest, async (ctx, body) => {
+        const passwordHash = await hashPassword(body.password);
+        const created = await db.createAccount({
+          id: generateAccountId(),
+          email: body.email,
+          passwordHash,
+          createdAtMs: ctx.nowMs,
+        });
+        if (!created.ok) {
+          return errorResponse("Email is already registered", 409);
+        }
+        const session = await issueSession(db, created.account, ctx.nowMs);
+        return jsonResponse(session, 201);
+      }),
+    },
+    {
+      method: "POST",
+      path: "/v1/auth/login",
+      handler: withJsonBody(parseLoginRequest, async (ctx, body) => {
+        const account = await db.findAccountByEmail(body.email);
+        if (account === null) {
+          return errorResponse("Invalid email or password", 401);
+        }
+        const valid = await verifyPassword(body.password, account.password_hash);
+        if (!valid) {
+          return errorResponse("Invalid email or password", 401);
+        }
+        const publicAccount: AccountPublic = {
+          id: account.id,
+          email: account.email,
+          created_at_ms: account.created_at_ms,
+        };
+        const session = await issueSession(db, publicAccount, ctx.nowMs);
+        return jsonResponse(session, 200);
+      }),
+    },
+    {
+      method: "POST",
+      path: "/v1/auth/logout",
+      handler: authed(async (_ctx, auth) => {
+        await db.deleteSession(auth.tokenHash);
+        return jsonResponse({ ok: true }, 200);
+      }),
+    },
+    {
+      method: "GET",
+      path: "/v1/auth/me",
+      handler: authed((_ctx, auth) => {
+        const response: SessionAccount = {
+          account: auth.account,
+          expires_at_ms: auth.expiresAtMs,
+        };
+        return jsonResponse(response, 200);
+      }),
+    },
+    {
+      method: "POST",
+      path: "/v1/auth/password",
+      handler: authed(
+        withJsonBody(parseChangePasswordRequest, async (ctx, body, auth) => {
+          const account = await db.findAccountById(auth.account.id);
+          if (account === null) {
+            return errorResponse("Unauthorized", 401);
+          }
+          const valid = await verifyPassword(
+            body.current_password,
+            account.password_hash,
+          );
+          if (!valid) {
+            return errorResponse("Current password is incorrect", 401);
+          }
+          const nextPasswordHash = await hashPassword(body.new_password);
+          await db.updateAccountPassword(account.id, nextPasswordHash);
+          const revokedSessions = body.revoke_other_sessions
+            ? await db.deleteOtherSessions(account.id, auth.tokenHash, ctx.nowMs)
+            : 0;
+          const response: RevokeSessionsResponse = {
+            ok: true,
+            revoked_sessions: revokedSessions,
+          };
+          return jsonResponse(response, 200);
+        }),
+      ),
+    },
+    {
+      method: "GET",
+      path: "/v1/auth/sessions",
+      handler: authed(async (ctx, auth) => {
+        const active = await db.listActiveSessions(auth.account.id, ctx.nowMs);
         const sessions: SessionInfo[] = await Promise.all(
           active.map(async (row) => ({
             id: await publicSessionId(row.token_hash),
@@ -292,179 +351,160 @@ export function createRouter(
         );
         const response: SessionsListResponse = { sessions };
         return jsonResponse(response, 200);
-      }
-      const revokedSessions = await db.deleteOtherSessions(
-        auth.account.id,
-        auth.tokenHash,
-        nowMs,
-      );
-      const response: RevokeSessionsResponse = {
-        ok: true,
-        revoked_sessions: revokedSessions,
-      };
-      return jsonResponse(response, 200);
-    }
-
-    if (path.startsWith(SESSIONS_PATH_PREFIX)) {
-      if (method !== "DELETE") {
-        return errorResponse("Method not allowed", 405);
-      }
-      const nowMs = clock();
-      const auth = await authenticate(request, db, nowMs);
-      if (auth === null) {
-        return errorResponse("Unauthorized", 401);
-      }
-      const rawSessionId = path.slice(SESSIONS_PATH_PREFIX.length);
-      const parsedId = parseSessionId(rawSessionId);
-      if (!parsedId.ok) {
-        return errorResponse(parsedId.error, 400);
-      }
-      const active = await db.listActiveSessions(auth.account.id, nowMs);
-      let matchedTokenHash: string | null = null;
-      for (const row of active) {
-        if ((await publicSessionId(row.token_hash)) === parsedId.value) {
-          matchedTokenHash = row.token_hash;
-          break;
+      }),
+    },
+    {
+      method: "DELETE",
+      path: "/v1/auth/sessions",
+      handler: authed(async (ctx, auth) => {
+        const revokedSessions = await db.deleteOtherSessions(
+          auth.account.id,
+          auth.tokenHash,
+          ctx.nowMs,
+        );
+        const response: RevokeSessionsResponse = {
+          ok: true,
+          revoked_sessions: revokedSessions,
+        };
+        return jsonResponse(response, 200);
+      }),
+    },
+    {
+      method: "DELETE",
+      path: SESSION_BY_ID_PATTERN,
+      handler: authed(async (ctx, auth) => {
+        const rawSessionId = ctx.params[0] ?? "";
+        const parsedId = parseSessionId(rawSessionId);
+        if (!parsedId.ok) {
+          return errorResponse(parsedId.error, 400);
         }
-      }
-      if (matchedTokenHash === null) {
-        return errorResponse("Session not found", 404);
-      }
-      const deleted = await db.deleteSessionForAccount(
-        auth.account.id,
-        matchedTokenHash,
-      );
-      if (!deleted) {
-        return errorResponse("Session not found", 404);
-      }
-      const response: RevokeSessionResponse = {
-        ok: true,
-        revoked_current: matchedTokenHash === auth.tokenHash,
-      };
-      return jsonResponse(response, 200);
+        const active = await db.listActiveSessions(auth.account.id, ctx.nowMs);
+        let matchedTokenHash: string | null = null;
+        for (const row of active) {
+          if ((await publicSessionId(row.token_hash)) === parsedId.value) {
+            matchedTokenHash = row.token_hash;
+            break;
+          }
+        }
+        if (matchedTokenHash === null) {
+          return errorResponse("Session not found", 404);
+        }
+        const deleted = await db.deleteSessionForAccount(
+          auth.account.id,
+          matchedTokenHash,
+        );
+        if (!deleted) {
+          return errorResponse("Session not found", 404);
+        }
+        const response: RevokeSessionResponse = {
+          ok: true,
+          revoked_current: matchedTokenHash === auth.tokenHash,
+        };
+        return jsonResponse(response, 200);
+      }),
+    },
+    {
+      method: "PUT",
+      path: "/v1/sync/progress",
+      handler: authed(
+        withJsonBody(parseProgressRecord, async (_ctx, body, auth) => {
+          const result = await db.upsertProgress(auth.account.id, body);
+          return jsonResponse(result, 200);
+        }),
+      ),
+    },
+    {
+      method: "POST",
+      path: "/v1/sync/push",
+      handler: authed(
+        withJsonBody(parsePushRequest, async (_ctx, body, auth) => {
+          const result = await db.pushBatch(
+            auth.account.id,
+            body.progress,
+            body.library,
+            body.lists,
+            body.list_items,
+            body.release_notifications,
+          );
+          return jsonResponse(result, 200);
+        }),
+      ),
+    },
+    {
+      method: "GET",
+      path: "/v1/sync/pull",
+      handler: authed(async (ctx, auth) => {
+        const since = parseSinceCursor(ctx.url.searchParams.get("since"));
+        if (!since.ok) {
+          return errorResponse(since.error, 400);
+        }
+        const result = await db.pullSince(auth.account.id, since.value);
+        return jsonResponse(result, 200);
+      }),
+    },
+    {
+      method: "POST",
+      path: "/v1/sync/history/clear",
+      handler: authed(async (ctx, auth) => {
+        const result = await db.clearProgressHistory(auth.account.id, ctx.nowMs);
+        return jsonResponse(result, 200);
+      }),
+    },
+    {
+      method: "GET",
+      path: "/v1/account/export",
+      handler: authed(async (ctx, auth) => {
+        const exported = await db.exportAccountData(auth.account.id, ctx.nowMs);
+        return jsonResponse(exported, 200);
+      }),
+    },
+    {
+      method: "DELETE",
+      path: "/v1/account",
+      handler: authed(
+        withJsonBody(parseDeleteAccountRequest, async (_ctx, body, auth) => {
+          const account = await db.findAccountById(auth.account.id);
+          if (account === null) {
+            return errorResponse("Unauthorized", 401);
+          }
+          const valid = await verifyPassword(
+            body.password,
+            account.password_hash,
+          );
+          if (!valid) {
+            return errorResponse("Invalid password", 401);
+          }
+          await db.deleteAccount(account.id);
+          return jsonResponse({ ok: true }, 200);
+        }),
+      ),
+    },
+  ];
+
+  return async (request: Request): Promise<Response> => {
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
-    if (path === "/v1/sync/progress") {
-      if (method !== "PUT") {
-        return errorResponse("Method not allowed", 405);
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const method = request.method.toUpperCase();
+
+    let pathMatched = false;
+    for (const route of routes) {
+      const params = matchPath(route.path, path);
+      if (params === null) {
+        continue;
       }
-      const auth = await authenticate(request, db, clock());
-      if (auth === null) {
-        return errorResponse("Unauthorized", 401);
+      pathMatched = true;
+      if (route.method === method) {
+        return route.handler({ request, url, params, nowMs: clock() });
       }
-      const json = await readJsonBody(request);
-      if (!json.ok) {
-        return errorResponse(json.error, 400);
-      }
-      const parsed = parseProgressRecord(json.value);
-      if (!parsed.ok) {
-        return errorResponse(parsed.error, 400);
-      }
-      const result = await db.upsertProgress(auth.account.id, parsed.value);
-      return jsonResponse(result, 200);
     }
 
-    if (path === "/v1/sync/push") {
-      if (method !== "POST") {
-        return errorResponse("Method not allowed", 405);
-      }
-      const auth = await authenticate(request, db, clock());
-      if (auth === null) {
-        return errorResponse("Unauthorized", 401);
-      }
-      const json = await readJsonBody(request);
-      if (!json.ok) {
-        return errorResponse(json.error, 400);
-      }
-      const parsed = parsePushRequest(json.value);
-      if (!parsed.ok) {
-        return errorResponse(parsed.error, 400);
-      }
-      const result = await db.pushBatch(
-        auth.account.id,
-        parsed.value.progress,
-        parsed.value.library,
-        parsed.value.lists,
-        parsed.value.list_items,
-        parsed.value.release_notifications,
-      );
-      return jsonResponse(result, 200);
-    }
-
-    if (path === "/v1/sync/pull") {
-      if (method !== "GET") {
-        return errorResponse("Method not allowed", 405);
-      }
-      const auth = await authenticate(request, db, clock());
-      if (auth === null) {
-        return errorResponse("Unauthorized", 401);
-      }
-      const since = parseSinceCursor(url.searchParams.get("since"));
-      if (!since.ok) {
-        return errorResponse(since.error, 400);
-      }
-      const result = await db.pullSince(auth.account.id, since.value);
-      return jsonResponse(result, 200);
-    }
-
-    if (path === "/v1/sync/history/clear") {
-      if (method !== "POST") {
-        return errorResponse("Method not allowed", 405);
-      }
-      const nowMs = clock();
-      const auth = await authenticate(request, db, nowMs);
-      if (auth === null) {
-        return errorResponse("Unauthorized", 401);
-      }
-      const result = await db.clearProgressHistory(auth.account.id, nowMs);
-      return jsonResponse(result, 200);
-    }
-
-    if (path === "/v1/account/export") {
-      if (method !== "GET") {
-        return errorResponse("Method not allowed", 405);
-      }
-      const nowMs = clock();
-      const auth = await authenticate(request, db, nowMs);
-      if (auth === null) {
-        return errorResponse("Unauthorized", 401);
-      }
-      const exported = await db.exportAccountData(auth.account.id, nowMs);
-      return jsonResponse(exported, 200);
-    }
-
-    if (path === "/v1/account") {
-      if (method !== "DELETE") {
-        return errorResponse("Method not allowed", 405);
-      }
-      const auth = await authenticate(request, db, clock());
-      if (auth === null) {
-        return errorResponse("Unauthorized", 401);
-      }
-      const json = await readJsonBody(request);
-      if (!json.ok) {
-        return errorResponse(json.error, 400);
-      }
-      const parsed = parseDeleteAccountRequest(json.value);
-      if (!parsed.ok) {
-        return errorResponse(parsed.error, 400);
-      }
-      const account = await db.findAccountById(auth.account.id);
-      if (account === null) {
-        return errorResponse("Unauthorized", 401);
-      }
-      const valid = await verifyPassword(
-        parsed.value.password,
-        account.password_hash,
-      );
-      if (!valid) {
-        return errorResponse("Invalid password", 401);
-      }
-      await db.deleteAccount(account.id);
-      return jsonResponse({ ok: true }, 200);
-    }
-
-    return errorResponse("Not found", 404);
+    return pathMatched
+      ? errorResponse("Method not allowed", 405)
+      : errorResponse("Not found", 404);
   };
 }
 

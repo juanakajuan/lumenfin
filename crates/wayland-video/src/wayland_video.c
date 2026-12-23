@@ -484,7 +484,6 @@ static bool init_wayland_and_egl(LumenfinWaylandPlayer *p) {
     );
     if (p->subsurface == NULL) return false;
 
-    wl_subsurface_place_below(p->subsurface, p->parent_surface);
     wl_subsurface_set_desync(p->subsurface);
 
     struct wl_region *empty = wl_compositor_create_region(p->compositor);
@@ -782,9 +781,10 @@ static void *player_thread_main(void *arg) {
                 next_geom.logical_height != p->geometry.logical_height ||
                 next_geom.buffer_scale != p->geometry.buffer_scale;
             bool pos_changed = next_geom.x != p->geometry.x || next_geom.y != p->geometry.y;
+            bool z_changed = next_geom.above != p->geometry.above;
             p->geometry = next_geom;
             p->geometry_dirty = false;
-            geom_changed = size_changed || pos_changed;
+            geom_changed = size_changed || pos_changed || z_changed;
         }
         geom = p->geometry;
         pthread_mutex_unlock(&p->lock);

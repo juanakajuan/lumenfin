@@ -1,14 +1,11 @@
 use crate::{
     addon::{Addon, Meta, Stream},
+    http::parallel_map_bounded,
+    media_id::contains_ascii_ignore_case,
     store::{Entry, library_key},
 };
 use std::{
     collections::{BTreeSet, HashSet},
-    sync::{
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
-    thread,
     time::Duration,
 };
 
@@ -45,8 +42,7 @@ pub struct ReleaseCheckReport {
 }
 
 pub fn is_movie_release_candidate(meta: &Meta) -> bool {
-    let is_series = meta.kind == "series" || !meta.videos.is_empty();
-    !is_series && meta.local.is_none()
+    meta.is_movie_candidate()
 }
 
 pub fn select_release_check_addons<'a>(
@@ -123,30 +119,20 @@ pub fn collect_pending_release_targets(
     targets
 }
 
-fn label_contains_ascii_ignore_case(label: &str, needle: &str) -> bool {
-    let hay = label.as_bytes();
-    let pat = needle.as_bytes();
-    if pat.is_empty() || hay.len() < pat.len() {
-        return false;
-    }
-    hay.windows(pat.len())
-        .any(|w| w.eq_ignore_ascii_case(pat))
-}
-
 pub fn detect_best_quality(streams: &[&Stream]) -> Option<String> {
     let mut has_1080p = false;
     let mut has_720p = false;
     for stream in streams {
         let label = &stream.label;
-        if label_contains_ascii_ignore_case(label, "2160p")
-            || label_contains_ascii_ignore_case(label, "4k")
-            || label_contains_ascii_ignore_case(label, "uhd")
+        if contains_ascii_ignore_case(label, "2160p")
+            || contains_ascii_ignore_case(label, "4k")
+            || contains_ascii_ignore_case(label, "uhd")
         {
             return Some("4K".into());
         }
-        if label_contains_ascii_ignore_case(label, "1080p") {
+        if contains_ascii_ignore_case(label, "1080p") {
             has_1080p = true;
-        } else if label_contains_ascii_ignore_case(label, "720p") {
+        } else if contains_ascii_ignore_case(label, "720p") {
             has_720p = true;
         }
     }
@@ -211,7 +197,7 @@ pub fn notification_text(available: &[ReleaseAvailability]) -> Option<(String, S
         let has_aiostreams = first
             .addon_names
             .iter()
-            .any(|name| label_contains_ascii_ignore_case(name, "aiostreams"));
+            .any(|name| contains_ascii_ignore_case(name, "aiostreams"));
         let source = if first.torbox_count > 0 && has_aiostreams {
             "TorBox (AIOStreams)".to_owned()
         } else if first.torbox_count > 0 {
@@ -260,57 +246,38 @@ pub fn check_release_availability(
         };
     }
 
-    let worker_count = checked.min(RELEASE_CHECK_WORKERS);
-    let next_index = AtomicUsize::new(0);
-    let failed = AtomicUsize::new(0);
-    let results: Mutex<Vec<(usize, ReleaseAvailability)>> = Mutex::new(Vec::new());
-
-    thread::scope(|scope| {
-        for _ in 0..worker_count {
-            let targets = &targets;
-            let next_index = &next_index;
-            let failed = &failed;
-            let results = &results;
-            scope.spawn(move || {
-                loop {
-                    let idx = next_index.fetch_add(1, Ordering::Relaxed);
-                    let Some(target) = targets.get(idx) else {
-                        break;
-                    };
-                    let selected =
-                        select_release_check_addons(addons, &target.meta.kind, &target.video_id);
-                    if selected.is_empty() {
-                        failed.fetch_add(1, Ordering::Relaxed);
-                        continue;
-                    }
-                    let mut batches = Vec::new();
-                    let mut succeeded = 0usize;
-                    for addon in selected {
-                        if let Ok(streams) = addon.streams(&target.meta.kind, &target.video_id) {
-                            succeeded += 1;
-                            batches.push((addon.name.clone(), streams));
-                        }
-                    }
-                    if succeeded == 0 {
-                        failed.fetch_add(1, Ordering::Relaxed);
-                        continue;
-                    }
-                    if let Some(availability) = evaluate_release_streams(target, &batches)
-                        && let Ok(mut guard) = results.lock()
-                    {
-                        guard.push((idx, availability));
-                    }
-                }
-            });
+    let outcomes = parallel_map_bounded(&targets, RELEASE_CHECK_WORKERS, |target| {
+        let selected = select_release_check_addons(addons, &target.meta.kind, &target.video_id);
+        if selected.is_empty() {
+            return Err(());
         }
+        let mut batches = Vec::new();
+        let mut succeeded = 0usize;
+        for addon in selected {
+            if let Ok(streams) = addon.streams(&target.meta.kind, &target.video_id) {
+                succeeded += 1;
+                batches.push((addon.name.clone(), streams));
+            }
+        }
+        if succeeded == 0 {
+            return Err(());
+        }
+        Ok(evaluate_release_streams(target, &batches))
     });
 
-    let mut ordered = results.into_inner().unwrap_or_default();
-    ordered.sort_by_key(|(idx, _)| *idx);
+    let mut available = Vec::new();
+    let mut failed = 0usize;
+    for outcome in outcomes {
+        match outcome {
+            Ok(Some(item)) => available.push(item),
+            Ok(None) => {}
+            Err(()) => failed += 1,
+        }
+    }
     ReleaseCheckReport {
-        available: ordered.into_iter().map(|(_, item)| item).collect(),
+        available,
         checked,
-        failed: failed.load(Ordering::Relaxed),
+        failed,
     }
 }
 
@@ -324,7 +291,11 @@ mod tests {
         io::{BufRead, BufReader, Write},
         net::TcpListener,
         path::PathBuf,
-        sync::Arc,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        thread,
     };
     use url::Url;
 
@@ -356,13 +327,18 @@ mod tests {
     }
 
     fn sample_stream(label: &str, url: &str, external: bool, informational: bool) -> Stream {
+        let parsed = Url::parse(url).unwrap();
+        let source = if external {
+            crate::addon::StreamSource::External(parsed)
+        } else {
+            crate::addon::StreamSource::Direct(parsed)
+        };
         Stream {
             binge_group: None,
             name: label.into(),
             description: String::new(),
             label: label.into(),
-            url: Url::parse(url).unwrap(),
-            external,
+            source,
             informational,
             headers: BTreeMap::new(),
             subtitles: vec![],
@@ -371,18 +347,13 @@ mod tests {
 
     #[test]
     fn aiostreams_detection_and_addon_preference() {
-        let scraper = sample_stream_addon(
-            "Torrentio",
-            "https://torrentio.example/manifest.json",
-        );
+        let scraper = sample_stream_addon("Torrentio", "https://torrentio.example/manifest.json");
         let aio_by_name = sample_stream_addon(
             "AIOStreams Nightly",
             "https://custom.example/stremio/user/manifest.json",
         );
-        let aio_by_host = sample_stream_addon(
-            "My Proxy",
-            "https://aiostreams.elfhosted.com/manifest.json",
-        );
+        let aio_by_host =
+            sample_stream_addon("My Proxy", "https://aiostreams.elfhosted.com/manifest.json");
         let aio_by_path = sample_stream_addon(
             "Custom",
             "https://proxy.example/aiostreams/config/manifest.json",
@@ -425,12 +396,7 @@ mod tests {
             true,
             false,
         );
-        let error_card = sample_stream(
-            "Error",
-            "https://aiostreams.example/err",
-            false,
-            true,
-        );
+        let error_card = sample_stream("Error", "https://aiostreams.example/err", false, true);
 
         assert!(!stat_card.is_playable_release_stream());
         assert!(!external_card.is_playable_release_stream());
@@ -678,7 +644,8 @@ mod tests {
             meta: movie,
         };
 
-        let first_report = check_release_availability(vec![target.clone()], std::slice::from_ref(&addon));
+        let first_report =
+            check_release_availability(vec![target.clone()], std::slice::from_ref(&addon));
         assert_eq!(first_report.checked, 1);
         assert_eq!(first_report.failed, 0);
         assert!(first_report.available.is_empty());
