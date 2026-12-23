@@ -128,4 +128,38 @@ final class MetaDetailsParsingTests: XCTestCase {
         XCTAssertEqual(decoded.resolvedTrailers.count, 1)
         XCTAssertEqual(decoded.resolvedTrailers[0].ytId, "vKQi3bBA1y8")
     }
+
+    func testParseAppExtrasCertificationFallbackAndTopLevelPrecedence() throws {
+        let fallbackJSON = """
+        {
+          "id": "tt0114388",
+          "type": "movie",
+          "name": "Sense and Sensibility",
+          "app_extras": {
+            "certification": "PG"
+          }
+        }
+        """
+        let client = AddonClient()
+        let fallbackMeta = try XCTUnwrap(
+            client.parseMeta(try JSONValue.parse(from: Data(fallbackJSON.utf8)), fallbackKind: "movie")
+        )
+        XCTAssertEqual(fallbackMeta.certification, "PG")
+
+        let topLevelWinsJSON = """
+        {
+          "id": "tt0114388",
+          "type": "movie",
+          "name": "Sense and Sensibility",
+          "certification": "PG-13",
+          "app_extras": {
+            "certification": "PG"
+          }
+        }
+        """
+        let topLevelMeta = try XCTUnwrap(
+            client.parseMeta(try JSONValue.parse(from: Data(topLevelWinsJSON.utf8)), fallbackKind: "movie")
+        )
+        XCTAssertEqual(topLevelMeta.certification, "PG-13")
+    }
 }

@@ -292,6 +292,10 @@ public struct DetailView: View {
         return all.filter { $0.type == selectedTrailerType }
     }
 
+    private var resolvedCertification: String? {
+        enrichment.resolvedCertification(for: fullMeta)
+    }
+
     private var detailRows: [DetailRowItem] {
         var rows: [DetailRowItem] = []
         if let status = nonEmptyTrimmed(fullMeta.resolvedStatus) ?? nonEmptyTrimmed(enrichment.status) {
@@ -303,7 +307,7 @@ public struct DetailView: View {
         if let runtime = fullMeta.formattedRuntime {
             rows.append(DetailRowItem(id: "runtime", label: "Runtime", value: runtime))
         }
-        if let cert = nonEmptyTrimmed(fullMeta.certification) {
+        if let cert = resolvedCertification {
             rows.append(DetailRowItem(id: "certification", label: "Certification", value: cert))
         }
         if let country = nonEmptyTrimmed(fullMeta.country) ?? nonEmptyTrimmed(enrichment.country) {
@@ -321,7 +325,7 @@ public struct DetailView: View {
     private var hasMetadataRow: Bool {
         let hasYear = !(fullMeta.year?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         let hasRuntime = fullMeta.formattedRuntime != nil
-        let hasCert = !(fullMeta.certification?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasCert = resolvedCertification != nil
         let hasRating = !(fullMeta.rating?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         return hasYear || hasRuntime || hasCert || hasRating || isMediaWatched
     }
@@ -769,7 +773,7 @@ public struct DetailView: View {
                     .foregroundStyle(LumenfinTheme.fgPrimary)
             }
 
-            if let cert = nonEmptyTrimmed(fullMeta.certification) {
+            if let cert = resolvedCertification {
                 Text(cert)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(LumenfinTheme.fgPrimary)
@@ -2205,7 +2209,7 @@ public struct DetailView: View {
         let shouldPreloadEnrichment = DetailsEnrichmentService.resolveImdbId(for: seedMeta) != nil
             || !seedMeta.resolvedCastMembers.isEmpty
         async let earlyEnrichment: DetailsEnrichment? = shouldPreloadEnrichment
-            ? await appStore.enrichDetails(for: seedMeta)
+            ? await appStore.enrichDetails(for: seedMeta, includeCertification: false)
             : nil
 
         do {
@@ -2233,6 +2237,12 @@ public struct DetailView: View {
         isLoadingMeta = false
         if let early = await earlyEnrichment, !Task.isCancelled, !early.isEmpty {
             enrichment = enrichment.merged(with: early)
+        }
+        if !Task.isCancelled {
+            let fallbackEnrichment = await appStore.enrichDetails(for: seedMeta)
+            if !Task.isCancelled, !fallbackEnrichment.isEmpty {
+                enrichment = enrichment.merged(with: fallbackEnrichment)
+            }
         }
     }
 

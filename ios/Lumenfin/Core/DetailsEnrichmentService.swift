@@ -16,6 +16,7 @@ public struct DetailsEnrichment: Equatable, Sendable {
     public var episodeRatings: [EpisodeKey: String]
     public var episodeRuntimes: [EpisodeKey: String]
     public var status: String?
+    public var certification: String?
     public var country: String?
     public var language: String?
 
@@ -27,6 +28,7 @@ public struct DetailsEnrichment: Equatable, Sendable {
             && episodeRatings.isEmpty
             && episodeRuntimes.isEmpty
             && status == nil
+            && certification == nil
             && country == nil
             && language == nil
     }
@@ -37,6 +39,7 @@ public struct DetailsEnrichment: Equatable, Sendable {
         episodeRatings: [EpisodeKey: String] = [:],
         episodeRuntimes: [EpisodeKey: String] = [:],
         status: String? = nil,
+        certification: String? = nil,
         country: String? = nil,
         language: String? = nil
     ) {
@@ -45,6 +48,7 @@ public struct DetailsEnrichment: Equatable, Sendable {
         self.episodeRatings = episodeRatings
         self.episodeRuntimes = episodeRuntimes
         self.status = status
+        self.certification = certification
         self.country = country
         self.language = language
     }
@@ -84,12 +88,19 @@ public struct DetailsEnrichment: Equatable, Sendable {
         if status == nil {
             status = incoming.status
         }
+        if certification == nil {
+            certification = incoming.certification
+        }
         if country == nil {
             country = incoming.country
         }
         if language == nil {
             language = incoming.language
         }
+    }
+
+    public func resolvedCertification(for meta: MediaMeta) -> String? {
+        Self.nonEmptyText(meta.certification) ?? Self.nonEmptyText(certification)
     }
 
     public func merged(with incoming: DetailsEnrichment) -> DetailsEnrichment {
@@ -144,19 +155,79 @@ public struct DetailsEnrichment: Equatable, Sendable {
     }
 }
 
+public struct CertificationQuery: Equatable, Sendable {
+    public let title: String
+    public let isSeries: Bool
+    public let imdbId: String?
+    public let releaseYear: Int?
+
+    public init(
+        title: String,
+        isSeries: Bool,
+        imdbId: String? = nil,
+        releaseYear: Int? = nil
+    ) {
+        self.title = title
+        self.isSeries = isSeries
+        self.imdbId = imdbId
+        self.releaseYear = releaseYear
+    }
+
+    public static func from(meta: MediaMeta) -> CertificationQuery? {
+        let trimmedTitle = meta.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty else {
+            return nil
+        }
+        return CertificationQuery(
+            title: trimmedTitle,
+            isSeries: meta.kind == "series" || !meta.videos.isEmpty,
+            imdbId: DetailsEnrichmentService.resolveImdbId(for: meta),
+            releaseYear: DetailsEnrichmentService.parseReleaseYear(meta.year)
+        )
+    }
+}
+
+public enum CertificationMatch: Equatable, Sendable {
+    case matched(String?)
+    case noMatch
+}
+
 public actor DetailsEnrichmentService {
     public static let shared = DetailsEnrichmentService()
 
     public static let defaultImdbSuggestionBaseURL = URL(string: "https://v3.sg.media-imdb.com/suggestion")!
     public static let defaultTVMazeBaseURL = URL(string: "https://api.tvmaze.com")!
+    public static let defaultJustWatchGraphQLURL = URL(string: "https://apis.justwatch.com/graphql")!
     public static let maxCastPhotoLookups = 16
     public static let maxCastPhotoConcurrency = 4
     public static let maxCastPhotoCacheEntries = 1024
+    public static let maxCertificationCacheEntries = 512
 
     private static let maxShowCacheEntries = 256
     private static let castPhotoResponseLimit = 1024 * 1024
+    private static let certificationResponseLimit = 512 * 1024
     private static let tvmazeLookupResponseLimit = 2 * 1024 * 1024
     private static let tvmazeShowResponseLimit = 8 * 1024 * 1024
+
+    private static let justWatchCertificationQuery = """
+    query GetCertification($country: Country!, $language: Language!, $first: Int!, $filter: TitleFilter) {
+      popularTitles(country: $country, first: $first, filter: $filter) {
+        edges {
+          node {
+            objectType
+            content(country: $country, language: $language) {
+              title
+              originalReleaseYear
+              ageCertification
+              externalIds {
+                imdbId
+              }
+            }
+          }
+        }
+      }
+    }
+    """
 
     private enum CachedPhoto: Sendable {
         case found(URL)
@@ -168,6 +239,16 @@ public actor DetailsEnrichmentService {
         case missing
     }
 
+    private enum CachedCertification: Sendable {
+        case found(String)
+        case missing
+    }
+
+    private enum CertificationFetchOutcome: Sendable {
+        case resolved(String?)
+        case failed
+    }
+
     private struct PendingCastLookup: Sendable {
         let slotIndex: Int
         let name: String
@@ -177,23 +258,28 @@ public actor DetailsEnrichmentService {
     private let session: URLSession
     private let imdbSuggestionBaseURL: URL
     private let tvmazeBaseURL: URL
+    private let justWatchGraphQLURL: URL
     private var tvmazeCache: [String: CachedShow] = [:]
     private var castPhotoCache: [String: CachedPhoto] = [:]
+    private var certificationCache: [String: CachedCertification] = [:]
     private var enrichmentCache: [String: DetailsEnrichment] = [:]
 
     public init(
         session: URLSession? = nil,
         imdbSuggestionBaseURL: URL = DetailsEnrichmentService.defaultImdbSuggestionBaseURL,
-        tvmazeBaseURL: URL = DetailsEnrichmentService.defaultTVMazeBaseURL
+        tvmazeBaseURL: URL = DetailsEnrichmentService.defaultTVMazeBaseURL,
+        justWatchGraphQLURL: URL = DetailsEnrichmentService.defaultJustWatchGraphQLURL
     ) {
         self.session = session ?? Self.makeDefaultSession()
         self.imdbSuggestionBaseURL = imdbSuggestionBaseURL
         self.tvmazeBaseURL = tvmazeBaseURL
+        self.justWatchGraphQLURL = justWatchGraphQLURL
     }
 
     public func clearCache() {
         tvmazeCache.removeAll()
         castPhotoCache.removeAll()
+        certificationCache.removeAll()
         enrichmentCache.removeAll()
     }
 
@@ -207,6 +293,116 @@ public actor DetailsEnrichmentService {
             return fromDefaultVideo
         }
         return nil
+    }
+
+    public static func parseReleaseYear(_ raw: String?) -> Int? {
+        guard let raw else { return nil }
+        var current = ""
+        for scalar in raw.unicodeScalars {
+            if scalar.value >= 48 && scalar.value <= 57 {
+                current.unicodeScalars.append(scalar)
+            } else {
+                if current.count == 4, let year = Int(current), (1880...2100).contains(year) {
+                    return year
+                }
+                current.removeAll(keepingCapacity: true)
+            }
+        }
+        if current.count == 4, let year = Int(current), (1880...2100).contains(year) {
+            return year
+        }
+        return nil
+    }
+
+    public static func matchJustWatchCertification(
+        from data: Data,
+        query: CertificationQuery
+    ) -> CertificationMatch {
+        guard let payload = try? JSONValue.parse(from: data) else {
+            return .noMatch
+        }
+        return matchJustWatchCertification(payload: payload, query: query)
+    }
+
+    public static func parseJustWatchCertification(
+        from data: Data,
+        query: CertificationQuery
+    ) -> String? {
+        switch matchJustWatchCertification(from: data, query: query) {
+        case .matched(let cert):
+            return cert
+        case .noMatch:
+            return nil
+        }
+    }
+
+    private static func matchJustWatchCertification(
+        payload: JSONValue,
+        query: CertificationQuery
+    ) -> CertificationMatch {
+        guard let edges = payload["data"]?["popularTitles"]?["edges"]?.arrayValue else {
+            return .noMatch
+        }
+        let expectedType = query.isSeries ? "SHOW" : "MOVIE"
+        let targetImdb = query.imdbId.flatMap(normalizeImdbCandidate)
+
+        struct Candidate {
+            let ageCert: String?
+            let imdbId: String?
+            let title: String?
+            let year: Int?
+        }
+
+        var candidates: [Candidate] = []
+        candidates.reserveCapacity(edges.count)
+        for edge in edges {
+            guard let node = edge["node"],
+                  node["objectType"]?.nonEmptyString == expectedType
+            else {
+                continue
+            }
+            let content = node["content"]
+            candidates.append(
+                Candidate(
+                    ageCert: content?["ageCertification"]?.nonEmptyString,
+                    imdbId: content?["externalIds"]?["imdbId"]?.nonEmptyString.flatMap(normalizeImdbCandidate),
+                    title: content?["title"]?.nonEmptyString,
+                    year: extractNonNegativeInt(from: content?["originalReleaseYear"])
+                )
+            )
+        }
+
+        if let targetId = targetImdb,
+           let exact = candidates.first(where: { $0.imdbId == targetId })
+        {
+            return .matched(exact.ageCert)
+        }
+
+        let targetTitle = normalizePersonName(query.title)
+        guard !targetTitle.isEmpty else {
+            return .noMatch
+        }
+
+        for candidate in candidates {
+            if targetImdb != nil && candidate.imdbId != nil {
+                continue
+            }
+            guard let nodeTitle = candidate.title,
+                  normalizePersonName(nodeTitle) == targetTitle
+            else {
+                continue
+            }
+            if let expectedYear = query.releaseYear {
+                guard let candidateYear = candidate.year,
+                      abs(candidateYear - expectedYear) <= 1
+                else {
+                    continue
+                }
+            }
+            return .matched(candidate.ageCert)
+        }
+
+        return .noMatch
     }
 
     public static func normalizePersonName(_ raw: String) -> String {
@@ -574,8 +770,17 @@ public actor DetailsEnrichmentService {
         }
     }
 
-    public func enrich(meta: MediaMeta) async -> DetailsEnrichment {
-        let cacheKey = Self.enrichmentCacheKey(for: meta)
+    public func fetchCertification(for query: CertificationQuery) async -> String? {
+        switch await fetchCertificationOutcome(for: query) {
+        case .resolved(let cert):
+            return cert
+        case .failed:
+            return nil
+        }
+    }
+
+    public func enrich(meta: MediaMeta, includeCertification: Bool = true) async -> DetailsEnrichment {
+        let cacheKey = Self.enrichmentCacheKey(for: meta, includeCertification: includeCertification)
         if let cached = enrichmentCache[cacheKey] {
             return cached
         }
@@ -599,7 +804,24 @@ public actor DetailsEnrichmentService {
             }
         }
 
-        if !Task.isCancelled {
+        var certificationFailed = false
+        let hasExplicitCertification = !(meta.certification?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        if includeCertification,
+           !hasExplicitCertification,
+           !Task.isCancelled,
+           let certQuery = CertificationQuery.from(meta: meta)
+        {
+            switch await fetchCertificationOutcome(for: certQuery) {
+            case .resolved(let cert):
+                if let cert {
+                    enrichment.merge(DetailsEnrichment(certification: cert))
+                }
+            case .failed:
+                certificationFailed = true
+            }
+        }
+
+        if !Task.isCancelled && !certificationFailed {
             if enrichmentCache.count >= Self.maxShowCacheEntries {
                 enrichmentCache.removeAll(keepingCapacity: true)
             }
@@ -607,6 +829,31 @@ public actor DetailsEnrichmentService {
         }
 
         return enrichment
+    }
+
+    private func fetchCertificationOutcome(for query: CertificationQuery) async -> CertificationFetchOutcome {
+        let key = Self.certificationCacheKey(for: query)
+        if let cached = certificationCache[key] {
+            switch cached {
+            case .found(let cert):
+                return .resolved(cert)
+            case .missing:
+                return .resolved(nil)
+            }
+        }
+
+        let outcome = await Self.fetchCertificationWithURL(
+            session: session,
+            endpoint: justWatchGraphQLURL,
+            query: query
+        )
+        if case .resolved(let cert) = outcome, !Task.isCancelled {
+            if certificationCache.count >= Self.maxCertificationCacheEntries {
+                certificationCache.removeAll(keepingCapacity: true)
+            }
+            certificationCache[key] = cert.map { .found($0) } ?? .missing
+        }
+        return outcome
     }
 
     private func cacheTVMazeResult(_ result: CachedShow, for imdbId: String) {
@@ -624,11 +871,25 @@ public actor DetailsEnrichmentService {
         return URLSession(configuration: config)
     }
 
-    private static func enrichmentCacheKey(for meta: MediaMeta) -> String {
+    private static func certificationCacheKey(for query: CertificationQuery) -> String {
+        if let imdbId = query.imdbId.flatMap(normalizeImdbCandidate) {
+            return "imdb:\(imdbId)"
+        }
+        let kind = query.isSeries ? "series" : "movie"
+        let title = normalizePersonName(query.title)
+        let year = query.releaseYear.map(String.init) ?? "any"
+        return "title:\(kind):\(title):\(year)"
+    }
+
+    private static func enrichmentCacheKey(for meta: MediaMeta, includeCertification: Bool) -> String {
         let missing = missingCastPhotoNames(meta: meta, enrichment: nil)
             .map { $0.lowercased() }
             .joined(separator: ",")
-        return "\(meta.kind)::\(meta.id)::\(meta.isSeries ? "s" : "m")::\(missing)"
+        let hasCert = !(meta.certification?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let certScope = includeCertification && !hasCert
+            ? (CertificationQuery.from(meta: meta).map(certificationCacheKey(for:)) ?? "none")
+            : "skip"
+        return "\(meta.kind)::\(meta.id)::\(meta.isSeries ? "s" : "m")::\(certScope)::\(missing)"
     }
 
     private static func normalizeImdbCandidate(_ raw: String) -> String? {
@@ -859,6 +1120,122 @@ public actor DetailsEnrichmentService {
             return data
         } catch {
             return nil
+        }
+    }
+
+    private static func postJSON(
+        session: URLSession,
+        url: URL,
+        body: Data,
+        maxBytes: Int
+    ) async -> JSONValue? {
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.httpBody = body
+
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  !data.isEmpty,
+                  data.count <= maxBytes
+            else {
+                return nil
+            }
+            return try JSONValue.parse(from: data)
+        } catch {
+            return nil
+        }
+    }
+
+    private static func justWatchCertificationBody(
+        query: CertificationQuery,
+        includeYear: Bool
+    ) -> Data? {
+        let objectType = query.isSeries ? "SHOW" : "MOVIE"
+        var filter: [String: Any] = [
+            "searchQuery": query.title,
+            "objectTypes": [objectType],
+        ]
+        if includeYear, let year = query.releaseYear {
+            filter["releaseYear"] = [
+                "min": max(0, year - 1),
+                "max": year + 1,
+            ]
+        }
+        let payload: [String: Any] = [
+            "operationName": "GetCertification",
+            "query": justWatchCertificationQuery,
+            "variables": [
+                "country": "US",
+                "language": "en",
+                "first": 10,
+                "filter": filter,
+            ],
+        ]
+        return try? JSONSerialization.data(withJSONObject: payload, options: [])
+    }
+
+    private static func isGraphQLErrorWithoutEdges(_ payload: JSONValue) -> Bool {
+        let edges = payload["data"]?["popularTitles"]?["edges"]
+        let edgesMissingOrNull: Bool
+        if let edges {
+            edgesMissingOrNull = edges == .null
+        } else {
+            edgesMissingOrNull = true
+        }
+        guard edgesMissingOrNull,
+              let errors = payload["errors"]?.arrayValue
+        else {
+            return false
+        }
+        return !errors.isEmpty
+    }
+
+    private static func fetchCertificationWithURL(
+        session: URLSession,
+        endpoint: URL,
+        query: CertificationQuery
+    ) async -> CertificationFetchOutcome {
+        let includeYear = query.releaseYear != nil
+        guard let firstBody = justWatchCertificationBody(query: query, includeYear: includeYear),
+              let firstPayload = await postJSON(
+                  session: session,
+                  url: endpoint,
+                  body: firstBody,
+                  maxBytes: certificationResponseLimit
+              ),
+              !isGraphQLErrorWithoutEdges(firstPayload)
+        else {
+            return .failed
+        }
+
+        switch matchJustWatchCertification(payload: firstPayload, query: query) {
+        case .matched(let cert):
+            return .resolved(cert)
+        case .noMatch where includeYear:
+            guard !Task.isCancelled,
+                  let retryBody = justWatchCertificationBody(query: query, includeYear: false),
+                  let retryPayload = await postJSON(
+                      session: session,
+                      url: endpoint,
+                      body: retryBody,
+                      maxBytes: certificationResponseLimit
+                  ),
+                  !isGraphQLErrorWithoutEdges(retryPayload)
+            else {
+                return .failed
+            }
+            switch matchJustWatchCertification(payload: retryPayload, query: query) {
+            case .matched(let cert):
+                return .resolved(cert)
+            case .noMatch:
+                return .resolved(nil)
+            }
+        case .noMatch:
+            return .resolved(nil)
         }
     }
 }

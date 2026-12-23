@@ -1257,8 +1257,14 @@ public final class AppStore {
         await evaluateEpisodeNotifications()
     }
 
-    public func enrichDetails(for meta: MediaMeta) async -> DetailsEnrichment {
-        await DetailsEnrichmentService.shared.enrich(meta: meta)
+    public func enrichDetails(
+        for meta: MediaMeta,
+        includeCertification: Bool = true
+    ) async -> DetailsEnrichment {
+        await DetailsEnrichmentService.shared.enrich(
+            meta: meta,
+            includeCertification: includeCertification
+        )
     }
 
     public func episodeNotificationsEnabled(for meta: MediaMeta) -> Bool {

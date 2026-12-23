@@ -83,6 +83,28 @@ final class DetailsEnrichmentTests: XCTestCase {
         )!
     }
 
+    private static func readRequestBody(_ request: URLRequest) -> Data {
+        if let body = request.httpBody {
+            return body
+        }
+        guard let stream = request.httpBodyStream else {
+            return Data()
+        }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            if count > 0 {
+                data.append(buffer, count: count)
+            } else {
+                break
+            }
+        }
+        return data
+    }
+
     func testResolveImdbIdExtractsValidIdsAndStripsEpisodeSuffix() {
         let directMovie = MediaMeta(id: "tt0137523", kind: "movie", name: "Fight Club")
         XCTAssertEqual(DetailsEnrichmentService.resolveImdbId(for: directMovie), "tt0137523")
@@ -613,5 +635,439 @@ final class DetailsEnrichmentTests: XCTestCase {
         let cachedEnrichment = await service.enrich(meta: seriesMeta)
         XCTAssertEqual(cachedEnrichment, enrichment)
         XCTAssertEqual(requestCount.withLock { $0 }, requestsAfterFirst)
+    }
+
+    func testCertificationQueryFromMetaParsesMovieSeriesRangesAndRejectsBlank() {
+        let blank = MediaMeta(id: "tt1", kind: "movie", name: "   ")
+        XCTAssertNil(CertificationQuery.from(meta: blank))
+
+        let movie = MediaMeta(
+            id: "tmdb:550",
+            kind: "movie",
+            name: " Fight Club ",
+            year: "1999",
+            defaultVideo: "tt0137523"
+        )
+        XCTAssertEqual(
+            CertificationQuery.from(meta: movie),
+            CertificationQuery(
+                title: "Fight Club",
+                isSeries: false,
+                imdbId: "tt0137523",
+                releaseYear: 1999
+            )
+        )
+
+        let series = MediaMeta(
+            id: "tt0903747",
+            kind: "series",
+            name: "Breaking Bad",
+            year: "2008–2013"
+        )
+        XCTAssertEqual(
+            CertificationQuery.from(meta: series),
+            CertificationQuery(
+                title: "Breaking Bad",
+                isSeries: true,
+                imdbId: "tt0903747",
+                releaseYear: 2008
+            )
+        )
+
+        let seriesFromVideos = MediaMeta(
+            id: "tt1234567",
+            kind: "anime",
+            name: "Mini Show",
+            year: "2024-",
+            videos: [
+                VideoEpisode(id: "tt1234567:1:1", title: "Ep 1", season: 1, episode: 1)
+            ]
+        )
+        XCTAssertEqual(
+            CertificationQuery.from(meta: seriesFromVideos),
+            CertificationQuery(
+                title: "Mini Show",
+                isSeries: true,
+                imdbId: "tt1234567",
+                releaseYear: 2024
+            )
+        )
+
+        XCTAssertEqual(DetailsEnrichmentService.parseReleaseYear("1879-2020"), 2020)
+        XCTAssertNil(DetailsEnrichmentService.parseReleaseYear("12345"))
+    }
+
+    func testParseJustWatchCertificationHandlesExactImdbEmptyCertObjectTypeAndFallback() {
+        let remakesPayload = """
+        {
+          "data": {
+            "popularTitles": {
+              "edges": [
+                {
+                  "node": {
+                    "objectType": "SHOW",
+                    "content": {
+                      "title": "Sense and Sensibility",
+                      "originalReleaseYear": 2008,
+                      "ageCertification": "TV-PG",
+                      "externalIds": { "imdbId": "tt0847150" }
+                    }
+                  }
+                },
+                {
+                  "node": {
+                    "objectType": "MOVIE",
+                    "content": {
+                      "title": "Sense and Sensibility",
+                      "originalReleaseYear": 1995,
+                      "ageCertification": "PG-13",
+                      "externalIds": { "imdbId": "tt0114388" }
+                    }
+                  }
+                },
+                {
+                  "node": {
+                    "objectType": "MOVIE",
+                    "content": {
+                      "title": "Sense and Sensibility",
+                      "originalReleaseYear": 2026,
+                      "ageCertification": "PG",
+                      "externalIds": { "imdbId": "tt2800001" }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+        """.data(using: .utf8)!
+
+        let query2026 = CertificationQuery(
+            title: "Sense and Sensibility",
+            isSeries: false,
+            imdbId: "tt2800001",
+            releaseYear: 2026
+        )
+        XCTAssertEqual(
+            DetailsEnrichmentService.parseJustWatchCertification(from: remakesPayload, query: query2026),
+            "PG"
+        )
+
+        let showQueryAsMovie = CertificationQuery(
+            title: "Sense and Sensibility",
+            isSeries: false,
+            imdbId: "tt0847150",
+            releaseYear: 2008
+        )
+        XCTAssertNil(
+            DetailsEnrichmentService.parseJustWatchCertification(from: remakesPayload, query: showQueryAsMovie)
+        )
+
+        let emptyExactPayload = """
+        {
+          "data": {
+            "popularTitles": {
+              "edges": [
+                {
+                  "node": {
+                    "objectType": "MOVIE",
+                    "content": {
+                      "title": "Sense and Sensibility",
+                      "originalReleaseYear": 2026,
+                      "ageCertification": "",
+                      "externalIds": { "imdbId": "tt2800001" }
+                    }
+                  }
+                },
+                {
+                  "node": {
+                    "objectType": "MOVIE",
+                    "content": {
+                      "title": "Sense and Sensibility",
+                      "originalReleaseYear": 2026,
+                      "ageCertification": "R",
+                      "externalIds": { "imdbId": null }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+        """.data(using: .utf8)!
+
+        XCTAssertEqual(
+            DetailsEnrichmentService.matchJustWatchCertification(from: emptyExactPayload, query: query2026),
+            .matched(nil)
+        )
+        XCTAssertNil(
+            DetailsEnrichmentService.parseJustWatchCertification(from: emptyExactPayload, query: query2026)
+        )
+
+        let noImdbQuery = CertificationQuery(
+            title: "Sense and Sensibility",
+            isSeries: false,
+            imdbId: nil,
+            releaseYear: 2025
+        )
+        XCTAssertEqual(
+            DetailsEnrichmentService.parseJustWatchCertification(from: remakesPayload, query: noImdbQuery),
+            "PG"
+        )
+
+        let mismatchedImdbQuery = CertificationQuery(
+            title: "Sense and Sensibility",
+            isSeries: false,
+            imdbId: "tt9999999",
+            releaseYear: 2026
+        )
+        XCTAssertNil(
+            DetailsEnrichmentService.parseJustWatchCertification(from: remakesPayload, query: mismatchedImdbQuery)
+        )
+    }
+
+    func testFetchCertificationHandlesDirectHitRetryWithoutYearAndSkipsCachingErrors() async {
+        let host = "justwatch-\(UUID().uuidString.lowercased()).test"
+        let callIndex = LockedBox<Int>(0)
+        let observedHasYear = LockedBox<[Bool]>([])
+
+        MockEnrichmentURLProtocol.register(host: host) { request in
+            let url = request.url!
+            let bodyData = Self.readRequestBody(request)
+            let bodyJSON = try? JSONValue.parse(from: bodyData)
+            let hasYear = bodyJSON?["variables"]?["filter"]?["releaseYear"] != nil
+            let idx = callIndex.withLock { current -> Int in
+                let next = current
+                current += 1
+                return next
+            }
+            observedHasYear.withLock { $0.append(hasYear) }
+
+            switch idx {
+            case 0:
+                let body = """
+                {
+                  "data": {
+                    "popularTitles": {
+                      "edges": [{
+                        "node": {
+                          "objectType": "MOVIE",
+                          "content": {
+                            "title": "Dune",
+                            "originalReleaseYear": 2021,
+                            "ageCertification": "PG-13",
+                            "externalIds": { "imdbId": "tt1160419" }
+                          }
+                        }
+                      }]
+                    }
+                  }
+                }
+                """.data(using: .utf8)!
+                return (Self.makeHTTPResponse(url: url, statusCode: 200), body)
+            case 1:
+                let body = """
+                { "data": { "popularTitles": { "edges": [] } } }
+                """.data(using: .utf8)!
+                return (Self.makeHTTPResponse(url: url, statusCode: 200), body)
+            case 2:
+                let body = """
+                {
+                  "data": {
+                    "popularTitles": {
+                      "edges": [{
+                        "node": {
+                          "objectType": "MOVIE",
+                          "content": {
+                            "title": "Festival Film",
+                            "originalReleaseYear": 2022,
+                            "ageCertification": "R",
+                            "externalIds": { "imdbId": "tt7777777" }
+                          }
+                        }
+                      }]
+                    }
+                  }
+                }
+                """.data(using: .utf8)!
+                return (Self.makeHTTPResponse(url: url, statusCode: 200), body)
+            case 3:
+                return (Self.makeHTTPResponse(url: url, statusCode: 500), Data("{}".utf8))
+            case 4:
+                let body = """
+                { "data": { "popularTitles": { "edges": null } }, "errors": [{ "message": "rate limited" }] }
+                """.data(using: .utf8)!
+                return (Self.makeHTTPResponse(url: url, statusCode: 200), body)
+            default:
+                let body = """
+                {
+                  "data": {
+                    "popularTitles": {
+                      "edges": [{
+                        "node": {
+                          "objectType": "MOVIE",
+                          "content": {
+                            "title": "Recovered Film",
+                            "originalReleaseYear": 2024,
+                            "ageCertification": "PG",
+                            "externalIds": { "imdbId": "tt8888888" }
+                          }
+                        }
+                      }]
+                    }
+                  }
+                }
+                """.data(using: .utf8)!
+                return (Self.makeHTTPResponse(url: url, statusCode: 200), body)
+            }
+        }
+        defer { MockEnrichmentURLProtocol.unregister(host: host) }
+
+        let service = DetailsEnrichmentService(
+            session: makeMockSession(),
+            imdbSuggestionBaseURL: URL(string: "https://\(host)/suggestion")!,
+            tvmazeBaseURL: URL(string: "https://\(host)")!,
+            justWatchGraphQLURL: URL(string: "https://\(host)/graphql")!
+        )
+
+        let directQuery = CertificationQuery(
+            title: "Dune",
+            isSeries: false,
+            imdbId: "tt1160419",
+            releaseYear: 2021
+        )
+        let firstDirect = await service.fetchCertification(for: directQuery)
+        XCTAssertEqual(firstDirect, "PG-13")
+        let cachedDirect = await service.fetchCertification(for: directQuery)
+        XCTAssertEqual(cachedDirect, "PG-13")
+
+        let retryQuery = CertificationQuery(
+            title: "Festival Film",
+            isSeries: false,
+            imdbId: "tt7777777",
+            releaseYear: 2025
+        )
+        let retried = await service.fetchCertification(for: retryQuery)
+        XCTAssertEqual(retried, "R")
+
+        let transientQuery = CertificationQuery(
+            title: "Recovered Film",
+            isSeries: false,
+            imdbId: "tt8888888",
+            releaseYear: nil
+        )
+        let afterHttp500 = await service.fetchCertification(for: transientQuery)
+        XCTAssertNil(afterHttp500)
+        let afterGraphQLError = await service.fetchCertification(for: transientQuery)
+        XCTAssertNil(afterGraphQLError)
+        let recovered = await service.fetchCertification(for: transientQuery)
+        XCTAssertEqual(recovered, "PG")
+        let cachedRecovered = await service.fetchCertification(for: transientQuery)
+        XCTAssertEqual(cachedRecovered, "PG")
+
+        XCTAssertEqual(callIndex.withLock { $0 }, 6)
+        XCTAssertEqual(observedHasYear.withLock { $0 }, [true, true, false, false, false, false])
+    }
+
+    func testEnrichMovieFetchesCertificationWhenMissingAndSkipsWhenExplicit() async {
+        let host = "movie-cert-\(UUID().uuidString.lowercased()).test"
+        let graphqlRequests = LockedBox<Int>(0)
+
+        MockEnrichmentURLProtocol.register(host: host) { request in
+            let url = request.url!
+            if url.path(percentEncoded: true) == "/graphql" {
+                graphqlRequests.withLock { $0 += 1 }
+                let body = """
+                {
+                  "data": {
+                    "popularTitles": {
+                      "edges": [{
+                        "node": {
+                          "objectType": "MOVIE",
+                          "content": {
+                            "title": "Sense and Sensibility",
+                            "originalReleaseYear": 2026,
+                            "ageCertification": "PG",
+                            "externalIds": { "imdbId": "tt13609648" }
+                          }
+                        }
+                      }]
+                    }
+                  }
+                }
+                """.data(using: .utf8)!
+                return (Self.makeHTTPResponse(url: url, statusCode: 200), body)
+            }
+            return (Self.makeHTTPResponse(url: url, statusCode: 404), Data("{}".utf8))
+        }
+        defer { MockEnrichmentURLProtocol.unregister(host: host) }
+
+        let service = DetailsEnrichmentService(
+            session: makeMockSession(),
+            imdbSuggestionBaseURL: URL(string: "https://\(host)/suggestion")!,
+            tvmazeBaseURL: URL(string: "https://\(host)")!,
+            justWatchGraphQLURL: URL(string: "https://\(host)/graphql")!
+        )
+
+        let explicitMovie = MediaMeta(
+            id: "tt13609648",
+            kind: "movie",
+            name: "Sense and Sensibility",
+            year: "2026",
+            certification: "PG-13"
+        )
+        let skipped = await service.enrich(meta: explicitMovie)
+        XCTAssertNil(skipped.certification)
+        XCTAssertEqual(graphqlRequests.withLock { $0 }, 0)
+
+        let uncertifiedMovie = MediaMeta(
+            id: "tt13609648",
+            kind: "movie",
+            name: "Sense and Sensibility",
+            year: "2026"
+        )
+        let enriched = await service.enrich(meta: uncertifiedMovie)
+        XCTAssertFalse(enriched.isEmpty)
+        XCTAssertEqual(enriched.certification, "PG")
+        XCTAssertEqual(enriched.resolvedCertification(for: uncertifiedMovie), "PG")
+        XCTAssertEqual(graphqlRequests.withLock { $0 }, 1)
+
+        let secondPass = await service.enrich(meta: uncertifiedMovie)
+        XCTAssertEqual(secondPass.certification, "PG")
+        XCTAssertEqual(graphqlRequests.withLock { $0 }, 1)
+    }
+
+    func testDetailsEnrichmentMergeAndResolvedCertificationPrecedence() {
+        var target = DetailsEnrichment.empty
+        XCTAssertTrue(target.isEmpty)
+
+        target.merge(DetailsEnrichment(certification: "PG"))
+        XCTAssertFalse(target.isEmpty)
+        XCTAssertEqual(target.certification, "PG")
+
+        target.merge(DetailsEnrichment(certification: "R"))
+        XCTAssertEqual(target.certification, "PG")
+
+        let noCertMeta = MediaMeta(id: "tt2800001", kind: "movie", name: "Sense and Sensibility")
+        let paddedEnrichment = DetailsEnrichment(certification: " PG ")
+        XCTAssertNil(DetailsEnrichment.empty.resolvedCertification(for: noCertMeta))
+        XCTAssertEqual(paddedEnrichment.resolvedCertification(for: noCertMeta), "PG")
+
+        let blankCertMeta = MediaMeta(
+            id: "tt2800001",
+            kind: "movie",
+            name: "Sense and Sensibility",
+            certification: "   "
+        )
+        XCTAssertEqual(paddedEnrichment.resolvedCertification(for: blankCertMeta), "PG")
+        XCTAssertNil(DetailsEnrichment(certification: "  ").resolvedCertification(for: blankCertMeta))
+
+        let explicitCertMeta = MediaMeta(
+            id: "tt2800001",
+            kind: "movie",
+            name: "Sense and Sensibility",
+            certification: " PG-13 "
+        )
+        XCTAssertEqual(paddedEnrichment.resolvedCertification(for: explicitCertMeta), "PG-13")
     }
 }
