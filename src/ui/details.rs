@@ -20,6 +20,9 @@ use std::{
 };
 
 const SEASON_HOVER_ANIM: Duration = Duration::from_millis(180);
+const DETAILS_CONTENT_TOP_PAD: f32 = 156.;
+const DETAILS_CONTENT_SIDE_PAD: f32 = 44.;
+const DETAILS_PRIMARY_CTA_MIN_W: f32 = 320.;
 
 struct HorizontalRailSpec {
     prev_id: &'static str,
@@ -558,14 +561,8 @@ impl Session {
 
         let backdrop = self.art_cover_chain(&[meta.background.as_ref(), meta.poster.as_ref()]);
 
-        let hero_section = self.render_details_hero(
-            meta.clone(),
-            &seasons,
-            current_season,
-            &watch_states,
-            show_streams,
-            cx,
-        );
+        let hero_section =
+            self.render_details_hero(meta.clone(), &seasons, current_season, &watch_states, cx);
 
         let seasons_and_episodes = if is_series {
             Some(self.render_details_series_section(
@@ -585,9 +582,6 @@ impl Session {
         let metadata_section =
             self.render_details_metadata_section(&meta, enrichment.as_ref(), is_series);
 
-        let top_pad = if show_streams { 92. } else { 156. };
-        let side_pad = if show_streams { 36. } else { 44. };
-
         let content_scroll = div()
             .id(("details-page-scroll", self.generation))
             .size_full()
@@ -595,8 +589,8 @@ impl Session {
             .child(
                 div()
                     .w_full()
-                    .pt(sp(top_pad))
-                    .px(sp(side_pad))
+                    .pt(sp(DETAILS_CONTENT_TOP_PAD))
+                    .px(sp(DETAILS_CONTENT_SIDE_PAD))
                     .pb(sp(64.))
                     .flex()
                     .flex_col()
@@ -650,7 +644,6 @@ impl Session {
         seasons: &[u32],
         current_season: u32,
         watch_states: &HashMap<String, EpisodeWatchState>,
-        show_streams: bool,
         cx: &Context<Self>,
     ) -> Div {
         let is_series = meta.kind == "series" || !meta.videos.is_empty();
@@ -809,7 +802,7 @@ impl Session {
         let primary_cta = div()
             .id("details-primary-cta")
             .h(sp(50.))
-            .min_w(sp(if show_streams { 240. } else { 320. }))
+            .min_w(sp(DETAILS_PRIMARY_CTA_MIN_W))
             .px(sp(28.))
             .rounded_full()
             .bg(c(0xffffff))

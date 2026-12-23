@@ -391,6 +391,14 @@ fn fetch_meta_from_addons(addons: &[Addon], kind: &str, id: &str) -> Result<Meta
     result
 }
 
+fn auto_prefetch_details_video(meta: &Meta) -> Option<String> {
+    (meta.local.is_none()
+        && meta.kind.eq_ignore_ascii_case("movie")
+        && meta.videos.is_empty()
+        && !meta.video_id().is_empty())
+    .then(|| meta.video_id().to_owned())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum SeasonDisplayMode {
     #[default]
@@ -5907,7 +5915,7 @@ impl Session {
             return;
         }
         self.fetch_details_meta(m.clone());
-        if let Some(video_id) = prefetch_video {
+        if let Some(video_id) = prefetch_video.or_else(|| auto_prefetch_details_video(&m)) {
             self.fetch_streams(arc, video_id);
         }
     }
@@ -8657,5 +8665,95 @@ mod tests {
             corner = corner.next();
         }
         assert_eq!(corner, PipCorner::BottomRight);
+    }
+
+    #[test]
+    fn auto_prefetch_details_video_targets_only_remote_movies() {
+        use super::{Meta, addon::Video, auto_prefetch_details_video};
+        use std::path::PathBuf;
+
+        let remote_movie = Meta {
+            id: "tt0133093".into(),
+            kind: "movie".into(),
+            name: "The Matrix".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            auto_prefetch_details_video(&remote_movie).as_deref(),
+            Some("tt0133093")
+        );
+
+        let remote_movie_with_default_video = Meta {
+            id: "tt0133093".into(),
+            kind: "Movie".into(),
+            name: "The Matrix".into(),
+            default_video: Some("tt0133093:alt".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            auto_prefetch_details_video(&remote_movie_with_default_video).as_deref(),
+            Some("tt0133093:alt")
+        );
+
+        let empty_series = Meta {
+            id: "tt0944947".into(),
+            kind: "series".into(),
+            name: "Example Series".into(),
+            ..Default::default()
+        };
+        assert_eq!(auto_prefetch_details_video(&empty_series), None);
+
+        let populated_series = Meta {
+            id: "tt0944947".into(),
+            kind: "series".into(),
+            name: "Example Series".into(),
+            videos: vec![Video {
+                id: "tt0944947:1:1".into(),
+                season: 1,
+                episode: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(auto_prefetch_details_video(&populated_series), None);
+
+        let movie_with_videos = Meta {
+            id: "tt0133093".into(),
+            kind: "movie".into(),
+            name: "Anthology".into(),
+            videos: vec![Video {
+                id: "tt0133093:1:1".into(),
+                season: 1,
+                episode: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(auto_prefetch_details_video(&movie_with_videos), None);
+
+        let anime = Meta {
+            id: "kitsu:1".into(),
+            kind: "anime".into(),
+            name: "Example Anime".into(),
+            ..Default::default()
+        };
+        assert_eq!(auto_prefetch_details_video(&anime), None);
+
+        let local_movie = Meta {
+            id: "local:matrix".into(),
+            kind: "movie".into(),
+            name: "The Matrix".into(),
+            local: Some(PathBuf::from("/movies/matrix.mkv")),
+            ..Default::default()
+        };
+        assert_eq!(auto_prefetch_details_video(&local_movie), None);
+
+        let empty_id_movie = Meta {
+            id: String::new(),
+            kind: "movie".into(),
+            name: "Nameless".into(),
+            ..Default::default()
+        };
+        assert_eq!(auto_prefetch_details_video(&empty_id_movie), None);
     }
 }
