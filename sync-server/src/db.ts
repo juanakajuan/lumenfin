@@ -12,6 +12,7 @@ import {
   type ProgressUpsertResponse,
   type PullResponse,
   type PushResponse,
+  type ReleaseNotificationRecord,
   type StoredSession,
 } from "./types.ts";
 
@@ -63,6 +64,7 @@ export interface SyncDatabase {
     library: readonly LibraryRecord[],
     lists?: readonly ListRecord[],
     listItems?: readonly ListItemRecord[],
+    releaseNotifications?: readonly ReleaseNotificationRecord[],
   ): Promise<PushResponse>;
   pullSince(accountId: string, since: number): Promise<PullResponse>;
   clearProgressHistory(
@@ -201,6 +203,20 @@ function decodeListItemRow(raw: unknown): ListItemRecord {
   };
 }
 
+function decodeReleaseNotificationRow(raw: unknown): ReleaseNotificationRecord {
+  if (!isRecord(raw)) {
+    throw new Error("Expected release notification row object");
+  }
+  return {
+    kind: readString(raw, "kind"),
+    meta_id: readString(raw, "meta_id"),
+    title: readString(raw, "title"),
+    poster: readNullableString(raw, "poster"),
+    removed: readBoolInt(raw, "removed"),
+    updated_at_ms: readNumber(raw, "updated_at_ms"),
+  };
+}
+
 function decodeStoredSession(raw: unknown): StoredSession {
   if (!isRecord(raw)) {
     throw new Error("Expected session row object");
@@ -252,6 +268,20 @@ function sameListRecord(a: ListRecord, b: ListRecord): boolean {
 function sameListItemRecord(a: ListItemRecord, b: ListItemRecord): boolean {
   return (
     a.list_id === b.list_id &&
+    a.kind === b.kind &&
+    a.meta_id === b.meta_id &&
+    a.title === b.title &&
+    a.poster === b.poster &&
+    a.removed === b.removed &&
+    a.updated_at_ms === b.updated_at_ms
+  );
+}
+
+function sameReleaseNotificationRecord(
+  a: ReleaseNotificationRecord,
+  b: ReleaseNotificationRecord,
+): boolean {
+  return (
     a.kind === b.kind &&
     a.meta_id === b.meta_id &&
     a.title === b.title &&
@@ -845,12 +875,86 @@ export class D1SyncDatabase implements SyncDatabase {
     return { cursor: null, applied: false };
   }
 
+  async #upsertReleaseNotification(
+    accountId: string,
+    record: ReleaseNotificationRecord,
+  ): Promise<{ readonly cursor: number | null; readonly applied: boolean }> {
+    const [cursorBump] = await this.#db.batch([
+      this.#db
+        .prepare(
+          `UPDATE accounts
+           SET sync_cursor = sync_cursor + 1
+           WHERE id = ?
+             AND NOT EXISTS (
+               SELECT 1
+               FROM release_notifications
+               WHERE account_id = ? AND kind = ? AND meta_id = ?
+                 AND updated_at_ms > ?
+             )
+           RETURNING sync_cursor`,
+        )
+        .bind(
+          accountId,
+          accountId,
+          record.kind,
+          record.meta_id,
+          record.updated_at_ms,
+        ),
+      this.#db
+        .prepare(
+          `INSERT INTO release_notifications (
+             account_id, kind, meta_id, title, poster,
+             removed, updated_at_ms, server_seq
+           )
+           SELECT
+             a.id, ?, ?, ?, ?, ?, ?, a.sync_cursor
+           FROM accounts a
+           WHERE a.id = ?
+             AND NOT EXISTS (
+               SELECT 1
+               FROM release_notifications rn
+               WHERE rn.account_id = a.id AND rn.kind = ? AND rn.meta_id = ?
+                 AND rn.updated_at_ms > ?
+             )
+           ON CONFLICT (account_id, kind, meta_id) DO UPDATE SET
+             title = excluded.title,
+             poster = excluded.poster,
+             removed = excluded.removed,
+             updated_at_ms = excluded.updated_at_ms,
+             server_seq = excluded.server_seq
+           WHERE excluded.updated_at_ms >= release_notifications.updated_at_ms`,
+        )
+        .bind(
+          record.kind,
+          record.meta_id,
+          record.title,
+          record.poster,
+          record.removed ? 1 : 0,
+          record.updated_at_ms,
+          accountId,
+          record.kind,
+          record.meta_id,
+          record.updated_at_ms,
+        ),
+    ]);
+
+    const bumpRow = cursorBump?.results[0];
+    if (bumpRow !== undefined && isRecord(bumpRow)) {
+      return {
+        cursor: readNumber(bumpRow, "sync_cursor"),
+        applied: true,
+      };
+    }
+    return { cursor: null, applied: false };
+  }
+
   async pushBatch(
     accountId: string,
     progress: readonly ProgressRecord[],
     library: readonly LibraryRecord[],
     lists: readonly ListRecord[] = [],
     listItems: readonly ListItemRecord[] = [],
+    releaseNotifications: readonly ReleaseNotificationRecord[] = [],
   ): Promise<PushResponse> {
     const readStmts = [
       this.#db
@@ -861,6 +965,7 @@ export class D1SyncDatabase implements SyncDatabase {
     let libraryIdx = -1;
     let listsIdx = -1;
     let listItemsIdx = -1;
+    let releaseNotificationsIdx = -1;
 
     if (progress.length > 0) {
       progressIdx = readStmts.length;
@@ -911,6 +1016,18 @@ export class D1SyncDatabase implements SyncDatabase {
           .bind(accountId),
       );
     }
+    if (releaseNotifications.length > 0) {
+      releaseNotificationsIdx = readStmts.length;
+      readStmts.push(
+        this.#db
+          .prepare(
+            `SELECT kind, meta_id, title, poster, removed, updated_at_ms
+             FROM release_notifications
+             WHERE account_id = ?`,
+          )
+          .bind(accountId),
+      );
+    }
 
     const readResults = await this.#db.batch(readStmts);
     const cursorRow = readResults[0]?.results[0];
@@ -951,10 +1068,22 @@ export class D1SyncDatabase implements SyncDatabase {
       }
     }
 
+    const existingReleaseNotifications = new Map<
+      string,
+      ReleaseNotificationRecord
+    >();
+    if (releaseNotificationsIdx >= 0) {
+      for (const raw of readResults[releaseNotificationsIdx]?.results ?? []) {
+        const rec = decodeReleaseNotificationRow(raw);
+        existingReleaseNotifications.set(`${rec.kind}\0${rec.meta_id}`, rec);
+      }
+    }
+
     let appliedProgress = 0;
     let appliedLibrary = 0;
     let appliedLists = 0;
     let appliedListItems = 0;
+    let appliedReleaseNotifications = 0;
 
     for (const item of progress) {
       const key = `${item.kind}\0${item.video_id}`;
@@ -1035,12 +1164,33 @@ export class D1SyncDatabase implements SyncDatabase {
       }
     }
 
+    for (const item of releaseNotifications) {
+      const key = `${item.kind}\0${item.meta_id}`;
+      const existing = existingReleaseNotifications.get(key);
+      if (
+        existing !== undefined &&
+        (existing.updated_at_ms > item.updated_at_ms ||
+          sameReleaseNotificationRecord(existing, item))
+      ) {
+        continue;
+      }
+      const result = await this.#upsertReleaseNotification(accountId, item);
+      if (result.cursor !== null) {
+        latestCursor = Math.max(latestCursor, result.cursor);
+      }
+      if (result.applied) {
+        appliedReleaseNotifications += 1;
+        existingReleaseNotifications.set(key, item);
+      }
+    }
+
     return {
       cursor: latestCursor,
       applied_progress: appliedProgress,
       applied_library: appliedLibrary,
       applied_lists: appliedLists,
       applied_list_items: appliedListItems,
+      applied_release_notifications: appliedReleaseNotifications,
     };
   }
 
@@ -1051,6 +1201,7 @@ export class D1SyncDatabase implements SyncDatabase {
       libraryResult,
       listsResult,
       listItemsResult,
+      releaseNotificationsResult,
     ] = await this.#db.batch([
       this.#db
         .prepare(`SELECT sync_cursor FROM accounts WHERE id = ?`)
@@ -1088,6 +1239,14 @@ export class D1SyncDatabase implements SyncDatabase {
            ORDER BY server_seq ASC`,
         )
         .bind(accountId, since),
+      this.#db
+        .prepare(
+          `SELECT kind, meta_id, title, poster, removed, updated_at_ms
+           FROM release_notifications
+           WHERE account_id = ? AND server_seq > ?
+           ORDER BY server_seq ASC`,
+        )
+        .bind(accountId, since),
     ]);
 
     const cursorRow = cursorResult?.results[0];
@@ -1101,6 +1260,9 @@ export class D1SyncDatabase implements SyncDatabase {
       library: (libraryResult?.results ?? []).map(decodeLibraryRow),
       lists: (listsResult?.results ?? []).map(decodeListRow),
       list_items: (listItemsResult?.results ?? []).map(decodeListItemRow),
+      release_notifications: (
+        releaseNotificationsResult?.results ?? []
+      ).map(decodeReleaseNotificationRow),
     };
   }
 
@@ -1239,6 +1401,16 @@ export class D1SyncDatabase implements SyncDatabase {
       .bind(accountId)
       .all();
 
+    const releaseNotificationsResult = await this.#db
+      .prepare(
+        `SELECT kind, meta_id, title, poster, removed, updated_at_ms
+         FROM release_notifications
+         WHERE account_id = ?
+         ORDER BY server_seq ASC`,
+      )
+      .bind(accountId)
+      .all();
+
     return {
       exported_at_ms: nowMs,
       account,
@@ -1248,6 +1420,9 @@ export class D1SyncDatabase implements SyncDatabase {
       library: libraryResult.results.map(decodeLibraryRow),
       lists: listsResult.results.map(decodeListRow),
       list_items: listItemsResult.results.map(decodeListItemRow),
+      release_notifications: releaseNotificationsResult.results.map(
+        decodeReleaseNotificationRow,
+      ),
     };
   }
 
@@ -1270,6 +1445,10 @@ export class D1SyncDatabase implements SyncDatabase {
       .run();
     await this.#db
       .prepare(`DELETE FROM lists WHERE account_id = ?`)
+      .bind(accountId)
+      .run();
+    await this.#db
+      .prepare(`DELETE FROM release_notifications WHERE account_id = ?`)
       .bind(accountId)
       .run();
     await this.#db

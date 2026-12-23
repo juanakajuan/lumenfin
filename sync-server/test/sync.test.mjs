@@ -1332,6 +1332,7 @@ test("account deletion verifies password, purges sessions and data, and allows c
     library: [],
     lists: [],
     list_items: [],
+    release_notifications: [],
   });
 });
 
@@ -1691,6 +1692,7 @@ test("lists and list_items sync: built-in & custom lists, delta pulls, LWW, and 
     applied_library: 0,
     applied_lists: 2,
     applied_list_items: 4,
+    applied_release_notifications: 0,
   });
 
   const iphonePull1 = await harness.request("GET", "/v1/sync/pull?since=0", {
@@ -1776,6 +1778,7 @@ test("lists and list_items sync: built-in & custom lists, delta pulls, LWW, and 
     applied_library: 0,
     applied_lists: 2,
     applied_list_items: 1,
+    applied_release_notifications: 0,
   });
 
   const desktopDelta1 = await harness.request("GET", "/v1/sync/pull?since=6", {
@@ -1852,6 +1855,7 @@ test("lists and list_items sync: built-in & custom lists, delta pulls, LWW, and 
     applied_library: 0,
     applied_lists: 2,
     applied_list_items: 1,
+    applied_release_notifications: 0,
   });
 
   const iphoneDelta2 = await harness.request("GET", "/v1/sync/pull?since=9", {
@@ -1888,6 +1892,7 @@ test("lists and list_items sync: built-in & custom lists, delta pulls, LWW, and 
     library: [],
     lists: [],
     list_items: [],
+    release_notifications: [],
   });
 });
 
@@ -1942,6 +1947,7 @@ test("lists backward compatibility, validation, export, clear-history preservati
     applied_library: 1,
     applied_lists: 0,
     applied_list_items: 0,
+    applied_release_notifications: 0,
   });
 
   const invalidPayloads = [
@@ -2118,6 +2124,7 @@ test("lists backward compatibility, validation, export, clear-history preservati
     library: [],
     lists: [],
     list_items: [],
+    release_notifications: [],
   });
 });
 
@@ -2290,4 +2297,473 @@ test("pushBatch skips unchanged rows without bumping cursor or running redundant
   assert.deepEqual(delta.progress, []);
   assert.equal(delta.list_items.length, 1);
   assert.equal(delta.list_items[0].meta_id, "tt999");
+});
+
+test("release_notifications sync: enable, update, tombstone disable, re-enable, LWW, dedupe, delta pulls, and account isolation", async (t) => {
+  const harness = createTestHarness(1_700_000_000_000);
+  t.after(() => harness.close());
+
+  const regA = await harness.request("POST", "/v1/auth/register", {
+    body: {
+      email: "releases@example.com",
+      password: "password123",
+      confirm_password: "password123",
+    },
+  });
+  const desktopToken = regA.json.token;
+
+  const loginIphone = await harness.request("POST", "/v1/auth/login", {
+    body: { email: "releases@example.com", password: "password123" },
+  });
+  const iphoneToken = loginIphone.json.token;
+
+  const regB = await harness.request("POST", "/v1/auth/register", {
+    body: {
+      email: "other-releases@example.com",
+      password: "password123",
+      confirm_password: "password123",
+    },
+  });
+  const otherToken = regB.json.token;
+
+  const subMovie = {
+    kind: "movie",
+    meta_id: "tt15239678",
+    title: "Dune: Part Two",
+    poster: "https://img/dune2.jpg",
+    removed: false,
+    updated_at_ms: 10_000,
+  };
+  const subSeries = {
+    kind: "series",
+    meta_id: "tt11198330",
+    title: "House of the Dragon",
+    poster: null,
+    removed: false,
+    updated_at_ms: 10_001,
+  };
+
+  const push1 = await harness.request("POST", "/v1/sync/push", {
+    token: desktopToken,
+    body: {
+      progress: [],
+      library: [],
+      release_notifications: [subMovie, subSeries],
+    },
+  });
+  assert.equal(push1.status, 200);
+  assert.deepEqual(push1.json, {
+    cursor: 2,
+    applied_progress: 0,
+    applied_library: 0,
+    applied_lists: 0,
+    applied_list_items: 0,
+    applied_release_notifications: 2,
+  });
+
+  const iphonePull1 = await harness.request("GET", "/v1/sync/pull?since=0", {
+    token: iphoneToken,
+  });
+  assert.equal(iphonePull1.status, 200);
+  assert.equal(iphonePull1.json.cursor, 2);
+  assert.deepEqual(iphonePull1.json.release_notifications, [
+    subMovie,
+    subSeries,
+  ]);
+
+  const otherPull = await harness.request("GET", "/v1/sync/pull?since=0", {
+    token: otherToken,
+  });
+  assert.equal(otherPull.status, 200);
+  assert.deepEqual(otherPull.json.release_notifications, []);
+
+  // Re-pushing identical rows is deduplicated without bumping cursor.
+  const identicalPush = await harness.request("POST", "/v1/sync/push", {
+    token: iphoneToken,
+    body: {
+      progress: [],
+      library: [],
+      release_notifications: [subMovie, subSeries],
+    },
+  });
+  assert.equal(identicalPush.status, 200);
+  assert.deepEqual(identicalPush.json, {
+    cursor: 2,
+    applied_progress: 0,
+    applied_library: 0,
+    applied_lists: 0,
+    applied_list_items: 0,
+    applied_release_notifications: 0,
+  });
+
+  // Stale timestamp is rejected; tombstone disable and tied-timestamp update are applied.
+  const disabledMovie = {
+    ...subMovie,
+    removed: true,
+    updated_at_ms: 20_000,
+  };
+  const tiedUpdatedSeries = {
+    ...subSeries,
+    poster: "https://img/hotd.jpg",
+    updated_at_ms: 10_001,
+  };
+  const push2 = await harness.request("POST", "/v1/sync/push", {
+    token: iphoneToken,
+    body: {
+      progress: [],
+      library: [],
+      release_notifications: [
+        {
+          ...subMovie,
+          title: "Stale Title",
+          removed: true,
+          updated_at_ms: 9_999,
+        },
+        disabledMovie,
+        tiedUpdatedSeries,
+      ],
+    },
+  });
+  assert.equal(push2.status, 200);
+  assert.deepEqual(push2.json, {
+    cursor: 4,
+    applied_progress: 0,
+    applied_library: 0,
+    applied_lists: 0,
+    applied_list_items: 0,
+    applied_release_notifications: 2,
+  });
+
+  const desktopDelta1 = await harness.request("GET", "/v1/sync/pull?since=2", {
+    token: desktopToken,
+  });
+  assert.equal(desktopDelta1.status, 200);
+  assert.equal(desktopDelta1.json.cursor, 4);
+  assert.deepEqual(desktopDelta1.json.release_notifications, [
+    disabledMovie,
+    tiedUpdatedSeries,
+  ]);
+
+  // Re-enabling after a tombstone with a newer timestamp works cleanly.
+  const reenabledMovie = {
+    ...subMovie,
+    removed: false,
+    updated_at_ms: 30_000,
+  };
+  const push3 = await harness.request("POST", "/v1/sync/push", {
+    token: desktopToken,
+    body: {
+      progress: [],
+      library: [],
+      release_notifications: [reenabledMovie],
+    },
+  });
+  assert.equal(push3.status, 200);
+  assert.equal(push3.json.cursor, 5);
+  assert.equal(push3.json.applied_release_notifications, 1);
+
+  const iphoneDelta2 = await harness.request("GET", "/v1/sync/pull?since=4", {
+    token: iphoneToken,
+  });
+  assert.equal(iphoneDelta2.status, 200);
+  assert.equal(iphoneDelta2.json.cursor, 5);
+  assert.deepEqual(iphoneDelta2.json.release_notifications, [reenabledMovie]);
+
+  const emptyDelta = await harness.request("GET", "/v1/sync/pull?since=5", {
+    token: iphoneToken,
+  });
+  assert.equal(emptyDelta.status, 200);
+  assert.deepEqual(emptyDelta.json.release_notifications, []);
+});
+
+test("release_notifications backward compatibility, validation, clear-history preservation, export, and account deletion", async (t) => {
+  const startMs = 1_700_000_000_000;
+  const harness = createTestHarness(startMs);
+  t.after(() => harness.close());
+
+  const reg = await harness.request("POST", "/v1/auth/register", {
+    body: {
+      email: "rel-compat@example.com",
+      password: "password123",
+      confirm_password: "password123",
+    },
+  });
+  const token = reg.json.token;
+
+  // Backward compatibility: omitting release_notifications succeeds with applied_release_notifications: 0.
+  const legacyPush = await harness.request("POST", "/v1/sync/push", {
+    token,
+    body: {
+      progress: [
+        {
+          kind: "movie",
+          meta_id: "tt100",
+          video_id: "tt100",
+          title: "Tracked Movie",
+          poster: null,
+          position_ms: 60_000,
+          duration_ms: 120_000,
+          watched: false,
+          times_watched: 0,
+          updated_at_ms: startMs + 1,
+          removed: false,
+        },
+      ],
+      library: [],
+    },
+  });
+  assert.equal(legacyPush.status, 200);
+  assert.equal(legacyPush.json.applied_release_notifications, 0);
+  assert.equal(legacyPush.json.cursor, 1);
+
+  const invalidPayloads = [
+    { progress: [], library: [], release_notifications: "not-array" },
+    { progress: [], library: [], release_notifications: {} },
+    { progress: [], library: [], release_notifications: [null] },
+    {
+      progress: [],
+      library: [],
+      release_notifications: [
+        {
+          kind: "",
+          meta_id: "tt1",
+          title: "Movie",
+          poster: null,
+          removed: false,
+          updated_at_ms: 1,
+        },
+      ],
+    },
+    {
+      progress: [],
+      library: [],
+      release_notifications: [
+        {
+          kind: "   ",
+          meta_id: "tt1",
+          title: "Movie",
+          poster: null,
+          removed: false,
+          updated_at_ms: 1,
+        },
+      ],
+    },
+    {
+      progress: [],
+      library: [],
+      release_notifications: [
+        {
+          kind: "movie",
+          meta_id: "",
+          title: "Movie",
+          poster: null,
+          removed: false,
+          updated_at_ms: 1,
+        },
+      ],
+    },
+    {
+      progress: [],
+      library: [],
+      release_notifications: [
+        {
+          kind: "movie",
+          meta_id: "tt1",
+          title: 123,
+          poster: null,
+          removed: false,
+          updated_at_ms: 1,
+        },
+      ],
+    },
+    {
+      progress: [],
+      library: [],
+      release_notifications: [
+        {
+          kind: "movie",
+          meta_id: "tt1",
+          title: "Movie",
+          poster: 42,
+          removed: false,
+          updated_at_ms: 1,
+        },
+      ],
+    },
+    {
+      progress: [],
+      library: [],
+      release_notifications: [
+        {
+          kind: "movie",
+          meta_id: "tt1",
+          title: "Movie",
+          poster: null,
+          removed: "false",
+          updated_at_ms: 1,
+        },
+      ],
+    },
+    {
+      progress: [],
+      library: [],
+      release_notifications: [
+        {
+          kind: "movie",
+          meta_id: "tt1",
+          title: "Movie",
+          poster: null,
+          removed: false,
+          updated_at_ms: -1,
+        },
+      ],
+    },
+    {
+      progress: [],
+      library: [],
+      release_notifications: [
+        {
+          kind: "movie",
+          meta_id: "tt1",
+          title: "Movie",
+          poster: null,
+          removed: false,
+          updated_at_ms: 1.5,
+        },
+      ],
+    },
+  ];
+  for (const body of invalidPayloads) {
+    const res = await harness.request("POST", "/v1/sync/push", { token, body });
+    assert.equal(res.status, 400);
+  }
+
+  const firstSub = {
+    kind: "movie",
+    meta_id: "tt201",
+    title: "Upcoming Alpha",
+    poster: "https://img/alpha.jpg",
+    removed: false,
+    updated_at_ms: startMs + 2,
+  };
+  const secondSub = {
+    kind: "movie",
+    meta_id: "tt202",
+    title: "Upcoming Beta",
+    poster: null,
+    removed: false,
+    updated_at_ms: startMs + 3,
+  };
+  const subPush = await harness.request("POST", "/v1/sync/push", {
+    token,
+    body: {
+      progress: [],
+      library: [],
+      release_notifications: [firstSub, secondSub],
+    },
+  });
+  assert.equal(subPush.status, 200);
+  assert.equal(subPush.json.applied_release_notifications, 2);
+  assert.equal(subPush.json.cursor, 3);
+
+  // clearProgressHistory must preserve release_notifications.
+  const clearRes = await harness.request("POST", "/v1/sync/history/clear", {
+    token,
+  });
+  assert.equal(clearRes.status, 200);
+  assert.equal(clearRes.json.cleared, 1);
+  assert.equal(clearRes.json.cursor, 4);
+
+  const exportRes = await harness.request("GET", "/v1/account/export", {
+    token,
+  });
+  assert.equal(exportRes.status, 200);
+  assert.deepEqual(exportRes.json.release_notifications, [firstSub, secondSub]);
+
+  // deleteAccount purges release_notifications cleanly.
+  const delRes = await harness.request("DELETE", "/v1/account", {
+    token,
+    body: { password: "password123" },
+  });
+  assert.equal(delRes.status, 200);
+
+  const rereg = await harness.request("POST", "/v1/auth/register", {
+    body: {
+      email: "rel-compat@example.com",
+      password: "password123",
+      confirm_password: "password123",
+    },
+  });
+  assert.equal(rereg.status, 201);
+  const freshPull = await harness.request("GET", "/v1/sync/pull?since=0", {
+    token: rereg.json.token,
+  });
+  assert.equal(freshPull.status, 200);
+  assert.deepEqual(freshPull.json.release_notifications, []);
+});
+
+test("atomic batch transactions protect release_notifications LWW, concurrent pull visibility, and no-op deduplication", async (t) => {
+  const { d1, close } = createSqliteD1(":memory:");
+  t.after(() => close());
+
+  let totalStatements = 0;
+  const countedD1 = {
+    prepare(query) {
+      return d1.prepare(query);
+    },
+    async batch(statements) {
+      totalStatements += statements.length;
+      return d1.batch(statements);
+    },
+  };
+  const db = new D1SyncDatabase(countedD1);
+  await db.createAccount({
+    id: "acc_rel_atomic",
+    email: "rel-atomic@example.com",
+    passwordHash: "hash",
+    createdAtMs: 1_000,
+  });
+
+  const newerSub = {
+    kind: "movie",
+    meta_id: "tt900",
+    title: "Newer Release",
+    poster: "https://img/900.jpg",
+    removed: false,
+    updated_at_ms: 5_000,
+  };
+  const staleSub = {
+    kind: "movie",
+    meta_id: "tt900",
+    title: "Stale Release",
+    poster: null,
+    removed: true,
+    updated_at_ms: 2_000,
+  };
+
+  const [newerRes, staleRes, concurrentPull] = await Promise.all([
+    db.pushBatch("acc_rel_atomic", [], [], [], [], [newerSub]),
+    db.pushBatch("acc_rel_atomic", [], [], [], [], [staleSub]),
+    db.pullSince("acc_rel_atomic", 0),
+  ]);
+
+  assert.equal(newerRes.applied_release_notifications, 1);
+  assert.equal(staleRes.applied_release_notifications, 0);
+
+  const followUp = await db.pullSince("acc_rel_atomic", concurrentPull.cursor);
+  const allSubs = [
+    ...concurrentPull.release_notifications,
+    ...followUp.release_notifications,
+  ];
+  assert.equal(followUp.cursor, 1);
+  assert.deepEqual(allSubs, [newerSub]);
+
+  // Re-pushing unchanged release_notifications skips writes and does not bump cursor.
+  totalStatements = 0;
+  const noopRes = await db.pushBatch("acc_rel_atomic", [], [], [], [], [
+    newerSub,
+  ]);
+  assert.equal(noopRes.applied_release_notifications, 0);
+  assert.equal(noopRes.cursor, 1);
+  assert.equal(totalStatements, 2);
 });

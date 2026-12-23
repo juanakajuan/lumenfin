@@ -386,6 +386,7 @@ export function createRouter(
         parsed.value.library,
         parsed.value.lists,
         parsed.value.list_items,
+        parsed.value.release_notifications,
       );
       return jsonResponse(result, 200);
     }

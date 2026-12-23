@@ -360,6 +360,71 @@ const results = [];
   close();
 }
 
+{
+  const { d1, close } = createHookedD1();
+  const db = new D1SyncDatabase(d1);
+  await db.createAccount({
+    id: "acc1",
+    email: "a@example.com",
+    passwordHash: "h",
+    createdAtMs: 1,
+  });
+
+  const [newerRelRes, staleRelRes] = await Promise.all([
+    db.pushBatch(
+      "acc1",
+      [],
+      [],
+      [],
+      [],
+      [
+        {
+          kind: "movie",
+          meta_id: "tt15239678",
+          title: "Dune: Part Two",
+          poster: "https://img/dune2.jpg",
+          removed: false,
+          updated_at_ms: 2000,
+        },
+      ],
+    ),
+    db.pushBatch(
+      "acc1",
+      [],
+      [],
+      [],
+      [],
+      [
+        {
+          kind: "movie",
+          meta_id: "tt15239678",
+          title: "Stale Release",
+          poster: null,
+          removed: true,
+          updated_at_ms: 1000,
+        },
+      ],
+    ),
+  ]);
+
+  await db.clearProgressHistory("acc1", 3000);
+  const pullAll = await db.pullSince("acc1", 0);
+  const relRow = pullAll.release_notifications[0];
+  const broken =
+    newerRelRes.applied_release_notifications !== 1 ||
+    staleRelRes.applied_release_notifications !== 0 ||
+    relRow === undefined ||
+    relRow.updated_at_ms < 2000 ||
+    relRow.removed;
+  results.push({
+    finding:
+      "ServerReleaseNotificationLwwMonotonic & ClearPreservesReleaseNotifications",
+    reproduced: broken,
+    detail: `release_notification=(applied=${newerRelRes.applied_release_notifications}/${staleRelRes.applied_release_notifications}, ts=${relRow?.updated_at_ms}, removed=${relRow?.removed})`,
+  });
+  close();
+}
+
 for (const item of results) {
   console.log(`${item.reproduced ? "REPRODUCED" : "FIXED"} | ${item.finding} | ${item.detail}`);
 }
