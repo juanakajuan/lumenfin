@@ -77,3 +77,17 @@ CREATE TABLE IF NOT EXISTS list_items (
 );
 
 CREATE INDEX IF NOT EXISTS idx_list_items_account_seq ON list_items(account_id, server_seq);
+
+CREATE TABLE IF NOT EXISTS release_notifications (
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  meta_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  poster TEXT,
+  removed INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  server_seq INTEGER NOT NULL,
+  PRIMARY KEY (account_id, kind, meta_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_release_notifications_account_seq ON release_notifications(account_id, server_seq);

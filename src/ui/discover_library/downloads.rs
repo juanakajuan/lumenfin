@@ -45,6 +45,7 @@ impl Session {
                 .flex_1()
                 .w_full()
                 .overflow_y_scroll()
+                .track_scroll(&self.screen.page_scroll)
                 .flex()
                 .flex_col()
                 .gap(sp(10.));

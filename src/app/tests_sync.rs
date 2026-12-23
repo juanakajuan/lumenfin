@@ -69,6 +69,7 @@ fn local_push_does_not_skip_another_devices_progress() {
             library: vec![],
             lists: vec![],
             list_items: vec![],
+            release_notifications: vec![],
         };
         apply_sync_pull(&mut data, next);
         assert_eq!(data.history.len(), 1);
@@ -145,12 +146,77 @@ fn apply_sync_pull_merges_lists_and_list_items_and_advances_cursor() {
                 removed: false,
                 updated_at_ms: 5_100,
             }],
+            release_notifications: vec![],
         },
     );
     assert_eq!(summary.lists_updated, 1);
     assert_eq!(summary.list_items_added, 1);
     assert!(data.is_in_list("list_1234", "movie", "tt42"));
     assert_eq!(data.sync_account.as_ref().unwrap().cursor, 9);
+}
+
+#[test]
+fn apply_sync_pull_merges_release_notifications_and_advances_cursor() {
+    let mut data = Data {
+        active: store::ProfilePayload {
+            sync_account: Some(sync::SyncAccount {
+                server_url: "https://sync.example".into(),
+                account_id: "test".into(),
+                email: "test@example.org".into(),
+                token: "test".into(),
+                cursor: 4,
+                last_synced_at_ms: 0,
+            }),
+            ..Default::default()
+        },
+        ..Data::default()
+    };
+
+    let enable = apply_sync_pull(
+        &mut data,
+        sync::SyncPullResponse {
+            cursor: 12,
+            progress: vec![],
+            library: vec![],
+            lists: vec![],
+            list_items: vec![],
+            release_notifications: vec![sync::ReleaseNotificationRecord {
+                kind: "movie".into(),
+                meta_id: "tt900".into(),
+                title: "Upcoming Premiere".into(),
+                poster: Some("https://img.example/premiere.jpg".into()),
+                removed: false,
+                updated_at_ms: 8_000,
+            }],
+        },
+    );
+    assert_eq!(enable.release_notifications_added, 1);
+    assert!(data.release_notifications_enabled("movie", "tt900"));
+    assert_eq!(data.release_notification_metas().len(), 1);
+    assert_eq!(data.sync_account.as_ref().unwrap().cursor, 12);
+
+    let disable = apply_sync_pull(
+        &mut data,
+        sync::SyncPullResponse {
+            cursor: 10,
+            progress: vec![],
+            library: vec![],
+            lists: vec![],
+            list_items: vec![],
+            release_notifications: vec![sync::ReleaseNotificationRecord {
+                kind: "movie".into(),
+                meta_id: "tt900".into(),
+                title: String::new(),
+                poster: None,
+                removed: true,
+                updated_at_ms: 9_000,
+            }],
+        },
+    );
+    assert_eq!(disable.release_notifications_removed, 1);
+    assert!(!data.release_notifications_enabled("movie", "tt900"));
+    assert!(data.saved_meta("movie", "tt900").is_none());
+    assert_eq!(data.sync_account.as_ref().unwrap().cursor, 12);
 }
 
 #[test]

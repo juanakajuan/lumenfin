@@ -10,7 +10,7 @@ use crate::{
     sync,
 };
 use gpui::{NavigationDirection, Pixels, Point};
-use std::{sync::Arc, thread};
+use std::{collections::HashSet, sync::Arc, thread};
 
 pub(crate) fn should_hydrate_playing_meta(meta: &Meta, video_id: &str) -> bool {
     meta.local.is_none()
@@ -42,6 +42,16 @@ pub(crate) fn enrich_stored_meta(data: &mut Data, fresh: &Meta) -> bool {
         }
     }
     changed
+}
+
+pub(crate) fn entry_needs_watched_meta_hydration(entry: &Entry, has_series_videos: bool) -> bool {
+    if !entry.watched || entry.meta.local.is_some() {
+        return false;
+    }
+    if entry.meta.name.trim().is_empty() || entry.meta.poster.is_none() {
+        return true;
+    }
+    entry.meta.kind == "series" && !has_series_videos
 }
 
 pub(crate) fn entry_needs_continue_watching_meta_hydration(entry: &Entry) -> bool {
@@ -153,6 +163,96 @@ pub(super) fn dismiss_continue_watching_history(
 }
 
 impl Session {
+    pub(crate) fn hydrate_watched_meta_if_needed(&mut self) {
+        let mut richer_from_saved: Vec<Meta> = Vec::new();
+        {
+            let mut series_with_videos: HashSet<(&str, &str)> = HashSet::new();
+            for m in self.data.saved_metas.values() {
+                if !m.videos.is_empty() {
+                    series_with_videos.insert((m.kind.as_str(), m.id.as_str()));
+                }
+            }
+            for entry in &self.data.history {
+                if !entry.meta.videos.is_empty() {
+                    series_with_videos.insert((entry.meta.kind.as_str(), entry.meta.id.as_str()));
+                }
+            }
+            for entry in &self.data.history {
+                let has_series_videos = series_with_videos
+                    .contains(&(entry.meta.kind.as_str(), entry.meta.id.as_str()));
+                if !entry_needs_watched_meta_hydration(entry, has_series_videos) {
+                    continue;
+                }
+                if let Some(saved) = self.data.saved_meta(&entry.meta.kind, &entry.meta.id) {
+                    let adds_name =
+                        entry.meta.name.trim().is_empty() && !saved.name.trim().is_empty();
+                    let adds_poster = entry.meta.poster.is_none() && saved.poster.is_some();
+                    let adds_videos = saved.videos.len() > entry.meta.videos.len();
+                    if adds_name || adds_poster || adds_videos {
+                        richer_from_saved.push(saved.clone());
+                    }
+                }
+            }
+        }
+        let mut changed = false;
+        for fresh in &richer_from_saved {
+            changed |= enrich_stored_meta(&mut self.data, fresh);
+        }
+        if changed {
+            self.save();
+        }
+
+        let to_fetch: Vec<(String, String)> = {
+            let mut series_with_videos: HashSet<(&str, &str)> = HashSet::new();
+            for m in self.data.saved_metas.values() {
+                if !m.videos.is_empty() {
+                    series_with_videos.insert((m.kind.as_str(), m.id.as_str()));
+                }
+            }
+            for entry in &self.data.history {
+                if !entry.meta.videos.is_empty() {
+                    series_with_videos.insert((entry.meta.kind.as_str(), entry.meta.id.as_str()));
+                }
+            }
+            let mut seen: HashSet<(&str, &str)> = HashSet::new();
+            self.data
+                .history
+                .iter()
+                .filter(|entry| {
+                    let has_series_videos = series_with_videos
+                        .contains(&(entry.meta.kind.as_str(), entry.meta.id.as_str()));
+                    entry_needs_watched_meta_hydration(entry, has_series_videos)
+                })
+                .filter(|entry| seen.insert((entry.meta.kind.as_str(), entry.meta.id.as_str())))
+                .map(|entry| (entry.meta.kind.clone(), entry.meta.id.clone()))
+                .collect()
+        };
+
+        for (kind, id) in to_fetch {
+            if !self
+                .data
+                .addons
+                .iter()
+                .any(|a| a.supports("meta", &kind, &id))
+            {
+                continue;
+            }
+            if !self
+                .hydrated_watched_meta
+                .insert((kind.clone(), id.clone()))
+            {
+                continue;
+            }
+            let addons = self.data.addons.clone();
+            let tx = self.tx.clone();
+            thread::spawn(move || {
+                if let Ok(meta) = fetch_meta_from_addons(&addons, &kind, &id) {
+                    let _ = tx.send_blocking(Message::HistoryMeta(Box::new(meta)));
+                }
+            });
+        }
+    }
+
     pub(crate) fn hydrate_continue_watching_meta_if_needed(&mut self) {
         let richer_from_saved: Vec<Meta> = self
             .data
@@ -428,6 +528,9 @@ impl Session {
             self.nav_history.record(self.screen.clone());
         }
         self.load_page(page);
+        if page == Page::Library && self.data.sync_account.is_some() {
+            self.sync_pull_background();
+        }
     }
 
     pub fn search(&mut self) {

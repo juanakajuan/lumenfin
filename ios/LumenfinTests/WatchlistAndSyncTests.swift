@@ -543,29 +543,34 @@ final class WatchlistAndSyncTests: XCTestCase {
     }
 
     @MainActor
-    func testWatchedAndNotWatchedFiltersAndWatchSorts() {
+    func testWatchedAndNotWatchedFiltersAndWatchLaterSortScoping() throws {
         let profileURL = makeTempProfileURL()
         defer { try? FileManager.default.removeItem(at: profileURL.deletingLastPathComponent()) }
         let store = AppStore(profileURL: profileURL)
 
+        XCTAssertEqual(
+            LibrarySort.availableOptions(for: .watchLater),
+            [.lastAdded, .name, .nameReverse]
+        )
+        XCTAssertEqual(
+            LibrarySort.availableOptions(for: .following),
+            [.lastAdded, .lastWatched, .name, .nameReverse, .notWatched, .watched]
+        )
+        XCTAssertEqual(LibrarySort.watched.resolved(for: .watchLater), .lastAdded)
+        XCTAssertEqual(LibrarySort.notWatched.resolved(for: .watchLater), .lastAdded)
+        XCTAssertEqual(LibrarySort.lastWatched.resolved(for: .watchLater), .lastAdded)
+        XCTAssertEqual(LibrarySort.watched.resolved(for: .favorites), .watched)
+
         let unwatched = makeMovie(id: "tt_u1", name: "Alpha Unwatched")
-        let watchedOnce = makeMovie(id: "tt_w1", name: "Beta Watched")
-        let watchedTwice = makeMovie(id: "tt_w2", name: "Gamma Rewatched")
+        let watchedOlder = makeMovie(id: "tt_w1", name: "Beta Watched")
+        let watchedNewer = makeMovie(id: "tt_w2", name: "Gamma Watched")
 
         store.addToList(WatchlistConstants.favoritesId, meta: unwatched, nowMs: 1_000)
-        store.addToList(WatchlistConstants.favoritesId, meta: watchedOnce, nowMs: 2_000)
-        store.addToList(WatchlistConstants.favoritesId, meta: watchedTwice, nowMs: 3_000)
+        store.addToList(WatchlistConstants.favoritesId, meta: watchedOlder, nowMs: 2_000)
+        store.addToList(WatchlistConstants.favoritesId, meta: watchedNewer, nowMs: 3_000)
 
-        store.markWatched(meta: watchedTwice, episode: nil, watched: true)
-        store.recordProgress(
-            meta: watchedTwice,
-            episode: nil,
-            stream: makeStream(),
-            positionSeconds: 7000,
-            durationSeconds: 7000,
-            watched: true
-        )
-        store.markWatched(meta: watchedOnce, episode: nil, watched: true)
+        store.markWatched(meta: watchedOlder, episode: nil, watched: true)
+        store.markWatched(meta: watchedNewer, episode: nil, watched: true)
 
         let onlyWatched = store.sortedListMetas(for: .favorites, kindFilter: nil, sort: .watched)
         XCTAssertEqual(Set(onlyWatched.map(\.id)), Set(["tt_w1", "tt_w2"]))
@@ -575,16 +580,18 @@ final class WatchlistAndSyncTests: XCTestCase {
         XCTAssertEqual(onlyUnwatched.map(\.id), ["tt_u1"])
 
         let byLastWatched = store.sortedListMetas(for: .favorites, kindFilter: nil, sort: .lastWatched)
-        XCTAssertEqual(byLastWatched.first?.id, "tt_w1")
         XCTAssertEqual(byLastWatched.last?.id, "tt_u1")
 
-        let byTimesWatched = store.sortedListMetas(for: .favorites, kindFilter: nil, sort: .timesWatched)
-        XCTAssertEqual(byTimesWatched.last?.id, "tt_u1")
+        let custom = try store.createCustomList(name: "Solo List", attachMeta: unwatched, nowMs: 4_000)
+        XCTAssertTrue(store.sortedListMetas(for: .custom(custom.id), kindFilter: nil, sort: .watched).isEmpty)
+        XCTAssertEqual(store.sortedListMetas(for: .custom(custom.id), kindFilter: nil, sort: .notWatched).map(\.id), ["tt_u1"])
 
-        let singleUnwatched = makeMovie(id: "tt_single", name: "Solo Unwatched")
-        store.addToList(WatchlistConstants.watchLaterId, meta: singleUnwatched, nowMs: 4_000)
-        XCTAssertTrue(store.sortedListMetas(for: .watchLater, kindFilter: nil, sort: .watched).isEmpty)
-        XCTAssertEqual(store.sortedListMetas(for: .watchLater, kindFilter: nil, sort: .notWatched).map(\.id), ["tt_single"])
+        let wlMovie = makeMovie(id: "tt_wl_only", name: "Queued Movie")
+        store.addToList(WatchlistConstants.watchLaterId, meta: wlMovie, nowMs: 5_000)
+        XCTAssertEqual(
+            store.sortedListMetas(for: .watchLater, kindFilter: nil, sort: .watched).map(\.id),
+            ["tt_wl_only"]
+        )
 
         let syncedSeries = makeSeries(id: "tt_inprog", name: "In Progress Show")
         store.markWatched(
@@ -601,6 +608,535 @@ final class WatchlistAndSyncTests: XCTestCase {
             watched: false
         )
         XCTAssertFalse(store.isMediaWatched(syncedSeries))
+    }
+
+    func testPushBatchChunksLargePayloadsListsFirst() async throws {
+        final class ChunkRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var batches: [[String: Int]] = []
+
+            func snapshot() -> [[String: Int]] {
+                lock.lock()
+                defer { lock.unlock() }
+                return batches
+            }
+
+            func handle(_ request: URLRequest) -> (Int, Data) {
+                var bodyData = request.httpBody ?? Data()
+                if bodyData.isEmpty, let stream = request.httpBodyStream {
+                    stream.open()
+                    defer { stream.close() }
+                    var buffer = [UInt8](repeating: 0, count: 4096)
+                    while stream.hasBytesAvailable {
+                        let read = stream.read(&buffer, maxLength: buffer.count)
+                        if read > 0 {
+                            bodyData.append(buffer, count: read)
+                        } else {
+                            break
+                        }
+                    }
+                }
+                let json = (try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any]) ?? [:]
+                let progressCount = (json["progress"] as? [Any])?.count ?? 0
+                let libraryCount = (json["library"] as? [Any])?.count ?? 0
+                let listsCount = (json["lists"] as? [Any])?.count ?? 0
+                let listItemsCount = (json["list_items"] as? [Any])?.count ?? 0
+                lock.lock()
+                batches.append([
+                    "progress": progressCount,
+                    "library": libraryCount,
+                    "lists": listsCount,
+                    "list_items": listItemsCount,
+                ])
+                let cursor = batches.count * 10
+                lock.unlock()
+                let resp = """
+                {
+                  "cursor": \(cursor),
+                  "applied_progress": \(progressCount),
+                  "applied_library": \(libraryCount),
+                  "applied_lists": \(listsCount),
+                  "applied_list_items": \(listItemsCount)
+                }
+                """
+                return (200, Data(resp.utf8))
+            }
+        }
+
+        let recorder = ChunkRecorder()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockSyncURLProtocol.self]
+        MockSyncURLProtocol.setHandler(recorder.handle)
+        defer { MockSyncURLProtocol.setHandler(nil) }
+
+        let client = LumenfinSyncClient(
+            baseURL: URL(string: "http://127.0.0.1:8787")!,
+            authToken: "tok_chunk",
+            session: URLSession(configuration: config)
+        )
+        let progress = (0..<25).map { idx in
+            SyncProgressRecord(
+                kind: "series",
+                metaId: "tt1",
+                videoId: "tt1:1:\(idx + 1)",
+                title: "Ep \(idx + 1)",
+                positionMs: 1_000,
+                durationMs: 2_000,
+                watched: true,
+                timesWatched: 1,
+                updatedAtMs: Int64(1_000 + idx),
+                removed: false
+            )
+        }
+        let lists = [
+            SyncListRecord(id: "list_a", name: "Sci-Fi", position: 0, removed: false, updatedAtMs: 5_000)
+        ]
+        let listItems = (0..<3).map { idx in
+            SyncListItemRecord(
+                listId: WatchlistConstants.watchLaterId,
+                kind: "movie",
+                metaId: "tt_wl_\(idx)",
+                title: "Movie \(idx)",
+                removed: false,
+                updatedAtMs: Int64(6_000 + idx)
+            )
+        }
+
+        let response = try await client.pushBatch(
+            progress: progress,
+            library: [],
+            lists: lists,
+            listItems: listItems
+        )
+        XCTAssertEqual(response.appliedProgress, 25)
+        XCTAssertEqual(response.appliedLists, 1)
+        XCTAssertEqual(response.appliedListItems, 3)
+        XCTAssertEqual(response.cursor, 20)
+
+        let chunks = recorder.snapshot()
+        XCTAssertEqual(chunks.count, 2)
+        XCTAssertEqual(chunks[0]["lists"], 1)
+        XCTAssertEqual(chunks[0]["list_items"], 3)
+        XCTAssertEqual(chunks[0]["progress"], 16)
+        XCTAssertEqual(chunks[1]["lists"], 0)
+        XCTAssertEqual(chunks[1]["list_items"], 0)
+        XCTAssertEqual(chunks[1]["progress"], 9)
+    }
+
+    func testSyncReleaseNotificationWireEncodingDecodingAndBackwardCompatibility() throws {
+        let record = SyncReleaseNotificationRecord(
+            kind: "movie",
+            metaId: "tt15239678",
+            title: "Dune: Messiah",
+            poster: nil,
+            removed: false,
+            updatedAtMs: 12_345
+        )
+        XCTAssertEqual(record.id, "movie::tt15239678")
+        let encoded = try JSONEncoder().encode(record)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertEqual(json["kind"] as? String, "movie")
+        XCTAssertEqual(json["meta_id"] as? String, "tt15239678")
+        XCTAssertEqual(json["title"] as? String, "Dune: Messiah")
+        XCTAssertTrue(json["poster"] is NSNull)
+        XCTAssertEqual(json["removed"] as? Bool, false)
+        XCTAssertEqual(json["updated_at_ms"] as? Int64, 12_345)
+
+        let minimalRecordJSON = """
+        { "kind": "movie", "meta_id": "tt900", "updated_at_ms": 500 }
+        """
+        let decodedMinimal = try JSONDecoder().decode(
+            SyncReleaseNotificationRecord.self,
+            from: Data(minimalRecordJSON.utf8)
+        )
+        XCTAssertEqual(decodedMinimal.title, "")
+        XCTAssertNil(decodedMinimal.poster)
+        XCTAssertFalse(decodedMinimal.removed)
+        XCTAssertEqual(decodedMinimal.updatedAtMs, 500)
+
+        let legacyPullJSON = """
+        { "cursor": 3, "progress": [], "library": [], "lists": [], "list_items": [] }
+        """
+        let decodedLegacyPull = try JSONDecoder().decode(SyncPullResponse.self, from: Data(legacyPullJSON.utf8))
+        XCTAssertTrue(decodedLegacyPull.releaseNotifications.isEmpty)
+
+        let legacyPushJSON = """
+        { "cursor": 4, "applied_progress": 1, "applied_library": 0, "applied_lists": 0, "applied_list_items": 0 }
+        """
+        let decodedLegacyPush = try JSONDecoder().decode(SyncPushResponse.self, from: Data(legacyPushJSON.utf8))
+        XCTAssertEqual(decodedLegacyPush.appliedReleaseNotifications, 0)
+
+        let newPushJSON = """
+        {
+          "cursor": 5,
+          "applied_progress": 0,
+          "applied_library": 0,
+          "applied_lists": 0,
+          "applied_list_items": 1,
+          "applied_release_notifications": 2
+        }
+        """
+        let decodedNewPush = try JSONDecoder().decode(SyncPushResponse.self, from: Data(newPushJSON.utf8))
+        XCTAssertEqual(decodedNewPush.appliedReleaseNotifications, 2)
+
+        let exportWithReleasesJSON = """
+        {
+          "exported_at_ms": 2000,
+          "account": { "id": "acc_1", "email": "a@b.com", "created_at_ms": 500 },
+          "cursor": 9,
+          "active_sessions": 1,
+          "progress": [],
+          "library": [],
+          "lists": [],
+          "list_items": [],
+          "release_notifications": [
+            { "kind": "movie", "meta_id": "tt15239678", "title": "Dune: Messiah", "poster": null, "removed": false, "updated_at_ms": 1500 }
+          ]
+        }
+        """
+        let decodedExport = try JSONDecoder().decode(
+            CloudAccountExport.self,
+            from: Data(exportWithReleasesJSON.utf8)
+        )
+        XCTAssertEqual(decodedExport.releaseNotifications.count, 1)
+        XCTAssertEqual(decodedExport.releaseNotifications.first?.metaId, "tt15239678")
+    }
+
+    func testPushBatchChunksReleaseNotificationsAcrossBatches() async throws {
+        final class ReleaseChunkRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var batches: [[String: Int]] = []
+
+            func snapshot() -> [[String: Int]] {
+                lock.lock()
+                defer { lock.unlock() }
+                return batches
+            }
+
+            func handle(_ request: URLRequest) -> (Int, Data) {
+                var bodyData = request.httpBody ?? Data()
+                if bodyData.isEmpty, let stream = request.httpBodyStream {
+                    stream.open()
+                    defer { stream.close() }
+                    var buffer = [UInt8](repeating: 0, count: 4096)
+                    while stream.hasBytesAvailable {
+                        let read = stream.read(&buffer, maxLength: buffer.count)
+                        if read > 0 {
+                            bodyData.append(buffer, count: read)
+                        } else {
+                            break
+                        }
+                    }
+                }
+                let json = (try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any]) ?? [:]
+                let releaseCount = (json["release_notifications"] as? [Any])?.count ?? 0
+                let listItemCount = (json["list_items"] as? [Any])?.count ?? 0
+                lock.lock()
+                batches.append([
+                    "release_notifications": releaseCount,
+                    "list_items": listItemCount,
+                ])
+                let cursor = batches.count * 5
+                lock.unlock()
+                let resp = """
+                {
+                  "cursor": \(cursor),
+                  "applied_progress": 0,
+                  "applied_library": 0,
+                  "applied_lists": 0,
+                  "applied_list_items": \(listItemCount),
+                  "applied_release_notifications": \(releaseCount)
+                }
+                """
+                return (200, Data(resp.utf8))
+            }
+        }
+
+        let recorder = ReleaseChunkRecorder()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockSyncURLProtocol.self]
+        MockSyncURLProtocol.setHandler(recorder.handle)
+        defer { MockSyncURLProtocol.setHandler(nil) }
+
+        let client = LumenfinSyncClient(
+            baseURL: URL(string: "http://127.0.0.1:8787")!,
+            authToken: "tok_rel_chunk",
+            session: URLSession(configuration: config)
+        )
+        let releaseNotifications = (0..<24).map { idx in
+            SyncReleaseNotificationRecord(
+                kind: "movie",
+                metaId: "tt_rel_\(idx)",
+                title: "Release \(idx)",
+                poster: nil,
+                removed: false,
+                updatedAtMs: Int64(1_000 + idx)
+            )
+        }
+        let response = try await client.pushBatch(
+            progress: [],
+            library: [],
+            lists: [],
+            listItems: [],
+            releaseNotifications: releaseNotifications
+        )
+        XCTAssertEqual(response.appliedReleaseNotifications, 24)
+        XCTAssertEqual(response.cursor, 10)
+        let chunks = recorder.snapshot()
+        XCTAssertEqual(chunks.count, 2)
+        XCTAssertEqual(chunks[0]["release_notifications"], 20)
+        XCTAssertEqual(chunks[1]["release_notifications"], 4)
+    }
+
+    @MainActor
+    func testApplySyncPullReleaseNotificationsLWWOrphanPruningNotifiedResetAndPendingTargets() throws {
+        let profileURL = makeTempProfileURL()
+        defer { try? FileManager.default.removeItem(at: profileURL.deletingLastPathComponent()) }
+
+        let seededData = ProfileData(
+            releaseNotifications: ["movie:tt_legacy"],
+            notifiedReleases: ["movie:tt_legacy"]
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try FileManager.default.createDirectory(
+            at: profileURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try encoder.encode(
+            MultiProfileStoreData(
+                activeProfileId: .main,
+                profiles: [StoredProfile(meta: .mainDefault(), data: seededData)]
+            )
+        ).write(to: profileURL, options: .atomic)
+
+        let store = AppStore(profileURL: profileURL)
+        let legacyMovie = makeMovie(id: "tt_legacy", name: "Legacy Film")
+        XCTAssertTrue(store.releaseNotificationsEnabled(for: legacyMovie))
+        XCTAssertTrue(store.releaseNotificationDelivered(for: legacyMovie))
+
+        let initialPayload = store.buildPushPayload()
+        XCTAssertFalse(initialPayload.isEmpty)
+        XCTAssertEqual(initialPayload.releaseNotifications.count, 1)
+        XCTAssertEqual(initialPayload.releaseNotifications.first?.metaId, "tt_legacy")
+        XCTAssertEqual(initialPayload.releaseNotifications.first?.updatedAtMs, 0)
+        XCTAssertEqual(initialPayload.releaseNotifications.first?.removed, false)
+
+        let legacyNormSummary = store.applySyncPull(
+            SyncPullResponse(
+                cursor: 2,
+                releaseNotifications: [
+                    SyncReleaseNotificationRecord(
+                        kind: "movie",
+                        metaId: "tt_legacy",
+                        title: "Legacy Film",
+                        poster: "https://img.example/tt_legacy.jpg",
+                        removed: false,
+                        updatedAtMs: 0
+                    )
+                ]
+            )
+        )
+        XCTAssertEqual(legacyNormSummary.releaseNotificationsAdded, 0)
+        XCTAssertTrue(store.releaseNotifications.contains("movie::tt_legacy"))
+        XCTAssertFalse(store.releaseNotifications.contains("movie:tt_legacy"))
+        XCTAssertTrue(store.releaseNotificationDelivered(for: legacyMovie))
+        XCTAssertEqual(store.currentSyncCursorForTesting, 2)
+
+        let remoteEnableSummary = store.applySyncPull(
+            SyncPullResponse(
+                cursor: 5,
+                releaseNotifications: [
+                    SyncReleaseNotificationRecord(
+                        kind: "movie",
+                        metaId: "tt_remote",
+                        title: "Remote Upcoming",
+                        poster: "https://img.example/tt_remote.jpg",
+                        removed: false,
+                        updatedAtMs: 1_000
+                    )
+                ]
+            )
+        )
+        XCTAssertEqual(remoteEnableSummary.releaseNotificationsAdded, 1)
+        XCTAssertEqual(remoteEnableSummary.releaseNotificationsRemoved, 0)
+        XCTAssertEqual(store.currentSyncCursorForTesting, 5)
+        XCTAssertEqual(store.savedMeta(kind: "movie", id: "tt_remote")?.name, "Remote Upcoming")
+        XCTAssertEqual(store.pendingReleaseTargets().map(\.key), ["movie::tt_remote"])
+
+        let staleSummary = store.applySyncPull(
+            SyncPullResponse(
+                cursor: 3,
+                releaseNotifications: [
+                    SyncReleaseNotificationRecord(
+                        kind: "movie",
+                        metaId: "tt_remote",
+                        title: "",
+                        poster: nil,
+                        removed: true,
+                        updatedAtMs: 1_000
+                    )
+                ]
+            )
+        )
+        XCTAssertEqual(staleSummary.releaseNotificationsRemoved, 0)
+        XCTAssertTrue(store.releaseNotifications.contains("movie::tt_remote"))
+        XCTAssertEqual(store.currentSyncCursorForTesting, 5)
+
+        let reEnableLegacy = store.applySyncPull(
+            SyncPullResponse(
+                cursor: 7,
+                releaseNotifications: [
+                    SyncReleaseNotificationRecord(
+                        kind: "movie",
+                        metaId: "tt_legacy",
+                        title: "Legacy Film",
+                        poster: nil,
+                        removed: false,
+                        updatedAtMs: 2_500
+                    )
+                ]
+            )
+        )
+        XCTAssertEqual(reEnableLegacy.releaseNotificationsAdded, 0)
+        XCTAssertEqual(reEnableLegacy.releaseNotificationsRearmed, 1)
+        XCTAssertFalse(store.releaseNotificationDelivered(for: legacyMovie))
+        XCTAssertEqual(store.releaseNotificationStates["movie::tt_legacy"]?.updatedAtMs, 2_500)
+
+        let removeSummary = store.applySyncPull(
+            SyncPullResponse(
+                cursor: 9,
+                releaseNotifications: [
+                    SyncReleaseNotificationRecord(
+                        kind: "movie",
+                        metaId: "tt_remote",
+                        title: "",
+                        poster: nil,
+                        removed: true,
+                        updatedAtMs: 3_000
+                    )
+                ]
+            )
+        )
+        XCTAssertEqual(removeSummary.releaseNotificationsRemoved, 1)
+        XCTAssertFalse(store.releaseNotifications.contains("movie::tt_remote"))
+        XCTAssertEqual(store.releaseNotificationStates["movie::tt_remote"]?.removed, true)
+        XCTAssertEqual(store.releaseNotificationStates["movie::tt_remote"]?.updatedAtMs, 3_000)
+        XCTAssertNil(store.savedMeta(kind: "movie", id: "tt_remote"))
+        XCTAssertEqual(store.currentSyncCursorForTesting, 9)
+    }
+
+    @MainActor
+    func testToggleReleaseNotificationsSyncsEnableAndDisableWithoutAdvancingCursor() async throws {
+        final class ToggleSyncRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var pushes: [[String: Any]] = []
+
+            func snapshot() -> [[String: Any]] {
+                lock.lock()
+                defer { lock.unlock() }
+                return pushes
+            }
+
+            func handle(_ request: URLRequest) -> (Int, Data) {
+                let path = request.url?.path ?? ""
+                if path == "/v1/sync/push" {
+                    var bodyData = request.httpBody ?? Data()
+                    if bodyData.isEmpty, let stream = request.httpBodyStream {
+                        stream.open()
+                        defer { stream.close() }
+                        var buffer = [UInt8](repeating: 0, count: 4096)
+                        while stream.hasBytesAvailable {
+                            let read = stream.read(&buffer, maxLength: buffer.count)
+                            if read > 0 {
+                                bodyData.append(buffer, count: read)
+                            } else {
+                                break
+                            }
+                        }
+                    }
+                    let json = (try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any]) ?? [:]
+                    lock.lock()
+                    pushes.append(json)
+                    lock.unlock()
+                    let resp = """
+                    {
+                      "cursor": 99,
+                      "applied_progress": 0,
+                      "applied_library": 0,
+                      "applied_lists": 0,
+                      "applied_list_items": 1,
+                      "applied_release_notifications": 1
+                    }
+                    """
+                    return (200, Data(resp.utf8))
+                }
+                return (404, Data("{}".utf8))
+            }
+        }
+
+        let profileURL = makeTempProfileURL()
+        defer { try? FileManager.default.removeItem(at: profileURL.deletingLastPathComponent()) }
+        let store = AppStore(profileURL: profileURL)
+
+        let recorder = ToggleSyncRecorder()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockSyncURLProtocol.self]
+        MockSyncURLProtocol.setHandler(recorder.handle)
+        defer { MockSyncURLProtocol.setHandler(nil) }
+
+        let baseURL = URL(string: "http://127.0.0.1:8787")!
+        let client = LumenfinSyncClient(
+            baseURL: baseURL,
+            authToken: "tok_toggle",
+            session: URLSession(configuration: config)
+        )
+        store.configureSyncSessionForTesting(
+            serverURL: baseURL.absoluteString,
+            token: "tok_toggle",
+            cursor: 12,
+            client: client
+        )
+
+        let localMeta = MediaMeta(id: "file_1", kind: "local", name: "Local Video")
+        let localEnabled = await store.toggleReleaseNotifications(for: localMeta, nowMs: 4_500)
+        XCTAssertFalse(localEnabled)
+        XCTAssertTrue(store.releaseNotificationStates.isEmpty)
+        XCTAssertEqual(recorder.snapshot().count, 0)
+
+        let movie = makeMovie(id: "tt_toggle_sync", name: "Sync Movie")
+
+        let enabled = await store.toggleReleaseNotifications(for: movie, nowMs: 5_000)
+        XCTAssertTrue(enabled)
+
+        for _ in 0..<40 where recorder.snapshot().count < 1 {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(recorder.snapshot().count, 1)
+        let enableBody = try XCTUnwrap(recorder.snapshot().first)
+        XCTAssertEqual((enableBody["list_items"] as? [[String: Any]])?.count, 1)
+        let enableNotifs = try XCTUnwrap(enableBody["release_notifications"] as? [[String: Any]])
+        XCTAssertEqual(enableNotifs.count, 1)
+        XCTAssertEqual(enableNotifs.first?["meta_id"] as? String, "tt_toggle_sync")
+        XCTAssertEqual(enableNotifs.first?["removed"] as? Bool, false)
+        XCTAssertEqual(enableNotifs.first?["updated_at_ms"] as? Int64, 5_000)
+        XCTAssertEqual(store.currentSyncCursorForTesting, 12)
+
+        let disabled = await store.toggleReleaseNotifications(for: movie, nowMs: 6_000)
+        XCTAssertFalse(disabled)
+
+        for _ in 0..<40 where recorder.snapshot().count < 2 {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(recorder.snapshot().count, 2)
+        let disableBody = try XCTUnwrap(recorder.snapshot().last)
+        XCTAssertEqual((disableBody["list_items"] as? [[String: Any]])?.count, 0)
+        let disableNotifs = try XCTUnwrap(disableBody["release_notifications"] as? [[String: Any]])
+        XCTAssertEqual(disableNotifs.count, 1)
+        XCTAssertEqual(disableNotifs.first?["meta_id"] as? String, "tt_toggle_sync")
+        XCTAssertEqual(disableNotifs.first?["removed"] as? Bool, true)
+        XCTAssertEqual(disableNotifs.first?["updated_at_ms"] as? Int64, 6_000)
+        XCTAssertEqual(store.currentSyncCursorForTesting, 12)
     }
 }
 

@@ -87,6 +87,7 @@ export interface AccountExportResponse {
   readonly library: readonly LibraryRecord[];
   readonly lists: readonly ListRecord[];
   readonly list_items: readonly ListItemRecord[];
+  readonly release_notifications: readonly ReleaseNotificationRecord[];
 }
 
 export interface ProgressRecord {
@@ -130,11 +131,21 @@ export interface ListItemRecord {
   readonly updated_at_ms: number;
 }
 
+export interface ReleaseNotificationRecord {
+  readonly kind: string;
+  readonly meta_id: string;
+  readonly title: string;
+  readonly poster: string | null;
+  readonly removed: boolean;
+  readonly updated_at_ms: number;
+}
+
 export interface PushRequest {
   readonly progress: readonly ProgressRecord[];
   readonly library: readonly LibraryRecord[];
   readonly lists: readonly ListRecord[];
   readonly list_items: readonly ListItemRecord[];
+  readonly release_notifications: readonly ReleaseNotificationRecord[];
 }
 
 export interface ProgressUpsertResponse {
@@ -149,6 +160,7 @@ export interface PushResponse {
   readonly applied_library: number;
   readonly applied_lists: number;
   readonly applied_list_items: number;
+  readonly applied_release_notifications: number;
 }
 
 export interface PullResponse {
@@ -157,6 +169,7 @@ export interface PullResponse {
   readonly library: readonly LibraryRecord[];
   readonly lists: readonly ListRecord[];
   readonly list_items: readonly ListItemRecord[];
+  readonly release_notifications: readonly ReleaseNotificationRecord[];
 }
 
 export type D1BindValue = string | number | null;
@@ -601,6 +614,35 @@ function parseListItemRecord(input: unknown): ParseResult<ListItemRecord> {
   });
 }
 
+export function parseReleaseNotificationRecord(
+  input: unknown,
+): ParseResult<ReleaseNotificationRecord> {
+  if (!isRecord(input)) {
+    return fail("release notification record must be a JSON object");
+  }
+  const kind = parseNonEmptyString(input, "kind");
+  if (!kind.ok) return kind;
+  const metaId = parseNonEmptyString(input, "meta_id");
+  if (!metaId.ok) return metaId;
+  const title = parseString(input, "title");
+  if (!title.ok) return title;
+  const poster = parseNullableString(input, "poster");
+  if (!poster.ok) return poster;
+  const removed = parseBoolean(input, "removed");
+  if (!removed.ok) return removed;
+  const updatedAtMs = parseNonNegativeInt(input, "updated_at_ms");
+  if (!updatedAtMs.ok) return updatedAtMs;
+
+  return ok({
+    kind: kind.value,
+    meta_id: metaId.value,
+    title: title.value,
+    poster: poster.value,
+    removed: removed.value,
+    updated_at_ms: updatedAtMs.value,
+  });
+}
+
 export function parsePushRequest(input: unknown): ParseResult<PushRequest> {
   if (!isRecord(input)) {
     return fail("request body must be a JSON object");
@@ -623,12 +665,20 @@ export function parsePushRequest(input: unknown): ParseResult<PushRequest> {
     false,
   );
   if (!listItems.ok) return listItems;
+  const releaseNotifications = parseArrayField(
+    input,
+    "release_notifications",
+    parseReleaseNotificationRecord,
+    false,
+  );
+  if (!releaseNotifications.ok) return releaseNotifications;
 
   return ok({
     progress: progress.value,
     library: library.value,
     lists: lists.value,
     list_items: listItems.value,
+    release_notifications: releaseNotifications.value,
   });
 }
 

@@ -70,12 +70,26 @@ pub struct ListItemRecord {
     pub updated_at_ms: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseNotificationRecord {
+    pub kind: String,
+    pub meta_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub poster: Option<String>,
+    #[serde(default)]
+    pub removed: bool,
+    pub updated_at_ms: i64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PushPayload {
     pub progress: Vec<ProgressRecord>,
     pub library: Vec<LibraryRecord>,
     pub lists: Vec<ListRecord>,
     pub list_items: Vec<ListItemRecord>,
+    pub release_notifications: Vec<ReleaseNotificationRecord>,
 }
 
 impl PushPayload {
@@ -84,6 +98,7 @@ impl PushPayload {
             && self.library.is_empty()
             && self.lists.is_empty()
             && self.list_items.is_empty()
+            && self.release_notifications.is_empty()
     }
 }
 
@@ -125,6 +140,8 @@ pub struct SyncPushResponse {
     pub applied_lists: usize,
     #[serde(default)]
     pub applied_list_items: usize,
+    #[serde(default)]
+    pub applied_release_notifications: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,6 +156,8 @@ pub struct SyncPullResponse {
     pub lists: Vec<ListRecord>,
     #[serde(default)]
     pub list_items: Vec<ListItemRecord>,
+    #[serde(default)]
+    pub release_notifications: Vec<ReleaseNotificationRecord>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,6 +225,8 @@ pub struct CloudAccountExport {
     pub lists: Vec<ListRecord>,
     #[serde(default)]
     pub list_items: Vec<ListItemRecord>,
+    #[serde(default)]
+    pub release_notifications: Vec<ReleaseNotificationRecord>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -217,6 +238,9 @@ pub struct MergeSummary {
     pub lists_updated: usize,
     pub list_items_added: usize,
     pub list_items_removed: usize,
+    pub release_notifications_added: usize,
+    pub release_notifications_rearmed: usize,
+    pub release_notifications_removed: usize,
 }
 
 pub fn normalize_server_url(raw: &str) -> Result<String, String> {

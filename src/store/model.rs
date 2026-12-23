@@ -17,7 +17,13 @@ pub const LIST_FOLLOWING: &str = "following";
 pub const LIST_FAVORITES: &str = "favorites";
 pub const CUSTOM_LIST_NAME_MAX_CHARS: usize = 60;
 
-const RESERVED_LIST_NAMES: [&str; 4] = ["watch later", "following", "favorites", "local files"];
+const RESERVED_LIST_NAMES: [&str; 5] = [
+    "watch later",
+    "following",
+    "favorites",
+    "watched",
+    "local files",
+];
 
 pub fn is_builtin_list_id(id: &str) -> bool {
     matches!(id, LIST_WATCH_LATER | LIST_FOLLOWING | LIST_FAVORITES)
@@ -50,6 +56,16 @@ pub struct ListMembership {
     pub meta_id: String,
     #[serde(default)]
     pub added_at_ms: i64,
+    #[serde(default)]
+    pub updated_at_ms: i64,
+    #[serde(default)]
+    pub removed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseNotificationState {
+    pub kind: String,
+    pub meta_id: String,
     #[serde(default)]
     pub updated_at_ms: i64,
     #[serde(default)]
@@ -112,6 +128,8 @@ pub struct ProfilePayload {
     #[serde(default)]
     pub release_notifications: BTreeSet<String>,
     #[serde(default)]
+    pub release_notification_states: BTreeMap<String, ReleaseNotificationState>,
+    #[serde(default)]
     pub notified_releases: BTreeSet<String>,
     #[serde(default)]
     pub player_prefs: PlayerPrefs,
@@ -143,6 +161,7 @@ impl Default for ProfilePayload {
             episode_notifications: BTreeSet::new(),
             notified_episodes: BTreeSet::new(),
             release_notifications: BTreeSet::new(),
+            release_notification_states: BTreeMap::new(),
             notified_releases: BTreeSet::new(),
             player_prefs: PlayerPrefs::default(),
         }

@@ -16,6 +16,7 @@ pub(super) fn apply_sync_pull(
         pulled.library,
         pulled.lists,
         pulled.list_items,
+        pulled.release_notifications,
     );
     if let Some(account) = &mut data.sync_account {
         account.cursor = account.cursor.max(pulled.cursor);
@@ -274,11 +275,13 @@ impl Session {
                             &payload.library,
                             &payload.lists,
                             &payload.list_items,
+                            &payload.release_notifications,
                         )?;
                         let pulled = sync::pull_since(&account, 0)?;
                         let pushed_lists = pushed.applied_library
                             + pushed.applied_lists
-                            + pushed.applied_list_items;
+                            + pushed.applied_list_items
+                            + pushed.applied_release_notifications;
                         return Ok((pulled, pushed.applied_progress, pushed_lists, false));
                     }
                     let needs_followup_push = !payload.is_empty()
@@ -296,15 +299,72 @@ impl Session {
                         &payload.library,
                         &payload.lists,
                         &payload.list_items,
+                        &payload.release_notifications,
                     )?;
                     pushed_progress = pushed.applied_progress;
-                    pushed_lists =
-                        pushed.applied_library + pushed.applied_lists + pushed.applied_list_items;
+                    pushed_lists = pushed.applied_library
+                        + pushed.applied_lists
+                        + pushed.applied_list_items
+                        + pushed.applied_release_notifications;
                 }
                 let pulled = sync::pull_since(&account, cursor)?;
                 Ok((pulled, pushed_progress, pushed_lists, false))
             })();
             Message::SyncFull(g, silent, result)
+        });
+    }
+
+    pub fn sync_lists_now(&mut self) {
+        let Some(account) = self.data.sync_account.clone() else {
+            return;
+        };
+        if account.cursor == 0 {
+            self.sync_now(true);
+            return;
+        }
+        let (lists, list_items) = sync::build_lists_push_payload(&self.data);
+        if lists.is_empty() && list_items.is_empty() {
+            return;
+        }
+        let g = self.sync_generation;
+        self.task(move || {
+            Message::SyncListsPushed(
+                g,
+                sync::push_batch(&account, &[], &[], &lists, &list_items, &[]),
+            )
+        });
+    }
+
+    pub fn sync_release_notifications_now(&mut self, include_lists: bool) {
+        let Some(account) = self.data.sync_account.clone() else {
+            return;
+        };
+        if account.cursor == 0 {
+            self.sync_now(true);
+            return;
+        }
+        let release_notifications = sync::build_release_notifications_push_payload(&self.data);
+        let (lists, list_items) = if include_lists {
+            sync::build_lists_push_payload(&self.data)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        if lists.is_empty() && list_items.is_empty() && release_notifications.is_empty() {
+            return;
+        }
+        let g = self.sync_generation;
+        self.task(move || {
+            Message::SyncListsPushed(
+                g,
+                sync::push_batch(
+                    &account,
+                    &[],
+                    &[],
+                    &lists,
+                    &list_items,
+                    &release_notifications,
+                ),
+            )
         });
     }
 
@@ -354,7 +414,7 @@ impl Session {
         let g = self.sync_generation;
         self.last_sync_push_at = Some(Instant::now());
         self.task(move || {
-            let res = sync::push_batch(&account, &records, &[], &[], &[]).map(|resp| {
+            let res = sync::push_batch(&account, &records, &[], &[], &[], &[]).map(|resp| {
                 sync::ProgressPutResponse {
                     cursor: resp.cursor,
                     applied: resp.applied_progress > 0,

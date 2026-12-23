@@ -1,11 +1,12 @@
 use super::types::{
     LibraryRecord, ListItemRecord, ListRecord, MergeSummary, ProgressRecord, PushPayload,
+    ReleaseNotificationRecord,
 };
 use crate::{
     addon::Meta,
     store::{
-        CustomList, Data, Entry, ListMembership, classify_legacy_library_target,
-        is_builtin_list_id, library_key, list_item_key,
+        CustomList, Data, Entry, ListMembership, ReleaseNotificationState,
+        classify_legacy_library_target, is_builtin_list_id, library_key, list_item_key,
     },
 };
 use url::Url;
@@ -45,6 +46,107 @@ pub fn entry_to_record(entry: &Entry) -> ProgressRecord {
         updated_at_ms: entry.updated_at,
         removed: false,
     }
+}
+
+fn resolve_title_and_poster(data: &Data, kind: &str, meta_id: &str) -> (String, Option<String>) {
+    if let Some(meta) = data.saved_meta(kind, meta_id) {
+        (meta.name.clone(), meta.poster.clone())
+    } else if let Some(entry) = data
+        .history
+        .iter()
+        .find(|e| e.meta.kind == kind && e.meta.id == meta_id)
+    {
+        (entry.meta.name.clone(), entry.meta.poster.clone())
+    } else {
+        (String::new(), None)
+    }
+}
+
+pub fn build_lists_push_payload(data: &Data) -> (Vec<ListRecord>, Vec<ListItemRecord>) {
+    let lists = data
+        .custom_lists
+        .iter()
+        .filter(|list| !list.id.is_empty() && !is_builtin_list_id(&list.id))
+        .map(|list| ListRecord {
+            id: list.id.clone(),
+            name: list.name.clone(),
+            position: list.position,
+            removed: list.removed,
+            updated_at_ms: list.updated_at_ms,
+        })
+        .collect();
+
+    let list_items = data
+        .list_items
+        .values()
+        .filter(|item| {
+            !item.list_id.is_empty()
+                && !item.kind.is_empty()
+                && item.kind != "local"
+                && !item.meta_id.is_empty()
+        })
+        .map(|item| {
+            let (title, poster) = if item.removed {
+                (String::new(), None)
+            } else {
+                resolve_title_and_poster(data, &item.kind, &item.meta_id)
+            };
+            ListItemRecord {
+                list_id: item.list_id.clone(),
+                kind: item.kind.clone(),
+                meta_id: item.meta_id.clone(),
+                title,
+                poster,
+                removed: item.removed,
+                updated_at_ms: item.updated_at_ms,
+            }
+        })
+        .collect();
+
+    (lists, list_items)
+}
+
+pub fn build_release_notifications_push_payload(data: &Data) -> Vec<ReleaseNotificationRecord> {
+    let mut records = Vec::new();
+    for state in data.release_notification_states.values() {
+        if state.kind.is_empty() || state.kind == "local" || state.meta_id.is_empty() {
+            continue;
+        }
+        let (title, poster) = if state.removed {
+            (String::new(), None)
+        } else {
+            resolve_title_and_poster(data, &state.kind, &state.meta_id)
+        };
+        records.push(ReleaseNotificationRecord {
+            kind: state.kind.clone(),
+            meta_id: state.meta_id.clone(),
+            title,
+            poster,
+            removed: state.removed,
+            updated_at_ms: state.updated_at_ms,
+        });
+    }
+    for key in &data.release_notifications {
+        if data.release_notification_states.contains_key(key) {
+            continue;
+        }
+        let Some((kind, meta_id)) = key.split_once(':') else {
+            continue;
+        };
+        if kind.is_empty() || kind == "local" || meta_id.is_empty() {
+            continue;
+        }
+        let (title, poster) = resolve_title_and_poster(data, kind, meta_id);
+        records.push(ReleaseNotificationRecord {
+            kind: kind.to_owned(),
+            meta_id: meta_id.to_owned(),
+            title,
+            poster,
+            removed: false,
+            updated_at_ms: 0,
+        });
+    }
+    records
 }
 
 pub fn build_push_payload(data: &Data) -> PushPayload {
@@ -108,59 +210,15 @@ pub fn build_push_payload(data: &Data) -> PushPayload {
         }
     }
 
-    let lists = data
-        .custom_lists
-        .iter()
-        .filter(|list| !list.id.is_empty() && !is_builtin_list_id(&list.id))
-        .map(|list| ListRecord {
-            id: list.id.clone(),
-            name: list.name.clone(),
-            position: list.position,
-            removed: list.removed,
-            updated_at_ms: list.updated_at_ms,
-        })
-        .collect();
-
-    let list_items = data
-        .list_items
-        .values()
-        .filter(|item| {
-            !item.list_id.is_empty()
-                && !item.kind.is_empty()
-                && item.kind != "local"
-                && !item.meta_id.is_empty()
-        })
-        .map(|item| {
-            let (title, poster) = if item.removed {
-                (String::new(), None)
-            } else if let Some(meta) = data.saved_meta(&item.kind, &item.meta_id) {
-                (meta.name.clone(), meta.poster.clone())
-            } else if let Some(entry) = data
-                .history
-                .iter()
-                .find(|e| e.meta.kind == item.kind && e.meta.id == item.meta_id)
-            {
-                (entry.meta.name.clone(), entry.meta.poster.clone())
-            } else {
-                (String::new(), None)
-            };
-            ListItemRecord {
-                list_id: item.list_id.clone(),
-                kind: item.kind.clone(),
-                meta_id: item.meta_id.clone(),
-                title,
-                poster,
-                removed: item.removed,
-                updated_at_ms: item.updated_at_ms,
-            }
-        })
-        .collect();
+    let (lists, list_items) = build_lists_push_payload(data);
+    let release_notifications = build_release_notifications_push_payload(data);
 
     PushPayload {
         progress,
         library,
         lists,
         list_items,
+        release_notifications,
     }
 }
 
@@ -196,6 +254,7 @@ pub fn merge_remote(
     library: Vec<LibraryRecord>,
     lists: Vec<ListRecord>,
     list_items: Vec<ListItemRecord>,
+    release_notifications: Vec<ReleaseNotificationRecord>,
 ) -> MergeSummary {
     let mut summary = MergeSummary::default();
     let had_remote_lists_or_items = !lists.is_empty() || !list_items.is_empty();
@@ -292,6 +351,71 @@ pub fn merge_remote(
             );
             if !was_active {
                 summary.list_items_added += 1;
+            }
+        }
+    }
+
+    for rec in release_notifications {
+        if rec.kind.is_empty() || rec.kind == "local" || rec.meta_id.is_empty() {
+            continue;
+        }
+        let key = library_key(&rec.kind, &rec.meta_id);
+        if let Some(local) = data.release_notification_states.get(&key)
+            && rec.updated_at_ms <= local.updated_at_ms
+        {
+            continue;
+        }
+        if !data.release_notification_states.contains_key(&key)
+            && data.release_notifications.contains(&key)
+            && rec.updated_at_ms == 0
+            && !rec.removed
+        {
+            ensure_remote_saved_meta(data, &rec.kind, &rec.meta_id, rec.title, rec.poster);
+            data.release_notification_states.insert(
+                key,
+                ReleaseNotificationState {
+                    kind: rec.kind,
+                    meta_id: rec.meta_id,
+                    updated_at_ms: 0,
+                    removed: false,
+                },
+            );
+            continue;
+        }
+
+        if rec.removed {
+            let was_active = data.release_notifications.remove(&key);
+            data.notified_releases.remove(&key);
+            data.release_notification_states.insert(
+                key,
+                ReleaseNotificationState {
+                    kind: rec.kind.clone(),
+                    meta_id: rec.meta_id.clone(),
+                    updated_at_ms: rec.updated_at_ms,
+                    removed: true,
+                },
+            );
+            data.prune_saved_meta_if_orphaned(&rec.kind, &rec.meta_id);
+            if was_active {
+                summary.release_notifications_removed += 1;
+            }
+        } else {
+            ensure_remote_saved_meta(data, &rec.kind, &rec.meta_id, rec.title, rec.poster);
+            let was_active = !data.release_notifications.insert(key.clone());
+            let was_notified = data.notified_releases.remove(&key);
+            data.release_notification_states.insert(
+                key,
+                ReleaseNotificationState {
+                    kind: rec.kind,
+                    meta_id: rec.meta_id,
+                    updated_at_ms: rec.updated_at_ms,
+                    removed: false,
+                },
+            );
+            if !was_active {
+                summary.release_notifications_added += 1;
+            } else if was_notified {
+                summary.release_notifications_rearmed += 1;
             }
         }
     }

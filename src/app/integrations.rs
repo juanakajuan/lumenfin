@@ -540,7 +540,7 @@ impl Session {
         }
         self.save();
         if added_to_following {
-            self.sync_now(true);
+            self.sync_lists_now();
         }
         if enabled {
             self.show_toast(format!("Episode notifications enabled for {}.", meta.name));
@@ -607,10 +607,19 @@ impl Session {
     }
 
     pub fn toggle_release_notifications(&mut self, meta: Meta) {
-        let enabled = self.data.toggle_release_notifications(&meta.kind, &meta.id);
+        if meta.local.is_some()
+            || meta.kind == "local"
+            || meta.kind.is_empty()
+            || meta.id.is_empty()
+        {
+            return;
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        let enabled = self
+            .data
+            .toggle_release_notifications_at(&meta.kind, &meta.id, now);
         let mut added_to_watch_later = false;
         if enabled {
-            let now = chrono::Utc::now().timestamp_millis();
             if !self.data.is_in_watch_later(&meta.kind, &meta.id) {
                 added_to_watch_later =
                     self.data
@@ -620,9 +629,7 @@ impl Session {
             }
         }
         self.save();
-        if added_to_watch_later {
-            self.sync_now(true);
-        }
+        self.sync_release_notifications_now(added_to_watch_later);
         if enabled {
             self.show_toast(format!("Digital release alerts enabled for {}.", meta.name));
             self.check_release_notifications(Some(store::library_key(&meta.kind, &meta.id)));

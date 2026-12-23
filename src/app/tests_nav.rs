@@ -7,7 +7,7 @@ use crate::{
     addon::{Meta, Video},
     store::Data,
 };
-use gpui::NavigationDirection;
+use gpui::{NavigationDirection, point, px};
 
 #[test]
 fn submit_search_classifies_addon_manifests_magnets_urls_and_queries() {
@@ -82,6 +82,31 @@ fn navigation_history_roundtrips_back_and_forward_and_clears_forward_on_record()
     history.clear();
     assert!(history.go_back(current.clone()).is_none());
     assert!(history.go_forward(current).is_none());
+}
+
+#[test]
+fn navigation_history_preserves_page_scroll_offset_per_screen() {
+    let mut history = NavigationHistory::default();
+    let mut current = Screen::new(Page::Discover);
+    current.page_scroll.set_offset(point(px(0.), px(-420.)));
+
+    history.record(current);
+    current = Screen::new(Page::Details);
+    assert_eq!(current.page_scroll.offset(), point(px(0.), px(0.)));
+    current.page_scroll.set_offset(point(px(0.), px(-180.)));
+
+    current = history.go_back(current).unwrap();
+    assert_eq!(current.page, Page::Discover);
+    assert_eq!(current.page_scroll.offset(), point(px(0.), px(-420.)));
+
+    current = history.go_forward(current).unwrap();
+    assert_eq!(current.page, Page::Details);
+    assert_eq!(current.page_scroll.offset(), point(px(0.), px(-180.)));
+    current.page_scroll.set_offset(point(px(0.), px(-900.)));
+
+    current = history.go_back(current).unwrap();
+    assert_eq!(current.page, Page::Discover);
+    assert_eq!(current.page_scroll.offset(), point(px(0.), px(-420.)));
 }
 
 #[test]
@@ -297,6 +322,69 @@ fn watchlist_view_resolution_falls_back_on_missing_list_or_empty_local_files() {
     let screen = Screen::new(Page::Library);
     assert_eq!(screen.watchlist_view, WatchlistView::WatchLater);
     assert_eq!(screen.library_sort, LibrarySort::LastAdded);
+    assert_eq!(
+        LibrarySort::available_for(&WatchlistView::WatchLater),
+        &[
+            LibrarySort::LastAdded,
+            LibrarySort::Name,
+            LibrarySort::NameReverse,
+        ]
+    );
+    assert_eq!(
+        LibrarySort::available_for(&WatchlistView::Following),
+        &LibrarySort::ALL
+    );
+    assert_eq!(
+        LibrarySort::available_for(&WatchlistView::Watched),
+        &[
+            LibrarySort::LastWatched,
+            LibrarySort::Name,
+            LibrarySort::NameReverse,
+        ]
+    );
+    assert_eq!(
+        LibrarySort::LastAdded.resolve_for(&WatchlistView::Watched),
+        LibrarySort::LastWatched
+    );
+    assert_eq!(
+        LibrarySort::Watched.resolve_for(&WatchlistView::Watched),
+        LibrarySort::LastWatched
+    );
+    assert_eq!(
+        LibrarySort::NotWatched.resolve_for(&WatchlistView::Watched),
+        LibrarySort::LastWatched
+    );
+    assert_eq!(
+        LibrarySort::Name.resolve_for(&WatchlistView::Watched),
+        LibrarySort::Name
+    );
+    assert_eq!(
+        LibrarySort::NameReverse.resolve_for(&WatchlistView::Watched),
+        LibrarySort::NameReverse
+    );
+    assert_eq!(
+        LibrarySort::Watched.resolve_for(&WatchlistView::WatchLater),
+        LibrarySort::LastAdded
+    );
+    assert_eq!(
+        LibrarySort::NotWatched.resolve_for(&WatchlistView::WatchLater),
+        LibrarySort::LastAdded
+    );
+    assert_eq!(
+        LibrarySort::LastWatched.resolve_for(&WatchlistView::WatchLater),
+        LibrarySort::LastAdded
+    );
+    assert_eq!(
+        LibrarySort::Watched.resolve_for(&WatchlistView::Favorites),
+        LibrarySort::Watched
+    );
+    assert_eq!(
+        resolve_watchlist_view(&data, &WatchlistView::Watched),
+        WatchlistView::Watched
+    );
+    assert!(LibrarySort::Watched.is_watch_filter());
+    assert!(LibrarySort::NotWatched.is_watch_filter());
+    assert!(!LibrarySort::LastWatched.is_watch_filter());
 
     assert_eq!(
         resolve_watchlist_view(&data, &WatchlistView::LocalFiles),

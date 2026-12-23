@@ -14,6 +14,7 @@ import {
   type ProgressUpsertResponse,
   type PullResponse,
   type PushResponse,
+  type ReleaseNotificationRecord,
   type SessionAccount,
   type StoredSession,
 } from "./types.ts";
@@ -66,6 +67,7 @@ export interface SyncDatabase {
     library: readonly LibraryRecord[],
     lists?: readonly ListRecord[],
     listItems?: readonly ListItemRecord[],
+    releaseNotifications?: readonly ReleaseNotificationRecord[],
   ): Promise<PushResponse>;
   pullSince(accountId: string, since: number): Promise<PullResponse>;
   clearProgressHistory(
@@ -81,7 +83,12 @@ export interface SyncDatabase {
 
 const MAX_ITEMS_PER_BATCH_CHUNK = 40;
 
-type SyncTableName = "progress" | "library" | "lists" | "list_items";
+type SyncTableName =
+  | "progress"
+  | "library"
+  | "lists"
+  | "list_items"
+  | "release_notifications";
 
 interface TimestampedRecord {
   readonly updated_at_ms: number;
@@ -306,6 +313,20 @@ function decodeListItemRow(raw: unknown): ListItemRecord {
   };
 }
 
+function decodeReleaseNotificationRow(raw: unknown): ReleaseNotificationRecord {
+  if (!isRecord(raw)) {
+    throw new Error("Expected release notification row object");
+  }
+  return {
+    kind: readString(raw, "kind"),
+    meta_id: readString(raw, "meta_id"),
+    title: readString(raw, "title"),
+    poster: readNullableString(raw, "poster"),
+    removed: readBoolInt(raw, "removed"),
+    updated_at_ms: readNumber(raw, "updated_at_ms"),
+  };
+}
+
 function decodeStoredSession(raw: unknown): StoredSession {
   if (!isRecord(raw)) {
     throw new Error("Expected session row object");
@@ -410,6 +431,48 @@ const LIST_ITEMS_SPEC: CompiledSyncTableSpec<ListItemRecord> =
     decode: decodeListItemRow,
   });
 
+const RELEASE_NOTIFICATIONS_SPEC: CompiledSyncTableSpec<ReleaseNotificationRecord> =
+  compileSyncTableSpec({
+    table: "release_notifications",
+    keyColumns: ["kind", "meta_id"],
+    columns: ["kind", "meta_id", "title", "poster", "removed", "updated_at_ms"],
+    keyValues: (record) => [record.kind, record.meta_id],
+    columnValues: (record) => [
+      record.kind,
+      record.meta_id,
+      record.title,
+      record.poster,
+      record.removed ? 1 : 0,
+      record.updated_at_ms,
+    ],
+    decode: decodeReleaseNotificationRow,
+  });
+
+function recordKey<TRecord extends TimestampedRecord>(
+  spec: CompiledSyncTableSpec<TRecord>,
+  record: TRecord,
+): string {
+  return JSON.stringify(spec.keyValues(record));
+}
+
+function recordsEqual<TRecord extends TimestampedRecord>(
+  spec: CompiledSyncTableSpec<TRecord>,
+  a: TRecord,
+  b: TRecord,
+): boolean {
+  const aValues = spec.columnValues(a);
+  const bValues = spec.columnValues(b);
+  if (aValues.length !== bValues.length) {
+    return false;
+  }
+  for (let i = 0; i < aValues.length; i++) {
+    if (aValues[i] !== bValues[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function buildLwwUpsertStatements<TRecord extends TimestampedRecord>(
   spec: CompiledSyncTableSpec<TRecord>,
   accountId: string,
@@ -457,6 +520,40 @@ function prepareTablePushItems<TRecord extends TimestampedRecord>(
   }));
 }
 
+function filterAndPrepareTablePushItems<TRecord extends TimestampedRecord>(
+  db: D1DatabaseLike,
+  spec: CompiledSyncTableSpec<TRecord>,
+  accountId: string,
+  records: readonly TRecord[],
+  existingRows: readonly unknown[],
+): PreparedPushItem[] {
+  if (records.length === 0) {
+    return [];
+  }
+  const existingByKey = new Map<string, TRecord>();
+  for (const raw of existingRows) {
+    const decoded = spec.decode(raw);
+    existingByKey.set(recordKey(spec, decoded), decoded);
+  }
+
+  const toWrite: TRecord[] = [];
+  for (const item of records) {
+    const key = recordKey(spec, item);
+    const existing = existingByKey.get(key);
+    if (
+      existing !== undefined &&
+      (existing.updated_at_ms > item.updated_at_ms ||
+        recordsEqual(spec, existing, item))
+    ) {
+      continue;
+    }
+    toWrite.push(item);
+    existingByKey.set(key, item);
+  }
+
+  return prepareTablePushItems(db, spec, accountId, toWrite);
+}
+
 function buildSelectStatement<TRecord extends TimestampedRecord>(
   db: D1DatabaseLike,
   spec: CompiledSyncTableSpec<TRecord>,
@@ -484,28 +581,24 @@ async function runBatchPush(
   db: D1DatabaseLike,
   accountId: string,
   items: readonly PreparedPushItem[],
+  initialCursor: number,
 ): Promise<PushResponse> {
   const applied: Record<SyncTableName, number> = {
     progress: 0,
     library: 0,
     lists: 0,
     list_items: 0,
+    release_notifications: 0,
   };
 
   if (items.length === 0) {
-    const row = await db
-      .prepare(`SELECT sync_cursor FROM accounts WHERE id = ?`)
-      .bind(accountId)
-      .first();
-    if (row === null || !isRecord(row)) {
-      throw new Error("Account not found");
-    }
     return {
-      cursor: readNumber(row, "sync_cursor"),
+      cursor: initialCursor,
       applied_progress: 0,
       applied_library: 0,
       applied_lists: 0,
       applied_list_items: 0,
+      applied_release_notifications: 0,
     };
   }
 
@@ -557,6 +650,7 @@ async function runBatchPush(
     applied_library: applied.library,
     applied_lists: applied.lists,
     applied_list_items: applied.list_items,
+    applied_release_notifications: applied.release_notifications,
   };
 }
 
@@ -786,14 +880,84 @@ export class D1SyncDatabase implements SyncDatabase {
     library: readonly LibraryRecord[],
     lists: readonly ListRecord[] = [],
     listItems: readonly ListItemRecord[] = [],
+    releaseNotifications: readonly ReleaseNotificationRecord[] = [],
   ): Promise<PushResponse> {
-    const items: PreparedPushItem[] = [
-      ...prepareTablePushItems(this.#db, PROGRESS_SPEC, accountId, progress),
-      ...prepareTablePushItems(this.#db, LIBRARY_SPEC, accountId, library),
-      ...prepareTablePushItems(this.#db, LISTS_SPEC, accountId, lists),
-      ...prepareTablePushItems(this.#db, LIST_ITEMS_SPEC, accountId, listItems),
+    const readStmts: D1PreparedStatementLike[] = [
+      this.#db
+        .prepare(`SELECT sync_cursor FROM accounts WHERE id = ?`)
+        .bind(accountId),
     ];
-    return runBatchPush(this.#db, accountId, items);
+
+    const queueRead = <TRecord extends TimestampedRecord>(
+      spec: CompiledSyncTableSpec<TRecord>,
+      records: readonly TRecord[],
+    ): number => {
+      if (records.length === 0) {
+        return -1;
+      }
+      const index = readStmts.length;
+      readStmts.push(buildSelectStatement(this.#db, spec, accountId));
+      return index;
+    };
+
+    const progressIdx = queueRead(PROGRESS_SPEC, progress);
+    const libraryIdx = queueRead(LIBRARY_SPEC, library);
+    const listsIdx = queueRead(LISTS_SPEC, lists);
+    const listItemsIdx = queueRead(LIST_ITEMS_SPEC, listItems);
+    const releaseNotificationsIdx = queueRead(
+      RELEASE_NOTIFICATIONS_SPEC,
+      releaseNotifications,
+    );
+
+    const readResults = await this.#db.batch(readStmts);
+    const cursorRow = readResults[0]?.results[0];
+    if (cursorRow === undefined || !isRecord(cursorRow)) {
+      throw new Error("Account not found");
+    }
+    const initialCursor = readNumber(cursorRow, "sync_cursor");
+
+    const rowsAt = (index: number): readonly unknown[] =>
+      index >= 0 ? (readResults[index]?.results ?? []) : [];
+
+    const items: PreparedPushItem[] = [
+      ...filterAndPrepareTablePushItems(
+        this.#db,
+        PROGRESS_SPEC,
+        accountId,
+        progress,
+        rowsAt(progressIdx),
+      ),
+      ...filterAndPrepareTablePushItems(
+        this.#db,
+        LIBRARY_SPEC,
+        accountId,
+        library,
+        rowsAt(libraryIdx),
+      ),
+      ...filterAndPrepareTablePushItems(
+        this.#db,
+        LISTS_SPEC,
+        accountId,
+        lists,
+        rowsAt(listsIdx),
+      ),
+      ...filterAndPrepareTablePushItems(
+        this.#db,
+        LIST_ITEMS_SPEC,
+        accountId,
+        listItems,
+        rowsAt(listItemsIdx),
+      ),
+      ...filterAndPrepareTablePushItems(
+        this.#db,
+        RELEASE_NOTIFICATIONS_SPEC,
+        accountId,
+        releaseNotifications,
+        rowsAt(releaseNotificationsIdx),
+      ),
+    ];
+
+    return runBatchPush(this.#db, accountId, items, initialCursor);
   }
 
   async pullSince(accountId: string, since: number): Promise<PullResponse> {
@@ -803,6 +967,7 @@ export class D1SyncDatabase implements SyncDatabase {
       libraryResult,
       listsResult,
       listItemsResult,
+      releaseNotificationsResult,
     ] = await this.#db.batch([
       this.#db
         .prepare(`SELECT sync_cursor FROM accounts WHERE id = ?`)
@@ -811,6 +976,12 @@ export class D1SyncDatabase implements SyncDatabase {
       buildSelectStatement(this.#db, LIBRARY_SPEC, accountId, since),
       buildSelectStatement(this.#db, LISTS_SPEC, accountId, since),
       buildSelectStatement(this.#db, LIST_ITEMS_SPEC, accountId, since),
+      buildSelectStatement(
+        this.#db,
+        RELEASE_NOTIFICATIONS_SPEC,
+        accountId,
+        since,
+      ),
     ]);
 
     const cursorRow = cursorResult?.results[0];
@@ -824,6 +995,9 @@ export class D1SyncDatabase implements SyncDatabase {
       library: (libraryResult?.results ?? []).map(LIBRARY_SPEC.decode),
       lists: (listsResult?.results ?? []).map(LISTS_SPEC.decode),
       list_items: (listItemsResult?.results ?? []).map(LIST_ITEMS_SPEC.decode),
+      release_notifications: (
+        releaseNotificationsResult?.results ?? []
+      ).map(RELEASE_NOTIFICATIONS_SPEC.decode),
     };
   }
 
@@ -901,6 +1075,7 @@ export class D1SyncDatabase implements SyncDatabase {
       libraryResult,
       listsResult,
       listItemsResult,
+      releaseNotificationsResult,
     ] = await this.#db.batch([
       this.#db
         .prepare(
@@ -920,6 +1095,7 @@ export class D1SyncDatabase implements SyncDatabase {
       buildSelectStatement(this.#db, LIBRARY_SPEC, accountId),
       buildSelectStatement(this.#db, LISTS_SPEC, accountId),
       buildSelectStatement(this.#db, LIST_ITEMS_SPEC, accountId),
+      buildSelectStatement(this.#db, RELEASE_NOTIFICATIONS_SPEC, accountId),
     ]);
 
     const accountRow = accountResult?.results[0];
@@ -940,6 +1116,9 @@ export class D1SyncDatabase implements SyncDatabase {
       library: (libraryResult?.results ?? []).map(LIBRARY_SPEC.decode),
       lists: (listsResult?.results ?? []).map(LISTS_SPEC.decode),
       list_items: (listItemsResult?.results ?? []).map(LIST_ITEMS_SPEC.decode),
+      release_notifications: (
+        releaseNotificationsResult?.results ?? []
+      ).map(RELEASE_NOTIFICATIONS_SPEC.decode),
     };
   }
 
@@ -959,6 +1138,9 @@ export class D1SyncDatabase implements SyncDatabase {
         .bind(accountId),
       this.#db
         .prepare(`DELETE FROM lists WHERE account_id = ?`)
+        .bind(accountId),
+      this.#db
+        .prepare(`DELETE FROM release_notifications WHERE account_id = ?`)
         .bind(accountId),
       this.#db.prepare(`DELETE FROM accounts WHERE id = ?`).bind(accountId),
     ]);

@@ -110,6 +110,7 @@ impl Session {
             .id(("board-scroll", self.generation))
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.screen.page_scroll)
             .flex()
             .flex_col();
 
@@ -618,6 +619,7 @@ impl Session {
             .id(("search-scroll", self.generation))
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.screen.page_scroll)
             .px(sp(32.))
             .pb(sp(56.));
 

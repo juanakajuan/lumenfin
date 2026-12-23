@@ -1,9 +1,9 @@
 use super::{
     ART_NOT_FOUND_RETRY_COOLDOWN, ART_RETRY_COOLDOWN, ArtEntry, METAHUB_CACHE_BUST_BUCKET_SECS,
     METAHUB_STALE_404_MIN_AGE_SECS, enrich_stored_meta,
-    entry_needs_continue_watching_meta_hydration, is_richer_meta_for_entry,
-    loaded_art_url_in_chain, metahub_stale_404_retry_url, next_art_url_in_chain,
-    should_hydrate_playing_meta,
+    entry_needs_continue_watching_meta_hydration, entry_needs_watched_meta_hydration,
+    is_richer_meta_for_entry, loaded_art_url_in_chain, metahub_stale_404_retry_url,
+    next_art_url_in_chain, should_hydrate_playing_meta,
 };
 use crate::{
     addon::Meta,
@@ -342,6 +342,91 @@ fn enrich_stored_meta_updates_library_and_history_preserving_entry_state() {
     assert_eq!(data.history[0].updated_at, 1_700_000_123);
     assert!(data.history[1].meta == other_kind);
     assert!(!enrich_stored_meta(&mut data, &fresh));
+}
+
+#[test]
+fn entry_needs_watched_meta_hydration_covers_all_cases() {
+    use std::path::PathBuf;
+
+    let make_entry = |meta: Meta, watched: bool| Entry {
+        video_id: meta.id.clone(),
+        meta,
+        position: 0.0,
+        duration: 1800.0,
+        watched,
+        times_watched: 1,
+        last_stream: None,
+        updated_at: 100,
+    };
+
+    let local_entry = make_entry(
+        Meta {
+            id: "local-1".into(),
+            kind: "local".into(),
+            local: Some(PathBuf::from("/tmp/movie.mkv")),
+            ..Default::default()
+        },
+        true,
+    );
+    assert!(!entry_needs_watched_meta_hydration(&local_entry, false));
+
+    let unwatched_slim = make_entry(
+        Meta {
+            id: "tt1".into(),
+            kind: "movie".into(),
+            ..Default::default()
+        },
+        false,
+    );
+    assert!(!entry_needs_watched_meta_hydration(&unwatched_slim, false));
+
+    let missing_poster = make_entry(
+        Meta {
+            id: "tt2".into(),
+            kind: "movie".into(),
+            name: "Movie".into(),
+            ..Default::default()
+        },
+        true,
+    );
+    assert!(entry_needs_watched_meta_hydration(&missing_poster, false));
+
+    let empty_name = make_entry(
+        Meta {
+            id: "tt3".into(),
+            kind: "movie".into(),
+            name: "   ".into(),
+            poster: Some("https://img.example/p.jpg".into()),
+            ..Default::default()
+        },
+        true,
+    );
+    assert!(entry_needs_watched_meta_hydration(&empty_name, false));
+
+    let slim_series = make_entry(
+        Meta {
+            id: "tt4".into(),
+            kind: "series".into(),
+            name: "Show".into(),
+            poster: Some("https://img.example/s.jpg".into()),
+            ..Default::default()
+        },
+        true,
+    );
+    assert!(entry_needs_watched_meta_hydration(&slim_series, false));
+    assert!(!entry_needs_watched_meta_hydration(&slim_series, true));
+
+    let complete_movie = make_entry(
+        Meta {
+            id: "tt5".into(),
+            kind: "movie".into(),
+            name: "Complete".into(),
+            poster: Some("https://img.example/c.jpg".into()),
+            ..Default::default()
+        },
+        true,
+    );
+    assert!(!entry_needs_watched_meta_hydration(&complete_movie, false));
 }
 
 #[test]

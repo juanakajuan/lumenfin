@@ -31,6 +31,7 @@ pub enum WatchlistView {
     WatchLater,
     Following,
     Favorites,
+    Watched,
     Custom(String),
     LocalFiles,
 }
@@ -63,28 +64,56 @@ pub enum LibrarySort {
     LastWatched,
     Name,
     NameReverse,
-    TimesWatched,
     NotWatched,
     Watched,
 }
 
 impl LibrarySort {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 6] = [
         Self::LastAdded,
         Self::LastWatched,
         Self::Name,
         Self::NameReverse,
-        Self::TimesWatched,
         Self::NotWatched,
         Self::Watched,
     ];
+
+    pub const WATCH_LATER: [Self; 3] = [Self::LastAdded, Self::Name, Self::NameReverse];
+
+    pub const WATCHED: [Self; 3] = [Self::LastWatched, Self::Name, Self::NameReverse];
+
+    pub fn available_for(view: &WatchlistView) -> &'static [Self] {
+        match view {
+            WatchlistView::WatchLater => &Self::WATCH_LATER,
+            WatchlistView::Watched => &Self::WATCHED,
+            WatchlistView::Following
+            | WatchlistView::Favorites
+            | WatchlistView::Custom(_)
+            | WatchlistView::LocalFiles => &Self::ALL,
+        }
+    }
+
+    pub fn requires_watch_history(self) -> bool {
+        matches!(self, Self::LastWatched | Self::NotWatched | Self::Watched)
+    }
+
+    pub fn is_watch_filter(self) -> bool {
+        matches!(self, Self::NotWatched | Self::Watched)
+    }
+
+    pub fn resolve_for(self, view: &WatchlistView) -> Self {
+        match view {
+            WatchlistView::WatchLater if self.requires_watch_history() => Self::LastAdded,
+            WatchlistView::Watched if !Self::WATCHED.contains(&self) => Self::LastWatched,
+            _ => self,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::LastWatched => "Last Watched",
             Self::Name => "Name",
             Self::NameReverse => "Name Z–A",
-            Self::TimesWatched => "Times Watched",
             Self::NotWatched => "Not Watched",
             Self::Watched => "Watched",
             Self::LastAdded => "Last Added",
@@ -417,6 +446,7 @@ pub struct Screen {
     pub devices: Vec<server::Device>,
     pub listings: Vec<addon::Listing>,
     pub page: Page,
+    pub page_scroll: ScrollHandle,
     pub shelves: Vec<Shelf>,
     pub query: String,
     pub genre: String,
@@ -475,6 +505,7 @@ impl Screen {
             devices: vec![],
             listings: vec![],
             page,
+            page_scroll: ScrollHandle::new(),
             shelves: vec![],
             query: String::new(),
             genre: String::new(),
@@ -622,6 +653,7 @@ pub enum Message {
     ),
     SyncPull(u64, Result<sync::SyncPullResponse, String>),
     SyncProgressPushed(u64, Result<sync::ProgressPutResponse, String>),
+    SyncListsPushed(u64, Result<sync::SyncPushResponse, String>),
     SyncLoggedOut(u64),
     SyncPasswordChanged(u64, Result<sync::ChangePasswordResponse, String>),
     SyncSessionsLoaded(u64, Result<Vec<sync::SessionInfo>, String>),
@@ -681,6 +713,7 @@ pub(super) fn classify_message_for_notify(msg: &Message) -> PlaybackMsgNotifyKin
         | Message::Mpris(_)
         | Message::SaveError(_) => PlaybackMsgNotifyKind::AlwaysNotify,
         Message::SyncProgressPushed(..)
+        | Message::SyncListsPushed(..)
         | Message::DiscordStatus(_)
         | Message::Art(..)
         | Message::HistoryMeta(..) => PlaybackMsgNotifyKind::BackgroundQuiet,

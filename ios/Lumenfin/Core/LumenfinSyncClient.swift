@@ -313,6 +313,66 @@ public struct SyncListItemRecord: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
+public struct SyncReleaseNotificationRecord: Codable, Hashable, Identifiable, Sendable {
+    public var id: String { releaseNotificationKey }
+
+    public var releaseNotificationKey: String {
+        "\(kind)::\(metaId)"
+    }
+
+    public let kind: String
+    public let metaId: String
+    public let title: String
+    public let poster: String?
+    public let removed: Bool
+    public let updatedAtMs: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case metaId = "meta_id"
+        case title
+        case poster
+        case removed
+        case updatedAtMs = "updated_at_ms"
+    }
+
+    public init(
+        kind: String,
+        metaId: String,
+        title: String,
+        poster: String? = nil,
+        removed: Bool = false,
+        updatedAtMs: Int64
+    ) {
+        self.kind = kind
+        self.metaId = metaId
+        self.title = title
+        self.poster = poster
+        self.removed = removed
+        self.updatedAtMs = max(0, updatedAtMs)
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.kind = try container.decode(String.self, forKey: .kind)
+        self.metaId = try container.decode(String.self, forKey: .metaId)
+        self.title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.poster = try container.decodeIfPresent(String.self, forKey: .poster)
+        self.removed = try container.decodeIfPresent(Bool.self, forKey: .removed) ?? false
+        self.updatedAtMs = try container.decode(Int64.self, forKey: .updatedAtMs)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(metaId, forKey: .metaId)
+        try container.encode(title, forKey: .title)
+        try container.encode(poster, forKey: .poster)
+        try container.encode(removed, forKey: .removed)
+        try container.encode(updatedAtMs, forKey: .updatedAtMs)
+    }
+}
+
 public struct SyncProgressPutResponse: Codable, Hashable, Sendable {
     public let applied: Bool
     public let cursor: Int64
@@ -486,6 +546,7 @@ public struct CloudAccountExport: Codable, Hashable, Sendable {
     public let library: [SyncLibraryRecord]
     public let lists: [SyncListRecord]
     public let listItems: [SyncListItemRecord]
+    public let releaseNotifications: [SyncReleaseNotificationRecord]
 
     enum CodingKeys: String, CodingKey {
         case exportedAtMs = "exported_at_ms"
@@ -496,6 +557,7 @@ public struct CloudAccountExport: Codable, Hashable, Sendable {
         case library
         case lists
         case listItems = "list_items"
+        case releaseNotifications = "release_notifications"
     }
 
     public init(
@@ -506,7 +568,8 @@ public struct CloudAccountExport: Codable, Hashable, Sendable {
         progress: [SyncProgressRecord] = [],
         library: [SyncLibraryRecord] = [],
         lists: [SyncListRecord] = [],
-        listItems: [SyncListItemRecord] = []
+        listItems: [SyncListItemRecord] = [],
+        releaseNotifications: [SyncReleaseNotificationRecord] = []
     ) {
         self.exportedAtMs = exportedAtMs
         self.account = account
@@ -516,6 +579,7 @@ public struct CloudAccountExport: Codable, Hashable, Sendable {
         self.library = library
         self.lists = lists
         self.listItems = listItems
+        self.releaseNotifications = releaseNotifications
     }
 
     public init(from decoder: any Decoder) throws {
@@ -528,6 +592,7 @@ public struct CloudAccountExport: Codable, Hashable, Sendable {
         self.library = try container.decodeIfPresent([SyncLibraryRecord].self, forKey: .library) ?? []
         self.lists = try container.decodeIfPresent([SyncListRecord].self, forKey: .lists) ?? []
         self.listItems = try container.decodeIfPresent([SyncListItemRecord].self, forKey: .listItems) ?? []
+        self.releaseNotifications = try container.decodeIfPresent([SyncReleaseNotificationRecord].self, forKey: .releaseNotifications) ?? []
     }
 }
 
@@ -536,6 +601,7 @@ public struct SyncPushResponse: Codable, Hashable, Sendable {
     public let appliedLibrary: Int
     public let appliedLists: Int
     public let appliedListItems: Int
+    public let appliedReleaseNotifications: Int
     public let cursor: Int64
 
     enum CodingKeys: String, CodingKey {
@@ -543,6 +609,7 @@ public struct SyncPushResponse: Codable, Hashable, Sendable {
         case appliedLibrary = "applied_library"
         case appliedLists = "applied_lists"
         case appliedListItems = "applied_list_items"
+        case appliedReleaseNotifications = "applied_release_notifications"
         case cursor
     }
 
@@ -551,12 +618,14 @@ public struct SyncPushResponse: Codable, Hashable, Sendable {
         appliedLibrary: Int,
         appliedLists: Int = 0,
         appliedListItems: Int = 0,
+        appliedReleaseNotifications: Int = 0,
         cursor: Int64
     ) {
         self.appliedProgress = appliedProgress
         self.appliedLibrary = appliedLibrary
         self.appliedLists = appliedLists
         self.appliedListItems = appliedListItems
+        self.appliedReleaseNotifications = appliedReleaseNotifications
         self.cursor = cursor
     }
 
@@ -566,6 +635,7 @@ public struct SyncPushResponse: Codable, Hashable, Sendable {
         self.appliedLibrary = try container.decodeIfPresent(Int.self, forKey: .appliedLibrary) ?? 0
         self.appliedLists = try container.decodeIfPresent(Int.self, forKey: .appliedLists) ?? 0
         self.appliedListItems = try container.decodeIfPresent(Int.self, forKey: .appliedListItems) ?? 0
+        self.appliedReleaseNotifications = try container.decodeIfPresent(Int.self, forKey: .appliedReleaseNotifications) ?? 0
         self.cursor = try container.decodeIfPresent(Int64.self, forKey: .cursor) ?? 0
     }
 }
@@ -576,6 +646,7 @@ public struct SyncPullResponse: Codable, Hashable, Sendable {
     public let library: [SyncLibraryRecord]
     public let lists: [SyncListRecord]
     public let listItems: [SyncListItemRecord]
+    public let releaseNotifications: [SyncReleaseNotificationRecord]
 
     enum CodingKeys: String, CodingKey {
         case cursor
@@ -583,6 +654,7 @@ public struct SyncPullResponse: Codable, Hashable, Sendable {
         case library
         case lists
         case listItems = "list_items"
+        case releaseNotifications = "release_notifications"
     }
 
     public init(
@@ -590,13 +662,15 @@ public struct SyncPullResponse: Codable, Hashable, Sendable {
         progress: [SyncProgressRecord] = [],
         library: [SyncLibraryRecord] = [],
         lists: [SyncListRecord] = [],
-        listItems: [SyncListItemRecord] = []
+        listItems: [SyncListItemRecord] = [],
+        releaseNotifications: [SyncReleaseNotificationRecord] = []
     ) {
         self.cursor = cursor
         self.progress = progress
         self.library = library
         self.lists = lists
         self.listItems = listItems
+        self.releaseNotifications = releaseNotifications
     }
 
     public init(from decoder: any Decoder) throws {
@@ -606,6 +680,7 @@ public struct SyncPullResponse: Codable, Hashable, Sendable {
         self.library = try container.decodeIfPresent([SyncLibraryRecord].self, forKey: .library) ?? []
         self.lists = try container.decodeIfPresent([SyncListRecord].self, forKey: .lists) ?? []
         self.listItems = try container.decodeIfPresent([SyncListItemRecord].self, forKey: .listItems) ?? []
+        self.releaseNotifications = try container.decodeIfPresent([SyncReleaseNotificationRecord].self, forKey: .releaseNotifications) ?? []
     }
 }
 
@@ -854,24 +929,111 @@ public actor LumenfinSyncClient {
         )
     }
 
+    public static let pushBatchChunkSize = 20
+
     public func pushBatch(
         progress: [SyncProgressRecord],
         library: [SyncLibraryRecord],
         lists: [SyncListRecord] = [],
-        listItems: [SyncListItemRecord] = []
+        listItems: [SyncListItemRecord] = [],
+        releaseNotifications: [SyncReleaseNotificationRecord] = []
     ) async throws -> SyncPushResponse {
-        let payload = PushBatchRequest(
-            progress: progress,
-            library: library,
-            lists: lists,
-            listItems: listItems
-        )
         let url = try makeURL(path: "/v1/sync/push")
-        return try await send(
-            method: "POST",
-            url: url,
-            body: payload,
-            requiresAuth: true
+        let totalCount = progress.count
+            + library.count
+            + lists.count
+            + listItems.count
+            + releaseNotifications.count
+        if totalCount <= Self.pushBatchChunkSize {
+            let payload = PushBatchRequest(
+                progress: progress,
+                library: library,
+                lists: lists,
+                listItems: listItems,
+                releaseNotifications: releaseNotifications
+            )
+            return try await send(
+                method: "POST",
+                url: url,
+                body: payload,
+                requiresAuth: true
+            )
+        }
+
+        var listOffset = 0
+        var listItemOffset = 0
+        var releaseNotificationOffset = 0
+        var libraryOffset = 0
+        var progressOffset = 0
+        var totalAppliedProgress = 0
+        var totalAppliedLibrary = 0
+        var totalAppliedLists = 0
+        var totalAppliedListItems = 0
+        var totalAppliedReleaseNotifications = 0
+        var maxCursor: Int64 = 0
+
+        while listOffset < lists.count
+            || listItemOffset < listItems.count
+            || releaseNotificationOffset < releaseNotifications.count
+            || libraryOffset < library.count
+            || progressOffset < progress.count
+        {
+            var remaining = Self.pushBatchChunkSize
+
+            let listTake = min(remaining, lists.count - listOffset)
+            let listSlice = Array(lists[listOffset..<(listOffset + listTake)])
+            listOffset += listTake
+            remaining -= listTake
+
+            let listItemTake = min(remaining, listItems.count - listItemOffset)
+            let listItemSlice = Array(listItems[listItemOffset..<(listItemOffset + listItemTake)])
+            listItemOffset += listItemTake
+            remaining -= listItemTake
+
+            let releaseNotificationTake = min(remaining, releaseNotifications.count - releaseNotificationOffset)
+            let releaseNotificationSlice = Array(
+                releaseNotifications[releaseNotificationOffset..<(releaseNotificationOffset + releaseNotificationTake)]
+            )
+            releaseNotificationOffset += releaseNotificationTake
+            remaining -= releaseNotificationTake
+
+            let libraryTake = min(remaining, library.count - libraryOffset)
+            let librarySlice = Array(library[libraryOffset..<(libraryOffset + libraryTake)])
+            libraryOffset += libraryTake
+            remaining -= libraryTake
+
+            let progressTake = min(remaining, progress.count - progressOffset)
+            let progressSlice = Array(progress[progressOffset..<(progressOffset + progressTake)])
+            progressOffset += progressTake
+
+            let payload = PushBatchRequest(
+                progress: progressSlice,
+                library: librarySlice,
+                lists: listSlice,
+                listItems: listItemSlice,
+                releaseNotifications: releaseNotificationSlice
+            )
+            let response: SyncPushResponse = try await send(
+                method: "POST",
+                url: url,
+                body: payload,
+                requiresAuth: true
+            )
+            totalAppliedProgress += response.appliedProgress
+            totalAppliedLibrary += response.appliedLibrary
+            totalAppliedLists += response.appliedLists
+            totalAppliedListItems += response.appliedListItems
+            totalAppliedReleaseNotifications += response.appliedReleaseNotifications
+            maxCursor = max(maxCursor, response.cursor)
+        }
+
+        return SyncPushResponse(
+            appliedProgress: totalAppliedProgress,
+            appliedLibrary: totalAppliedLibrary,
+            appliedLists: totalAppliedLists,
+            appliedListItems: totalAppliedListItems,
+            appliedReleaseNotifications: totalAppliedReleaseNotifications,
+            cursor: maxCursor
         )
     }
 
@@ -1020,12 +1182,14 @@ public actor LumenfinSyncClient {
         let library: [SyncLibraryRecord]
         let lists: [SyncListRecord]
         let listItems: [SyncListItemRecord]
+        let releaseNotifications: [SyncReleaseNotificationRecord]
 
         enum CodingKeys: String, CodingKey {
             case progress
             case library
             case lists
             case listItems = "list_items"
+            case releaseNotifications = "release_notifications"
         }
     }
 

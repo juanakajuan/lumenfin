@@ -54,6 +54,88 @@ fn release_notifications_toggle_resets_notified_and_survives_profile_switch() {
 }
 
 #[test]
+fn release_notification_states_track_monotonic_tombstones_profile_switch_and_legacy_json() {
+    let mut data = Data::default();
+    data.upsert_saved_meta(Meta {
+        id: "tt2026001".into(),
+        kind: "movie".into(),
+        name: "Upcoming Film".into(),
+        poster: Some("https://img.example/upcoming.jpg".into()),
+        ..Default::default()
+    });
+
+    assert!(data.toggle_release_notifications_at("movie", "tt2026001", 10_000));
+    let key = library_key("movie", "tt2026001");
+    assert_eq!(
+        data.release_notification_states.get(&key),
+        Some(&ReleaseNotificationState {
+            kind: "movie".into(),
+            meta_id: "tt2026001".into(),
+            updated_at_ms: 10_000,
+            removed: false,
+        })
+    );
+
+    data.notified_releases.insert(key.clone());
+    assert!(!data.toggle_release_notifications_at("movie", "tt2026001", 10_000));
+    assert!(!data.release_notifications_enabled("movie", "tt2026001"));
+    assert!(!data.release_notified("movie", "tt2026001"));
+    assert!(data.saved_meta("movie", "tt2026001").is_none());
+    assert_eq!(
+        data.release_notification_states.get(&key),
+        Some(&ReleaseNotificationState {
+            kind: "movie".into(),
+            meta_id: "tt2026001".into(),
+            updated_at_ms: 10_001,
+            removed: true,
+        })
+    );
+
+    assert!(data.toggle_release_notifications_at("movie", "tt2026001", 9_000));
+    assert!(data.release_notifications_enabled("movie", "tt2026001"));
+    assert_eq!(
+        data.release_notification_states.get(&key),
+        Some(&ReleaseNotificationState {
+            kind: "movie".into(),
+            meta_id: "tt2026001".into(),
+            updated_at_ms: 10_002,
+            removed: false,
+        })
+    );
+
+    assert!(!data.toggle_release_notifications_at("movie", "tt2026001", 20_000));
+    let second_id = data
+        .create_profile("Guest", ProfileAvatarColor::Ocean, false)
+        .unwrap()
+        .id;
+    assert!(data.switch_profile(&second_id).unwrap());
+    assert!(data.release_notification_states.is_empty());
+
+    let main_id = ProfileId::main();
+    assert!(data.switch_profile(&main_id).unwrap());
+    assert_eq!(
+        data.release_notification_states.get(&key),
+        Some(&ReleaseNotificationState {
+            kind: "movie".into(),
+            meta_id: "tt2026001".into(),
+            updated_at_ms: 20_000,
+            removed: true,
+        })
+    );
+
+    let mut legacy_value = serde_json::to_value(Data::default()).unwrap();
+    let obj = legacy_value.as_object_mut().unwrap();
+    obj.remove("release_notification_states");
+    obj.insert(
+        "release_notifications".into(),
+        serde_json::json!(["movie:tt_legacy_sub"]),
+    );
+    let decoded: Data = serde_json::from_value(legacy_value).unwrap();
+    assert!(decoded.release_notifications_enabled("movie", "tt_legacy_sub"));
+    assert!(decoded.release_notification_states.is_empty());
+}
+
+#[test]
 fn smart_migration_routes_legacy_library_to_lists_and_local_files_and_is_idempotent() {
     let mut data = Data {
         active: ProfilePayload {
@@ -211,6 +293,8 @@ fn custom_list_crud_validation_cascade_and_saved_meta_pruning() {
     assert!(data.create_custom_list("Watch Later", 1_000).is_err());
     assert!(data.create_custom_list("following", 1_000).is_err());
     assert!(data.create_custom_list("FAVORITES", 1_000).is_err());
+    assert!(data.create_custom_list("watched", 1_000).is_err());
+    assert!(data.create_custom_list("Watched", 1_000).is_err());
     assert!(data.create_custom_list("Local Files", 1_000).is_err());
 
     let weekend = data.create_custom_list("  Weekend Picks  ", 1_000).unwrap();
@@ -227,6 +311,14 @@ fn custom_list_crud_validation_cascade_and_saved_meta_pruning() {
     );
     assert!(
         data.rename_custom_list(&classics.id, "Favorites", 1_300)
+            .is_err()
+    );
+    assert!(
+        data.rename_custom_list(&classics.id, "watched", 1_300)
+            .is_err()
+    );
+    assert!(
+        data.rename_custom_list(&classics.id, "Watched", 1_300)
             .is_err()
     );
     data.rename_custom_list(&classics.id, "All-Time Classics", 1_400)
@@ -297,6 +389,36 @@ fn custom_list_crud_validation_cascade_and_saved_meta_pruning() {
     assert!(data.remove_from_list(LIST_FAVORITES, "movie", "tt_rich", 2_100));
     assert!(data.saved_meta("movie", "tt_rich").is_some());
     assert_eq!(data.release_notification_metas().len(), 1);
+}
+
+#[test]
+fn existing_custom_list_named_watched_remains_readable_listed_and_deletable() {
+    let mut data = Data::default();
+    let legacy = CustomList {
+        id: "list_legacy_watched".into(),
+        name: "Watched".into(),
+        position: 0,
+        updated_at_ms: 1_000,
+        removed: false,
+    };
+    data.custom_lists.push(legacy.clone());
+
+    assert_eq!(
+        data.custom_list_by_id(&legacy.id).map(|l| l.name.as_str()),
+        Some("Watched")
+    );
+    assert_eq!(
+        data.active_custom_lists()
+            .into_iter()
+            .map(|l| l.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["list_legacy_watched"]
+    );
+    assert!(data.create_custom_list("watched", 1_100).is_err());
+    assert!(data.create_custom_list("Watched", 1_100).is_err());
+    assert!(data.delete_custom_list(&legacy.id, 1_200));
+    assert!(data.custom_list_by_id(&legacy.id).is_none());
+    assert!(data.active_custom_lists().is_empty());
 }
 
 #[test]

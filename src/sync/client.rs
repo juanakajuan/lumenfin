@@ -1,9 +1,9 @@
 use super::types::{
     AuthResponse, ChangePasswordResponse, ClearHistoryResponse, CloudAccountExport, LibraryRecord,
-    ListItemRecord, ListRecord, ProgressPutResponse, ProgressRecord, RevokeSessionResponse,
-    RevokeSessionsResponse, SessionInfo, SessionsListResponse, SyncAccount, SyncPullResponse,
-    SyncPushResponse, normalize_email, normalize_server_url, validate_password_change,
-    validate_registration,
+    ListItemRecord, ListRecord, ProgressPutResponse, ProgressRecord, ReleaseNotificationRecord,
+    RevokeSessionResponse, RevokeSessionsResponse, SessionInfo, SessionsListResponse, SyncAccount,
+    SyncPullResponse, SyncPushResponse, normalize_email, normalize_server_url,
+    validate_password_change, validate_registration,
 };
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::{Serialize, de::DeserializeOwned};
@@ -275,22 +275,95 @@ pub fn push_progress(
     SyncClient::from_account(account)?.put_json("/v1/sync/progress", record)
 }
 
+const PUSH_BATCH_CHUNK_SIZE: usize = 20;
+
 pub fn push_batch(
     account: &SyncAccount,
     progress: &[ProgressRecord],
     library: &[LibraryRecord],
     lists: &[ListRecord],
     list_items: &[ListItemRecord],
+    release_notifications: &[ReleaseNotificationRecord],
 ) -> Result<SyncPushResponse, String> {
-    SyncClient::from_account(account)?.post_json(
-        "/v1/sync/push",
-        &json!({
-            "progress": progress,
-            "library": library,
-            "lists": lists,
-            "list_items": list_items,
-        }),
-    )
+    let api = SyncClient::from_account(account)?;
+    let total = progress.len()
+        + library.len()
+        + lists.len()
+        + list_items.len()
+        + release_notifications.len();
+
+    if total <= PUSH_BATCH_CHUNK_SIZE {
+        return api.post_json(
+            "/v1/sync/push",
+            &json!({
+                "progress": progress,
+                "library": library,
+                "lists": lists,
+                "list_items": list_items,
+                "release_notifications": release_notifications,
+            }),
+        );
+    }
+
+    let mut list_offset = 0usize;
+    let mut list_item_offset = 0usize;
+    let mut release_notification_offset = 0usize;
+    let mut library_offset = 0usize;
+    let mut progress_offset = 0usize;
+    let mut combined = SyncPushResponse::default();
+
+    while list_offset < lists.len()
+        || list_item_offset < list_items.len()
+        || release_notification_offset < release_notifications.len()
+        || library_offset < library.len()
+        || progress_offset < progress.len()
+    {
+        let mut remaining = PUSH_BATCH_CHUNK_SIZE;
+
+        let list_take = remaining.min(lists.len() - list_offset);
+        let list_slice = &lists[list_offset..list_offset + list_take];
+        list_offset += list_take;
+        remaining -= list_take;
+
+        let list_item_take = remaining.min(list_items.len() - list_item_offset);
+        let list_item_slice = &list_items[list_item_offset..list_item_offset + list_item_take];
+        list_item_offset += list_item_take;
+        remaining -= list_item_take;
+
+        let release_take = remaining.min(release_notifications.len() - release_notification_offset);
+        let release_slice = &release_notifications
+            [release_notification_offset..release_notification_offset + release_take];
+        release_notification_offset += release_take;
+        remaining -= release_take;
+
+        let library_take = remaining.min(library.len() - library_offset);
+        let library_slice = &library[library_offset..library_offset + library_take];
+        library_offset += library_take;
+        remaining -= library_take;
+
+        let progress_take = remaining.min(progress.len() - progress_offset);
+        let progress_slice = &progress[progress_offset..progress_offset + progress_take];
+        progress_offset += progress_take;
+
+        let resp: SyncPushResponse = api.post_json(
+            "/v1/sync/push",
+            &json!({
+                "progress": progress_slice,
+                "library": library_slice,
+                "lists": list_slice,
+                "list_items": list_item_slice,
+                "release_notifications": release_slice,
+            }),
+        )?;
+        combined.cursor = combined.cursor.max(resp.cursor);
+        combined.applied_progress += resp.applied_progress;
+        combined.applied_library += resp.applied_library;
+        combined.applied_lists += resp.applied_lists;
+        combined.applied_list_items += resp.applied_list_items;
+        combined.applied_release_notifications += resp.applied_release_notifications;
+    }
+
+    Ok(combined)
 }
 
 pub fn pull_since(account: &SyncAccount, since: i64) -> Result<SyncPullResponse, String> {

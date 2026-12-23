@@ -1,8 +1,9 @@
 use super::{client::FAILURE, *};
 use crate::{
     addon::{Meta, Video},
-    store::{Data, Entry, LIST_FOLLOWING, LIST_WATCH_LATER, SavedStream},
+    store::{Data, Entry, LIST_FOLLOWING, LIST_WATCH_LATER, SavedStream, library_key},
 };
+use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
@@ -111,7 +112,7 @@ fn exact_position_roundtrip_preserves_29m30s_and_unwatched_flag() {
     assert_eq!(record.updated_at_ms, 1_700_000_000_000);
 
     let mut data = Data::default();
-    let summary = merge_remote(&mut data, vec![record], vec![], vec![], vec![]);
+    let summary = merge_remote(&mut data, vec![record], vec![], vec![], vec![], vec![]);
     assert_eq!(summary.progress_updated, 1);
     assert_eq!(data.history.len(), 1);
     let merged = &data.history[0];
@@ -174,7 +175,14 @@ fn lww_merge_preserves_last_stream_and_rich_meta_and_blocks_older_remote() {
         updated_at_ms: 1_500,
         removed: false,
     };
-    let summary = merge_remote(&mut data, vec![older_remote], vec![], vec![], vec![]);
+    let summary = merge_remote(
+        &mut data,
+        vec![older_remote],
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+    );
     assert_eq!(summary.progress_updated, 0);
     assert_eq!(data.history[0].position, 600.0);
     assert!(!data.history[0].watched);
@@ -192,7 +200,14 @@ fn lww_merge_preserves_last_stream_and_rich_meta_and_blocks_older_remote() {
         updated_at_ms: 3_000,
         removed: false,
     };
-    let summary = merge_remote(&mut data, vec![newer_remote], vec![], vec![], vec![]);
+    let summary = merge_remote(
+        &mut data,
+        vec![newer_remote],
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+    );
     assert_eq!(summary.progress_updated, 1);
     let updated = &data.history[0];
     assert_eq!(updated.position, 1770.0);
@@ -247,7 +262,7 @@ fn merge_sorts_history_descending_and_handles_tombstones() {
         removed: false,
         updated_at_ms: 1_000,
     }];
-    let first = merge_remote(&mut data, records, vec![], vec![], list_items);
+    let first = merge_remote(&mut data, records, vec![], vec![], list_items, vec![]);
     assert_eq!(first.progress_updated, 2);
     assert_eq!(first.list_items_added, 1);
     assert_eq!(data.history[0].video_id, "tt2");
@@ -276,7 +291,7 @@ fn merge_sorts_history_descending_and_handles_tombstones() {
         removed: true,
         updated_at_ms: 6_000,
     }];
-    let second = merge_remote(&mut data, remove_prog, vec![], vec![], remove_item);
+    let second = merge_remote(&mut data, remove_prog, vec![], vec![], remove_item, vec![]);
     assert_eq!(second.progress_removed, 1);
     assert_eq!(second.list_items_removed, 1);
     assert_eq!(data.history.len(), 1);
@@ -370,7 +385,7 @@ fn http_register_login_push_progress_pull_and_errors() {
         "POST",
         "/v1/sync/push",
         "200 OK",
-        r#"{"cursor":44,"applied_progress":1,"applied_library":1,"applied_lists":1,"applied_list_items":1}"#,
+        r#"{"cursor":44,"applied_progress":1,"applied_library":1,"applied_lists":1,"applied_list_items":1,"applied_release_notifications":1}"#,
     );
     let batch_acc = SyncAccount {
         server_url: url,
@@ -400,17 +415,35 @@ fn http_register_login_push_progress_pull_and_errors() {
         removed: false,
         updated_at_ms: 9_000,
     };
-    let batch_res = push_batch(&batch_acc, &[rec], &[lib_rec], &[list_rec], &[item_rec]).unwrap();
+    let release_rec = ReleaseNotificationRecord {
+        kind: "movie".into(),
+        meta_id: "tt_release".into(),
+        title: "Upcoming".into(),
+        poster: Some("https://img.example/upcoming.jpg".into()),
+        removed: false,
+        updated_at_ms: 9_100,
+    };
+    let batch_res = push_batch(
+        &batch_acc,
+        &[rec],
+        &[lib_rec],
+        &[list_rec],
+        &[item_rec],
+        &[release_rec],
+    )
+    .unwrap();
     let (_, auth, body) = handle.join().unwrap();
     assert_eq!(auth, "Bearer tok_login");
     assert!(body.contains(r#""progress""#));
     assert!(body.contains(r#""library""#));
     assert!(body.contains(r#""lists""#));
     assert!(body.contains(r#""list_items""#));
+    assert!(body.contains(r#""release_notifications""#));
     assert_eq!(batch_res.applied_progress, 1);
     assert_eq!(batch_res.applied_library, 1);
     assert_eq!(batch_res.applied_lists, 1);
     assert_eq!(batch_res.applied_list_items, 1);
+    assert_eq!(batch_res.applied_release_notifications, 1);
     assert_eq!(batch_res.cursor, 44);
 
     let (url, handle) = spawn_mock_server("POST", "/v1/auth/logout", "200 OK", r#"{"ok":true}"#);
@@ -673,6 +706,7 @@ fn lists_and_list_items_lww_roundtrip_and_legacy_library_fallback() {
         payload_a.library,
         payload_a.lists,
         payload_a.list_items,
+        payload_a.release_notifications,
     );
     assert_eq!(pull_summary.lists_updated, 1);
     assert_eq!(pull_summary.list_items_added, 2);
@@ -711,6 +745,7 @@ fn lists_and_list_items_lww_roundtrip_and_legacy_library_fallback() {
             removed: true,
             updated_at_ms: 1_000,
         }],
+        vec![],
     );
     assert_eq!(stale.lists_updated, 0);
     assert_eq!(stale.list_items_removed, 0);
@@ -728,6 +763,7 @@ fn lists_and_list_items_lww_roundtrip_and_legacy_library_fallback() {
         vec![],
         payload_delete.lists,
         payload_delete.list_items,
+        vec![],
     );
     assert_eq!(delete_summary.lists_updated, 1);
     assert!(device_b.custom_list_by_id(&sci_fi.id).is_none());
@@ -776,6 +812,7 @@ fn lists_and_list_items_lww_roundtrip_and_legacy_library_fallback() {
                 updated_at_ms: 1_700,
             },
         ],
+        vec![],
         vec![],
         vec![],
     );
@@ -835,9 +872,321 @@ fn lists_and_list_items_lww_roundtrip_and_legacy_library_fallback() {
         ],
         vec![],
         vec![],
+        vec![],
     );
     assert_eq!(summary_watched.list_items_added, 2);
     assert!(fresh_watched.is_in_favorites("movie", "tt_done_movie"));
     assert!(!fresh_watched.is_in_watch_later("movie", "tt_done_movie"));
     assert!(fresh_watched.is_following("anime", "kitsu:99"));
+}
+
+#[test]
+fn push_batch_chunks_large_payloads_lists_first() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let mut seen = Vec::new();
+        for chunk_idx in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = vec![0u8; 65536];
+            let mut total = 0usize;
+            loop {
+                let n = stream.read(&mut buf[total..]).unwrap();
+                if n == 0 {
+                    break;
+                }
+                total += n;
+                let text = String::from_utf8_lossy(&buf[..total]);
+                if let Some(sep) = text.find("\r\n\r\n") {
+                    let headers = &text[..sep];
+                    let content_len = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if total >= sep + 4 + content_len {
+                        let body_slice = &buf[sep + 4..sep + 4 + content_len];
+                        let parsed: Value = serde_json::from_slice(body_slice).unwrap();
+                        let p = parsed["progress"].as_array().unwrap().len();
+                        let lib = parsed["library"].as_array().unwrap().len();
+                        let l = parsed["lists"].as_array().unwrap().len();
+                        let li = parsed["list_items"].as_array().unwrap().len();
+                        let rn = parsed["release_notifications"].as_array().unwrap().len();
+                        seen.push((l, li, rn, lib, p));
+                        let resp_body = serde_json::to_string(&json!({
+                            "cursor": (chunk_idx + 1) * 10,
+                            "applied_progress": p,
+                            "applied_library": lib,
+                            "applied_lists": l,
+                            "applied_list_items": li,
+                            "applied_release_notifications": rn,
+                        }))
+                        .unwrap();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            resp_body.len(),
+                            resp_body
+                        );
+                        stream.write_all(resp.as_bytes()).unwrap();
+                        break;
+                    }
+                }
+            }
+        }
+        seen
+    });
+
+    let account = SyncAccount {
+        server_url: format!("http://{addr}"),
+        account_id: "acc_chunk".into(),
+        email: "chunk@example.com".into(),
+        token: "tok_chunk".into(),
+        cursor: 1,
+        last_synced_at_ms: 0,
+    };
+    let progress: Vec<ProgressRecord> = (0..25)
+        .map(|i| ProgressRecord {
+            kind: "series".into(),
+            meta_id: "tt1".into(),
+            video_id: format!("tt1:1:{}", i + 1),
+            title: format!("Ep {}", i + 1),
+            poster: None,
+            position_ms: 1_000,
+            duration_ms: 2_000,
+            watched: true,
+            times_watched: 1,
+            updated_at_ms: 1_000 + i as i64,
+            removed: false,
+        })
+        .collect();
+    let lists = vec![ListRecord {
+        id: "list_a".into(),
+        name: "Sci-Fi".into(),
+        position: 0,
+        removed: false,
+        updated_at_ms: 5_000,
+    }];
+    let list_items: Vec<ListItemRecord> = (0..3)
+        .map(|i| ListItemRecord {
+            list_id: LIST_WATCH_LATER.into(),
+            kind: "movie".into(),
+            meta_id: format!("tt_wl_{i}"),
+            title: format!("Movie {i}"),
+            poster: None,
+            removed: false,
+            updated_at_ms: 6_000 + i as i64,
+        })
+        .collect();
+    let release_notifications: Vec<ReleaseNotificationRecord> = (0..2)
+        .map(|i| ReleaseNotificationRecord {
+            kind: "movie".into(),
+            meta_id: format!("tt_rel_{i}"),
+            title: format!("Release {i}"),
+            poster: None,
+            removed: false,
+            updated_at_ms: 7_000 + i as i64,
+        })
+        .collect();
+
+    let resp = push_batch(
+        &account,
+        &progress,
+        &[],
+        &lists,
+        &list_items,
+        &release_notifications,
+    )
+    .unwrap();
+    let seen = handle.join().unwrap();
+    assert_eq!(resp.cursor, 20);
+    assert_eq!(resp.applied_progress, 25);
+    assert_eq!(resp.applied_lists, 1);
+    assert_eq!(resp.applied_list_items, 3);
+    assert_eq!(resp.applied_release_notifications, 2);
+    assert_eq!(seen, vec![(1, 3, 2, 0, 14), (0, 0, 0, 0, 11)]);
+}
+
+#[test]
+fn release_notifications_payload_and_lww_merge_roundtrip() {
+    let mut device_a = Data::default();
+    device_a.upsert_saved_meta(Meta {
+        id: "tt_active".into(),
+        kind: "movie".into(),
+        name: "Active Movie".into(),
+        poster: Some("https://img.example/active.jpg".into()),
+        ..Default::default()
+    });
+    assert!(device_a.toggle_release_notifications_at("movie", "tt_active", 2_000));
+
+    assert!(device_a.toggle_release_notifications_at("movie", "tt_tombstone", 2_100));
+    assert!(!device_a.toggle_release_notifications_at("movie", "tt_tombstone", 2_200));
+
+    device_a.history.push(Entry {
+        meta: Meta {
+            id: "tt_legacy".into(),
+            kind: "movie".into(),
+            name: "Legacy From History".into(),
+            poster: Some("https://img.example/legacy.jpg".into()),
+            ..Default::default()
+        },
+        video_id: "tt_legacy".into(),
+        position: 0.0,
+        duration: 0.0,
+        watched: false,
+        times_watched: 0,
+        last_stream: None,
+        updated_at: 1_000,
+    });
+    device_a
+        .release_notifications
+        .insert(library_key("movie", "tt_legacy"));
+    device_a
+        .release_notifications
+        .insert(library_key("local", "file:///tmp/skip.mkv"));
+
+    let payload = build_push_payload(&device_a);
+    assert!(!payload.is_empty());
+    assert_eq!(payload.release_notifications.len(), 3);
+    let active_rec = payload
+        .release_notifications
+        .iter()
+        .find(|r| r.meta_id == "tt_active")
+        .unwrap();
+    assert_eq!(active_rec.title, "Active Movie");
+    assert_eq!(
+        active_rec.poster.as_deref(),
+        Some("https://img.example/active.jpg")
+    );
+    assert!(!active_rec.removed);
+    assert_eq!(active_rec.updated_at_ms, 2_000);
+
+    let tombstone_rec = payload
+        .release_notifications
+        .iter()
+        .find(|r| r.meta_id == "tt_tombstone")
+        .unwrap();
+    assert!(tombstone_rec.removed);
+    assert!(tombstone_rec.title.is_empty());
+    assert!(tombstone_rec.poster.is_none());
+    assert_eq!(tombstone_rec.updated_at_ms, 2_200);
+
+    let legacy_rec = payload
+        .release_notifications
+        .iter()
+        .find(|r| r.meta_id == "tt_legacy")
+        .unwrap();
+    assert_eq!(legacy_rec.title, "Legacy From History");
+    assert_eq!(
+        legacy_rec.poster.as_deref(),
+        Some("https://img.example/legacy.jpg")
+    );
+    assert!(!legacy_rec.removed);
+    assert_eq!(legacy_rec.updated_at_ms, 0);
+
+    let mut only_release = PushPayload::default();
+    assert!(only_release.is_empty());
+    only_release.release_notifications.push(active_rec.clone());
+    assert!(!only_release.is_empty());
+
+    let mut device_b = Data::default();
+    device_b
+        .release_notifications
+        .insert(library_key("movie", "tt_legacy"));
+    device_b
+        .notified_releases
+        .insert(library_key("movie", "tt_legacy"));
+
+    let summary = merge_remote(
+        &mut device_b,
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        payload.release_notifications.clone(),
+    );
+    assert_eq!(summary.release_notifications_added, 1);
+    assert_eq!(summary.release_notifications_removed, 0);
+    assert!(device_b.release_notifications_enabled("movie", "tt_active"));
+    assert!(!device_b.release_notifications_enabled("movie", "tt_tombstone"));
+    assert!(device_b.release_notifications_enabled("movie", "tt_legacy"));
+    assert!(device_b.release_notified("movie", "tt_legacy"));
+    assert_eq!(
+        device_b
+            .release_notification_metas()
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["tt_active", "tt_legacy"]
+    );
+
+    let stale_disable = merge_remote(
+        &mut device_b,
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        vec![ReleaseNotificationRecord {
+            kind: "movie".into(),
+            meta_id: "tt_active".into(),
+            title: String::new(),
+            poster: None,
+            removed: true,
+            updated_at_ms: 2_000,
+        }],
+    );
+    assert_eq!(stale_disable.release_notifications_removed, 0);
+    assert!(device_b.release_notifications_enabled("movie", "tt_active"));
+
+    device_b
+        .notified_releases
+        .insert(library_key("movie", "tt_active"));
+    let re_enable = merge_remote(
+        &mut device_b,
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        vec![ReleaseNotificationRecord {
+            kind: "movie".into(),
+            meta_id: "tt_active".into(),
+            title: "Active Movie".into(),
+            poster: Some("https://img.example/active.jpg".into()),
+            removed: false,
+            updated_at_ms: 3_000,
+        }],
+    );
+    assert_eq!(re_enable.release_notifications_added, 0);
+    assert_eq!(re_enable.release_notifications_rearmed, 1);
+    assert!(!device_b.release_notified("movie", "tt_active"));
+    assert_eq!(
+        device_b
+            .release_notification_states
+            .get(&library_key("movie", "tt_active"))
+            .unwrap()
+            .updated_at_ms,
+        3_000
+    );
+
+    let disable = merge_remote(
+        &mut device_b,
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        vec![ReleaseNotificationRecord {
+            kind: "movie".into(),
+            meta_id: "tt_active".into(),
+            title: String::new(),
+            poster: None,
+            removed: true,
+            updated_at_ms: 4_000,
+        }],
+    );
+    assert_eq!(disable.release_notifications_removed, 1);
+    assert!(!device_b.release_notifications_enabled("movie", "tt_active"));
+    assert!(device_b.saved_meta("movie", "tt_active").is_none());
 }

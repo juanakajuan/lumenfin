@@ -54,6 +54,8 @@ public struct LibraryView: View {
     @State private var deletingCustomList: CustomList?
     @State private var streamPickerTarget: StreamPickerTarget?
 
+    private static let savedScrollTopAnchorId = "library-saved-scroll-top"
+
     private let gridColumns: [GridItem] = [
         GridItem(.flexible(), spacing: 12),
         GridItem(.flexible(), spacing: 12),
@@ -96,11 +98,15 @@ public struct LibraryView: View {
         availableKindFilters.contains(selectedKindFilter) ? selectedKindFilter : "all"
     }
 
+    private var effectiveSort: LibrarySort {
+        selectedSort.resolved(for: resolvedActiveView)
+    }
+
     private var filteredListItems: [MediaMeta] {
         store.sortedListMetas(
             for: resolvedActiveView,
             kindFilter: effectiveKindFilter == "all" ? nil : effectiveKindFilter,
-            sort: selectedSort
+            sort: effectiveSort
         )
     }
 
@@ -156,6 +162,13 @@ public struct LibraryView: View {
                 }
             }
             .navigationTitle(L10n.tr(.navLibrary))
+            .onAppear {
+                if store.isSyncSignedIn {
+                    Task {
+                        await store.syncNow(backgroundPoll: true, pushLocal: false)
+                    }
+                }
+            }
             .toolbar {
                 if selectedSegment == .history && (!continueWatchingEntries.isEmpty || !store.history.isEmpty) {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -390,6 +403,7 @@ public struct LibraryView: View {
     private func selectWatchlistView(_ next: WatchlistViewSelection) {
         activeView = next
         selectedKindFilter = "all"
+        selectedSort = selectedSort.resolved(for: next)
     }
 
     private func watchlistPill(
@@ -497,11 +511,12 @@ public struct LibraryView: View {
     }
 
     private var sortMenu: some View {
-        let isWatchFilter = selectedSort == .watched || selectedSort == .notWatched
-        let sortOptions: [LibrarySort] = [.lastAdded, .lastWatched, .timesWatched, .name, .nameReverse]
-        let filterOptions: [LibrarySort] = [.notWatched, .watched]
+        let currentSort = effectiveSort
+        let available = LibrarySort.availableOptions(for: resolvedActiveView)
+        let sortOptions = available.filter { !$0.isWatchFilter }
+        let filterOptions = available.filter(\.isWatchFilter)
         let iconName: String = {
-            switch selectedSort {
+            switch currentSort {
             case .watched: return "checkmark.circle"
             case .notWatched: return "eye.slash"
             default: return "arrow.up.arrow.down"
@@ -509,37 +524,51 @@ public struct LibraryView: View {
         }()
 
         return Menu {
-            Section("Sort") {
+            if filterOptions.isEmpty {
                 ForEach(sortOptions) { mode in
                     Button {
                         selectedSort = mode
                     } label: {
-                        if selectedSort == mode {
+                        if currentSort == mode {
                             Label(mode.label, systemImage: "checkmark")
                         } else {
                             Text(mode.label)
                         }
                     }
                 }
-            }
+            } else {
+                Section("Sort") {
+                    ForEach(sortOptions) { mode in
+                        Button {
+                            selectedSort = mode
+                        } label: {
+                            if currentSort == mode {
+                                Label(mode.label, systemImage: "checkmark")
+                            } else {
+                                Text(mode.label)
+                            }
+                        }
+                    }
+                }
 
-            Section("Filter") {
-                ForEach(filterOptions) { mode in
-                    Button {
-                        selectedSort = mode
-                    } label: {
-                        if selectedSort == mode {
-                            Label(mode.label, systemImage: "checkmark")
-                        } else {
-                            Text(mode.label)
+                Section("Filter") {
+                    ForEach(filterOptions) { mode in
+                        Button {
+                            selectedSort = mode
+                        } label: {
+                            if currentSort == mode {
+                                Label(mode.label, systemImage: "checkmark")
+                            } else {
+                                Text(mode.label)
+                            }
                         }
                     }
                 }
             }
         } label: {
-            Label(selectedSort.label, systemImage: iconName)
+            Label(currentSort.label, systemImage: iconName)
         }
-        .lumenfinButton(isWatchFilter ? .primary : .secondary, size: .small)
+        .lumenfinButton(currentSort.isWatchFilter ? .primary : .secondary, size: .small)
     }
 
     @ViewBuilder
@@ -560,49 +589,66 @@ public struct LibraryView: View {
                     .padding(.bottom, 20)
             }
         } else {
-            ScrollView(.vertical, showsIndicators: false) {
-                LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 18) {
-                    ForEach(items) { meta in
-                        let watched = store.isMediaWatched(meta)
-                        let entry = store.historyEntry(for: meta)
-                        let progress: Double? = {
-                            guard let entry, !entry.watched, entry.progress > 0.01 else { return nil }
-                            return entry.progress
-                        }()
+            ScrollViewReader { scrollProxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 0) {
+                        Color.clear
+                            .frame(height: 0)
+                            .id(Self.savedScrollTopAnchorId)
 
-                        NavigationLink(value: meta) {
-                            PosterCard(
-                                meta: meta,
-                                showWatchedBadge: watched,
-                                progress: progress
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            Button {
-                                if meta.isSeries {
-                                    store.markSeriesWatched(meta: meta, watched: !watched)
-                                } else {
-                                    store.markWatched(meta: meta, episode: nil, watched: !watched)
+                        LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 18) {
+                            ForEach(items) { meta in
+                                let watched = store.isMediaWatched(meta)
+                                let entry = store.historyEntry(for: meta)
+                                let progress: Double? = {
+                                    guard let entry, !entry.watched, entry.progress > 0.01 else { return nil }
+                                    return entry.progress
+                                }()
+
+                                NavigationLink(value: meta) {
+                                    PosterCard(
+                                        meta: meta,
+                                        showWatchedBadge: watched,
+                                        progress: progress
+                                    )
                                 }
-                            } label: {
-                                Label(
-                                    watched ? "Mark Unwatched" : "Mark Watched",
-                                    systemImage: watched ? "eye.slash" : "checkmark.circle"
-                                )
-                            }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button {
+                                        if meta.isSeries {
+                                            store.markSeriesWatched(meta: meta, watched: !watched)
+                                        } else {
+                                            store.markWatched(meta: meta, episode: nil, watched: !watched)
+                                        }
+                                    } label: {
+                                        Label(
+                                            watched ? "Mark Unwatched" : "Mark Watched",
+                                            systemImage: watched ? "eye.slash" : "checkmark.circle"
+                                        )
+                                    }
 
-                            Button(role: .destructive) {
-                                removeFromActiveList(meta)
-                            } label: {
-                                Label("Remove from \(activeListTitle)", systemImage: "bookmark.slash")
+                                    Button(role: .destructive) {
+                                        removeFromActiveList(meta)
+                                    } label: {
+                                        Label("Remove from \(activeListTitle)", systemImage: "bookmark.slash")
+                                    }
+                                }
                             }
                         }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                        .padding(.bottom, 20)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 20)
+                .onChange(of: resolvedActiveView) { _, _ in
+                    scrollProxy.scrollTo(Self.savedScrollTopAnchorId, anchor: .top)
+                }
+                .onChange(of: effectiveKindFilter) { _, _ in
+                    scrollProxy.scrollTo(Self.savedScrollTopAnchorId, anchor: .top)
+                }
+                .onChange(of: selectedSort) { _, _ in
+                    scrollProxy.scrollTo(Self.savedScrollTopAnchorId, anchor: .top)
+                }
             }
         }
     }
@@ -791,14 +837,15 @@ public struct LibraryView: View {
     }
 
     private var emptyFilteredLibraryCard: some View {
+        let currentSort = effectiveSort
         let title: String
         let message: String
         let icon: String
-        if selectedSort == .watched {
+        if currentSort == .watched {
             title = "No Watched Titles"
             message = "None of the titles in \(activeListTitle) are marked as watched."
             icon = "checkmark.circle"
-        } else if selectedSort == .notWatched {
+        } else if currentSort == .notWatched {
             title = "No Unwatched Titles"
             message = "All titles in \(activeListTitle) are already marked as watched."
             icon = "eye.slash"
@@ -815,7 +862,7 @@ public struct LibraryView: View {
         } actions: {
             Button("Show All") {
                 selectedKindFilter = "all"
-                if selectedSort == .watched || selectedSort == .notWatched {
+                if currentSort.isWatchFilter {
                     selectedSort = .lastAdded
                 }
             }

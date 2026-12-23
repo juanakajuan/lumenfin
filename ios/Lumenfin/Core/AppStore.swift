@@ -70,6 +70,7 @@ public final class AppStore {
     public private(set) var notifiedEpisodes: Set<String> = []
     public private(set) var releaseNotifications: Set<String> = []
     public private(set) var notifiedReleases: Set<String> = []
+    public private(set) var releaseNotificationStates: [String: ReleaseNotificationState] = [:]
     public let downloadManager = DownloadManager()
 
     public var preferredPlayer: PreferredPlayer = .inApp {
@@ -1356,12 +1357,14 @@ public final class AppStore {
 
     public func releaseNotificationsEnabled(for meta: MediaMeta) -> Bool {
         let key = DigitalReleaseNotificationEngine.libraryKey(kind: meta.kind, id: meta.id)
-        return releaseNotifications.contains(key)
+        let legacyColonKey = WatchlistConstants.savedMetaKey(kind: meta.kind, id: meta.id)
+        return releaseNotifications.contains(key) || releaseNotifications.contains(legacyColonKey)
     }
 
     public func releaseNotificationDelivered(for meta: MediaMeta) -> Bool {
         let key = DigitalReleaseNotificationEngine.libraryKey(kind: meta.kind, id: meta.id)
-        return notifiedReleases.contains(key)
+        let legacyColonKey = WatchlistConstants.savedMetaKey(kind: meta.kind, id: meta.id)
+        return notifiedReleases.contains(key) || notifiedReleases.contains(legacyColonKey)
     }
 
     public func releaseNotificationMetas() -> [MediaMeta] {
@@ -1386,28 +1389,52 @@ public final class AppStore {
     }
 
     @discardableResult
-    public func toggleReleaseNotifications(for meta: MediaMeta) async -> Bool {
+    public func toggleReleaseNotifications(for meta: MediaMeta, nowMs: Int64? = nil) async -> Bool {
+        guard !meta.kind.isEmpty, meta.kind != "local", !meta.id.isEmpty else {
+            return false
+        }
         let key = DigitalReleaseNotificationEngine.libraryKey(kind: meta.kind, id: meta.id)
-        if releaseNotifications.contains(key) {
+        let legacyColonKey = WatchlistConstants.savedMetaKey(kind: meta.kind, id: meta.id)
+        let ts = Self.resolvedTimestampMs(nowMs)
+        let prevUpdated = releaseNotificationStates[key]?.updatedAtMs ?? 0
+        let updatedTs = max(ts, prevUpdated &+ 1)
+
+        if releaseNotifications.contains(key) || releaseNotifications.contains(legacyColonKey) {
             releaseNotifications.remove(key)
+            releaseNotifications.remove(legacyColonKey)
             notifiedReleases.remove(key)
+            notifiedReleases.remove(legacyColonKey)
+            releaseNotificationStates[key] = ReleaseNotificationState(
+                kind: meta.kind,
+                metaId: meta.id,
+                updatedAtMs: updatedTs,
+                removed: true
+            )
             pruneSavedMetaIfOrphaned(kind: meta.kind, id: meta.id)
             scheduleSave()
+            requestReleaseNotificationSync(includeLists: false)
             updateReleaseBackgroundRefreshSchedule()
             return false
         }
+
+        releaseNotifications.remove(legacyColonKey)
         releaseNotifications.insert(key)
         notifiedReleases.remove(key)
+        notifiedReleases.remove(legacyColonKey)
+        releaseNotificationStates[key] = ReleaseNotificationState(
+            kind: meta.kind,
+            metaId: meta.id,
+            updatedAtMs: updatedTs,
+            removed: false
+        )
         var addedToWatchLater = false
         if !isInWatchLater(kind: meta.kind, id: meta.id) {
-            addedToWatchLater = addToList(WatchlistConstants.watchLaterId, meta: meta, sync: false)
+            addedToWatchLater = addToList(WatchlistConstants.watchLaterId, meta: meta, nowMs: nowMs, sync: false)
         } else {
             upsertSavedMeta(meta)
         }
         scheduleSave()
-        if addedToWatchLater {
-            requestListSync()
-        }
+        requestReleaseNotificationSync(includeLists: addedToWatchLater)
         #if canImport(UserNotifications)
         _ = await DigitalReleaseNotificationScheduler.shared.requestAuthorizationIfNeeded()
         #endif
@@ -2121,6 +2148,8 @@ public final class AppStore {
             }
         }
 
+        let effectiveSort = sort.resolved(for: resolvedView)
+
         let trimmedFilter = kindFilter?.trimmingCharacters(in: .whitespacesAndNewlines)
         var filtered: [(meta: MediaMeta, addedAtMs: Int64)]
         if let trimmedFilter, !trimmedFilter.isEmpty, trimmedFilter.lowercased() != "all" {
@@ -2129,16 +2158,16 @@ public final class AppStore {
             filtered = baseEntries
         }
 
-        if sort == .watched {
+        if effectiveSort == .watched {
             filtered = filtered.filter { isMediaWatched($0.meta) }
-        } else if sort == .notWatched {
+        } else if effectiveSort == .notWatched {
             filtered = filtered.filter { !isMediaWatched($0.meta) }
         }
 
         guard filtered.count > 1 else { return filtered.map(\.meta) }
 
-        switch sort {
-        case .lastAdded:
+        switch effectiveSort {
+        case .lastAdded, .notWatched:
             return filtered.sorted { lhs, rhs in
                 if lhs.addedAtMs != rhs.addedAtMs {
                     return lhs.addedAtMs > rhs.addedAtMs
@@ -2147,31 +2176,8 @@ public final class AppStore {
             }.map(\.meta)
 
         case .name, .nameReverse:
-            let order: ComparisonResult = sort == .name ? .orderedAscending : .orderedDescending
+            let order: ComparisonResult = effectiveSort == .name ? .orderedAscending : .orderedDescending
             return filtered.map(\.meta).sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == order }
-
-        case .timesWatched:
-            var counts: [String: Int] = [:]
-            var latest: [String: Date] = [:]
-            for entry in history {
-                let key = Self.libraryKey(kind: entry.meta.kind, id: entry.meta.id)
-                counts[key, default: 0] += max(entry.timesWatched, entry.watched ? 1 : 0)
-                latest[key] = max(latest[key] ?? entry.updatedAt, entry.updatedAt)
-            }
-            return filtered.map { item in
-                let key = Self.libraryKey(kind: item.meta.kind, id: item.meta.id)
-                return (
-                    meta: item.meta,
-                    times: counts[key] ?? 0,
-                    date: latest[key] ?? .distantPast,
-                    addedAtMs: item.addedAtMs
-                )
-            }.sorted { lhs, rhs in
-                if lhs.times != rhs.times { return lhs.times > rhs.times }
-                if lhs.date != rhs.date { return lhs.date > rhs.date }
-                if lhs.addedAtMs != rhs.addedAtMs { return lhs.addedAtMs > rhs.addedAtMs }
-                return lhs.meta.name.localizedCaseInsensitiveCompare(rhs.meta.name) == .orderedAscending
-            }.map(\.meta)
 
         case .lastWatched, .watched:
             var latest: [String: Date] = [:]
@@ -2186,14 +2192,6 @@ public final class AppStore {
             }.sorted { lhs, rhs in
                 if lhs.date != rhs.date { return lhs.date > rhs.date }
                 if lhs.addedAtMs != rhs.addedAtMs { return lhs.addedAtMs > rhs.addedAtMs }
-                return lhs.meta.name.localizedCaseInsensitiveCompare(rhs.meta.name) == .orderedAscending
-            }.map(\.meta)
-
-        case .notWatched:
-            return filtered.sorted { lhs, rhs in
-                if lhs.addedAtMs != rhs.addedAtMs {
-                    return lhs.addedAtMs > rhs.addedAtMs
-                }
                 return lhs.meta.name.localizedCaseInsensitiveCompare(rhs.meta.name) == .orderedAscending
             }.map(\.meta)
         }
@@ -2826,9 +2824,14 @@ public final class AppStore {
         public let library: [SyncLibraryRecord]
         public let lists: [SyncListRecord]
         public let listItems: [SyncListItemRecord]
+        public let releaseNotifications: [SyncReleaseNotificationRecord]
 
         public var isEmpty: Bool {
-            progress.isEmpty && library.isEmpty && lists.isEmpty && listItems.isEmpty
+            progress.isEmpty
+                && library.isEmpty
+                && lists.isEmpty
+                && listItems.isEmpty
+                && releaseNotifications.isEmpty
         }
     }
 
@@ -2838,6 +2841,9 @@ public final class AppStore {
         public var listsUpdated: Int = 0
         public var listItemsAdded: Int = 0
         public var listItemsRemoved: Int = 0
+        public var releaseNotificationsAdded: Int = 0
+        public var releaseNotificationsRearmed: Int = 0
+        public var releaseNotificationsRemoved: Int = 0
     }
 
     public func syncNow(backgroundPoll: Bool = false, pushLocal: Bool = true) async {
@@ -2883,7 +2889,8 @@ public final class AppStore {
                         progress: payload.progress,
                         library: payload.library,
                         lists: payload.lists,
-                        listItems: payload.listItems
+                        listItems: payload.listItems,
+                        releaseNotifications: payload.releaseNotifications
                     )
                     guard syncGeneration == generation else { return }
                     didPush = true
@@ -2902,7 +2909,8 @@ public final class AppStore {
                         progress: payload.progress,
                         library: payload.library,
                         lists: payload.lists,
-                        listItems: payload.listItems
+                        listItems: payload.listItems,
+                        releaseNotifications: payload.releaseNotifications
                     )
                     guard syncGeneration == generation else { return }
                     didPush = true
@@ -2915,6 +2923,7 @@ public final class AppStore {
                 || !resolvedDelta.library.isEmpty
                 || !resolvedDelta.lists.isEmpty
                 || !resolvedDelta.listItems.isEmpty
+                || !resolvedDelta.releaseNotifications.isEmpty
             let cursorAdvanced = resolvedDelta.cursor > syncCursor
             let summary = applySyncPull(resolvedDelta)
             let listsChanged = summary.listsUpdated > 0
@@ -2922,6 +2931,19 @@ public final class AppStore {
                 || summary.listItemsRemoved > 0
             if listsChanged {
                 calendarLastUpdated = nil
+            }
+            if summary.releaseNotificationsAdded > 0
+                || summary.releaseNotificationsRearmed > 0
+                || summary.releaseNotificationsRemoved > 0
+            {
+                updateReleaseBackgroundRefreshSchedule()
+            }
+            if (summary.releaseNotificationsAdded > 0 || summary.releaseNotificationsRearmed > 0)
+                && !addons.isEmpty
+            {
+                Task { @MainActor [weak self] in
+                    await self?.evaluateReleaseNotifications(force: true)
+                }
             }
 
             if syncGeneration == generation {
@@ -2967,8 +2989,93 @@ public final class AppStore {
 
     private func requestListSync() {
         guard isSyncSignedIn else { return }
-        Task { @MainActor [weak self] in
-            await self?.syncNow(backgroundPoll: true, pushLocal: true)
+        if syncCursor == 0 {
+            Task { @MainActor [weak self] in
+                await self?.syncNow(backgroundPoll: true, pushLocal: true)
+            }
+            return
+        }
+        pushListsInBackground()
+    }
+
+    private func pushListsInBackground() {
+        guard isSyncSignedIn, let token = syncToken else { return }
+        let lists = localListRecords()
+        let listItems = localListItemRecords()
+        guard !lists.isEmpty || !listItems.isEmpty else { return }
+        let generation = syncGeneration
+        let serverURL = syncServerURL
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let client = try self.resolvedSyncClient(for: serverURL)
+                await client.setAuthToken(token)
+                _ = try await client.pushBatch(
+                    progress: [],
+                    library: [],
+                    lists: lists,
+                    listItems: listItems
+                )
+                guard self.syncGeneration == generation else { return }
+                let now = Date()
+                self.lastSyncDate = now
+                self.lastSyncedAtMs = Self.epochMilliseconds(now)
+                self.syncErrorMessage = nil
+                self.scheduleSave()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.syncGeneration == generation else { return }
+                self.syncErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func requestReleaseNotificationSync(includeLists: Bool) {
+        guard isSyncSignedIn else { return }
+        if syncCursor == 0 {
+            Task { @MainActor [weak self] in
+                await self?.syncNow(backgroundPoll: true, pushLocal: true)
+            }
+            return
+        }
+        pushReleaseNotificationsInBackground(includeLists: includeLists)
+    }
+
+    private func pushReleaseNotificationsInBackground(includeLists: Bool) {
+        guard isSyncSignedIn, let token = syncToken else { return }
+        let releaseNotificationRecords = localReleaseNotificationRecords()
+        let lists = includeLists ? localListRecords() : []
+        let listItems = includeLists ? localListItemRecords() : []
+        guard !releaseNotificationRecords.isEmpty || !lists.isEmpty || !listItems.isEmpty else { return }
+        let generation = syncGeneration
+        let serverURL = syncServerURL
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let client = try self.resolvedSyncClient(for: serverURL)
+                await client.setAuthToken(token)
+                _ = try await client.pushBatch(
+                    progress: [],
+                    library: [],
+                    lists: lists,
+                    listItems: listItems,
+                    releaseNotifications: releaseNotificationRecords
+                )
+                guard self.syncGeneration == generation else { return }
+                let now = Date()
+                self.lastSyncDate = now
+                self.lastSyncedAtMs = Self.epochMilliseconds(now)
+                self.syncErrorMessage = nil
+                self.scheduleSave()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.syncGeneration == generation else { return }
+                self.syncErrorMessage = error.localizedDescription
+            }
         }
     }
 
@@ -3167,7 +3274,7 @@ public final class AppStore {
         }
         syncPollTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(60))
+                try? await Task.sleep(for: .seconds(15))
                 guard !Task.isCancelled, let self, self.isSyncSignedIn else {
                     break
                 }
@@ -3245,7 +3352,8 @@ public final class AppStore {
             progress: localProgressRecords(),
             library: localLibraryRecords(),
             lists: localListRecords(),
-            listItems: localListItemRecords()
+            listItems: localListItemRecords(),
+            releaseNotifications: localReleaseNotificationRecords()
         )
     }
 
@@ -3369,6 +3477,76 @@ public final class AppStore {
                     updatedAtMs: item.updatedAtMs
                 )
             }
+    }
+
+    private func localReleaseNotificationRecords() -> [SyncReleaseNotificationRecord] {
+        func resolveTitleAndPoster(kind: String, metaId: String) -> (title: String, poster: String?) {
+            if let meta = savedMeta(kind: kind, id: metaId) {
+                return (meta.name, meta.poster?.absoluteString)
+            }
+            if let meta = library.first(where: { $0.kind == kind && $0.id == metaId }) {
+                return (meta.name, meta.poster?.absoluteString)
+            }
+            if let entry = history.first(where: { $0.meta.kind == kind && $0.meta.id == metaId }) {
+                return (entry.meta.name, entry.meta.poster?.absoluteString)
+            }
+            return ("", nil)
+        }
+
+        var records: [SyncReleaseNotificationRecord] = []
+        var coveredKeys = Set<String>()
+
+        for state in releaseNotificationStates.values {
+            guard !state.kind.isEmpty,
+                  state.kind != "local",
+                  !state.metaId.isEmpty
+            else {
+                continue
+            }
+            let canonicalKey = DigitalReleaseNotificationEngine.libraryKey(kind: state.kind, id: state.metaId)
+            coveredKeys.insert(canonicalKey)
+            let resolved: (title: String, poster: String?)
+            if state.removed {
+                resolved = ("", nil)
+            } else {
+                resolved = resolveTitleAndPoster(kind: state.kind, metaId: state.metaId)
+            }
+            records.append(
+                SyncReleaseNotificationRecord(
+                    kind: state.kind,
+                    metaId: state.metaId,
+                    title: resolved.title,
+                    poster: resolved.poster,
+                    removed: state.removed,
+                    updatedAtMs: state.updatedAtMs
+                )
+            )
+        }
+
+        for rawKey in releaseNotifications {
+            guard let parsed = Self.splitNotificationKey(rawKey),
+                  !parsed.kind.isEmpty,
+                  parsed.kind != "local",
+                  !parsed.id.isEmpty
+            else {
+                continue
+            }
+            let canonicalKey = DigitalReleaseNotificationEngine.libraryKey(kind: parsed.kind, id: parsed.id)
+            guard coveredKeys.insert(canonicalKey).inserted else { continue }
+            let resolved = resolveTitleAndPoster(kind: parsed.kind, metaId: parsed.id)
+            records.append(
+                SyncReleaseNotificationRecord(
+                    kind: parsed.kind,
+                    metaId: parsed.id,
+                    title: resolved.title,
+                    poster: resolved.poster,
+                    removed: false,
+                    updatedAtMs: 0
+                )
+            )
+        }
+
+        return records
     }
 
     @discardableResult
@@ -3520,6 +3698,74 @@ public final class AppStore {
                     removed: false
                 )
                 summary.listItemsAdded += 1
+            }
+        }
+
+        for rec in delta.releaseNotifications {
+            guard !rec.kind.isEmpty,
+                  rec.kind != "local",
+                  !rec.metaId.isEmpty
+            else {
+                continue
+            }
+            let key = DigitalReleaseNotificationEngine.libraryKey(kind: rec.kind, id: rec.metaId)
+            let legacyColonKey = WatchlistConstants.savedMetaKey(kind: rec.kind, id: rec.metaId)
+            if let local = releaseNotificationStates[key], rec.updatedAtMs <= local.updatedAtMs {
+                continue
+            }
+            let hasLegacyActiveWithoutState = releaseNotificationStates[key] == nil
+                && (releaseNotifications.contains(key) || releaseNotifications.contains(legacyColonKey))
+            if hasLegacyActiveWithoutState && rec.updatedAtMs == 0 && !rec.removed {
+                releaseNotifications.remove(legacyColonKey)
+                releaseNotifications.insert(key)
+                if notifiedReleases.remove(legacyColonKey) != nil {
+                    notifiedReleases.insert(key)
+                }
+                releaseNotificationStates[key] = ReleaseNotificationState(
+                    kind: rec.kind,
+                    metaId: rec.metaId,
+                    updatedAtMs: 0,
+                    removed: false
+                )
+                ensureRemoteSavedMeta(kind: rec.kind, metaId: rec.metaId, title: rec.title, poster: rec.poster)
+                continue
+            }
+
+            if rec.removed {
+                let removedCanonical = releaseNotifications.remove(key) != nil
+                let removedLegacy = releaseNotifications.remove(legacyColonKey) != nil
+                let wasActive = removedCanonical || removedLegacy
+                notifiedReleases.remove(key)
+                notifiedReleases.remove(legacyColonKey)
+                releaseNotificationStates[key] = ReleaseNotificationState(
+                    kind: rec.kind,
+                    metaId: rec.metaId,
+                    updatedAtMs: rec.updatedAtMs,
+                    removed: true
+                )
+                pruneSavedMetaIfOrphaned(kind: rec.kind, id: rec.metaId)
+                if wasActive {
+                    summary.releaseNotificationsRemoved += 1
+                }
+            } else {
+                ensureRemoteSavedMeta(kind: rec.kind, metaId: rec.metaId, title: rec.title, poster: rec.poster)
+                let wasActive = releaseNotifications.contains(key) || releaseNotifications.contains(legacyColonKey)
+                releaseNotifications.remove(legacyColonKey)
+                releaseNotifications.insert(key)
+                let removedNotifiedCanonical = notifiedReleases.remove(key) != nil
+                let removedNotifiedLegacy = notifiedReleases.remove(legacyColonKey) != nil
+                let wasNotified = removedNotifiedCanonical || removedNotifiedLegacy
+                releaseNotificationStates[key] = ReleaseNotificationState(
+                    kind: rec.kind,
+                    metaId: rec.metaId,
+                    updatedAtMs: rec.updatedAtMs,
+                    removed: false
+                )
+                if !wasActive {
+                    summary.releaseNotificationsAdded += 1
+                } else if wasNotified {
+                    summary.releaseNotificationsRearmed += 1
+                }
             }
         }
 
@@ -4312,6 +4558,7 @@ public final class AppStore {
             notifiedEpisodes: notifiedEpisodes,
             releaseNotifications: releaseNotifications,
             notifiedReleases: notifiedReleases,
+            releaseNotificationStates: releaseNotificationStates,
             libraryUpdatedAtMs: libraryUpdatedAtMs,
             libraryRemovedAtMs: libraryRemovedAtMs,
             customLists: customLists,
@@ -4422,6 +4669,7 @@ public final class AppStore {
         notifiedEpisodes = profile.notifiedEpisodes
         releaseNotifications = profile.releaseNotifications
         notifiedReleases = profile.notifiedReleases
+        releaseNotificationStates = profile.releaseNotificationStates
 
         libraryUpdatedAtMs = profile.libraryUpdatedAtMs
         libraryRemovedAtMs = profile.libraryRemovedAtMs

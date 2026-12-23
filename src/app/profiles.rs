@@ -36,7 +36,7 @@ impl Session {
                     self.screen.library_type = None;
                 }
                 self.save();
-                self.sync_now(true);
+                self.sync_lists_now();
                 self.close_modal();
                 self.show_toast(if attached {
                     format!("Created \"{}\" and added title.", list.name)
@@ -75,7 +75,7 @@ impl Session {
                     .map(|list| list.name.clone())
                     .unwrap_or_default();
                 self.save();
-                self.sync_now(true);
+                self.sync_lists_now();
                 self.close_modal();
                 self.show_toast(format!("Renamed list to \"{name}\"."));
             }
@@ -112,7 +112,7 @@ impl Session {
                 self.screen.library_type = None;
             }
             self.save();
-            self.sync_now(true);
+            self.sync_lists_now();
             self.close_modal();
             self.show_toast(format!("Deleted list \"{name}\"."));
         } else {
@@ -157,6 +157,7 @@ impl Session {
         self.calendar_fetched = false;
         self.calendar_fetched_series.clear();
         self.hydrated_cw_meta.clear();
+        self.hydrated_watched_meta.clear();
         self.nav_history.clear();
         self.account_security_form = AccountSecurityFormState::default();
         self.sync_server_input = self

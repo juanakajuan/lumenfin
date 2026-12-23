@@ -7,12 +7,10 @@ use crate::{
     ui::{GridLayout, components::*, icons, theme::*},
 };
 use gpui::{prelude::*, *};
-use std::cmp::Reverse;
 
 struct LibraryRow {
     orig_idx: usize,
     last_hist: Option<usize>,
-    times_watched: u32,
     watched: bool,
     progress: Option<f32>,
 }
@@ -65,6 +63,15 @@ impl WatchlistViewSpec {
                 empty_title: "No favorites yet".to_owned(),
                 empty_subtitle: "Save titles you love to Favorites from any title page using the Save to List button.".to_owned(),
                 removed_toast: "Removed from Favorites.".to_owned(),
+                invalidates_calendar: false,
+                toolbar_action: WatchlistToolbarAction::None,
+            },
+            WatchlistView::Watched => Self {
+                list_id: None,
+                icon: icons::CHECK,
+                empty_title: "No watched titles yet".to_owned(),
+                empty_subtitle: "Movies and series you finish watching or mark as watched will appear here.".to_owned(),
+                removed_toast: String::new(),
                 invalidates_calendar: false,
                 toolbar_action: WatchlistToolbarAction::None,
             },
@@ -136,6 +143,7 @@ const BUILTIN_WATCHLIST_TABS: [BuiltinTabSpec; 3] = [
 ];
 
 fn select_watchlist_view(s: &mut Session, view: WatchlistView) {
+    s.screen.library_sort = s.screen.library_sort.resolve_for(&view);
     s.screen.watchlist_view = view;
     s.screen.library_type = None;
     s.dropdown = Dropdown::None;
@@ -265,6 +273,7 @@ impl Session {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.screen.page_scroll)
             .pt(sp(8.));
 
         self.hydrate_continue_watching_meta_if_needed();
@@ -327,21 +336,48 @@ impl Session {
     fn render_watchlist_library(&mut self, layout: GridLayout, cx: &Context<Self>) -> Div {
         let active_view = self.active_watchlist_view();
         self.screen.watchlist_view = active_view.clone();
+        if active_view == WatchlistView::Watched {
+            self.hydrate_watched_meta_if_needed();
+        }
         let spec = WatchlistViewSpec::for_view(&active_view, &self.data);
 
-        let view_metas: Vec<Meta> = match spec.list_id.as_deref() {
-            Some(list_id) => self
-                .data
-                .list_metas(list_id)
-                .into_iter()
-                .map(|(m, _)| m)
-                .collect(),
-            None => self.data.local_files.clone(),
+        let history_index = HistoryIndex::build(&self.data);
+        let watched_metas: Vec<Meta> = history_index.watched_metas(&self.data);
+        let watched_count = watched_metas.len();
+
+        let view_metas: Vec<Meta> = match &active_view {
+            WatchlistView::Watched => watched_metas,
+            WatchlistView::LocalFiles => self.data.local_files.clone(),
+            _ => spec
+                .list_id
+                .as_deref()
+                .map(|list_id| {
+                    self.data
+                        .list_metas(list_id)
+                        .into_iter()
+                        .map(|(m, _)| m)
+                        .collect()
+                })
+                .unwrap_or_default(),
         };
 
-        let header = self.render_watchlist_header(&active_view, &spec, &view_metas, cx);
+        let mut kinds: Vec<String> = Vec::new();
+        for m in &view_metas {
+            if !kinds.contains(&m.kind) {
+                kinds.push(m.kind.clone());
+            }
+        }
+        if let Some(wanted) = self.screen.library_type.as_deref()
+            && !kinds.iter().any(|k| k == wanted)
+        {
+            self.screen.library_type = None;
+        }
+        let sort = self.screen.library_sort.resolve_for(&active_view);
+        self.screen.library_sort = sort;
+
+        let header =
+            self.render_watchlist_header(&active_view, &spec, &kinds, watched_count, sort, cx);
         let type_filter = self.screen.library_type.clone();
-        let sort = self.screen.library_sort;
 
         let mut missing_art = Vec::new();
         for m in &view_metas {
@@ -352,36 +388,42 @@ impl Session {
                 missing_art.push(url.to_owned());
             }
         }
-        for url in missing_art {
-            self.request_art(&url);
-        }
 
-        let history_index = HistoryIndex::build(&self.data);
         let mut items: Vec<LibraryRow> = view_metas
             .iter()
             .enumerate()
             .filter(|(_, m)| type_filter.as_deref().is_none_or(|wanted| m.kind == wanted))
             .map(|(orig_idx, m)| {
                 let agg = history_index.title_agg(&m.kind, &m.id);
-                let watched = agg.progress.is_none() && history_index.is_meta_watched(m);
+                let watched = active_view == WatchlistView::Watched
+                    || (agg.progress.is_none() && history_index.is_meta_watched(m));
                 LibraryRow {
                     orig_idx,
                     last_hist: agg.last_hist,
-                    times_watched: agg.times_watched,
                     watched,
                     progress: agg.progress,
                 }
             })
             .collect();
+        drop(history_index);
+        for url in missing_art {
+            self.request_art(&url);
+        }
 
         match sort {
-            LibrarySort::LastWatched => items.sort_by_key(|it| {
-                (
-                    it.last_hist.is_none(),
-                    it.last_hist.unwrap_or(usize::MAX),
-                    it.orig_idx,
-                )
-            }),
+            LibrarySort::LastWatched => {
+                if active_view == WatchlistView::Watched {
+                    items.sort_by_key(|it| it.orig_idx);
+                } else {
+                    items.sort_by_key(|it| {
+                        (
+                            it.last_hist.is_none(),
+                            it.last_hist.unwrap_or(usize::MAX),
+                            it.orig_idx,
+                        )
+                    });
+                }
+            }
             LibrarySort::Name => items.sort_by(|a, b| {
                 cmp_ignore_case(&view_metas[a.orig_idx].name, &view_metas[b.orig_idx].name)
                     .then_with(|| a.orig_idx.cmp(&b.orig_idx))
@@ -390,15 +432,19 @@ impl Session {
                 cmp_ignore_case(&view_metas[b.orig_idx].name, &view_metas[a.orig_idx].name)
                     .then_with(|| a.orig_idx.cmp(&b.orig_idx))
             }),
-            LibrarySort::TimesWatched => items.sort_by_key(|it| {
-                (
-                    Reverse(it.times_watched),
-                    it.last_hist.unwrap_or(usize::MAX),
-                    it.orig_idx,
-                )
-            }),
-            LibrarySort::NotWatched => items.sort_by_key(|it| (it.watched, it.orig_idx)),
-            LibrarySort::Watched => items.sort_by_key(|it| (!it.watched, it.orig_idx)),
+            LibrarySort::NotWatched => {
+                items.retain(|it| !it.watched);
+            }
+            LibrarySort::Watched => {
+                items.retain(|it| it.watched);
+                items.sort_by_key(|it| {
+                    (
+                        it.last_hist.is_none(),
+                        it.last_hist.unwrap_or(usize::MAX),
+                        it.orig_idx,
+                    )
+                });
+            }
             LibrarySort::LastAdded => {}
         }
 
@@ -407,15 +453,44 @@ impl Session {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.screen.page_scroll)
             .pt(sp(8.));
 
         if items.is_empty() {
-            let filtered_empty = !view_metas.is_empty() && self.screen.library_type.is_some();
+            let filtered_empty = !view_metas.is_empty()
+                && (self.screen.library_type.is_some() || sort.is_watch_filter());
             let (title, subtitle) = if filtered_empty {
-                (
-                    "No matching titles".to_owned(),
-                    "No titles in this list match the active type filter.".to_owned(),
-                )
+                if active_view == WatchlistView::Watched {
+                    (
+                        "No matching titles".to_owned(),
+                        "No watched titles match the active type filter.".to_owned(),
+                    )
+                } else {
+                    match sort {
+                        LibrarySort::Watched => (
+                            "No watched titles".to_owned(),
+                            if self.screen.library_type.is_some() {
+                                "No watched titles in this list match the active type filter."
+                                    .to_owned()
+                            } else {
+                                "No titles in this list are marked as watched yet.".to_owned()
+                            },
+                        ),
+                        LibrarySort::NotWatched => (
+                            "No unwatched titles".to_owned(),
+                            if self.screen.library_type.is_some() {
+                                "No unwatched titles in this list match the active type filter."
+                                    .to_owned()
+                            } else {
+                                "Every title in this list is already watched.".to_owned()
+                            },
+                        ),
+                        _ => (
+                            "No matching titles".to_owned(),
+                            "No titles in this list match the active type filter.".to_owned(),
+                        ),
+                    }
+                }
             } else {
                 (spec.empty_title, spec.empty_subtitle)
             };
@@ -433,12 +508,20 @@ impl Session {
                 .grid()
                 .grid_cols(layout.cols as u16)
                 .gap(sp(16.));
+            let show_dismiss = active_view != WatchlistView::Watched;
             for (idx, item) in items.into_iter().enumerate() {
                 let meta = &view_metas[item.orig_idx];
                 let click_meta = meta.clone();
                 let dismiss_id = meta.id.clone();
                 let dismiss_kind = meta.kind.clone();
                 let dismiss_view = active_view.clone();
+                let on_dismiss: Option<SessionAction> = if show_dismiss {
+                    Some(Box::new(move |s, _| {
+                        s.remove_from_watchlist_view(&dismiss_view, &dismiss_kind, &dismiss_id);
+                    }))
+                } else {
+                    None
+                };
                 grid = grid.child(self.poster_card(
                     ("lib-card", idx),
                     meta,
@@ -446,14 +529,12 @@ impl Session {
                         width: layout.card_width,
                         progress: item.progress,
                         watched: item.watched,
-                        show_dismiss: true,
+                        show_dismiss,
                         ..Default::default()
                     },
                     cx,
                     move |s, _| s.details(click_meta.clone()),
-                    Some(Box::new(move |s, _| {
-                        s.remove_from_watchlist_view(&dismiss_view, &dismiss_kind, &dismiss_id);
-                    })),
+                    on_dismiss,
                 ));
             }
             grid_scroll = grid_scroll.child(grid);
@@ -463,10 +544,12 @@ impl Session {
     }
 
     fn render_watchlist_header(
-        &mut self,
+        &self,
         active_view: &WatchlistView,
         spec: &WatchlistViewSpec,
-        view_metas: &[Meta],
+        kinds: &[String],
+        watched_count: usize,
+        effective_sort: LibrarySort,
         cx: &Context<Self>,
     ) -> Div {
         let local_count = self.data.local_files.len();
@@ -504,6 +587,19 @@ impl Session {
                 .tip(tab.tooltip),
             );
         }
+
+        switcher = switcher.child(
+            Self::watchlist_switcher_pill(
+                "wl-tab-watched",
+                Some(icons::CHECK),
+                "Watched",
+                watched_count,
+                *active_view == WatchlistView::Watched,
+                cx,
+                |s, _| select_watchlist_view(s, WatchlistView::Watched),
+            )
+            .tip("Movies and series you have finished watching"),
+        );
 
         for (idx, (list_id, list_name, count)) in custom_tabs.into_iter().enumerate() {
             let is_active = *active_view == WatchlistView::Custom(list_id.clone());
@@ -544,18 +640,6 @@ impl Session {
             .h(sp(38.))
             .tip("Create a new custom list"),
         );
-
-        let mut kinds: Vec<String> = Vec::new();
-        for m in view_metas {
-            if !kinds.contains(&m.kind) {
-                kinds.push(m.kind.clone());
-            }
-        }
-        if let Some(wanted) = self.screen.library_type.as_deref()
-            && !kinds.iter().any(|k| k == wanted)
-        {
-            self.screen.library_type = None;
-        }
 
         let type_open = self.dropdown == Dropdown::LibraryType;
         let type_label = self
@@ -609,17 +693,25 @@ impl Session {
         }
 
         let mut sort_chips = row().flex_wrap().gap(sp(4.));
-        for (idx, sort) in LibrarySort::ALL.into_iter().enumerate() {
+        for (idx, sort) in LibrarySort::available_for(active_view)
+            .iter()
+            .copied()
+            .enumerate()
+        {
             sort_chips = sort_chips.child(
                 chip_btn(
                     ("library-sort-chip", idx),
                     sort.label(),
-                    self.screen.library_sort == sort,
+                    effective_sort == sort,
                     cx,
                     move |s, _| s.screen.library_sort = sort,
                 )
                 .h(sp(40.))
-                .tip(format!("Sort by {}", sort.label())),
+                .tip(if sort.is_watch_filter() {
+                    format!("Filter by {}", sort.label())
+                } else {
+                    format!("Sort by {}", sort.label())
+                }),
             );
         }
 
@@ -706,6 +798,9 @@ impl Session {
     }
 
     fn remove_from_watchlist_view(&mut self, view: &WatchlistView, kind: &str, id: &str) {
+        if *view == WatchlistView::Watched {
+            return;
+        }
         let spec = WatchlistViewSpec::for_view(view, &self.data);
         if let Some(list_id) = spec.list_id.as_deref() {
             let now = chrono::Utc::now().timestamp_millis();
@@ -723,7 +818,7 @@ impl Session {
                 self.screen.library_type = None;
             }
             self.save();
-            self.sync_now(true);
+            self.sync_lists_now();
         } else {
             self.data.remove_local_file(kind, id);
             if self.data.local_files.is_empty() {
@@ -748,9 +843,12 @@ impl Session {
         if filtered_empty {
             actions = actions.child(
                 accent_pill_btn("empty-show-all", None, "Show all", cx, |s, _| {
-                    s.screen.library_type = None
+                    s.screen.library_type = None;
+                    if s.screen.library_sort.is_watch_filter() {
+                        s.screen.library_sort = LibrarySort::LastAdded;
+                    }
                 })
-                .tip("Clear type filter and show all titles in this list"),
+                .tip("Clear active filters and show all titles in this list"),
             );
         } else {
             match active_view {
@@ -790,7 +888,10 @@ impl Session {
                         .tip("Import local video files"),
                     );
                 }
-                WatchlistView::WatchLater | WatchlistView::Favorites | WatchlistView::Custom(_) => {
+                WatchlistView::WatchLater
+                | WatchlistView::Favorites
+                | WatchlistView::Watched
+                | WatchlistView::Custom(_) => {
                     actions = actions.child(
                         accent_pill_btn(
                             "empty-open-discover",

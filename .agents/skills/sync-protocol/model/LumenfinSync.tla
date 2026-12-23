@@ -218,9 +218,12 @@ PushLibrary(d) ==
                    clearState, clearGen, clearSeq>>
 
 (*
- * Atomic list / list_item write via POST /v1/sync/push ->
- * D1SyncDatabase.#upsertList / #upsertListItem (sync-server/src/db.ts)
- * using db.batch() with SQL-level LWW guard. Neither client advances devCursor.
+ * Atomic list / list_item / release_notification write via POST /v1/sync/push ->
+ * D1SyncDatabase.#upsertList / #upsertListItem / #upsertReleaseNotification
+ * (sync-server/src/db.ts) using db.batch() with SQL-level LWW guard.
+ * All three tables share the identical atomic 2-statement db.batch() LWW pattern
+ * and clear-history preservation, so listRow/PushList models all three without
+ * multiplying the TLC state space. Neither client advances devCursor.
  *)
 PushList(d, ts) ==
     /\ ts \in 1..MaxTs
@@ -244,7 +247,8 @@ PushList(d, ts) ==
 
 (*
  * Atomic D1SyncDatabase.pullSince via db.batch() (sync-server/src/db.ts).
- * Reads accounts, progress, library, lists, and list_items in one transaction.
+ * Reads accounts, progress, library, lists, list_items, and release_notifications
+ * in one transaction.
  * Guarded by ~devBusy[d] on both Desktop (sync_busy) and iOS (isSyncing).
  *)
 ExecutePull(d) ==
@@ -319,7 +323,8 @@ StartClearCloudHistory(d) ==
 
 (*
  * Step 2 of ClearCloudHistory: Atomic server D1SyncDatabase.clearProgressHistory
- * via db.batch() (sync-server/src/db.ts). Preserves library, lists, and list_items.
+ * via db.batch() (sync-server/src/db.ts). Preserves library, lists, list_items,
+ * and release_notifications.
  *)
 ServerExecClearCloudHistory(d) ==
     /\ clearState[d] = "waiting_server"

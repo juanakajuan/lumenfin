@@ -49,6 +49,7 @@ impl Session {
             | Message::SyncFull(..)
             | Message::SyncPull(..)
             | Message::SyncProgressPushed(..)
+            | Message::SyncListsPushed(..)
             | Message::SyncLoggedOut(_)
             | Message::SyncPasswordChanged(..)
             | Message::SyncSessionsLoaded(..)
@@ -297,12 +298,20 @@ impl Session {
                         }
                         if summary.progress_updated > 0 || list_items_pulled > 0 {
                             self.hydrated_cw_meta.clear();
+                            self.hydrated_watched_meta.clear();
                         }
                         self.save();
                         if summary.progress_updated > 0 || list_items_pulled > 0 {
                             self.hydrate_continue_watching_meta_if_needed();
                         }
-                        let updated = summary.progress_updated + list_items_pulled;
+                        if summary.release_notifications_added > 0
+                            || summary.release_notifications_rearmed > 0
+                        {
+                            self.check_release_notifications(None);
+                        }
+                        let updated = summary.progress_updated
+                            + list_items_pulled
+                            + summary.release_notifications_added;
                         self.sync_status_text = Some(format!(
                             "Synced ({} pulled, {} pushed)",
                             updated,
@@ -340,7 +349,8 @@ impl Session {
                     let changed = !pulled.progress.is_empty()
                         || !pulled.library.is_empty()
                         || !pulled.lists.is_empty()
-                        || !pulled.list_items.is_empty();
+                        || !pulled.list_items.is_empty()
+                        || !pulled.release_notifications.is_empty();
                     let summary = apply_sync_pull(&mut self.data, pulled);
                     if changed {
                         if summary.lists_updated > 0
@@ -352,8 +362,14 @@ impl Session {
                             self.calendar_fetched = false;
                         }
                         self.hydrated_cw_meta.clear();
+                        self.hydrated_watched_meta.clear();
                         self.save();
                         self.hydrate_continue_watching_meta_if_needed();
+                        if summary.release_notifications_added > 0
+                            || summary.release_notifications_rearmed > 0
+                        {
+                            self.check_release_notifications(None);
+                        }
                         self.sync_status_text = Some("Synced".into());
                     }
                 }
@@ -367,6 +383,17 @@ impl Session {
             Message::SyncProgressPushed(g, result) if g == self.sync_generation => {
                 self.sync_status_text = Some(handle_progress_push(&mut self.data, result));
             }
+            Message::SyncListsPushed(g, result) if g == self.sync_generation => match result {
+                Ok(_) => {
+                    if let Some(acc) = self.data.sync_account.as_mut() {
+                        acc.last_synced_at_ms = chrono::Utc::now().timestamp_millis();
+                    }
+                    self.sync_status_text = Some("Synced".into());
+                }
+                Err(err) => {
+                    self.sync_status_text = Some(err);
+                }
+            },
             Message::SyncLoggedOut(_) => {}
             Message::SyncPasswordChanged(g, result) if g == self.sync_generation => {
                 self.account_security_form.busy = false;
@@ -559,6 +586,7 @@ impl Session {
                         self.data.install(addon);
                         self.calendar_fetched = false;
                         self.hydrated_cw_meta.clear();
+                        self.hydrated_watched_meta.clear();
                         self.nav_history.clear();
                         if initial && self.screen.page == Page::Board {
                             self.navigate_root(Page::Board)

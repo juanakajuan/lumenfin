@@ -651,7 +651,10 @@ impl Session {
                 }
                 store::WatchLaterTransition::None => {}
             }
-            self.sync_now(true);
+            if let Some(saved_entry) = saved_entry {
+                self.push_entry_to_sync(&saved_entry);
+            }
+            self.sync_lists_now();
         } else if let Some(saved_entry) = saved_entry {
             let should_push = is_terminal
                 || became_watched

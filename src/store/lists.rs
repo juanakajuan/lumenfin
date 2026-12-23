@@ -2,8 +2,9 @@ use super::{
     history::Entry,
     model::{
         CustomList, Data, LIST_FAVORITES, LIST_FOLLOWING, LIST_WATCH_LATER, ListMembership,
-        ProfilePayload, WatchLaterTransition, is_active_list_id, is_builtin_list_id, library_key,
-        list_item_key, resolved_timestamp, upsert_meta_into_map, validate_custom_list_name,
+        ProfilePayload, ReleaseNotificationState, WatchLaterTransition, is_active_list_id,
+        is_builtin_list_id, library_key, list_item_key, resolved_timestamp, upsert_meta_into_map,
+        validate_custom_list_name,
     },
 };
 use crate::{addon::Meta, profiles::generate_random_hex_id};
@@ -514,17 +515,45 @@ impl Data {
         self.notified_releases.contains(&library_key(kind, id))
     }
 
-    pub fn toggle_release_notifications(&mut self, kind: &str, id: &str) -> bool {
+    pub fn toggle_release_notifications_at(&mut self, kind: &str, id: &str, now_ms: i64) -> bool {
         let key = library_key(kind, id);
+        let ts = resolved_timestamp(now_ms);
+        let prev_updated = self
+            .release_notification_states
+            .get(&key)
+            .map_or(0, |s| s.updated_at_ms);
+        let updated_ts = ts.max(prev_updated.saturating_add(1));
         if self.release_notifications.contains(&key) {
             self.release_notifications.remove(&key);
             self.notified_releases.remove(&key);
+            self.release_notification_states.insert(
+                key,
+                ReleaseNotificationState {
+                    kind: kind.to_owned(),
+                    meta_id: id.to_owned(),
+                    updated_at_ms: updated_ts,
+                    removed: true,
+                },
+            );
             self.prune_saved_meta_if_orphaned(kind, id);
             false
         } else {
             self.release_notifications.insert(key.clone());
             self.notified_releases.remove(&key);
+            self.release_notification_states.insert(
+                key,
+                ReleaseNotificationState {
+                    kind: kind.to_owned(),
+                    meta_id: id.to_owned(),
+                    updated_at_ms: updated_ts,
+                    removed: false,
+                },
+            );
             true
         }
+    }
+
+    pub fn toggle_release_notifications(&mut self, kind: &str, id: &str) -> bool {
+        self.toggle_release_notifications_at(kind, id, chrono::Utc::now().timestamp_millis())
     }
 }
