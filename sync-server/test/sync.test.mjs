@@ -2377,7 +2377,6 @@ test("release_notifications sync: enable, update, tombstone disable, re-enable, 
   assert.equal(otherPull.status, 200);
   assert.deepEqual(otherPull.json.release_notifications, []);
 
-  // Re-pushing identical rows is deduplicated without bumping cursor.
   const identicalPush = await harness.request("POST", "/v1/sync/push", {
     token: iphoneToken,
     body: {
@@ -2396,7 +2395,6 @@ test("release_notifications sync: enable, update, tombstone disable, re-enable, 
     applied_release_notifications: 0,
   });
 
-  // Stale timestamp is rejected; tombstone disable and tied-timestamp update are applied.
   const disabledMovie = {
     ...subMovie,
     removed: true,
@@ -2444,7 +2442,6 @@ test("release_notifications sync: enable, update, tombstone disable, re-enable, 
     tiedUpdatedSeries,
   ]);
 
-  // Re-enabling after a tombstone with a newer timestamp works cleanly.
   const reenabledMovie = {
     ...subMovie,
     removed: false,
@@ -2490,7 +2487,6 @@ test("release_notifications backward compatibility, validation, clear-history pr
   });
   const token = reg.json.token;
 
-  // Backward compatibility: omitting release_notifications succeeds with applied_release_notifications: 0.
   const legacyPush = await harness.request("POST", "/v1/sync/push", {
     token,
     body: {
@@ -2666,7 +2662,6 @@ test("release_notifications backward compatibility, validation, clear-history pr
   assert.equal(subPush.json.applied_release_notifications, 2);
   assert.equal(subPush.json.cursor, 3);
 
-  // clearProgressHistory must preserve release_notifications.
   const clearRes = await harness.request("POST", "/v1/sync/history/clear", {
     token,
   });
@@ -2680,7 +2675,6 @@ test("release_notifications backward compatibility, validation, clear-history pr
   assert.equal(exportRes.status, 200);
   assert.deepEqual(exportRes.json.release_notifications, [firstSub, secondSub]);
 
-  // deleteAccount purges release_notifications cleanly.
   const delRes = await harness.request("DELETE", "/v1/account", {
     token,
     body: { password: "password123" },
@@ -2758,7 +2752,6 @@ test("atomic batch transactions protect release_notifications LWW, concurrent pu
   assert.equal(followUp.cursor, 1);
   assert.deepEqual(allSubs, [newerSub]);
 
-  // Re-pushing unchanged release_notifications skips writes and does not bump cursor.
   totalStatements = 0;
   const noopRes = await db.pushBatch("acc_rel_atomic", [], [], [], [], [
     newerSub,

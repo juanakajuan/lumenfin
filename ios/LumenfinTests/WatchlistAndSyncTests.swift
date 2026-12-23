@@ -893,7 +893,6 @@ final class WatchlistAndSyncTests: XCTestCase {
         let profileURL = makeTempProfileURL()
         defer { try? FileManager.default.removeItem(at: profileURL.deletingLastPathComponent()) }
 
-        // Seed a legacy active single-colon key with local notifiedReleases to verify migration & preservation.
         let seededData = ProfileData(
             releaseNotifications: ["movie:tt_legacy"],
             notifiedReleases: ["movie:tt_legacy"]
@@ -916,7 +915,6 @@ final class WatchlistAndSyncTests: XCTestCase {
         XCTAssertTrue(store.releaseNotificationsEnabled(for: legacyMovie))
         XCTAssertTrue(store.releaseNotificationDelivered(for: legacyMovie))
 
-        // Legacy active record emitted with updatedAtMs == 0 in push payload.
         let initialPayload = store.buildPushPayload()
         XCTAssertFalse(initialPayload.isEmpty)
         XCTAssertEqual(initialPayload.releaseNotifications.count, 1)
@@ -924,7 +922,6 @@ final class WatchlistAndSyncTests: XCTestCase {
         XCTAssertEqual(initialPayload.releaseNotifications.first?.updatedAtMs, 0)
         XCTAssertEqual(initialPayload.releaseNotifications.first?.removed, false)
 
-        // Pulling same legacy active record at updatedAtMs == 0 normalizes key and preserves notifiedReleases.
         let legacyNormSummary = store.applySyncPull(
             SyncPullResponse(
                 cursor: 2,
@@ -946,7 +943,6 @@ final class WatchlistAndSyncTests: XCTestCase {
         XCTAssertTrue(store.releaseNotificationDelivered(for: legacyMovie))
         XCTAssertEqual(store.currentSyncCursorForTesting, 2)
 
-        // Remote enable populates savedMeta so pendingReleaseTargets() discovers it immediately.
         let remoteEnableSummary = store.applySyncPull(
             SyncPullResponse(
                 cursor: 5,
@@ -968,7 +964,6 @@ final class WatchlistAndSyncTests: XCTestCase {
         XCTAssertEqual(store.savedMeta(kind: "movie", id: "tt_remote")?.name, "Remote Upcoming")
         XCTAssertEqual(store.pendingReleaseTargets().map(\.key), ["movie::tt_remote"])
 
-        // Stale remote tombstone (updatedAtMs <= 1000) is rejected and cursor stays monotonic.
         let staleSummary = store.applySyncPull(
             SyncPullResponse(
                 cursor: 3,
@@ -988,7 +983,6 @@ final class WatchlistAndSyncTests: XCTestCase {
         XCTAssertTrue(store.releaseNotifications.contains("movie::tt_remote"))
         XCTAssertEqual(store.currentSyncCursorForTesting, 5)
 
-        // Remote re-enable on legacy title with strictly newer timestamp resets local notifiedReleases.
         let reEnableLegacy = store.applySyncPull(
             SyncPullResponse(
                 cursor: 7,
@@ -1009,7 +1003,6 @@ final class WatchlistAndSyncTests: XCTestCase {
         XCTAssertFalse(store.releaseNotificationDelivered(for: legacyMovie))
         XCTAssertEqual(store.releaseNotificationStates["movie::tt_legacy"]?.updatedAtMs, 2_500)
 
-        // Remote disable tombstone removes subscription and prunes orphaned savedMeta.
         let removeSummary = store.applySyncPull(
             SyncPullResponse(
                 cursor: 9,
@@ -1113,7 +1106,6 @@ final class WatchlistAndSyncTests: XCTestCase {
 
         let movie = makeMovie(id: "tt_toggle_sync", name: "Sync Movie")
 
-        // Enable: auto-adds to Watch Later so push includes both list_items and release_notifications.
         let enabled = await store.toggleReleaseNotifications(for: movie, nowMs: 5_000)
         XCTAssertTrue(enabled)
 
@@ -1128,10 +1120,8 @@ final class WatchlistAndSyncTests: XCTestCase {
         XCTAssertEqual(enableNotifs.first?["meta_id"] as? String, "tt_toggle_sync")
         XCTAssertEqual(enableNotifs.first?["removed"] as? Bool, false)
         XCTAssertEqual(enableNotifs.first?["updated_at_ms"] as? Int64, 5_000)
-        // Push must never advance syncCursor (server returned 99, local must remain 12).
         XCTAssertEqual(store.currentSyncCursorForTesting, 12)
 
-        // Disable: pushes tombstone only (includeLists: false -> empty list_items).
         let disabled = await store.toggleReleaseNotifications(for: movie, nowMs: 6_000)
         XCTAssertFalse(disabled)
 

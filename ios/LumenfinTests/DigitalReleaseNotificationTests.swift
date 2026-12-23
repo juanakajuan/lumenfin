@@ -407,7 +407,6 @@ final class DigitalReleaseNotificationTests: XCTestCase {
             ReleaseNotificationState(kind: "movie", metaId: "tt3030303", updatedAtMs: 2_000, removed: false)
         )
 
-        // Clock skew backward: monotonic timestamp must strictly advance to prev + 1.
         let disabled = await store.toggleReleaseNotifications(for: movie, nowMs: 1_500)
         XCTAssertFalse(disabled)
         XCTAssertFalse(store.releaseNotificationsEnabled(for: movie))
@@ -415,10 +414,8 @@ final class DigitalReleaseNotificationTests: XCTestCase {
             store.releaseNotificationStates[key],
             ReleaseNotificationState(kind: "movie", metaId: "tt3030303", updatedAtMs: 2_001, removed: true)
         )
-        // Still in Watch Later so savedMeta is retained until removed from lists too.
         XCTAssertNotNil(store.savedMeta(kind: "movie", id: "tt3030303"))
 
-        // Re-enable with same timestamp advances monotonically again.
         let reEnabled = await store.toggleReleaseNotifications(for: movie, nowMs: 2_001)
         XCTAssertTrue(reEnabled)
         XCTAssertEqual(
@@ -426,7 +423,6 @@ final class DigitalReleaseNotificationTests: XCTestCase {
             ReleaseNotificationState(kind: "movie", metaId: "tt3030303", updatedAtMs: 2_002, removed: false)
         )
 
-        // Switching to a second profile isolates releaseNotificationStates, and switching back restores them.
         let guest = try store.createProfile(name: "Guest", color: .amber, copyAddons: false)
         store.switchProfile(to: guest.id)
         XCTAssertTrue(store.releaseNotifications.isEmpty)
