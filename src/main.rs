@@ -1692,6 +1692,51 @@ fn pick_fallback_stream(
     sources.iter().find(|(_, s)| !s.external).cloned()
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AutoWatchState {
+    #[default]
+    Armed,
+    Marked,
+    Suppressed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlaybackStopReason {
+    UserStop,
+    AdvanceNextEpisode,
+}
+
+fn apply_playback_watch_completion(
+    entry: &mut Entry,
+    auto_watch: &mut AutoWatchState,
+    advancing_next: bool,
+    ended: bool,
+) -> bool {
+    if *auto_watch == AutoWatchState::Armed
+        && !entry.watched
+        && entry.should_auto_mark_watched(advancing_next, ended)
+    {
+        entry.watched = true;
+        *auto_watch = AutoWatchState::Marked;
+        return true;
+    }
+    false
+}
+
+fn is_advancing_to_next_episode(
+    playing: &Entry,
+    target_meta: &Meta,
+    target_video_id: &str,
+) -> bool {
+    playing.meta.kind == target_meta.kind
+        && playing.meta.id == target_meta.id
+        && target_meta
+            .videos
+            .windows(2)
+            .chain(playing.meta.videos.windows(2))
+            .any(|w| w[0].id == playing.video_id && w[1].id == target_video_id)
+}
+
 pub struct Session {
     pub data: Data,
     pub sync_server_input: String,
@@ -1736,6 +1781,7 @@ pub struct Session {
     toast_timer: Option<Task<()>>,
     pub installing: bool,
     pub playing: Option<Entry>,
+    pub(crate) playing_auto_watch: AutoWatchState,
     pub pending_episode: Option<PendingEpisodeTransition>,
     pub playing_stream_url: Option<String>,
     pub playing_stream_label: Option<String>,
@@ -2068,6 +2114,7 @@ impl Session {
             toast_timer: None,
             installing: false,
             playing: None,
+            playing_auto_watch: AutoWatchState::Armed,
             pending_episode: None,
             playing_stream_url: None,
             playing_stream_label: None,
@@ -4409,11 +4456,21 @@ impl Session {
     }
 
     pub fn stop_playback(&mut self) {
+        self.stop_playback_with_reason(PlaybackStopReason::UserStop);
+    }
+
+    fn stop_playback_with_reason(&mut self, reason: PlaybackStopReason) {
         let mut needs_save = self.volume_save_dirty;
         let mut stop_transition = store::WatchLaterTransition::None;
-        if let Some(entry) = self.playing.take()
+        if let Some(mut entry) = self.playing.take()
             && entry.duration > 0.0
         {
+            apply_playback_watch_completion(
+                &mut entry,
+                &mut self.playing_auto_watch,
+                reason == PlaybackStopReason::AdvanceNextEpisode,
+                false,
+            );
             let now = chrono::Utc::now().timestamp_millis();
             let started_or_watched = entry.watched || entry.position > 0.0;
             let transition = self.data.apply_watch_later_auto_transition(
@@ -4434,6 +4491,7 @@ impl Session {
             }
             needs_save = true;
         }
+        self.playing_auto_watch = AutoWatchState::Armed;
         self.volume_save_dirty = false;
         self.volume_save_timer = None;
         if needs_save {
@@ -6641,6 +6699,7 @@ impl Session {
             let _ = handle.join();
         }
         self.playing = Some(entry);
+        self.playing_auto_watch = AutoWatchState::Armed;
         self.player_pip = false;
         self.playing_stream_url = Some(stream.url.to_string());
         self.playing_stream_label = Some(stream.label.clone());
@@ -6766,8 +6825,13 @@ impl Session {
 
     pub fn switch_to_episode(&mut self, meta: Arc<Meta>, video_id: String, season: u32) {
         let group = self.screen.autoplay_group.take();
-        if self.playing.is_some() {
-            self.stop_playback();
+        if let Some(playing) = self.playing.as_ref() {
+            let reason = if is_advancing_to_next_episode(playing, &meta, &video_id) {
+                PlaybackStopReason::AdvanceNextEpisode
+            } else {
+                PlaybackStopReason::UserStop
+            };
+            self.stop_playback_with_reason(reason);
         }
         if self.screen.page != Page::Details {
             self.push(Page::Details);
@@ -6883,6 +6947,7 @@ impl Session {
         let Some(mut e) = self.playing.take() else {
             return;
         };
+        let became_watched;
         match event {
             Progress(pos, dur) => {
                 if dur <= 0.0 {
@@ -6892,17 +6957,24 @@ impl Session {
                     self.sync_mpris();
                     return;
                 }
-                let save = self
-                    .data
-                    .history_entry(&e.meta.kind, &e.video_id)
-                    .is_none_or(|h| {
-                        h.watched != e.watched
-                            || h.last_stream != e.last_stream
-                            || (h.position - pos).abs() >= 5.
-                            || (h.duration == 0. && dur > 0.)
-                    });
                 e.position = pos;
                 e.duration = dur;
+                became_watched = apply_playback_watch_completion(
+                    &mut e,
+                    &mut self.playing_auto_watch,
+                    false,
+                    false,
+                );
+                let save = became_watched
+                    || self
+                        .data
+                        .history_entry(&e.meta.kind, &e.video_id)
+                        .is_none_or(|h| {
+                            h.watched != e.watched
+                                || h.last_stream != e.last_stream
+                                || (h.position - pos).abs() >= 5.
+                                || (h.duration == 0. && dur > 0.)
+                        });
                 self.playing = Some(e.clone());
                 self.sync_discord_presence();
                 self.sync_mpris();
@@ -6911,12 +6983,25 @@ impl Session {
                 }
             }
             Ended => {
-                e.watched = true;
-                e.position = e.duration;
+                became_watched = apply_playback_watch_completion(
+                    &mut e,
+                    &mut self.playing_auto_watch,
+                    false,
+                    true,
+                );
+                e.position = if e.watched { e.duration } else { 0.0 };
+                self.playing_auto_watch = AutoWatchState::Armed;
                 self.sync_discord_presence();
                 self.sync_mpris();
             }
             Stopped => {
+                became_watched = apply_playback_watch_completion(
+                    &mut e,
+                    &mut self.playing_auto_watch,
+                    false,
+                    false,
+                );
+                self.playing_auto_watch = AutoWatchState::Armed;
                 self.sync_discord_presence();
                 self.sync_mpris();
                 if e.duration == 0. {
@@ -6924,6 +7009,7 @@ impl Session {
                 }
             }
             Error(err) => {
+                self.playing_auto_watch = AutoWatchState::Armed;
                 self.sync_discord_presence();
                 self.sync_mpris();
                 self.show_toast(err);
@@ -6957,6 +7043,14 @@ impl Session {
         } else {
             self.save_async();
         }
+        let saved_entry = self.data.history.first().cloned();
+        if let Some(saved_entry) = saved_entry.as_ref()
+            && let Some(playing) = self.playing.as_mut()
+            && playing.meta.kind == saved_entry.meta.kind
+            && playing.video_id == saved_entry.video_id
+        {
+            playing.times_watched = saved_entry.times_watched;
+        }
         if transition != store::WatchLaterTransition::None {
             match transition {
                 store::WatchLaterTransition::RemovedCompletedMovie => {
@@ -6969,8 +7063,9 @@ impl Session {
                 store::WatchLaterTransition::None => {}
             }
             self.sync_now(true);
-        } else if let Some(saved_entry) = self.data.history.first().cloned() {
+        } else if let Some(saved_entry) = saved_entry {
             let should_push = is_terminal
+                || became_watched
                 || self
                     .last_sync_push_at
                     .is_none_or(|t| t.elapsed() >= Duration::from_secs(8));
@@ -9316,5 +9411,234 @@ mod tests {
         assert!(data.is_in_list(&list.id, "movie", "tt0133093"));
 
         assert!(submit_create_list_action(&mut data, "weekend movies", None, 3_000).is_err());
+    }
+
+    #[test]
+    fn apply_playback_watch_completion_marks_once_without_double_incrementing() {
+        use super::{AutoWatchState, Data, Entry, Meta, apply_playback_watch_completion};
+
+        let mut data = Data::default();
+        let meta = Meta {
+            id: "tt0944947".into(),
+            kind: "series".into(),
+            name: "Game of Thrones".into(),
+            ..Default::default()
+        };
+        let mut entry = Entry {
+            meta,
+            video_id: "tt0944947:1:1".into(),
+            position: 1200.0,
+            duration: 2640.0,
+            watched: false,
+            times_watched: 0,
+            last_stream: None,
+            updated_at: 0,
+        };
+        let mut auto_watch = AutoWatchState::Armed;
+
+        assert!(!apply_playback_watch_completion(
+            &mut entry,
+            &mut auto_watch,
+            false,
+            false
+        ));
+        assert!(!entry.watched);
+        assert_eq!(auto_watch, AutoWatchState::Armed);
+
+        entry.position = 2400.0;
+        assert!(apply_playback_watch_completion(
+            &mut entry,
+            &mut auto_watch,
+            false,
+            false
+        ));
+        assert!(entry.watched);
+        assert_eq!(auto_watch, AutoWatchState::Marked);
+        data.record(entry.clone());
+        entry.times_watched = data.history[0].times_watched;
+        assert_eq!(entry.times_watched, 1);
+
+        entry.position = 2500.0;
+        assert!(!apply_playback_watch_completion(
+            &mut entry,
+            &mut auto_watch,
+            false,
+            false
+        ));
+        data.record(entry.clone());
+        entry.times_watched = data.history[0].times_watched;
+        assert_eq!(entry.times_watched, 1);
+
+        entry.position = entry.duration;
+        assert!(!apply_playback_watch_completion(
+            &mut entry,
+            &mut auto_watch,
+            false,
+            true
+        ));
+        data.record(entry);
+        assert_eq!(data.history[0].times_watched, 1);
+        assert!(data.history[0].watched);
+    }
+
+    #[test]
+    fn apply_playback_watch_completion_respects_suppressed_state() {
+        use super::{AutoWatchState, Entry, Meta, apply_playback_watch_completion};
+
+        let meta = Meta {
+            id: "tt0133093".into(),
+            kind: "movie".into(),
+            name: "The Matrix".into(),
+            ..Default::default()
+        };
+        let mut entry = Entry {
+            meta,
+            video_id: "tt0133093".into(),
+            position: 6900.0,
+            duration: 7200.0,
+            watched: false,
+            times_watched: 0,
+            last_stream: None,
+            updated_at: 0,
+        };
+        let mut auto_watch = AutoWatchState::Suppressed;
+
+        assert!(!apply_playback_watch_completion(
+            &mut entry,
+            &mut auto_watch,
+            false,
+            false
+        ));
+        assert!(!entry.watched);
+        assert_eq!(auto_watch, AutoWatchState::Suppressed);
+
+        assert!(!apply_playback_watch_completion(
+            &mut entry,
+            &mut auto_watch,
+            true,
+            false
+        ));
+        assert!(!entry.watched);
+        assert_eq!(auto_watch, AutoWatchState::Suppressed);
+
+        assert!(!apply_playback_watch_completion(
+            &mut entry,
+            &mut auto_watch,
+            false,
+            true
+        ));
+        assert!(!entry.watched);
+        assert_eq!(auto_watch, AutoWatchState::Suppressed);
+    }
+
+    #[test]
+    fn apply_playback_watch_completion_marks_watched_on_next_episode_advance() {
+        use super::{AutoWatchState, Entry, Meta, apply_playback_watch_completion};
+
+        let meta = Meta {
+            id: "tt0944947".into(),
+            kind: "series".into(),
+            name: "Game of Thrones".into(),
+            ..Default::default()
+        };
+        let mut entry = Entry {
+            meta,
+            video_id: "tt0944947:1:1".into(),
+            position: 2260.0,
+            duration: 2640.0,
+            watched: false,
+            times_watched: 0,
+            last_stream: None,
+            updated_at: 0,
+        };
+        let mut auto_watch = AutoWatchState::Armed;
+
+        assert!(!apply_playback_watch_completion(
+            &mut entry,
+            &mut auto_watch,
+            false,
+            false
+        ));
+        assert!(!entry.watched);
+
+        assert!(apply_playback_watch_completion(
+            &mut entry,
+            &mut auto_watch,
+            true,
+            false
+        ));
+        assert!(entry.watched);
+        assert_eq!(auto_watch, AutoWatchState::Marked);
+    }
+
+    #[test]
+    fn is_advancing_to_next_episode_checks_adjacent_same_show_episodes() {
+        use super::{Entry, Meta, addon::Video, is_advancing_to_next_episode};
+
+        let videos = vec![
+            Video {
+                id: "tt0944947:1:1".into(),
+                season: 1,
+                episode: 1,
+                ..Default::default()
+            },
+            Video {
+                id: "tt0944947:1:2".into(),
+                season: 1,
+                episode: 2,
+                ..Default::default()
+            },
+            Video {
+                id: "tt0944947:1:3".into(),
+                season: 1,
+                episode: 3,
+                ..Default::default()
+            },
+        ];
+        let show = Meta {
+            id: "tt0944947".into(),
+            kind: "series".into(),
+            name: "Game of Thrones".into(),
+            videos: videos.clone(),
+            ..Default::default()
+        };
+        let other_show = Meta {
+            id: "tt0903747".into(),
+            kind: "series".into(),
+            name: "Breaking Bad".into(),
+            videos,
+            ..Default::default()
+        };
+        let playing = Entry {
+            meta: show.clone(),
+            video_id: "tt0944947:1:1".into(),
+            position: 2260.0,
+            duration: 2640.0,
+            watched: false,
+            times_watched: 0,
+            last_stream: None,
+            updated_at: 0,
+        };
+
+        assert!(is_advancing_to_next_episode(
+            &playing,
+            &show,
+            "tt0944947:1:2"
+        ));
+        assert!(!is_advancing_to_next_episode(
+            &playing,
+            &show,
+            "tt0944947:1:3"
+        ));
+        assert!(!is_advancing_to_next_episode(
+            &playing,
+            &show,
+            "tt0944947:1:1"
+        ));
+        assert!(!is_advancing_to_next_episode(
+            &playing,
+            &other_show,
+            "tt0944947:1:2"
+        ));
     }
 }

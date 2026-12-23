@@ -947,6 +947,95 @@ pub struct Entry {
     pub updated_at: i64,
 }
 
+pub struct WatchCompletionPolicy;
+
+impl WatchCompletionPolicy {
+    pub const MINIMUM_DURATION_SECS: f64 = 60.0;
+    pub const EPISODE_PROGRESS_THRESHOLD: f64 = 0.90;
+    pub const EPISODE_MAX_REMAINING_SECS: f64 = 300.0;
+    pub const MOVIE_PROGRESS_THRESHOLD: f64 = 0.93;
+    pub const MOVIE_FALLBACK_PROGRESS_THRESHOLD: f64 = 0.90;
+    pub const MOVIE_MAX_REMAINING_SECS: f64 = 480.0;
+    pub const NEXT_EPISODE_ADVANCE_PROGRESS_THRESHOLD: f64 = 0.85;
+
+    pub fn should_mark_watched(
+        position_secs: f64,
+        duration_secs: f64,
+        is_series_episode: bool,
+        ended: bool,
+    ) -> bool {
+        if ended {
+            return true;
+        }
+        if !duration_secs.is_finite()
+            || !position_secs.is_finite()
+            || duration_secs < Self::MINIMUM_DURATION_SECS
+            || position_secs <= 0.0
+        {
+            return false;
+        }
+        let progress = position_secs / duration_secs;
+        let remaining = (duration_secs - position_secs).max(0.0);
+        if is_series_episode {
+            progress >= Self::EPISODE_PROGRESS_THRESHOLD
+                && remaining <= Self::EPISODE_MAX_REMAINING_SECS
+        } else {
+            progress >= Self::MOVIE_PROGRESS_THRESHOLD
+                || (progress >= Self::MOVIE_FALLBACK_PROGRESS_THRESHOLD
+                    && remaining <= Self::MOVIE_MAX_REMAINING_SECS)
+        }
+    }
+
+    pub fn should_mark_watched_when_advancing_next(
+        position_secs: f64,
+        duration_secs: f64,
+        ended: bool,
+    ) -> bool {
+        if ended {
+            return true;
+        }
+        if !duration_secs.is_finite()
+            || !position_secs.is_finite()
+            || duration_secs < Self::MINIMUM_DURATION_SECS
+            || position_secs <= 0.0
+        {
+            return false;
+        }
+        let progress = position_secs / duration_secs;
+        progress >= Self::NEXT_EPISODE_ADVANCE_PROGRESS_THRESHOLD
+            || Self::should_mark_watched(position_secs, duration_secs, true, false)
+    }
+}
+
+impl Entry {
+    pub fn is_series_episode(&self) -> bool {
+        self.meta.kind == "series"
+            || self
+                .meta
+                .videos
+                .iter()
+                .any(|v| v.season > 0 || v.episode > 0)
+            || (!self.meta.video_id().is_empty() && self.video_id != self.meta.video_id())
+    }
+
+    pub fn should_auto_mark_watched(&self, advancing_next: bool, ended: bool) -> bool {
+        if advancing_next {
+            WatchCompletionPolicy::should_mark_watched_when_advancing_next(
+                self.position,
+                self.duration,
+                ended,
+            )
+        } else {
+            WatchCompletionPolicy::should_mark_watched(
+                self.position,
+                self.duration,
+                self.is_series_episode(),
+                ended,
+            )
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EpisodeWatchState {
     Unwatched,
@@ -1210,6 +1299,15 @@ fn upsert_meta_into_map(saved_metas: &mut BTreeMap<String, Meta>, meta: Meta) {
         }
         std::collections::btree_map::Entry::Occupied(mut slot) => {
             merge_meta_preserve_richer(slot.get_mut(), meta);
+        }
+    }
+}
+
+fn promote_completed_history_entries(entries: &mut [Entry]) {
+    for entry in entries {
+        if !entry.watched && entry.should_auto_mark_watched(false, false) {
+            entry.watched = true;
+            entry.times_watched = entry.times_watched.max(1);
         }
     }
 }
@@ -2171,6 +2269,12 @@ impl Data {
             .map_err(|_| "Cannot read your profile. Check profile.json.")?;
         data.normalize_profiles();
         data.validate()?;
+        promote_completed_history_entries(&mut data.history);
+        for profile in &mut data.profiles {
+            if let Some(payload) = profile.payload.as_mut() {
+                promote_completed_history_entries(&mut payload.history);
+            }
+        }
         Ok(data)
     }
 
@@ -4594,5 +4698,175 @@ mod tests {
         assert_eq!(transition, WatchLaterTransition::MovedSeriesToFollowing);
         assert!(!data.is_in_watch_later("anime", "kitsu:123"));
         assert!(data.is_following("anime", "kitsu:123"));
+    }
+
+    #[test]
+    fn watch_completion_policy_episode_thresholds() {
+        assert!(!WatchCompletionPolicy::should_mark_watched(
+            2300.0, 2640.0, true, false
+        ));
+        assert!(WatchCompletionPolicy::should_mark_watched(
+            2380.0, 2640.0, true, false
+        ));
+        assert!(WatchCompletionPolicy::should_mark_watched(
+            1188.0, 1320.0, true, false
+        ));
+        assert!(!WatchCompletionPolicy::should_mark_watched(
+            1180.0, 1320.0, true, false
+        ));
+        assert!(!WatchCompletionPolicy::should_mark_watched(
+            3240.0, 3600.0, true, false
+        ));
+        assert!(WatchCompletionPolicy::should_mark_watched(
+            3320.0, 3600.0, true, false
+        ));
+        assert!(!WatchCompletionPolicy::should_mark_watched(
+            42.0, 45.0, true, false
+        ));
+        assert!(WatchCompletionPolicy::should_mark_watched(
+            42.0, 45.0, true, true
+        ));
+        assert!(!WatchCompletionPolicy::should_mark_watched(
+            0.0, 1320.0, true, false
+        ));
+        assert!(!WatchCompletionPolicy::should_mark_watched(
+            f64::NAN,
+            1320.0,
+            true,
+            false
+        ));
+        assert!(!WatchCompletionPolicy::should_mark_watched(
+            1200.0,
+            f64::INFINITY,
+            true,
+            false
+        ));
+    }
+
+    #[test]
+    fn watch_completion_policy_movie_thresholds() {
+        assert!(!WatchCompletionPolicy::should_mark_watched(
+            6480.0, 7200.0, false, false
+        ));
+        assert!(WatchCompletionPolicy::should_mark_watched(
+            6720.0, 7200.0, false, false
+        ));
+        assert!(WatchCompletionPolicy::should_mark_watched(
+            4344.0, 4800.0, false, false
+        ));
+        assert!(WatchCompletionPolicy::should_mark_watched(
+            10055.0, 10800.0, false, false
+        ));
+        assert!(!WatchCompletionPolicy::should_mark_watched(
+            54.0, 55.0, false, false
+        ));
+        assert!(WatchCompletionPolicy::should_mark_watched(
+            54.0, 55.0, false, true
+        ));
+    }
+
+    #[test]
+    fn watch_completion_policy_next_episode_advance_thresholds() {
+        assert!(
+            !WatchCompletionPolicy::should_mark_watched_when_advancing_next(1000.0, 2640.0, false)
+        );
+        assert!(
+            WatchCompletionPolicy::should_mark_watched_when_advancing_next(2260.0, 2640.0, false)
+        );
+        assert!(!WatchCompletionPolicy::should_mark_watched_when_advancing_next(40.0, 45.0, false));
+        assert!(WatchCompletionPolicy::should_mark_watched_when_advancing_next(40.0, 45.0, true));
+    }
+
+    #[test]
+    fn read_promotes_legacy_completed_history_entries_across_profiles_preserving_updated_at() {
+        let mut data = Data::default();
+
+        let movie_meta = Meta {
+            id: "tt0133093".into(),
+            kind: "movie".into(),
+            name: "The Matrix".into(),
+            ..Meta::default()
+        };
+        let series_meta = Meta {
+            id: "tt0944947".into(),
+            kind: "series".into(),
+            name: "Game of Thrones".into(),
+            ..Meta::default()
+        };
+
+        data.record(Entry {
+            meta: movie_meta.clone(),
+            video_id: "tt0133093".into(),
+            position: 6750.0,
+            duration: 7200.0,
+            watched: false,
+            times_watched: 0,
+            last_stream: None,
+            updated_at: 1_700_000_001_000,
+        });
+        data.record(Entry {
+            meta: series_meta.clone(),
+            video_id: "tt0944947:1:1".into(),
+            position: 1200.0,
+            duration: 3000.0,
+            watched: false,
+            times_watched: 0,
+            last_stream: None,
+            updated_at: 1_700_000_002_000,
+        });
+
+        let guest_id = data
+            .create_profile("Guest", ProfileAvatarColor::Ocean, false)
+            .unwrap()
+            .id;
+        assert!(data.switch_profile(&guest_id).unwrap());
+
+        data.record(Entry {
+            meta: series_meta.clone(),
+            video_id: "tt0944947:1:2".into(),
+            position: 2450.0,
+            duration: 2640.0,
+            watched: false,
+            times_watched: 0,
+            last_stream: None,
+            updated_at: 1_700_000_003_000,
+        });
+        data.record(Entry {
+            meta: movie_meta,
+            video_id: "tt0133093".into(),
+            position: 3600.0,
+            duration: 7200.0,
+            watched: false,
+            times_watched: 0,
+            last_stream: None,
+            updated_at: 1_700_000_004_000,
+        });
+
+        let root = tempfile::tempdir().unwrap();
+        data.write(root.path()).unwrap();
+
+        let mut reloaded = Data::read(root.path()).unwrap();
+        let guest_ep = reloaded.history_entry("series", "tt0944947:1:2").unwrap();
+        assert!(guest_ep.watched);
+        assert_eq!(guest_ep.times_watched, 1);
+        assert_eq!(guest_ep.updated_at, 1_700_000_003_000);
+
+        let guest_movie = reloaded.history_entry("movie", "tt0133093").unwrap();
+        assert!(!guest_movie.watched);
+        assert_eq!(guest_movie.times_watched, 0);
+        assert_eq!(guest_movie.updated_at, 1_700_000_004_000);
+
+        let main_id = ProfileId::main();
+        assert!(reloaded.switch_profile(&main_id).unwrap());
+
+        let main_movie = reloaded.history_entry("movie", "tt0133093").unwrap();
+        assert!(main_movie.watched);
+        assert_eq!(main_movie.times_watched, 1);
+        assert_eq!(main_movie.updated_at, 1_700_000_001_000);
+
+        let main_ep = reloaded.history_entry("series", "tt0944947:1:1").unwrap();
+        assert!(!main_ep.watched);
+        assert_eq!(main_ep.times_watched, 0);
+        assert_eq!(main_ep.updated_at, 1_700_000_002_000);
     }
 }

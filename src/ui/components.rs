@@ -1463,6 +1463,11 @@ impl Session {
             && video_ids.iter().any(|vid| vid == &playing.video_id)
         {
             playing.watched = watched;
+            self.playing_auto_watch = if watched {
+                crate::AutoWatchState::Marked
+            } else {
+                crate::AutoWatchState::Suppressed
+            };
         }
     }
 
