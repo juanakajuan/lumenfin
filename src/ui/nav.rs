@@ -6,6 +6,119 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 
+struct NavTabSpec {
+    page: Page,
+    label: TextKey,
+    shortcut: &'static str,
+    filled_icon: &'static [u8],
+    outline_icon: &'static [u8],
+}
+
+impl NavTabSpec {
+    const fn new(
+        page: Page,
+        label: TextKey,
+        shortcut: &'static str,
+        filled_icon: &'static [u8],
+        outline_icon: &'static [u8],
+    ) -> Self {
+        Self { page, label, shortcut, filled_icon, outline_icon }
+    }
+}
+
+const PRIMARY_NAV_TABS: [NavTabSpec; 4] = [
+    NavTabSpec::new(Page::Board, TextKey::NavBoard, "1", icons::HOME, icons::HOME_OUTLINE),
+    NavTabSpec::new(Page::Discover, TextKey::NavDiscover, "2", icons::DISCOVER, icons::DISCOVER_OUTLINE),
+    NavTabSpec::new(Page::Library, TextKey::NavLibrary, "3", icons::BOOKMARK, icons::BOOKMARK_OUTLINE),
+    NavTabSpec::new(Page::Calendar, TextKey::NavCalendar, "4", icons::CALENDAR, icons::CALENDAR_OUTLINE),
+];
+
+const SECONDARY_RAIL_TABS: [NavTabSpec; 2] = [
+    NavTabSpec::new(Page::Addons, TextKey::NavAddons, "5", icons::ADDONS, icons::ADDONS_OUTLINE),
+    NavTabSpec::new(Page::Settings, TextKey::NavSettings, "6", icons::SETTINGS, icons::SETTINGS_OUTLINE),
+];
+
+fn is_tab_active(current: Page, tab: Page) -> bool {
+    current == tab || (tab == Page::Library && current == Page::ContinueWatching)
+}
+
+fn centered_btn(id: impl Into<ElementId>) -> Stateful<Div> {
+    div().id(id).flex_shrink_0().flex().items_center().justify_center().cursor_pointer()
+}
+
+fn nav_icon_button(id: &'static str, style: NavStyle) -> Stateful<Div> {
+    match style {
+        NavStyle::Minimalistic => centered_btn(id)
+            .size(sp(46.))
+            .rounded_full()
+            .bg(glass_nav_bg())
+            .border_1()
+            .border_color(ca(BORDER_GLASS))
+            .shadow(glass_shadow())
+            .occlude()
+            .hover(|s| s.bg(ca(SURFACE_STRONG))),
+        NavStyle::Standard => centered_btn(id)
+            .size(sp(44.))
+            .rounded(sp(12.))
+            .hover(|s| s.bg(ca(SURFACE_HOVER))),
+    }
+}
+
+fn search_circle_btn(id: &'static str, diameter: f32) -> Stateful<Div> {
+    centered_btn(id).size(sp(diameter)).rounded_full()
+}
+
+fn profile_card_pill(
+    id: &'static str,
+    label: &'static str,
+    accent: bool,
+    cx: &Context<Session>,
+    on_click: impl Fn(&mut Session, &mut Context<Session>) + 'static,
+) -> Stateful<Div> {
+    centered_btn(id)
+        .flex_1()
+        .h(sp(34.))
+        .rounded_full()
+        .bg(if accent { c(ACCENT) } else { ca(SURFACE_HOVER) })
+        .gap(sp(6.))
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(ca(FG_PRIMARY))
+        .whitespace_nowrap()
+        .hover(move |s| if accent { s.bg(c(ACCENT_HOVER)) } else { s.bg(ca(SURFACE_STRONG)) })
+        .child(label)
+        .on_click(cx.listener(move |s, _, _, cx| {
+            cx.stop_propagation();
+            s.dropdown = Dropdown::None;
+            on_click(s, cx);
+            cx.notify();
+        }))
+}
+
+type ProfileMenuAction = fn(&mut Session, &mut Context<Session>);
+
+struct ProfileMenuItem {
+    id: &'static str,
+    icon: &'static [u8],
+    label: &'static str,
+    tooltip: &'static str,
+    shortcut: Option<&'static str>,
+    action: ProfileMenuAction,
+}
+
+impl ProfileMenuItem {
+    const fn new(
+        id: &'static str,
+        icon: &'static [u8],
+        label: &'static str,
+        tooltip: &'static str,
+        shortcut: Option<&'static str>,
+        action: ProfileMenuAction,
+    ) -> Self {
+        Self { id, icon, label, tooltip, shortcut, action }
+    }
+}
+
 impl Session {
     pub fn render_nav_chrome(&self, window: &Window, cx: &Context<Self>) -> Div {
         match self.data.nav_style {
@@ -20,63 +133,236 @@ impl Session {
         (vh - top_clearance).min(vh * 0.82).max(px(160.0))
     }
 
-    fn render_floating_nav(&self, window: &Window, cx: &Context<Self>) -> Div {
-        let page = self.screen.page;
-        let simplified = matches!(page, Page::Details | Page::UserProfiles);
-        let is_search = page == Page::Search;
-        let fullscreen = window.is_fullscreen();
-        let profile_max_h = self.profile_menu_max_height(window);
-
-        let left_pill = if matches!(page, Page::Details | Page::Search) {
-            div()
-                .id("float-back-btn")
-                .size(sp(46.))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(glass_nav_bg())
-                .border_1()
-                .border_color(ca(BORDER_GLASS))
-                .shadow(glass_shadow())
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(|s| s.bg(ca(SURFACE_STRONG)))
-                .child(icons::icon(icons::CHEVRON_BACK, 20., cha(FG_PRIMARY)))
+    fn nav_back_or_logo(&self, page: Page, style: NavStyle, cx: &Context<Self>) -> Stateful<Div> {
+        let is_minimal = style == NavStyle::Minimalistic;
+        if matches!(page, Page::Details | Page::Search) {
+            nav_icon_button(if is_minimal { "float-back-btn" } else { "std-back-btn" }, style)
+                .child(icons::icon(
+                    icons::CHEVRON_BACK,
+                    if is_minimal { 20. } else { 22. },
+                    cha(FG_PRIMARY),
+                ))
                 .on_click(cx.listener(|s, _, _, cx| {
                     s.previous();
                     cx.notify();
                 }))
                 .tip_with_shortcut(tr(TextKey::NavGoBack), "Esc")
         } else {
-            div()
-                .id("float-logo-btn")
-                .size(sp(46.))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(glass_nav_bg())
-                .border_1()
-                .border_color(ca(BORDER_GLASS))
-                .shadow(glass_shadow())
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(|s| s.bg(ca(SURFACE_STRONG)))
-                .child(icons::icon(icons::BRAND, 24., ch(ACCENT)))
+            nav_icon_button(if is_minimal { "float-logo-btn" } else { "std-logo" }, style)
+                .child(icons::icon(
+                    icons::BRAND,
+                    if is_minimal { 24. } else { 34. },
+                    ch(ACCENT),
+                ))
                 .on_click(cx.listener(|s, _, _, cx| {
                     s.navigate(Page::Board);
                     cx.notify();
                 }))
                 .tip_with_shortcut("Go to Board", "1")
+        }
+    }
+
+    fn nav_search_bar(&self, style: NavStyle, cx: &Context<Self>) -> Div {
+        let is_minimal = style == NavStyle::Minimalistic;
+        let focused = self.active_input == ActiveInput::Search;
+        let has_query = !self.input.is_empty();
+        let show_dropdown = self.dropdown == Dropdown::SearchDropdown;
+
+        let container = if is_minimal {
+            div().relative().w(sp(420.)).max_w(relative(0.56)).min_w_0().flex_shrink(1.)
+        } else {
+            div().relative().flex_1().min_w_0().max_w(sp(440.)).mx(sp(12.))
         };
 
-        let center_slot = if simplified {
+        let mut bar = div()
+            .id(if is_minimal { "float-search-pill" } else { "std-search-bar" })
+            .w_full()
+            .min_w_0()
+            .h(sp(if is_minimal { 46. } else { 44. }))
+            .rounded_full()
+            .border_1()
+            .flex()
+            .items_center()
+            .gap(sp(6.))
+            .cursor_text()
+            .hover(|s| s.bg(ca(SURFACE_HOVER)))
+            .on_click(cx.listener(|s, _, _, cx| {
+                cx.stop_propagation();
+                s.open_search();
+                cx.notify();
+            }))
+            .tip_with_shortcut("Search or paste a stream or add-on link", "Ctrl+K");
+
+        bar = if is_minimal {
+            bar.p(sp(4.))
+                .bg(glass_nav_bg())
+                .border_color(ca(if focused { BORDER_ACTIVE } else { BORDER_GLASS }))
+                .shadow(glass_shadow())
+                .occlude()
+                .child(
+                    search_circle_btn("float-search-back", 38.)
+                        .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                        .child(icons::icon(icons::CHEVRON_BACK, 18., cha(FG_PRIMARY)))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            cx.stop_propagation();
+                            s.previous();
+                            cx.notify();
+                        }))
+                        .tip_with_shortcut(tr(TextKey::NavGoBack), "Esc"),
+                )
+        } else {
+            bar.pl(sp(18.))
+                .pr(sp(5.))
+                .bg(ca(SURFACE))
+                .border_color(ca(if focused { BORDER_ACTIVE } else { BORDER_SUBTLE }))
+        };
+
+        let idle_hover = if is_minimal { SURFACE_HOVER } else { SURFACE_STRONG };
+        let idle_tip = if is_minimal { "Focus Search" } else { "Open Search" };
+
+        bar = bar
+            .child(self.render_search_text(cx))
+            .when(has_query, |d| {
+                d.child(
+                    search_circle_btn(
+                        if is_minimal { "float-search-clear" } else { "std-search-clear" },
+                        30.,
+                    )
+                    .hover(|s| s.bg(ca(SURFACE_STRONG)))
+                    .child(icons::icon(icons::CLOSE, 15., cha(FG_SECONDARY)))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.clear_search();
+                        cx.notify();
+                    }))
+                    .tip("Clear Search"),
+                )
+            })
+            .child(
+                search_circle_btn(
+                    if is_minimal { "float-search-submit" } else { "std-search-submit" },
+                    if is_minimal { 38. } else { 34. },
+                )
+                .bg(if has_query { c(ACCENT) } else { ca(TRANSPARENT) })
+                .hover(move |s| {
+                    if has_query { s.bg(c(ACCENT_HOVER)) } else { s.bg(ca(idle_hover)) }
+                })
+                .child(icons::icon(
+                    icons::SEARCH,
+                    if is_minimal { 17. } else { 16. },
+                    cha(if has_query { FG_PRIMARY } else { FG_SECONDARY }),
+                ))
+                .on_click(cx.listener(|s, _, _, cx| {
+                    cx.stop_propagation();
+                    if s.input.trim().is_empty() {
+                        s.open_search();
+                    } else {
+                        s.submit_search();
+                    }
+                    cx.notify();
+                }))
+                .tip(if has_query { "Submit Search" } else { idle_tip }),
+            );
+
+        container.child(bar).when(show_dropdown, |d| d.child(self.render_search_dropdown(cx)))
+    }
+
+    fn nav_fullscreen_btn(&self, fullscreen: bool, style: NavStyle) -> Stateful<Div> {
+        let is_minimal = style == NavStyle::Minimalistic;
+        nav_icon_button(if is_minimal { "float-fullscreen" } else { "std-fullscreen" }, style)
+            .child(icons::icon(
+                if fullscreen { icons::MINIMIZE } else { icons::MAXIMIZE },
+                if is_minimal { 19. } else { 20. },
+                cha(FG_PRIMARY),
+            ))
+            .on_click(|_, w, _| w.toggle_fullscreen())
+            .tip_with_shortcut(
+                if fullscreen { tr(TextKey::NavFullscreenExit) } else { tr(TextKey::NavFullscreenEnter) },
+                "F",
+            )
+    }
+
+    fn nav_profile_btn(&self, page: Page, style: NavStyle, cx: &Context<Self>) -> Stateful<Div> {
+        let menu_open = self.dropdown == Dropdown::ProfileMenu;
+        let active_profile = self.data.active_profile();
+        let active_color = active_profile.avatar_color;
+        let active_has_pin = active_profile.has_pin();
+        let active_name = active_profile.name.clone();
+        let has_account = self.data.sync_account.is_some();
+        let tooltip = if menu_open {
+            "Close Account Menu".to_owned()
+        } else {
+            format!("{active_name} · Account & Menu")
+        };
+
+        let btn = match style {
+            NavStyle::Minimalistic => {
+                let active_ring =
+                    menu_open || has_account || matches!(page, Page::Addons | Page::Settings);
+                centered_btn("float-profile-btn")
+                    .size(sp(46.))
+                    .rounded_full()
+                    .bg(glass_nav_bg())
+                    .border_2()
+                    .border_color(if active_ring { c(active_color.hex()) } else { ca(BORDER_GLASS) })
+                    .shadow(glass_shadow())
+                    .occlude()
+                    .hover(|s| s.bg(ca(SURFACE_STRONG)))
+                    .child(icons::icon(icons::PERSON, 20., cha(FG_PRIMARY)))
+            }
+            NavStyle::Standard => div()
+                .id("std-profile-btn")
+                .px(sp(10.)).py(sp(8.)).rounded(sp(12.))
+                .flex().items_center().gap(sp(8.)).cursor_pointer()
+                .bg(ca(if menu_open { SURFACE_HOVER } else { TRANSPARENT }))
+                .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                .child(profile_avatar_circle(active_color, 32., 17., active_has_pin, menu_open || has_account))
+                .child(icons::icon(icons::CARET_DOWN, 14., cha(FG_SECONDARY))),
+        };
+
+        btn.on_click(cx.listener(|s, _, _, cx| {
+            cx.stop_propagation();
+            s.dropdown = if s.dropdown == Dropdown::ProfileMenu {
+                Dropdown::None
+            } else {
+                Dropdown::ProfileMenu
+            };
+            cx.notify();
+        }))
+        .tip(tooltip)
+    }
+
+    fn nav_right_controls(
+        &self,
+        page: Page,
+        fullscreen: bool,
+        style: NavStyle,
+        profile_max_h: Pixels,
+        cx: &Context<Self>,
+    ) -> Div {
+        let menu_open = self.dropdown == Dropdown::ProfileMenu;
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .gap(sp(8.))
+            .flex_shrink_0()
+            .when(style == NavStyle::Standard, |d| d.pr(sp(16.)))
+            .child(self.nav_fullscreen_btn(fullscreen, style))
+            .child(self.nav_profile_btn(page, style, cx))
+            .when(menu_open, |d| d.child(self.render_profile_menu(profile_max_h, cx)))
+    }
+
+    fn render_floating_nav(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let style = NavStyle::Minimalistic;
+        let page = self.screen.page;
+        let fullscreen = window.is_fullscreen();
+        let profile_max_h = self.profile_menu_max_height(window);
+
+        let center_slot = if matches!(page, Page::Details | Page::UserProfiles) {
             div()
-        } else if is_search {
-            self.render_floating_search_pill(cx)
+        } else if page == Page::Search {
+            self.nav_search_bar(style, cx)
         } else {
             let mut pill = div()
                 .h(sp(46.))
@@ -92,56 +378,18 @@ impl Session {
                 .shadow(glass_shadow())
                 .occlude();
 
-            for (idx, (p, label, shortcut, filled_ic, outline_ic)) in [
-                (
-                    Page::Board,
-                    tr(TextKey::NavBoard),
-                    "1",
-                    icons::HOME,
-                    icons::HOME_OUTLINE,
-                ),
-                (
-                    Page::Discover,
-                    tr(TextKey::NavDiscover),
-                    "2",
-                    icons::DISCOVER,
-                    icons::DISCOVER_OUTLINE,
-                ),
-                (
-                    Page::Library,
-                    tr(TextKey::NavLibrary),
-                    "3",
-                    icons::BOOKMARK,
-                    icons::BOOKMARK_OUTLINE,
-                ),
-                (
-                    Page::Calendar,
-                    tr(TextKey::NavCalendar),
-                    "4",
-                    icons::CALENDAR,
-                    icons::CALENDAR_OUTLINE,
-                ),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let active = page == p || (p == Page::Library && page == Page::ContinueWatching);
+            for (idx, tab) in PRIMARY_NAV_TABS.iter().enumerate() {
+                let active = is_tab_active(page, tab.page);
+                let target_page = tab.page;
+                let label = tr(tab.label);
+                let fg = cha(if active { FG_PRIMARY } else { FG_SECONDARY });
                 pill = pill.child(
-                    div()
-                        .id(("float-tab", idx))
+                    centered_btn(("float-tab", idx))
                         .w(sp(52.))
                         .h(sp(38.))
                         .rounded_full()
                         .bg(if active { c(ACCENT) } else { ca(TRANSPARENT) })
-                        .text_color(if active {
-                            cha(FG_PRIMARY)
-                        } else {
-                            cha(FG_SECONDARY)
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
+                        .text_color(fg)
                         .hover(move |s| {
                             if active {
                                 s.bg(c(ACCENT_HOVER))
@@ -150,35 +398,25 @@ impl Session {
                             }
                         })
                         .child(icons::icon(
-                            if active { filled_ic } else { outline_ic },
+                            if active { tab.filled_icon } else { tab.outline_icon },
                             20.,
-                            if active {
-                                cha(FG_PRIMARY)
-                            } else {
-                                cha(FG_SECONDARY)
-                            },
+                            fg,
                         ))
                         .on_click(cx.listener(move |s, _, _, cx| {
-                            s.navigate(p);
+                            s.navigate(target_page);
                             cx.notify();
                         }))
-                        .tip_with_shortcut(label, shortcut),
+                        .tip_with_shortcut(label, tab.shortcut),
                 );
             }
 
-            pill = pill
-                .child(div().w(sp(1.)).h(sp(22.)).mx(sp(4.)).bg(ca(BORDER_MEDIUM)))
+            pill.child(div().w(sp(1.)).h(sp(22.)).mx(sp(4.)).bg(ca(BORDER_MEDIUM)))
                 .child(
-                    div()
-                        .id("float-tab-search")
+                    centered_btn("float-tab-search")
                         .w(sp(46.))
                         .h(sp(38.))
                         .rounded_full()
                         .text_color(cha(FG_SECONDARY))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
                         .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
                         .child(icons::icon(icons::SEARCH, 19., cha(FG_SECONDARY)))
                         .on_click(cx.listener(|s, _, _, cx| {
@@ -186,97 +424,8 @@ impl Session {
                             cx.notify();
                         }))
                         .tip_with_shortcut(tr(TextKey::NavSearch), "Ctrl+K"),
-                );
-            pill
+                )
         };
-
-        let menu_open = self.dropdown == Dropdown::ProfileMenu;
-        let active_profile = self.data.active_profile();
-        let active_color = active_profile.avatar_color;
-        let active_name = active_profile.name.clone();
-        let has_account = self.data.sync_account.is_some();
-        let profile_active =
-            menu_open || has_account || matches!(page, Page::Addons | Page::Settings);
-        let right_slot = div()
-            .relative()
-            .flex()
-            .items_center()
-            .gap(sp(8.))
-            .flex_shrink_0()
-            .child(
-                div()
-                    .id("float-fullscreen")
-                    .size(sp(46.))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .bg(glass_nav_bg())
-                    .border_1()
-                    .border_color(ca(BORDER_GLASS))
-                    .shadow(glass_shadow())
-                    .occlude()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_STRONG)))
-                    .child(icons::icon(
-                        if fullscreen {
-                            icons::MINIMIZE
-                        } else {
-                            icons::MAXIMIZE
-                        },
-                        19.,
-                        cha(FG_PRIMARY),
-                    ))
-                    .on_click(|_, w, _| w.toggle_fullscreen())
-                    .tip_with_shortcut(
-                        if fullscreen {
-                            tr(TextKey::NavFullscreenExit)
-                        } else {
-                            tr(TextKey::NavFullscreenEnter)
-                        },
-                        "F",
-                    ),
-            )
-            .child(
-                div()
-                    .id("float-profile-btn")
-                    .size(sp(46.))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .bg(glass_nav_bg())
-                    .border_2()
-                    .border_color(if profile_active {
-                        c(active_color.hex())
-                    } else {
-                        ca(BORDER_GLASS)
-                    })
-                    .shadow(glass_shadow())
-                    .occlude()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_STRONG)))
-                    .child(icons::icon(icons::PERSON, 20., cha(FG_PRIMARY)))
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        cx.stop_propagation();
-                        s.dropdown = if s.dropdown == Dropdown::ProfileMenu {
-                            Dropdown::None
-                        } else {
-                            Dropdown::ProfileMenu
-                        };
-                        cx.notify();
-                    }))
-                    .tip(if menu_open {
-                        "Close Account Menu".to_owned()
-                    } else {
-                        format!("{active_name} · Account & Menu")
-                    }),
-            )
-            .when(menu_open, |d| {
-                d.child(self.render_profile_menu(profile_max_h, cx))
-            });
 
         div()
             .absolute()
@@ -288,14 +437,7 @@ impl Session {
             .items_center()
             .justify_between()
             .gap(sp(12.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .child(left_pill),
-            )
+            .child(div().flex_1().min_w_0().flex().items_center().child(self.nav_back_or_logo(page, style, cx)))
             .child(center_slot)
             .child(
                 div()
@@ -304,393 +446,30 @@ impl Session {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .child(right_slot),
+                    .child(self.nav_right_controls(page, fullscreen, style, profile_max_h, cx)),
             )
-    }
-
-    fn render_floating_search_pill(&self, cx: &Context<Self>) -> Div {
-        let focused = self.active_input == ActiveInput::Search;
-        let has_query = !self.input.is_empty();
-        let show_dropdown = self.dropdown == Dropdown::SearchDropdown;
-
-        div()
-            .relative()
-            .w(sp(420.))
-            .max_w(relative(0.56))
-            .min_w_0()
-            .flex_shrink(1.)
-            .child(
-                div()
-                    .id("float-search-pill")
-                    .w_full()
-                    .min_w_0()
-                    .h(sp(46.))
-                    .p(sp(4.))
-                    .rounded_full()
-                    .bg(glass_nav_bg())
-                    .border_1()
-                    .border_color(if focused {
-                        ca(BORDER_ACTIVE)
-                    } else {
-                        ca(BORDER_GLASS)
-                    })
-                    .flex()
-                    .items_center()
-                    .gap(sp(6.))
-                    .shadow(glass_shadow())
-                    .occlude()
-                    .cursor_text()
-                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        cx.stop_propagation();
-                        s.open_search();
-                        cx.notify();
-                    }))
-                    .tip_with_shortcut("Search or paste a stream or add-on link", "Ctrl+K")
-                    .child(
-                        div()
-                            .id("float-search-back")
-                            .size(sp(38.))
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                            .child(icons::icon(icons::CHEVRON_BACK, 18., cha(FG_PRIMARY)))
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                cx.stop_propagation();
-                                s.previous();
-                                cx.notify();
-                            }))
-                            .tip_with_shortcut(tr(TextKey::NavGoBack), "Esc"),
-                    )
-                    .child(self.render_search_text(cx))
-                    .when(has_query, |d| {
-                        d.child(
-                            div()
-                                .id("float-search-clear")
-                                .size(sp(30.))
-                                .flex_shrink_0()
-                                .rounded_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(ca(SURFACE_STRONG)))
-                                .child(icons::icon(icons::CLOSE, 15., cha(FG_SECONDARY)))
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    cx.stop_propagation();
-                                    s.clear_search();
-                                    cx.notify();
-                                }))
-                                .tip("Clear Search"),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id("float-search-submit")
-                            .size(sp(38.))
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .bg(if has_query {
-                                c(ACCENT)
-                            } else {
-                                ca(TRANSPARENT)
-                            })
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(move |s| {
-                                if has_query {
-                                    s.bg(c(ACCENT_HOVER))
-                                } else {
-                                    s.bg(ca(SURFACE_HOVER))
-                                }
-                            })
-                            .child(icons::icon(
-                                icons::SEARCH,
-                                17.,
-                                if has_query {
-                                    cha(FG_PRIMARY)
-                                } else {
-                                    cha(FG_SECONDARY)
-                                },
-                            ))
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                cx.stop_propagation();
-                                if s.input.trim().is_empty() {
-                                    s.open_search();
-                                } else {
-                                    s.submit_search();
-                                }
-                                cx.notify();
-                            }))
-                            .tip(if has_query {
-                                "Submit Search"
-                            } else {
-                                "Focus Search"
-                            }),
-                    ),
-            )
-            .when(show_dropdown, |d| d.child(self.render_search_dropdown(cx)))
     }
 
     fn render_standard_top_bar(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let style = NavStyle::Standard;
         let page = self.screen.page;
         let fullscreen = window.is_fullscreen();
-        let menu_open = self.dropdown == Dropdown::ProfileMenu;
         let profile_max_h = self.profile_menu_max_height(window);
 
-        let left = if matches!(page, Page::Details | Page::Search) {
-            div()
-                .w(sp(84.))
-                .flex_shrink_0()
-                .h_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .id("std-back-btn")
-                        .size(sp(44.))
-                        .rounded(sp(12.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                        .child(icons::icon(icons::CHEVRON_BACK, 22., cha(FG_PRIMARY)))
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.previous();
-                            cx.notify();
-                        }))
-                        .tip_with_shortcut(tr(TextKey::NavGoBack), "Esc"),
-                )
-        } else {
-            div()
-                .w(sp(84.))
-                .flex_shrink_0()
-                .h_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .id("std-logo")
-                        .size(sp(44.))
-                        .rounded(sp(12.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                        .child(icons::icon(icons::BRAND, 34., ch(ACCENT)))
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.navigate(Page::Board);
-                            cx.notify();
-                        }))
-                        .tip_with_shortcut("Go to Board", "1"),
-                )
-        };
+        let left = div()
+            .w(sp(84.))
+            .flex_shrink_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(self.nav_back_or_logo(page, style, cx));
 
         let center = if matches!(page, Page::Addons | Page::Details | Page::UserProfiles) {
             div()
         } else {
-            let focused = self.active_input == ActiveInput::Search;
-            let has_query = !self.input.is_empty();
-            let show_dropdown = self.dropdown == Dropdown::SearchDropdown;
-
-            div()
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .max_w(sp(440.))
-                .mx(sp(12.))
-                .child(
-                    div()
-                        .id("std-search-bar")
-                        .w_full()
-                        .min_w_0()
-                        .h(sp(44.))
-                        .pl(sp(18.))
-                        .pr(sp(5.))
-                        .rounded_full()
-                        .bg(ca(SURFACE))
-                        .border_1()
-                        .border_color(if focused {
-                            ca(BORDER_ACTIVE)
-                        } else {
-                            ca(BORDER_SUBTLE)
-                        })
-                        .flex()
-                        .items_center()
-                        .gap(sp(6.))
-                        .cursor_text()
-                        .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            cx.stop_propagation();
-                            s.open_search();
-                            cx.notify();
-                        }))
-                        .tip_with_shortcut("Search or paste a stream or add-on link", "Ctrl+K")
-                        .child(self.render_search_text(cx))
-                        .when(has_query, |d| {
-                            d.child(
-                                div()
-                                    .id("std-search-clear")
-                                    .size(sp(30.))
-                                    .flex_shrink_0()
-                                    .rounded_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(ca(SURFACE_STRONG)))
-                                    .child(icons::icon(icons::CLOSE, 15., cha(FG_SECONDARY)))
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        cx.stop_propagation();
-                                        s.clear_search();
-                                        cx.notify();
-                                    }))
-                                    .tip("Clear Search"),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id("std-search-submit")
-                                .size(sp(34.))
-                                .flex_shrink_0()
-                                .rounded_full()
-                                .bg(if has_query {
-                                    c(ACCENT)
-                                } else {
-                                    ca(TRANSPARENT)
-                                })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(move |s| {
-                                    if has_query {
-                                        s.bg(c(ACCENT_HOVER))
-                                    } else {
-                                        s.bg(ca(SURFACE_STRONG))
-                                    }
-                                })
-                                .child(icons::icon(
-                                    icons::SEARCH,
-                                    16.,
-                                    if has_query {
-                                        cha(FG_PRIMARY)
-                                    } else {
-                                        cha(FG_SECONDARY)
-                                    },
-                                ))
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    cx.stop_propagation();
-                                    if s.input.trim().is_empty() {
-                                        s.open_search();
-                                    } else {
-                                        s.submit_search();
-                                    }
-                                    cx.notify();
-                                }))
-                                .tip(if has_query {
-                                    "Submit Search"
-                                } else {
-                                    "Open Search"
-                                }),
-                        ),
-                )
-                .when(show_dropdown, |d| d.child(self.render_search_dropdown(cx)))
+            self.nav_search_bar(style, cx)
         };
-
-        let active_profile = self.data.active_profile();
-        let active_color = active_profile.avatar_color;
-        let active_has_pin = active_profile.has_pin();
-        let active_name = active_profile.name.clone();
-        let right = div()
-            .relative()
-            .flex()
-            .items_center()
-            .gap(sp(8.))
-            .pr(sp(16.))
-            .flex_shrink_0()
-            .child(
-                div()
-                    .id("std-fullscreen")
-                    .size(sp(44.))
-                    .flex_shrink_0()
-                    .rounded(sp(12.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                    .child(icons::icon(
-                        if fullscreen {
-                            icons::MINIMIZE
-                        } else {
-                            icons::MAXIMIZE
-                        },
-                        20.,
-                        cha(FG_PRIMARY),
-                    ))
-                    .on_click(|_, w, _| w.toggle_fullscreen())
-                    .tip_with_shortcut(
-                        if fullscreen {
-                            tr(TextKey::NavFullscreenExit)
-                        } else {
-                            tr(TextKey::NavFullscreenEnter)
-                        },
-                        "F",
-                    ),
-            )
-            .child(
-                div()
-                    .id("std-profile-btn")
-                    .px(sp(10.))
-                    .py(sp(8.))
-                    .rounded(sp(12.))
-                    .flex()
-                    .items_center()
-                    .gap(sp(8.))
-                    .cursor_pointer()
-                    .bg(if menu_open {
-                        ca(SURFACE_HOVER)
-                    } else {
-                        ca(TRANSPARENT)
-                    })
-                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                    .child(profile_avatar_circle(
-                        active_color,
-                        32.,
-                        17.,
-                        active_has_pin,
-                        menu_open || self.data.sync_account.is_some(),
-                    ))
-                    .child(icons::icon(icons::CARET_DOWN, 14., cha(FG_SECONDARY)))
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        cx.stop_propagation();
-                        s.dropdown = if s.dropdown == Dropdown::ProfileMenu {
-                            Dropdown::None
-                        } else {
-                            Dropdown::ProfileMenu
-                        };
-                        cx.notify();
-                    }))
-                    .tip(if menu_open {
-                        "Close Account Menu".to_owned()
-                    } else {
-                        format!("{active_name} · Account & Menu")
-                    }),
-            )
-            .when(menu_open, |d| {
-                d.child(self.render_profile_menu(profile_max_h, cx))
-            });
 
         div()
             .absolute()
@@ -703,7 +482,7 @@ impl Session {
             .justify_between()
             .child(left)
             .child(center)
-            .child(right)
+            .child(self.nav_right_controls(page, fullscreen, style, profile_max_h, cx))
     }
 
     pub fn render_standard_side_rail(&self, cx: &Context<Self>) -> Div {
@@ -719,68 +498,20 @@ impl Session {
             .items_center()
             .gap(sp(10.));
 
-        for (idx, (p, label, shortcut, filled_ic, outline_ic)) in [
-            (
-                Page::Board,
-                tr(TextKey::NavBoard),
-                "1",
-                icons::HOME,
-                icons::HOME_OUTLINE,
-            ),
-            (
-                Page::Discover,
-                tr(TextKey::NavDiscover),
-                "2",
-                icons::DISCOVER,
-                icons::DISCOVER_OUTLINE,
-            ),
-            (
-                Page::Library,
-                tr(TextKey::NavLibrary),
-                "3",
-                icons::BOOKMARK,
-                icons::BOOKMARK_OUTLINE,
-            ),
-            (
-                Page::Calendar,
-                tr(TextKey::NavCalendar),
-                "4",
-                icons::CALENDAR,
-                icons::CALENDAR_OUTLINE,
-            ),
-            (
-                Page::Addons,
-                tr(TextKey::NavAddons),
-                "5",
-                icons::ADDONS,
-                icons::ADDONS_OUTLINE,
-            ),
-            (
-                Page::Settings,
-                tr(TextKey::NavSettings),
-                "6",
-                icons::SETTINGS,
-                icons::SETTINGS_OUTLINE,
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let active = page == p || (p == Page::Library && page == Page::ContinueWatching);
+        for (idx, tab) in PRIMARY_NAV_TABS.iter().chain(SECONDARY_RAIL_TABS.iter()).enumerate() {
+            let active = is_tab_active(page, tab.page);
+            let target_page = tab.page;
+            let label = tr(tab.label);
+            let fg = if active { ch(ACCENT) } else { cha(FG_TERTIARY) };
             rail = rail.child(
-                div()
-                    .id(("rail-tab", idx))
+                centered_btn(("rail-tab", idx))
                     .w(sp(66.))
                     .h(sp(62.))
                     .rounded(sp(12.))
-                    .flex()
                     .flex_col()
-                    .items_center()
-                    .justify_center()
                     .gap(sp(5.))
-                    .bg(if active { ca(SURFACE) } else { ca(TRANSPARENT) })
-                    .text_color(if active { ch(ACCENT) } else { cha(FG_TERTIARY) })
-                    .cursor_pointer()
+                    .bg(ca(if active { SURFACE } else { TRANSPARENT }))
+                    .text_color(fg)
                     .hover(move |s| {
                         if active {
                             s.bg(ca(SURFACE_HOVER))
@@ -788,17 +519,13 @@ impl Session {
                             s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
                         }
                     })
-                    .child(icons::icon(
-                        if active { filled_ic } else { outline_ic },
-                        24.,
-                        if active { ch(ACCENT) } else { cha(FG_TERTIARY) },
-                    ))
+                    .child(icons::icon(if active { tab.filled_icon } else { tab.outline_icon }, 24., fg))
                     .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(label))
                     .on_click(cx.listener(move |s, _, _, cx| {
-                        s.navigate(p);
+                        s.navigate(target_page);
                         cx.notify();
                     }))
-                    .tip_with_shortcut(label, shortcut),
+                    .tip_with_shortcut(label, tab.shortcut),
             );
         }
         rail
@@ -811,19 +538,12 @@ impl Session {
         let sync_email = self.data.sync_account.as_ref().map(|a| a.email.clone());
         let signed_in = sync_email.is_some();
         let profile_title = active_profile.name.clone();
-        let profile_subtitle = sync_email
-            .as_ref()
-            .cloned()
-            .unwrap_or_else(|| "Local profile".to_owned());
-        let has_sync = sync_email.is_some();
-        let menu_row = |id: &'static str,
-                        ic: &'static [u8],
-                        label: &'static str,
-                        tooltip: &'static str,
-                        shortcut: Option<&'static str>,
-                        action: SessionAction| {
+        let profile_subtitle = sync_email.unwrap_or_else(|| "Local profile".to_owned());
+
+        let menu_row = |item: ProfileMenuItem| {
+            let action = item.action;
             let el = div()
-                .id(id)
+                .id(item.id)
                 .h(sp(42.))
                 .flex_shrink_0()
                 .px(sp(12.))
@@ -839,7 +559,7 @@ impl Session {
                         .flex_1()
                         .min_w_0()
                         .gap(sp(12.))
-                        .child(icons::icon(ic, 18., cha(FG_SECONDARY)))
+                        .child(icons::icon(item.icon, 18., cha(FG_SECONDARY)))
                         .child(
                             div()
                                 .flex_1()
@@ -848,7 +568,7 @@ impl Session {
                                 .text_sm()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(ca(FG_PRIMARY))
-                                .child(label),
+                                .child(item.label),
                         ),
                 )
                 .on_click(cx.listener(move |s, _, _, cx| {
@@ -857,229 +577,119 @@ impl Session {
                     action(s, cx);
                     cx.notify();
                 }));
-            if let Some(sc) = shortcut {
-                el.tip_with_shortcut(tooltip, sc)
-            } else {
-                el.tip(tooltip)
+            match item.shortcut {
+                Some(sc) => el.tip_with_shortcut(item.tooltip, sc),
+                None => el.tip(item.tooltip),
             }
         };
 
-        let content = column()
-            .gap(sp(4.))
+        let header_card = column()
+            .p(sp(12.)).mb(sp(4.)).rounded(sp(12.)).bg(ca(SURFACE)).gap(sp(10.))
             .child(
-                column()
-                    .p(sp(12.))
-                    .mb(sp(4.))
-                    .rounded(sp(12.))
-                    .bg(ca(SURFACE))
-                    .gap(sp(10.))
+                row().gap(sp(12.))
+                    .child(profile_avatar_circle(active_color, 44., 22., active_has_pin, signed_in))
                     .child(
-                        row()
-                            .gap(sp(12.))
-                            .child(profile_avatar_circle(
-                                active_color,
-                                44.,
-                                22.,
-                                active_has_pin,
-                                signed_in,
-                            ))
-                            .child(
-                                column()
-                                    .gap(sp(2.))
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(ca(FG_PRIMARY))
-                                            .child(profile_title),
-                                    )
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(ca(FG_TERTIARY))
-                                            .child(profile_subtitle),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        row()
-                            .gap(sp(8.))
-                            .child(
-                                div()
-                                    .id("menu-switch-profile")
-                                    .flex_1()
-                                    .h(sp(34.))
-                                    .rounded_full()
-                                    .bg(ca(SURFACE_HOVER))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap(sp(6.))
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(ca(FG_PRIMARY))
-                                    .whitespace_nowrap()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(ca(SURFACE_STRONG)))
-                                    .child("Switch profile")
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        cx.stop_propagation();
-                                        s.dropdown = Dropdown::None;
-                                        s.navigate(Page::UserProfiles);
-                                        cx.notify();
-                                    }))
-                                    .tip("Switch or manage user profiles"),
-                            )
-                            .child(
-                                div()
-                                    .id("menu-auth-btn")
-                                    .flex_1()
-                                    .h(sp(34.))
-                                    .rounded_full()
-                                    .bg(if signed_in {
-                                        ca(SURFACE_HOVER)
-                                    } else {
-                                        c(ACCENT)
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap(sp(6.))
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(ca(FG_PRIMARY))
-                                    .whitespace_nowrap()
-                                    .cursor_pointer()
-                                    .hover(move |s| {
-                                        if signed_in {
-                                            s.bg(ca(SURFACE_STRONG))
-                                        } else {
-                                            s.bg(c(ACCENT_HOVER))
-                                        }
-                                    })
-                                    .child(if signed_in {
-                                        "Log out"
-                                    } else {
-                                        "Log in / Sign up"
-                                    })
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        cx.stop_propagation();
-                                        s.dropdown = Dropdown::None;
-                                        if has_sync {
-                                            s.sign_out_sync();
-                                        } else {
-                                            s.navigate(Page::Settings);
-                                            s.screen.settings_section = SettingsSection::Account;
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .tip(if has_sync {
-                                        "Sign out of Lumenfin Cloud Sync"
-                                    } else {
-                                        "Sign in or create a Lumenfin Sync account"
-                                    }),
-                            ),
+                        column().gap(sp(2.)).flex_1().min_w_0()
+                            .child(div().w_full().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(ca(FG_PRIMARY)).child(profile_title))
+                            .child(div().w_full().min_w_0().truncate().text_xs().text_color(ca(FG_TERTIARY)).child(profile_subtitle)),
                     ),
             )
-            .when(active_has_pin, |d| {
-                d.child(menu_row(
-                    "menu-lock-profile",
-                    icons::LOCK,
-                    "Lock Profile",
-                    "Lock this profile and require PIN",
-                    None,
-                    Box::new(|s, _| s.lock_active_profile_now()),
-                ))
-            })
-            .child(menu_row(
-                "menu-addons",
-                icons::ADDONS_OUTLINE,
-                "Add-ons",
-                "Manage installed and community add-ons",
-                Some("5"),
-                Box::new(|s, _| s.navigate(Page::Addons)),
-            ))
-            .child(menu_row(
-                "menu-settings",
-                icons::SETTINGS_OUTLINE,
-                "Settings",
-                "Open application settings",
-                Some("6"),
-                Box::new(|s, _| s.navigate(Page::Settings)),
-            ))
-            .child(menu_row(
-                "menu-continue",
-                icons::PLAY,
-                "Continue Watching",
-                "View in-progress titles",
-                None,
-                Box::new(|s, _| s.navigate(Page::ContinueWatching)),
-            ))
-            .child(menu_row(
-                "menu-downloads",
-                icons::DOWNLOAD,
-                tr(TextKey::NavDownloads),
-                "View offline downloads",
-                None,
-                Box::new(|s, _| s.navigate(Page::Downloads)),
-            ))
-            .child(menu_row(
-                "menu-play-url",
-                icons::LINK,
-                "Play URL / Magnet link",
-                "Play a stream or magnet URL from clipboard",
-                None,
-                Box::new(|s, cx| {
+            .child(
+                row()
+                    .gap(sp(8.))
+                    .child(
+                        profile_card_pill("menu-switch-profile", "Switch profile", false, cx, |s, _| {
+                            s.navigate(Page::UserProfiles);
+                        })
+                        .tip("Switch or manage user profiles"),
+                    )
+                    .child(
+                        profile_card_pill(
+                            "menu-auth-btn",
+                            if signed_in { "Log out" } else { "Log in / Sign up" },
+                            !signed_in,
+                            cx,
+                            move |s, _| {
+                                if signed_in {
+                                    s.sign_out_sync();
+                                } else {
+                                    s.navigate(Page::Settings);
+                                    s.screen.settings_section = SettingsSection::Account;
+                                }
+                            },
+                        )
+                        .tip(if signed_in {
+                            "Sign out of Lumenfin Cloud Sync"
+                        } else {
+                            "Sign in or create a Lumenfin Sync account"
+                        }),
+                    ),
+            );
+
+        let items = [
+            ProfileMenuItem::new(
+                "menu-addons", icons::ADDONS_OUTLINE, "Add-ons",
+                "Manage installed and community add-ons", Some("5"),
+                |s, _| s.navigate(Page::Addons),
+            ),
+            ProfileMenuItem::new(
+                "menu-settings", icons::SETTINGS_OUTLINE, "Settings",
+                "Open application settings", Some("6"),
+                |s, _| s.navigate(Page::Settings),
+            ),
+            ProfileMenuItem::new(
+                "menu-continue", icons::PLAY, "Continue Watching",
+                "View in-progress titles", None,
+                |s, _| s.navigate(Page::ContinueWatching),
+            ),
+            ProfileMenuItem::new(
+                "menu-downloads", icons::DOWNLOAD, tr(TextKey::NavDownloads),
+                "View offline downloads", None,
+                |s, _| s.navigate(Page::Downloads),
+            ),
+            ProfileMenuItem::new(
+                "menu-play-url", icons::LINK, "Play URL / Magnet link",
+                "Play a stream or magnet URL from clipboard", None,
+                |s, cx| {
                     if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
                         s.play_direct_url(text.trim());
                     } else {
                         s.show_toast("Copy an HTTP/HTTPS stream or magnet URL first.");
                     }
-                }),
-            ))
-            .child(menu_row(
-                "menu-shortcuts",
-                icons::KEYBOARD,
-                "Keyboard Shortcuts",
-                "View keyboard shortcuts",
-                Some("Ctrl+/"),
-                Box::new(|s, _| s.open_modal(Modal::Shortcuts)),
-            ))
-            .child(menu_row(
-                "menu-help",
-                icons::HELP,
-                "Help & Feedback",
-                "Open help, support, and feedback",
-                None,
-                Box::new(|s, _| {
+                },
+            ),
+            ProfileMenuItem::new(
+                "menu-shortcuts", icons::KEYBOARD, "Keyboard Shortcuts",
+                "View keyboard shortcuts", Some("Ctrl+/"),
+                |s, _| s.open_modal(Modal::Shortcuts),
+            ),
+            ProfileMenuItem::new(
+                "menu-help", icons::HELP, "Help & Feedback",
+                "Open help, support, and feedback", None,
+                |s, _| {
                     s.navigate(Page::Settings);
                     s.screen.settings_section = SettingsSection::Help;
-                }),
-            ));
+                },
+            ),
+        ];
+
+        let mut content = column().gap(sp(4.)).child(header_card).when(active_has_pin, |d| {
+            d.child(menu_row(ProfileMenuItem::new(
+                "menu-lock-profile", icons::LOCK, "Lock Profile",
+                "Lock this profile and require PIN", None,
+                |s, _| s.lock_active_profile_now(),
+            )))
+        });
+        for item in items {
+            content = content.child(menu_row(item));
+        }
 
         div()
             .id("profile-menu-dropdown")
-            .absolute()
-            .top(sp(54.))
-            .right_0()
-            .w(sp(296.))
-            .max_h(max_h)
-            .overflow_y_scroll()
-            .p(sp(10.))
-            .rounded(sp(18.))
-            .bg(glass_modal_bg())
-            .border_1()
-            .border_color(ca(BORDER_GLASS))
-            .shadow(glass_shadow_lg())
-            .occlude()
+            .absolute().top(sp(54.)).right_0().w(sp(296.)).max_h(max_h)
+            .overflow_y_scroll().p(sp(10.)).rounded(sp(18.))
+            .bg(glass_modal_bg()).border_1().border_color(ca(BORDER_GLASS))
+            .shadow(glass_shadow_lg()).occlude()
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(content)
     }
