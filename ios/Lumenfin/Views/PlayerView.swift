@@ -58,6 +58,7 @@ public struct PlayerView: View {
     @State private var activeExternalSubtitle: SubtitleTrack?
     @State private var feedbackToast: PlayerFeedbackToast?
     @State private var feedbackDismissTask: Task<Void, Never>?
+    @State private var hasMarkedWatchedThisSession = false
 
     private let quickSpeedPresets: [Float] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
 
@@ -1205,6 +1206,7 @@ public struct PlayerView: View {
             }
         }
         didStopController = false
+        hasMarkedWatchedThisSession = false
         copiedURL = false
         nextEpisodeError = nil
         dismissedNextEpisodePopup = false
@@ -1255,13 +1257,26 @@ public struct PlayerView: View {
                 isSeriesEpisode: isSeriesSession,
                 ended: ended
             )
+            let shouldIncrement = autoWatched && !hasMarkedWatchedThisSession
+            if shouldIncrement {
+                hasMarkedWatchedThisSession = true
+            }
+            let resolvedWatched: Bool?
+            if autoWatched {
+                resolvedWatched = true
+            } else if !hasMarkedWatchedThisSession && position > 1 {
+                resolvedWatched = false
+            } else {
+                resolvedWatched = nil
+            }
             appStore.recordProgress(
                 meta: session.meta,
                 episode: session.episode,
                 stream: session.stream,
                 positionSeconds: position,
                 durationSeconds: duration,
-                watched: autoWatched ? true : nil,
+                watched: resolvedWatched,
+                incrementCompletion: shouldIncrement,
                 immediateSync: ended || autoWatched,
                 lastStream: savedStream
             )
@@ -1286,13 +1301,26 @@ public struct PlayerView: View {
                 isSeriesEpisode: isSeriesPlayback,
                 ended: controller.didEndPlayback
             )
+        let shouldIncrement = autoWatched && !hasMarkedWatchedThisSession
+        if shouldIncrement {
+            hasMarkedWatchedThisSession = true
+        }
+        let resolvedWatched: Bool?
+        if autoWatched {
+            resolvedWatched = true
+        } else if !hasMarkedWatchedThisSession && position > 1 {
+            resolvedWatched = false
+        } else {
+            resolvedWatched = nil
+        }
         store.recordProgress(
             meta: session.meta,
             episode: session.episode,
             stream: session.stream,
             positionSeconds: position,
             durationSeconds: duration,
-            watched: autoWatched ? true : nil,
+            watched: resolvedWatched,
+            incrementCompletion: shouldIncrement,
             immediateSync: true,
             lastStream: SavedStream(from: session.stream)
         )

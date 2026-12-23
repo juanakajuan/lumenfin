@@ -109,6 +109,7 @@ public struct VideoEpisode: Codable, Hashable, Identifiable, Sendable {
     public let released: String?
     public let description: String?
     public let thumbnail: URL?
+    public let runtime: String?
 
     public var shortCode: String {
         if season > 0 || episode > 0 {
@@ -124,7 +125,8 @@ public struct VideoEpisode: Codable, Hashable, Identifiable, Sendable {
         episode: Int,
         released: String? = nil,
         description: String? = nil,
-        thumbnail: URL? = nil
+        thumbnail: URL? = nil,
+        runtime: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -133,6 +135,7 @@ public struct VideoEpisode: Codable, Hashable, Identifiable, Sendable {
         self.released = released
         self.description = description
         self.thumbnail = thumbnail
+        self.runtime = runtime
     }
 }
 
@@ -777,9 +780,15 @@ public struct WatchHistoryEntry: Codable, Hashable, Identifiable, Sendable {
     public var durationSeconds: Double
     public var watched: Bool
     public var timesWatched: Int
+    public var watchPeriods: WatchPeriods?
+    public var episodeRuntime: String?
     public var updatedAt: Date
     public var bingeGroup: String?
     public var lastStream: SavedStream?
+
+    public var completions: Int {
+        max(timesWatched, watched ? 1 : 0)
+    }
 
     public var progress: Double {
         guard durationSeconds > 1 else { return 0 }
@@ -916,6 +925,8 @@ public struct WatchHistoryEntry: Codable, Hashable, Identifiable, Sendable {
         durationSeconds: Double = 0,
         watched: Bool = false,
         timesWatched: Int = 0,
+        watchPeriods: WatchPeriods? = nil,
+        episodeRuntime: String? = nil,
         updatedAt: Date = Date(),
         bingeGroup: String? = nil,
         lastStream: SavedStream? = nil
@@ -930,13 +941,15 @@ public struct WatchHistoryEntry: Codable, Hashable, Identifiable, Sendable {
         self.durationSeconds = durationSeconds
         self.watched = watched
         self.timesWatched = timesWatched
+        self.watchPeriods = watchPeriods
+        self.episodeRuntime = episodeRuntime
         self.updatedAt = updatedAt
         self.bingeGroup = bingeGroup
         self.lastStream = lastStream
     }
 
     private enum CodingKeys: String, CodingKey {
-        case meta, videoId, episodeTitle, episodeThumbnail, season, episode, positionSeconds, durationSeconds, watched, timesWatched, updatedAt, bingeGroup, lastStream
+        case meta, videoId, episodeTitle, episodeThumbnail, season, episode, positionSeconds, durationSeconds, watched, timesWatched, watchPeriods, episodeRuntime, updatedAt, bingeGroup, lastStream
     }
 
     public init(from decoder: Decoder) throws {
@@ -951,6 +964,8 @@ public struct WatchHistoryEntry: Codable, Hashable, Identifiable, Sendable {
         self.durationSeconds = try c.decodeIfPresent(Double.self, forKey: .durationSeconds) ?? 0
         self.watched = try c.decodeIfPresent(Bool.self, forKey: .watched) ?? false
         self.timesWatched = try c.decodeIfPresent(Int.self, forKey: .timesWatched) ?? 0
+        self.watchPeriods = try c.decodeIfPresent(WatchPeriods.self, forKey: .watchPeriods)
+        self.episodeRuntime = try c.decodeIfPresent(String.self, forKey: .episodeRuntime)
         self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
         self.bingeGroup = try c.decodeIfPresent(String.self, forKey: .bingeGroup)
         self.lastStream = try c.decodeIfPresent(SavedStream.self, forKey: .lastStream)

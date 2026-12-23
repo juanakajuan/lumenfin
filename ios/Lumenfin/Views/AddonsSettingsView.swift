@@ -4,6 +4,10 @@ import UIKit
 public struct AddonsSettingsView: View {
     @Environment(AppStore.self) private var store
 
+    private enum SettingsRoute: Hashable {
+        case watchStats
+    }
+
     private enum SyncAuthMode: String, CaseIterable, Identifiable {
         case signIn
         case createAccount
@@ -131,7 +135,7 @@ public struct AddonsSettingsView: View {
     }
 
     private var showProfilesCard: Bool {
-        matchesSearch("profile", "profiles", "pin", "lock", "timeout", "clone", "admin", "switch", "avatar")
+        matchesSearch("profile", "profiles", "pin", "lock", "timeout", "clone", "admin", "switch", "avatar", "watch stats", "rewatch", "stats")
     }
 
     private var showInterfaceCard: Bool {
@@ -278,6 +282,18 @@ public struct AddonsSettingsView: View {
             .sheet(item: $exportedFile) { file in
                 ActivityShareSheet(activityItems: [file.url])
             }
+            .navigationDestination(for: SettingsRoute.self) { route in
+                switch route {
+                case .watchStats:
+                    WatchStatsView()
+                }
+            }
+            .navigationDestination(for: MediaMeta.self) { meta in
+                DetailView(meta: meta)
+            }
+            .navigationDestination(for: DetailRouteTarget.self) { target in
+                DetailView(meta: target.meta, initialEpisodeId: target.initialEpisodeId)
+            }
         }
     }
 
@@ -310,6 +326,28 @@ public struct AddonsSettingsView: View {
             Divider().overlay(LumenfinTheme.borderSubtle)
 
             VStack(alignment: .leading, spacing: 10) {
+                NavigationLink(value: SettingsRoute.watchStats) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "chart.bar.xaxis")
+                            .foregroundStyle(LumenfinTheme.accent)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Watch Stats")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(LumenfinTheme.fgPrimary)
+                            Text("View watch time, rewatches and history for \(store.activeProfile.name)")
+                                .font(.caption)
+                                .foregroundStyle(LumenfinTheme.fgTertiary)
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(LumenfinTheme.fgTertiary)
+                    }
+                    .padding(12)
+                    .groupedCard(cornerRadius: 12)
+                }
+                .buttonStyle(.plain)
+
                 HStack(spacing: 8) {
                     Button {
                         pinSetupProfile = store.activeProfile

@@ -392,6 +392,7 @@ public final class AppStore {
     @ObservationIgnored private var cachedDiscoverCatalogsByKind: [String: [DiscoverCatalogOption]] = [:]
     @ObservationIgnored private var attemptedContinueWatchingHydrationKeys: Set<String> = []
     @ObservationIgnored private var attemptedWatchedHydrationKeys: Set<String> = []
+    @ObservationIgnored private var attemptedWatchStatsHydrationKeys: Set<String> = []
 
     public init() {
         self.addonClient = AddonClient()
@@ -1057,6 +1058,121 @@ public final class AppStore {
         return result
     }
 
+    public var watchStatsEntriesNeedingMetadataHydration: [String] {
+        let seriesWithVideos = seriesKeysWithVideos()
+        var seen = Set<String>()
+        var result: [String] = []
+        for entry in history {
+            guard entry.meta.kind != "local",
+                  entry.completions > 0 || entry.positionSeconds > 0
+            else {
+                continue
+            }
+            let savedKey = WatchlistConstants.savedMetaKey(kind: entry.meta.kind, id: entry.meta.id)
+            let hasVideos = seriesWithVideos.contains(savedKey)
+            let needsWatchedMeta = entry.needsWatchedMetadataHydration(hasSeriesVideos: hasVideos)
+            let needsGenres = entry.meta.genres.isEmpty
+                && (savedMetas[savedKey]?.genres.isEmpty ?? true)
+            guard needsWatchedMeta || needsGenres else { continue }
+            if seen.insert(savedKey).inserted {
+                result.append(savedKey)
+            }
+        }
+        return result
+    }
+
+    public func hydrateWatchStatsMetadataIfNeeded() async {
+        guard !history.isEmpty else { return }
+
+        let initialSeriesWithVideos = seriesKeysWithVideos()
+        var richerFromSaved: [MediaMeta] = []
+        var seenSavedKeys = Set<String>()
+        for entry in history {
+            guard entry.meta.kind != "local",
+                  entry.completions > 0 || entry.positionSeconds > 0
+            else {
+                continue
+            }
+            let savedKey = WatchlistConstants.savedMetaKey(kind: entry.meta.kind, id: entry.meta.id)
+            guard seenSavedKeys.insert(savedKey).inserted,
+                  let saved = savedMetas[savedKey]
+            else {
+                continue
+            }
+            let addsName = entry.meta.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !saved.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let addsPoster = entry.meta.poster == nil && saved.poster != nil
+            let addsGenres = entry.meta.genres.isEmpty && !saved.genres.isEmpty
+            let addsVideos = saved.videos.count > entry.meta.videos.count
+            if addsName || addsPoster || addsGenres || addsVideos {
+                richerFromSaved.append(saved)
+            }
+        }
+        if !richerFromSaved.isEmpty {
+            for saved in richerFromSaved {
+                recordSeriesVideos(for: saved)
+            }
+            enrichHistoryMetadata(with: richerFromSaved)
+        }
+
+        let updatedSeriesWithVideos = seriesKeysWithVideos()
+        var targets: [(kind: String, id: String, key: String)] = []
+        var seenFetchKeys = Set<String>()
+        for entry in history {
+            guard entry.meta.kind != "local",
+                  entry.completions > 0 || entry.positionSeconds > 0
+            else {
+                continue
+            }
+            let savedKey = WatchlistConstants.savedMetaKey(kind: entry.meta.kind, id: entry.meta.id)
+            let hasVideos = updatedSeriesWithVideos.contains(savedKey)
+            let needsWatchedMeta = entry.needsWatchedMetadataHydration(hasSeriesVideos: hasVideos)
+            let needsGenres = entry.meta.genres.isEmpty
+                && (savedMetas[savedKey]?.genres.isEmpty ?? true)
+            guard needsWatchedMeta || needsGenres else { continue }
+            guard seenFetchKeys.insert(savedKey).inserted else { continue }
+            guard !attemptedWatchStatsHydrationKeys.contains(savedKey) else { continue }
+            guard addons.contains(where: { $0.supports(resource: "meta", kind: entry.meta.kind, id: entry.meta.id) }) else {
+                continue
+            }
+            targets.append((kind: entry.meta.kind, id: entry.meta.id, key: savedKey))
+        }
+
+        guard !targets.isEmpty else { return }
+        for target in targets {
+            attemptedWatchStatsHydrationKeys.insert(target.key)
+            if !initialSeriesWithVideos.contains(target.key) {
+                attemptedWatchedHydrationKeys.insert(target.key)
+            }
+        }
+
+        let addonsSnapshot = addons
+        let client = addonClient
+        let fetchedMetas: [MediaMeta] = await targets.concurrentCompactMap(maxConcurrency: 4) { target in
+            let supporting = addonsSnapshot.filter {
+                $0.supports(resource: "meta", kind: target.kind, id: target.id)
+            }
+            for addon in supporting {
+                if let full = try? await client.fetchMeta(
+                    addon: addon,
+                    kind: target.kind,
+                    id: target.id
+                ) {
+                    return full
+                }
+            }
+            return nil
+        }
+
+        if !fetchedMetas.isEmpty {
+            for full in fetchedMetas {
+                enrichStoredMeta(with: full)
+                recordSeriesVideos(for: full, preferIncoming: true)
+            }
+            enrichHistoryMetadata(with: fetchedMetas)
+        }
+    }
+
     public func hydrateWatchedMetadataIfNeeded() async {
         guard !history.isEmpty else { return }
 
@@ -1271,6 +1387,10 @@ public final class AppStore {
                 }
                 if entry.episode == nil && matchedVideo.episode > 0 {
                     entry.episode = matchedVideo.episode
+                    didChange = true
+                }
+                if entry.episodeRuntime == nil, let runtime = matchedVideo.runtime {
+                    entry.episodeRuntime = runtime
                     didChange = true
                 }
             }
@@ -2708,6 +2828,38 @@ public final class AppStore {
         return predecessors.contains { !isEpisodeWatched(for: meta, episode: $0) }
     }
 
+    public func watchStats(
+        sort: WatchSort = .mostRewatched,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> WatchStats {
+        var mergedVideos = seriesVideosCache
+        for (key, videos) in calendarEpisodeCache {
+            if videos.count > (mergedVideos[key]?.count ?? 0) {
+                mergedVideos[key] = videos
+            }
+        }
+        return WatchStats.build(
+            history: history,
+            savedMetas: savedMetas,
+            cachedVideos: mergedVideos,
+            now: now,
+            calendar: calendar,
+            sort: sort
+        )
+    }
+
+    public func titleStats(
+        for meta: MediaMeta,
+        today: CalendarYMD = .today()
+    ) -> TitleStats? {
+        let resolvedVideos = richestVideos(forKind: meta.kind, id: meta.id, base: meta.videos)
+        let effectiveMeta = resolvedVideos.count > meta.videos.count
+            ? Self.replacingVideos(on: meta, with: resolvedVideos)
+            : meta
+        return WatchStats.titleStats(for: effectiveMeta, history: history, today: today)
+    }
+
     public func recordProgress(
         meta: MediaMeta,
         episode: VideoEpisode?,
@@ -2715,27 +2867,35 @@ public final class AppStore {
         positionSeconds: Double,
         durationSeconds: Double,
         watched: Bool? = nil,
+        incrementCompletion: Bool = false,
         immediateSync: Bool = false,
-        lastStream: SavedStream? = nil
+        lastStream: SavedStream? = nil,
+        updatedAt: Date = Date(),
+        calendar: Calendar = .current
     ) {
         let videoId = episode?.id ?? meta.primaryVideoId
         recordSeriesVideos(for: meta)
         let existing = historyEntry(for: meta, videoId: videoId)
+
+        let prevWatched = existing?.watched ?? false
+        let prevTimes = existing?.completions ?? 0
 
         let resolvedWatched: Bool
         let resolvedTimesWatched: Int
         if let watched {
             resolvedWatched = watched
             if watched {
-                resolvedTimesWatched = existing?.watched == true
-                    ? max(existing?.timesWatched ?? 1, 1)
-                    : (existing?.timesWatched ?? 0) + 1
+                if !prevWatched || incrementCompletion {
+                    resolvedTimesWatched = max(prevTimes + 1, 1)
+                } else {
+                    resolvedTimesWatched = max(prevTimes, 1)
+                }
             } else {
-                resolvedTimesWatched = existing?.timesWatched ?? 0
+                resolvedTimesWatched = prevTimes
             }
         } else {
-            resolvedWatched = existing?.watched ?? false
-            resolvedTimesWatched = existing?.timesWatched ?? 0
+            resolvedWatched = prevWatched
+            resolvedTimesWatched = prevTimes
         }
 
         let sanitizedPosition = positionSeconds.isFinite ? max(0, positionSeconds) : 0
@@ -2747,8 +2907,11 @@ public final class AppStore {
         let resolvedEpisodeThumbnail = episode?.thumbnail
             ?? matchedMetaVideo?.thumbnail
             ?? existing?.resolvedEpisodeThumbnail
+        let resolvedEpisodeRuntime = episode?.runtime
+            ?? matchedMetaVideo?.runtime
+            ?? existing?.episodeRuntime
 
-        let entry = WatchHistoryEntry(
+        var entry = WatchHistoryEntry(
             meta: Self.preservingArtwork(meta.slimSummary(), fallback: existing?.meta),
             videoId: videoId,
             episodeTitle: episode?.title ?? matchedMetaVideo?.title ?? existing?.episodeTitle,
@@ -2759,9 +2922,16 @@ public final class AppStore {
             durationSeconds: sanitizedDuration,
             watched: resolvedWatched,
             timesWatched: resolvedTimesWatched,
-            updatedAt: Date(),
+            watchPeriods: nil,
+            episodeRuntime: resolvedEpisodeRuntime,
+            updatedAt: updatedAt,
             bingeGroup: stream.bingeGroup ?? existing?.bingeGroup,
             lastStream: resolvedSavedStream
+        )
+        entry.watchPeriods = entry.updatedWatchPeriods(
+            previous: existing,
+            calendar: calendar,
+            resolvedMeta: meta
         )
 
         var updatedHistory = history
@@ -2793,39 +2963,19 @@ public final class AppStore {
         }
     }
 
-    public func markWatched(meta: MediaMeta, episode: VideoEpisode?, watched: Bool) {
+    public func markWatched(
+        meta: MediaMeta,
+        episode: VideoEpisode?,
+        watched: Bool,
+        updatedAt: Date = Date(),
+        calendar: Calendar = .current
+    ) {
         recordSeriesVideos(for: meta)
         let videoId = episode?.id ?? meta.primaryVideoId
         let existing = episode.flatMap { historyEntry(for: meta, episode: $0) }
             ?? historyEntry(for: meta, videoId: videoId)
 
-        let timesWatched: Int
-        if watched {
-            timesWatched = existing?.watched == true
-                ? max(existing?.timesWatched ?? 1, 1)
-                : (existing?.timesWatched ?? 0) + 1
-        } else {
-            timesWatched = existing?.timesWatched ?? 0
-        }
-
         let matchedMetaVideo = meta.videos.first(where: { $0.id == videoId })
-        let resolvedPositionSeconds = watched ? (existing?.positionSeconds ?? 0) : 0
-        let entry = WatchHistoryEntry(
-            meta: Self.preservingArtwork(meta.slimSummary(), fallback: existing?.meta),
-            videoId: videoId,
-            episodeTitle: episode?.title ?? matchedMetaVideo?.title ?? existing?.episodeTitle,
-            episodeThumbnail: episode?.thumbnail ?? matchedMetaVideo?.thumbnail ?? existing?.resolvedEpisodeThumbnail,
-            season: episode?.season ?? matchedMetaVideo?.season ?? existing?.season,
-            episode: episode?.episode ?? matchedMetaVideo?.episode ?? existing?.episode,
-            positionSeconds: resolvedPositionSeconds,
-            durationSeconds: existing?.durationSeconds ?? 0,
-            watched: watched,
-            timesWatched: timesWatched,
-            updatedAt: Date(),
-            bingeGroup: existing?.bingeGroup,
-            lastStream: existing?.lastStream
-        )
-
         var updatedHistory = history
         updatedHistory.removeAll { item in
             if item.meta.kind == meta.kind && item.meta.id == meta.id && item.videoId == videoId {
@@ -2836,6 +2986,78 @@ public final class AppStore {
             }
             return false
         }
+
+        if !watched && existing?.lastStream == nil {
+            history = updatedHistory
+            pendingRemovedProgress.removeValue(
+                forKey: SyncProgressRecord.progressKey(kind: meta.kind, videoId: videoId)
+            )
+            scheduleSave()
+            if isSyncSignedIn && !meta.kind.isEmpty && meta.kind != "local" && !meta.id.isEmpty && !videoId.isEmpty {
+                let clearRecord = SyncProgressRecord(
+                    kind: meta.kind,
+                    metaId: meta.id,
+                    videoId: videoId,
+                    title: meta.name,
+                    poster: meta.poster?.absoluteString,
+                    positionMs: 0,
+                    durationMs: 0,
+                    watched: false,
+                    timesWatched: 0,
+                    watchPeriods: nil,
+                    updatedAtMs: Self.epochMilliseconds(updatedAt),
+                    removed: false
+                )
+                pushProgressRecordInBackground(clearRecord)
+            }
+            return
+        }
+
+        let prevWatched = existing?.watched ?? false
+        let prevTimes = existing?.completions ?? 0
+        let timesWatched: Int
+        if watched {
+            timesWatched = prevWatched ? max(prevTimes, 1) : prevTimes + 1
+        } else {
+            timesWatched = prevTimes
+        }
+
+        let resolvedPositionSeconds = watched ? (existing?.positionSeconds ?? 0) : 0
+        let resolvedEpisodeRuntime = episode?.runtime
+            ?? matchedMetaVideo?.runtime
+            ?? existing?.episodeRuntime
+
+        var entry = WatchHistoryEntry(
+            meta: Self.preservingArtwork(meta.slimSummary(), fallback: existing?.meta),
+            videoId: videoId,
+            episodeTitle: episode?.title ?? matchedMetaVideo?.title ?? existing?.episodeTitle,
+            episodeThumbnail: episode?.thumbnail ?? matchedMetaVideo?.thumbnail ?? existing?.resolvedEpisodeThumbnail,
+            season: episode?.season ?? matchedMetaVideo?.season ?? existing?.season,
+            episode: episode?.episode ?? matchedMetaVideo?.episode ?? existing?.episode,
+            positionSeconds: resolvedPositionSeconds,
+            durationSeconds: existing?.durationSeconds ?? 0,
+            watched: watched,
+            timesWatched: timesWatched,
+            watchPeriods: nil,
+            episodeRuntime: resolvedEpisodeRuntime,
+            updatedAt: updatedAt,
+            bingeGroup: existing?.bingeGroup,
+            lastStream: existing?.lastStream
+        )
+        if watched {
+            entry.watchPeriods = entry.updatedWatchPeriods(
+                previous: existing,
+                calendar: calendar,
+                resolvedMeta: meta
+            )
+        } else if let existing {
+            entry.watchPeriods = existing.periodsAt(
+                now: updatedAt,
+                calendar: calendar,
+                resolvedMeta: meta
+            )
+        }
+
         updatedHistory.insert(entry, at: 0)
         history = updatedHistory
         pendingRemovedProgress.removeValue(
@@ -2885,10 +3107,16 @@ public final class AppStore {
         markEpisodesBatch(meta: meta, episodes: unwatchedTargets, watched: true)
     }
 
-    private func markEpisodesBatch(meta: MediaMeta, episodes: [VideoEpisode], watched: Bool) {
+    private func markEpisodesBatch(
+        meta: MediaMeta,
+        episodes: [VideoEpisode],
+        watched: Bool,
+        updatedAt: Date = Date(),
+        calendar: Calendar = .current
+    ) {
         recordSeriesVideos(for: meta)
         let slimMeta = meta.slimSummary()
-        let now = Date()
+        let now = updatedAt
         var syncRecords: [SyncProgressRecord] = []
         syncRecords.reserveCapacity(episodes.count)
         let episodeIds = Set(episodes.map(\.id))
@@ -2902,17 +3130,43 @@ public final class AppStore {
             if let existing {
                 existingEntryIdsToRemove.insert(existing.id)
             }
+
+            if !watched && existing?.lastStream == nil {
+                pendingRemovedProgress.removeValue(
+                    forKey: SyncProgressRecord.progressKey(kind: meta.kind, videoId: episode.id)
+                )
+                if !meta.kind.isEmpty && meta.kind != "local" && !meta.id.isEmpty && !episode.id.isEmpty {
+                    syncRecords.append(
+                        SyncProgressRecord(
+                            kind: meta.kind,
+                            metaId: meta.id,
+                            videoId: episode.id,
+                            title: meta.name,
+                            poster: meta.poster?.absoluteString,
+                            positionMs: 0,
+                            durationMs: 0,
+                            watched: false,
+                            timesWatched: 0,
+                            watchPeriods: nil,
+                            updatedAtMs: Self.epochMilliseconds(now),
+                            removed: false
+                        )
+                    )
+                }
+                continue
+            }
+
+            let prevWatched = existing?.watched ?? false
+            let prevTimes = existing?.completions ?? 0
             let timesWatched: Int
             if watched {
-                timesWatched = existing?.watched == true
-                    ? max(existing?.timesWatched ?? 1, 1)
-                    : (existing?.timesWatched ?? 0) + 1
+                timesWatched = prevWatched ? max(prevTimes, 1) : prevTimes + 1
             } else {
-                timesWatched = existing?.timesWatched ?? 0
+                timesWatched = prevTimes
             }
 
             let resolvedPositionSeconds = watched ? (existing?.positionSeconds ?? 0) : 0
-            let entry = WatchHistoryEntry(
+            var entry = WatchHistoryEntry(
                 meta: Self.preservingArtwork(slimMeta, fallback: existing?.meta),
                 videoId: episode.id,
                 episodeTitle: episode.title,
@@ -2923,10 +3177,25 @@ public final class AppStore {
                 durationSeconds: existing?.durationSeconds ?? 0,
                 watched: watched,
                 timesWatched: timesWatched,
+                watchPeriods: nil,
+                episodeRuntime: episode.runtime ?? existing?.episodeRuntime,
                 updatedAt: now,
                 bingeGroup: existing?.bingeGroup,
                 lastStream: existing?.lastStream
             )
+            if watched {
+                entry.watchPeriods = entry.updatedWatchPeriods(
+                    previous: existing,
+                    calendar: calendar,
+                    resolvedMeta: meta
+                )
+            } else if let existing {
+                entry.watchPeriods = existing.periodsAt(
+                    now: now,
+                    calendar: calendar,
+                    resolvedMeta: meta
+                )
+            }
 
             pendingRemovedProgress.removeValue(
                 forKey: SyncProgressRecord.progressKey(kind: entry.meta.kind, videoId: entry.videoId)
@@ -2977,7 +3246,8 @@ public final class AppStore {
             durationMs: Self.secondsToMilliseconds(entry.durationSeconds),
             watched: entry.watched,
             timesWatched: entry.timesWatched,
-            updatedAtMs: Self.epochMilliseconds(Date()),
+            watchPeriods: nil,
+            updatedAtMs: max(Self.epochMilliseconds(Date()), Self.epochMilliseconds(entry.updatedAt) + 1),
             removed: true
         )
         pendingRemovedProgress[tombstone.progressKey] = tombstone
@@ -2992,6 +3262,7 @@ public final class AppStore {
         seriesVideosCache.removeAll()
         attemptedContinueWatchingHydrationKeys.removeAll()
         attemptedWatchedHydrationKeys.removeAll()
+        attemptedWatchStatsHydrationKeys.removeAll()
         saveProfile()
 
         guard !removedEntries.isEmpty else { return }
@@ -3007,7 +3278,8 @@ public final class AppStore {
                 durationMs: Self.secondsToMilliseconds(entry.durationSeconds),
                 watched: entry.watched,
                 timesWatched: entry.timesWatched,
-                updatedAtMs: nowMs,
+                watchPeriods: nil,
+                updatedAtMs: max(nowMs, Self.epochMilliseconds(entry.updatedAt) + 1),
                 removed: true
             )
         }
@@ -4140,6 +4412,7 @@ public final class AppStore {
         if summary.progressUpdated > 0 || summary.listItemsAdded > 0 || summary.listItemsRemoved > 0 {
             attemptedContinueWatchingHydrationKeys.removeAll()
             attemptedWatchedHydrationKeys.removeAll()
+            attemptedWatchStatsHydrationKeys.removeAll()
         }
 
         return summary
@@ -4189,16 +4462,24 @@ public final class AppStore {
         from entry: WatchHistoryEntry,
         removed: Bool
     ) -> SyncProgressRecord {
-        SyncProgressRecord(
+        let saved = savedMeta(kind: entry.meta.kind, id: entry.meta.id)
+        let durationMs: Int64
+        if entry.watched && entry.durationSeconds <= 0 {
+            durationMs = entry.runtimeMs(resolvedMeta: saved)
+        } else {
+            durationMs = Self.secondsToMilliseconds(entry.durationSeconds)
+        }
+        return SyncProgressRecord(
             kind: entry.meta.kind,
             metaId: entry.meta.id,
             videoId: entry.videoId,
             title: entry.meta.name,
             poster: entry.meta.poster?.absoluteString,
             positionMs: Self.secondsToMilliseconds(entry.positionSeconds),
-            durationMs: Self.secondsToMilliseconds(entry.durationSeconds),
+            durationMs: durationMs,
             watched: entry.watched,
             timesWatched: entry.timesWatched,
+            watchPeriods: removed ? nil : entry.watchPeriods,
             updatedAtMs: Self.epochMilliseconds(entry.updatedAt),
             removed: removed
         )
@@ -4272,6 +4553,7 @@ public final class AppStore {
                     && Self.secondsToMilliseconds(existing.durationSeconds) == record.durationMs
                     && existing.watched == record.watched
                     && existing.timesWatched == record.timesWatched
+                    && existing.watchPeriods == record.watchPeriods
 
                 if unchanged {
                     rebuilt.append(existing)
@@ -4291,11 +4573,13 @@ public final class AppStore {
                 existing.durationSeconds = durationSeconds
                 existing.watched = record.watched
                 existing.timesWatched = record.timesWatched
+                existing.watchPeriods = record.watchPeriods
                 existing.updatedAt = updatedAt
                 existing.episodeTitle = existing.episodeTitle ?? matchedVideo?.title
                 existing.episodeThumbnail = existing.resolvedEpisodeThumbnail ?? matchedVideo?.thumbnail
                 existing.season = existing.season ?? matchedVideo?.season ?? parsedEpisode?.season
                 existing.episode = existing.episode ?? matchedVideo?.episode ?? parsedEpisode?.episode
+                existing.episodeRuntime = existing.episodeRuntime ?? matchedVideo?.runtime
                 rebuilt.append(existing)
                 updatedCount += 1
             } else {
@@ -4331,6 +4615,8 @@ public final class AppStore {
                         durationSeconds: durationSeconds,
                         watched: record.watched,
                         timesWatched: record.timesWatched,
+                        watchPeriods: record.watchPeriods,
+                        episodeRuntime: matchedVideo?.runtime,
                         updatedAt: updatedAt,
                         bingeGroup: nil
                     )
@@ -4905,6 +5191,7 @@ public final class AppStore {
         seriesVideosCache = [:]
         attemptedContinueWatchingHydrationKeys.removeAll()
         attemptedWatchedHydrationKeys.removeAll()
+        attemptedWatchStatsHydrationKeys.removeAll()
     }
 
     private func scheduleSave() {

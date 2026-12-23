@@ -109,6 +109,7 @@ public struct SyncProgressRecord: Codable, Hashable, Identifiable, Sendable {
     public let durationMs: Int64
     public let watched: Bool
     public let timesWatched: Int
+    public let watchPeriods: WatchPeriods?
     public let updatedAtMs: Int64
     public let removed: Bool
 
@@ -122,6 +123,7 @@ public struct SyncProgressRecord: Codable, Hashable, Identifiable, Sendable {
         case durationMs = "duration_ms"
         case watched
         case timesWatched = "times_watched"
+        case watchPeriods = "watch_periods"
         case updatedAtMs = "updated_at_ms"
         case removed
     }
@@ -136,6 +138,7 @@ public struct SyncProgressRecord: Codable, Hashable, Identifiable, Sendable {
         durationMs: Int64,
         watched: Bool = false,
         timesWatched: Int = 0,
+        watchPeriods: WatchPeriods? = nil,
         updatedAtMs: Int64,
         removed: Bool = false
     ) {
@@ -148,6 +151,7 @@ public struct SyncProgressRecord: Codable, Hashable, Identifiable, Sendable {
         self.durationMs = max(0, durationMs)
         self.watched = watched
         self.timesWatched = max(0, timesWatched)
+        self.watchPeriods = removed ? nil : watchPeriods
         self.updatedAtMs = max(0, updatedAtMs)
         self.removed = removed
     }
@@ -163,6 +167,9 @@ public struct SyncProgressRecord: Codable, Hashable, Identifiable, Sendable {
         try container.encode(durationMs, forKey: .durationMs)
         try container.encode(watched, forKey: .watched)
         try container.encode(timesWatched, forKey: .timesWatched)
+        if !removed, let watchPeriods {
+            try container.encode(watchPeriods, forKey: .watchPeriods)
+        }
         try container.encode(updatedAtMs, forKey: .updatedAtMs)
         try container.encode(removed, forKey: .removed)
     }
