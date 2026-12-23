@@ -5,6 +5,7 @@ mod discord;
 mod downloads;
 mod engine;
 mod i18n;
+mod mpris;
 mod player;
 mod profiles;
 mod server;
@@ -1335,6 +1336,7 @@ pub enum Message {
     Playback(u64, player::Event),
     SkipSegments(u64, Vec<skip_segments::SkipSegment>),
     DiscordStatus(discord::Status),
+    Mpris(mpris::MprisCommand),
     Art(String, ArtFetchResult),
     SpotlightBackdrop(String, u32, Option<Arc<ui::spotlight::PreparedBackdrop>>),
     SaveError(String),
@@ -1360,12 +1362,133 @@ fn classify_message_for_notify(msg: &Message) -> PlaybackMsgNotifyKind {
             | player::Event::Error(_),
         )
         | Message::SkipSegments(..)
+        | Message::Mpris(_)
         | Message::SaveError(_) => PlaybackMsgNotifyKind::AlwaysNotify,
         Message::SyncProgressPushed(..)
         | Message::DiscordStatus(_)
         | Message::Art(..)
         | Message::HistoryMeta(..) => PlaybackMsgNotifyKind::BackgroundQuiet,
         _ => PlaybackMsgNotifyKind::AlwaysNotify,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum MprisAction {
+    None,
+    Control(player::Control),
+    Controls(Vec<player::Control>),
+    Stop,
+    NextEpisode,
+    PreviousEpisode,
+    SetSpeed(f64),
+    Raise,
+    Quit,
+}
+
+fn resolve_mpris_command(
+    cmd: mpris::MprisCommand,
+    playing: Option<&Entry>,
+    pending_episode: bool,
+    playback_state: &player::PlaybackState,
+) -> MprisAction {
+    use mpris::MprisCommand;
+
+    match cmd {
+        MprisCommand::Play => {
+            if playing.is_some() {
+                MprisAction::Control(player::Control::SetPause(false))
+            } else {
+                MprisAction::None
+            }
+        }
+        MprisCommand::Pause => {
+            if playing.is_some() {
+                MprisAction::Control(player::Control::SetPause(true))
+            } else {
+                MprisAction::None
+            }
+        }
+        MprisCommand::PlayPause => {
+            if playing.is_some() {
+                MprisAction::Control(player::Control::Pause)
+            } else {
+                MprisAction::None
+            }
+        }
+        MprisCommand::Stop => {
+            if playing.is_some() || pending_episode {
+                MprisAction::Stop
+            } else {
+                MprisAction::None
+            }
+        }
+        MprisCommand::Next => {
+            if playing.is_some() {
+                MprisAction::NextEpisode
+            } else {
+                MprisAction::None
+            }
+        }
+        MprisCommand::Previous => {
+            if playing.is_some() {
+                MprisAction::PreviousEpisode
+            } else {
+                MprisAction::None
+            }
+        }
+        MprisCommand::Seek { offset_secs } => {
+            if playing.is_some() && offset_secs.is_finite() && offset_secs != 0.0 {
+                MprisAction::Control(player::Control::SeekRelative(offset_secs))
+            } else {
+                MprisAction::None
+            }
+        }
+        MprisCommand::SetPosition {
+            track_id,
+            position_secs,
+        } => {
+            let Some(entry) = playing else {
+                return MprisAction::None;
+            };
+            if track_id != mpris::track_id_for_entry(entry) {
+                return MprisAction::None;
+            }
+            if !position_secs.is_finite()
+                || position_secs < 0.0
+                || !entry.duration.is_finite()
+                || entry.duration <= 0.0
+                || position_secs > entry.duration
+            {
+                return MprisAction::None;
+            }
+            MprisAction::Control(player::Control::SeekAbsolute(position_secs))
+        }
+        MprisCommand::SetVolume(volume) => {
+            if playing.is_none() || !volume.is_finite() {
+                return MprisAction::None;
+            }
+            let mpv_vol = store::sanitize_volume(volume.max(0.0) * 100.0);
+            if mpv_vol > 0.0 && playback_state.muted {
+                MprisAction::Controls(vec![
+                    player::Control::SetMute(false),
+                    player::Control::SetVolume(mpv_vol),
+                ])
+            } else {
+                MprisAction::Control(player::Control::SetVolume(mpv_vol))
+            }
+        }
+        MprisCommand::SetRate(rate) => {
+            if playing.is_none() || !rate.is_finite() {
+                return MprisAction::None;
+            }
+            if rate <= 0.0 {
+                MprisAction::Control(player::Control::SetPause(true))
+            } else {
+                MprisAction::SetSpeed(rate)
+            }
+        }
+        MprisCommand::Raise => MprisAction::Raise,
+        MprisCommand::Quit => MprisAction::Quit,
     }
 }
 
@@ -1514,6 +1637,7 @@ pub struct Session {
     pub discord_client_id_input: String,
     pub discord_status: discord::Status,
     discord: discord::DiscordPresence,
+    mpris: mpris::MprisService,
     sync_generation: u64,
     last_sync_push_at: Option<Instant>,
     pub calendar_loading: bool,
@@ -1699,6 +1823,8 @@ impl Session {
         }
         cx.spawn(async move |this, cx| {
             while let Ok(first_msg) = rx.recv().await {
+                let mut mpris_raise = false;
+                let mut mpris_quit = false;
                 if this
                     .update(cx, |s, cx| {
                         let vol_gen_before = s.volume_save_gen;
@@ -1709,7 +1835,11 @@ impl Session {
                         let mut should_notify = false;
                         let mut process = |s: &mut Self, msg: Message| {
                             let msg_kind = classify_message_for_notify(&msg);
-                            s.receive(msg);
+                            match msg {
+                                Message::Mpris(mpris::MprisCommand::Raise) => mpris_raise = true,
+                                Message::Mpris(mpris::MprisCommand::Quit) => mpris_quit = true,
+                                other => s.receive(other),
+                            }
                             if s.should_notify_after_receive(
                                 msg_kind,
                                 toast_seq_before,
@@ -1744,6 +1874,29 @@ impl Session {
                     .is_err()
                 {
                     break;
+                }
+                if mpris_quit {
+                    let _ = this.update(cx, |s, _| {
+                        s.shutdown_player();
+                        s.shutdown_mpris();
+                        s.shutdown_discord();
+                        s.shutdown_engine();
+                        let _ = s.profile_saver.flush();
+                    });
+                    cx.update(|cx| {
+                        cx.quit();
+                    });
+                    break;
+                }
+                if mpris_raise {
+                    cx.update(|cx| {
+                        cx.activate(true);
+                        for window in cx.windows() {
+                            let _ = window.update(cx, |_, window, _| {
+                                window.activate_window();
+                            });
+                        }
+                    });
                 }
             }
         })
@@ -1780,6 +1933,10 @@ impl Session {
         let discord = discord::DiscordPresence::new(move |status| {
             let _ = discord_tx.send_blocking(Message::DiscordStatus(status));
         });
+        let mpris_tx = tx.clone();
+        let mpris = mpris::MprisService::new(move |cmd| {
+            let _ = mpris_tx.send_blocking(Message::Mpris(cmd));
+        });
         let initial_sync_url = data
             .sync_account
             .as_ref()
@@ -1806,6 +1963,7 @@ impl Session {
             discord_client_id_input: initial_discord_client_id,
             discord_status: discord::Status::Disabled,
             discord,
+            mpris,
             sync_generation: 0,
             last_sync_push_at: None,
             calendar_loading: false,
@@ -2132,6 +2290,7 @@ impl Session {
             return;
         }
         self.shutdown_player();
+        self.shutdown_mpris();
         self.shutdown_discord();
         self.flush_window_state(window);
         self.shutdown_engine();
@@ -2140,6 +2299,11 @@ impl Session {
             Ok(()) => cx.quit(),
             Err(err) => {
                 self.start_engine();
+                let mpris_tx = self.tx.clone();
+                self.mpris = mpris::MprisService::new(move |cmd| {
+                    let _ = mpris_tx.send_blocking(Message::Mpris(cmd));
+                });
+                self.sync_mpris();
                 self.reconfigure_discord();
                 self.show_toast(format!("Failed to restart Lumenfin: {err}"));
                 cx.notify();
@@ -2274,6 +2438,43 @@ impl Session {
 
     pub fn shutdown_discord(&mut self) {
         self.discord.shutdown();
+    }
+
+    pub fn sync_mpris(&self) {
+        let snapshot = mpris::MprisSnapshot::from_session(
+            self.playing.as_ref(),
+            self.pending_episode.is_some(),
+            &self.playback_state,
+        );
+        self.mpris.update(snapshot);
+    }
+
+    pub fn shutdown_mpris(&mut self) {
+        self.mpris.shutdown();
+    }
+
+    fn handle_mpris_command(&mut self, cmd: mpris::MprisCommand) {
+        match resolve_mpris_command(
+            cmd,
+            self.playing.as_ref(),
+            self.pending_episode.is_some(),
+            &self.playback_state,
+        ) {
+            MprisAction::None | MprisAction::Raise | MprisAction::Quit => {}
+            MprisAction::Control(control) => self.send_control(control),
+            MprisAction::Controls(controls) => {
+                for control in controls {
+                    self.send_control(control);
+                }
+            }
+            MprisAction::Stop => {
+                self.cancel_pending_episode();
+                self.stop_playback();
+            }
+            MprisAction::NextEpisode => self.play_next_episode(),
+            MprisAction::PreviousEpisode => self.play_previous_episode(),
+            MprisAction::SetSpeed(speed) => self.set_playback_speed(speed),
+        }
     }
 
     pub fn sync_window_state(&mut self, window: &Window) -> bool {
@@ -3910,6 +4111,7 @@ impl Session {
         self.toast_timer = None;
         self.cw_context_menu = None;
         self.sync_discord_presence();
+        self.sync_mpris();
     }
 
     fn shutdown_native_video(&mut self) {
@@ -3997,6 +4199,7 @@ impl Session {
         self.pending_episode = None;
         self.screen.autoplay_group = None;
         self.screen.selected = None;
+        self.sync_mpris();
     }
 
     pub fn sync_window_background(&mut self, window: &Window) {
@@ -4219,6 +4422,7 @@ impl Session {
         self.frame_metrics.clear_gap();
         self.playback_state.speed = clamped;
         self.send_control(player::Control::SetSpeed(clamped));
+        self.sync_mpris();
         self.save();
     }
 
@@ -5216,6 +5420,7 @@ impl Session {
                             self.screen.season = ep_season;
                         }
                         playing.meta = loaded.clone();
+                        self.sync_mpris();
                     }
                     if enrich_stored_meta(&mut self.data, &loaded) {
                         self.save();
@@ -5279,6 +5484,7 @@ impl Session {
                 self.skip_segments.set_remote_segments(segments);
             }
             Message::DiscordStatus(status) => self.discord_status = status,
+            Message::Mpris(cmd) => self.handle_mpris_command(cmd),
             Message::SaveError(err) => self.status = err,
             _ => {}
         }
@@ -5288,7 +5494,10 @@ impl Session {
         self.generation = self.generation.wrapping_add(1);
         self.streams_generation = self.streams_generation.wrapping_add(1);
         self.screen = Screen::new(page);
-        self.pending_episode = None;
+        let cleared_pending = self.pending_episode.take().is_some();
+        if cleared_pending {
+            self.sync_mpris();
+        }
         self.status.clear();
         self.toast_seq = self.toast_seq.wrapping_add(1);
         self.toast = None;
@@ -6066,6 +6275,7 @@ impl Session {
             self.send_control(player::Control::SetPause(true));
         }
         self.sync_discord_presence();
+        self.sync_mpris();
     }
 
     fn maybe_finish_pending_episode(&mut self) {
@@ -6082,6 +6292,7 @@ impl Session {
             self.screen.selected = Some((provider, stream));
         } else {
             self.pending_episode = None;
+            self.sync_mpris();
             self.show_toast("No streams found for next episode.");
         }
     }
@@ -6105,6 +6316,7 @@ impl Session {
                 self.pending_episode = Some(PendingEpisodeTransition { meta, video_id });
             }
         }
+        self.sync_mpris();
     }
 
     pub fn play_next_episode(&mut self) {
@@ -6124,6 +6336,23 @@ impl Session {
         self.switch_to_episode(next_meta, next_id, next_season);
     }
 
+    pub fn play_previous_episode(&mut self) {
+        let Some(current) = self.playing.as_ref() else {
+            return;
+        };
+        let Some((prev_meta, prev_id, prev_season)) = current
+            .meta
+            .videos
+            .windows(2)
+            .find(|v| v[1].id == current.video_id)
+            .map(|v| (Arc::new(current.meta.clone()), v[0].id.clone(), v[0].season))
+        else {
+            self.show_toast("No previous episode available.");
+            return;
+        };
+        self.switch_to_episode(prev_meta, prev_id, prev_season);
+    }
+
     fn playback(&mut self, event: player::Event) {
         use player::Event::*;
         match event {
@@ -6141,6 +6370,7 @@ impl Session {
                     }
                     self.sync_discord_presence();
                 }
+                self.sync_mpris();
                 return;
             }
             Stats(stats) => {
@@ -6192,6 +6422,7 @@ impl Session {
                     e.position = pos;
                     self.playing = Some(e);
                     self.sync_discord_presence();
+                    self.sync_mpris();
                     return;
                 }
                 let save = self
@@ -6207,6 +6438,7 @@ impl Session {
                 e.duration = dur;
                 self.playing = Some(e.clone());
                 self.sync_discord_presence();
+                self.sync_mpris();
                 if !save {
                     return;
                 }
@@ -6215,15 +6447,18 @@ impl Session {
                 e.watched = true;
                 e.position = e.duration;
                 self.sync_discord_presence();
+                self.sync_mpris();
             }
             Stopped => {
                 self.sync_discord_presence();
+                self.sync_mpris();
                 if e.duration == 0. {
                     return;
                 }
             }
             Error(err) => {
                 self.sync_discord_presence();
+                self.sync_mpris();
                 self.show_toast(err);
                 return;
             }
@@ -6519,6 +6754,7 @@ fn main() {
                     w.on_window_should_close(cx, move |w, cx| {
                         let _ = close_entity.update(cx, |s, _| {
                             s.shutdown_player();
+                            s.shutdown_mpris();
                             s.shutdown_discord();
                             s.flush_window_state(w);
                             s.shutdown_engine();
@@ -7147,6 +7383,194 @@ mod tests {
         assert_eq!(
             classify_message_for_notify(&Message::SaveError("err".into())),
             PlaybackMsgNotifyKind::AlwaysNotify
+        );
+        assert_eq!(
+            classify_message_for_notify(&Message::Mpris(super::mpris::MprisCommand::Pause)),
+            PlaybackMsgNotifyKind::AlwaysNotify
+        );
+    }
+
+    #[test]
+    fn resolve_mpris_command_maps_playback_controls_and_validates_bounds() {
+        use super::{Entry, Meta, MprisAction, mpris, resolve_mpris_command};
+        use mpris::MprisCommand;
+
+        let entry = Entry {
+            meta: Meta {
+                id: "tt123".into(),
+                kind: "series".into(),
+                name: "Show".into(),
+                ..Default::default()
+            },
+            video_id: "tt123:1:1".into(),
+            position: 30.0,
+            duration: 600.0,
+            watched: false,
+            times_watched: 0,
+            last_stream: None,
+            updated_at: 0,
+        };
+        let track_id = mpris::track_id_for_entry(&entry);
+        let state = player::PlaybackState::default();
+
+        assert_eq!(
+            resolve_mpris_command(MprisCommand::Pause, None, false, &state),
+            MprisAction::None
+        );
+        assert_eq!(
+            resolve_mpris_command(MprisCommand::Play, None, false, &state),
+            MprisAction::None
+        );
+        assert_eq!(
+            resolve_mpris_command(MprisCommand::PlayPause, None, false, &state),
+            MprisAction::None
+        );
+        assert_eq!(
+            resolve_mpris_command(MprisCommand::Stop, None, true, &state),
+            MprisAction::Stop
+        );
+
+        assert_eq!(
+            resolve_mpris_command(MprisCommand::Pause, Some(&entry), false, &state),
+            MprisAction::Control(player::Control::SetPause(true))
+        );
+        assert_eq!(
+            resolve_mpris_command(MprisCommand::Play, Some(&entry), false, &state),
+            MprisAction::Control(player::Control::SetPause(false))
+        );
+        assert_eq!(
+            resolve_mpris_command(MprisCommand::PlayPause, Some(&entry), false, &state),
+            MprisAction::Control(player::Control::Pause)
+        );
+        assert_eq!(
+            resolve_mpris_command(MprisCommand::Stop, Some(&entry), false, &state),
+            MprisAction::Stop
+        );
+        assert_eq!(
+            resolve_mpris_command(MprisCommand::Next, Some(&entry), false, &state),
+            MprisAction::NextEpisode
+        );
+        assert_eq!(
+            resolve_mpris_command(MprisCommand::Previous, Some(&entry), false, &state),
+            MprisAction::PreviousEpisode
+        );
+        assert_eq!(
+            resolve_mpris_command(
+                MprisCommand::Seek { offset_secs: -15.0 },
+                Some(&entry),
+                false,
+                &state,
+            ),
+            MprisAction::Control(player::Control::SeekRelative(-15.0))
+        );
+
+        assert_eq!(
+            resolve_mpris_command(
+                MprisCommand::SetPosition {
+                    track_id: track_id.clone(),
+                    position_secs: 120.0,
+                },
+                Some(&entry),
+                false,
+                &state,
+            ),
+            MprisAction::Control(player::Control::SeekAbsolute(120.0))
+        );
+        assert_eq!(
+            resolve_mpris_command(
+                MprisCommand::SetPosition {
+                    track_id: "/org/lumenfin/track/wrong".into(),
+                    position_secs: 120.0,
+                },
+                Some(&entry),
+                false,
+                &state,
+            ),
+            MprisAction::None
+        );
+        assert_eq!(
+            resolve_mpris_command(
+                MprisCommand::SetPosition {
+                    track_id: track_id.clone(),
+                    position_secs: -1.0,
+                },
+                Some(&entry),
+                false,
+                &state,
+            ),
+            MprisAction::None
+        );
+        assert_eq!(
+            resolve_mpris_command(
+                MprisCommand::SetPosition {
+                    track_id,
+                    position_secs: 601.0,
+                },
+                Some(&entry),
+                false,
+                &state,
+            ),
+            MprisAction::None
+        );
+
+        let muted_state = player::PlaybackState {
+            muted: true,
+            volume: 40.0,
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_mpris_command(
+                MprisCommand::SetVolume(0.75),
+                Some(&entry),
+                false,
+                &muted_state
+            ),
+            MprisAction::Controls(vec![
+                player::Control::SetMute(false),
+                player::Control::SetVolume(75.0),
+            ])
+        );
+        assert_eq!(
+            resolve_mpris_command(
+                MprisCommand::SetVolume(0.0),
+                Some(&entry),
+                false,
+                &muted_state
+            ),
+            MprisAction::Control(player::Control::SetVolume(0.0))
+        );
+        assert_eq!(
+            resolve_mpris_command(MprisCommand::SetVolume(-0.5), Some(&entry), false, &state),
+            MprisAction::Control(player::Control::SetVolume(0.0))
+        );
+        assert_eq!(
+            resolve_mpris_command(MprisCommand::SetVolume(2.0), Some(&entry), false, &state),
+            MprisAction::Control(player::Control::SetVolume(store::VOLUME_MAX))
+        );
+
+        assert_eq!(
+            resolve_mpris_command(MprisCommand::SetRate(0.0), Some(&entry), false, &state),
+            MprisAction::Control(player::Control::SetPause(true))
+        );
+        assert_eq!(
+            resolve_mpris_command(MprisCommand::SetRate(-1.0), Some(&entry), false, &state),
+            MprisAction::Control(player::Control::SetPause(true))
+        );
+        assert_eq!(
+            resolve_mpris_command(MprisCommand::SetRate(1.5), Some(&entry), false, &state),
+            MprisAction::SetSpeed(1.5)
+        );
+        assert_eq!(
+            resolve_mpris_command(MprisCommand::SetRate(f64::NAN), Some(&entry), false, &state),
+            MprisAction::None
+        );
+        assert_eq!(
+            resolve_mpris_command(MprisCommand::Raise, None, false, &state),
+            MprisAction::Raise
+        );
+        assert_eq!(
+            resolve_mpris_command(MprisCommand::Quit, None, false, &state),
+            MprisAction::Quit
         );
     }
 

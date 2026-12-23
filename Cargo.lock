@@ -3799,6 +3799,7 @@ dependencies = [
  "unicode-segmentation",
  "url",
  "wayland-video",
+ "zbus 6.6.0",
 ]
 
 [[package]]
