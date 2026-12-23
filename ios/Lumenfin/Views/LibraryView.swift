@@ -476,9 +476,15 @@ public struct LibraryView: View {
 
     private var typeFilterMenu: some View {
         Menu {
-            Picker("Media type", selection: $selectedKindFilter) {
-                ForEach(availableKindFilters, id: \.self) { kind in
-                    Text(Self.kindLabel(for: kind)).tag(kind)
+            ForEach(availableKindFilters, id: \.self) { kind in
+                Button {
+                    selectedKindFilter = kind
+                } label: {
+                    if effectiveKindFilter == kind {
+                        Label(Self.kindLabel(for: kind), systemImage: "checkmark")
+                    } else {
+                        Text(Self.kindLabel(for: kind))
+                    }
                 }
             }
         } label: {
@@ -491,16 +497,49 @@ public struct LibraryView: View {
     }
 
     private var sortMenu: some View {
-        Menu {
-            Picker("Sort by", selection: $selectedSort) {
-                ForEach(LibrarySort.allCases) { mode in
-                    Text(mode.label).tag(mode)
+        let isWatchFilter = selectedSort == .watched || selectedSort == .notWatched
+        let sortOptions: [LibrarySort] = [.lastAdded, .lastWatched, .timesWatched, .name, .nameReverse]
+        let filterOptions: [LibrarySort] = [.notWatched, .watched]
+        let iconName: String = {
+            switch selectedSort {
+            case .watched: return "checkmark.circle"
+            case .notWatched: return "eye.slash"
+            default: return "arrow.up.arrow.down"
+            }
+        }()
+
+        return Menu {
+            Section("Sort") {
+                ForEach(sortOptions) { mode in
+                    Button {
+                        selectedSort = mode
+                    } label: {
+                        if selectedSort == mode {
+                            Label(mode.label, systemImage: "checkmark")
+                        } else {
+                            Text(mode.label)
+                        }
+                    }
+                }
+            }
+
+            Section("Filter") {
+                ForEach(filterOptions) { mode in
+                    Button {
+                        selectedSort = mode
+                    } label: {
+                        if selectedSort == mode {
+                            Label(mode.label, systemImage: "checkmark")
+                        } else {
+                            Text(mode.label)
+                        }
+                    }
                 }
             }
         } label: {
-            Label(selectedSort.label, systemImage: "arrow.up.arrow.down")
+            Label(selectedSort.label, systemImage: iconName)
         }
-        .lumenfinButton(.secondary, size: .small)
+        .lumenfinButton(isWatchFilter ? .primary : .secondary, size: .small)
     }
 
     @ViewBuilder
@@ -752,13 +791,33 @@ public struct LibraryView: View {
     }
 
     private var emptyFilteredLibraryCard: some View {
-        ContentUnavailableView {
-            Label("No \(Self.kindLabel(for: effectiveKindFilter)) Titles", systemImage: "line.3.horizontal.decrease.circle")
+        let title: String
+        let message: String
+        let icon: String
+        if selectedSort == .watched {
+            title = "No Watched Titles"
+            message = "None of the titles in \(activeListTitle) are marked as watched."
+            icon = "checkmark.circle"
+        } else if selectedSort == .notWatched {
+            title = "No Unwatched Titles"
+            message = "All titles in \(activeListTitle) are already marked as watched."
+            icon = "eye.slash"
+        } else {
+            title = "No \(Self.kindLabel(for: effectiveKindFilter)) Titles"
+            message = "No titles in \(activeListTitle) match the active type filter."
+            icon = "line.3.horizontal.decrease.circle"
+        }
+
+        return ContentUnavailableView {
+            Label(title, systemImage: icon)
         } description: {
-            Text("No titles in \(activeListTitle) match the active type filter.")
+            Text(message)
         } actions: {
             Button("Show All") {
                 selectedKindFilter = "all"
+                if selectedSort == .watched || selectedSort == .notWatched {
+                    selectedSort = .lastAdded
+                }
             }
             .lumenfinButton(.secondary)
             .padding(.top, 4)

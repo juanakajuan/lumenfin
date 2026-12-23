@@ -2122,11 +2122,17 @@ public final class AppStore {
         }
 
         let trimmedFilter = kindFilter?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let filtered: [(meta: MediaMeta, addedAtMs: Int64)]
+        var filtered: [(meta: MediaMeta, addedAtMs: Int64)]
         if let trimmedFilter, !trimmedFilter.isEmpty, trimmedFilter.lowercased() != "all" {
             filtered = baseEntries.filter { $0.meta.kind == trimmedFilter }
         } else {
             filtered = baseEntries
+        }
+
+        if sort == .watched {
+            filtered = filtered.filter { isMediaWatched($0.meta) }
+        } else if sort == .notWatched {
+            filtered = filtered.filter { !isMediaWatched($0.meta) }
         }
 
         guard filtered.count > 1 else { return filtered.map(\.meta) }
@@ -2146,44 +2152,48 @@ public final class AppStore {
 
         case .timesWatched:
             var counts: [String: Int] = [:]
+            var latest: [String: Date] = [:]
             for entry in history {
                 let key = Self.libraryKey(kind: entry.meta.kind, id: entry.meta.id)
-                counts[key, default: 0] += entry.timesWatched
+                counts[key, default: 0] += max(entry.timesWatched, entry.watched ? 1 : 0)
+                latest[key] = max(latest[key] ?? entry.updatedAt, entry.updatedAt)
             }
             return filtered.map { item in
                 let key = Self.libraryKey(kind: item.meta.kind, id: item.meta.id)
-                return (meta: item.meta, times: counts[key] ?? 0)
+                return (
+                    meta: item.meta,
+                    times: counts[key] ?? 0,
+                    date: latest[key] ?? .distantPast,
+                    addedAtMs: item.addedAtMs
+                )
             }.sorted { lhs, rhs in
                 if lhs.times != rhs.times { return lhs.times > rhs.times }
+                if lhs.date != rhs.date { return lhs.date > rhs.date }
+                if lhs.addedAtMs != rhs.addedAtMs { return lhs.addedAtMs > rhs.addedAtMs }
                 return lhs.meta.name.localizedCaseInsensitiveCompare(rhs.meta.name) == .orderedAscending
             }.map(\.meta)
 
-        case .lastWatched, .watched, .notWatched:
-            let groupByWatched = sort != .lastWatched
+        case .lastWatched, .watched:
             var latest: [String: Date] = [:]
-            var watchedVideos: [String: [String: Set<String>]] = [:]
             for entry in history {
                 let key = Self.libraryKey(kind: entry.meta.kind, id: entry.meta.id)
                 latest[key] = max(latest[key] ?? entry.updatedAt, entry.updatedAt)
-                if groupByWatched && entry.watched {
-                    watchedVideos[entry.meta.kind, default: [:]][entry.meta.id, default: []].insert(entry.videoId)
-                }
-            }
-
-            func watched(_ meta: MediaMeta) -> Bool {
-                guard let ids = watchedVideos[meta.kind]?[meta.id] else { return false }
-                if meta.isSeries && !meta.videos.isEmpty {
-                    return Self.releasedEpisodes(for: meta).allSatisfy { ids.contains($0.id) }
-                }
-                return true
             }
 
             return filtered.map { item in
                 let key = Self.libraryKey(kind: item.meta.kind, id: item.meta.id)
-                return (meta: item.meta, date: latest[key] ?? .distantPast, watched: watched(item.meta))
+                return (meta: item.meta, date: latest[key] ?? .distantPast, addedAtMs: item.addedAtMs)
             }.sorted { lhs, rhs in
-                if lhs.watched != rhs.watched { return sort == .watched ? lhs.watched : rhs.watched }
                 if lhs.date != rhs.date { return lhs.date > rhs.date }
+                if lhs.addedAtMs != rhs.addedAtMs { return lhs.addedAtMs > rhs.addedAtMs }
+                return lhs.meta.name.localizedCaseInsensitiveCompare(rhs.meta.name) == .orderedAscending
+            }.map(\.meta)
+
+        case .notWatched:
+            return filtered.sorted { lhs, rhs in
+                if lhs.addedAtMs != rhs.addedAtMs {
+                    return lhs.addedAtMs > rhs.addedAtMs
+                }
                 return lhs.meta.name.localizedCaseInsensitiveCompare(rhs.meta.name) == .orderedAscending
             }.map(\.meta)
         }
@@ -2327,6 +2337,9 @@ public final class AppStore {
             if !released.isEmpty {
                 return released.allSatisfy { isEpisodeWatched(for: meta, episode: $0) }
             }
+        }
+        if meta.isCalendarSeries && cachedContinueWatching.contains(where: { Self.libraryKey(kind: $0.meta.kind, id: $0.meta.id) == mediaKey }) {
+            return false
         }
         return cachedWatchedAnyByMediaKey.contains(mediaKey)
     }

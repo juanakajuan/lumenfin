@@ -541,6 +541,67 @@ final class WatchlistAndSyncTests: XCTestCase {
         XCTAssertEqual(decoded.listItems.count, 1)
         XCTAssertEqual(decoded.listItems.first?.listId, "list_1")
     }
+
+    @MainActor
+    func testWatchedAndNotWatchedFiltersAndWatchSorts() {
+        let profileURL = makeTempProfileURL()
+        defer { try? FileManager.default.removeItem(at: profileURL.deletingLastPathComponent()) }
+        let store = AppStore(profileURL: profileURL)
+
+        let unwatched = makeMovie(id: "tt_u1", name: "Alpha Unwatched")
+        let watchedOnce = makeMovie(id: "tt_w1", name: "Beta Watched")
+        let watchedTwice = makeMovie(id: "tt_w2", name: "Gamma Rewatched")
+
+        store.addToList(WatchlistConstants.favoritesId, meta: unwatched, nowMs: 1_000)
+        store.addToList(WatchlistConstants.favoritesId, meta: watchedOnce, nowMs: 2_000)
+        store.addToList(WatchlistConstants.favoritesId, meta: watchedTwice, nowMs: 3_000)
+
+        store.markWatched(meta: watchedTwice, episode: nil, watched: true)
+        store.recordProgress(
+            meta: watchedTwice,
+            episode: nil,
+            stream: makeStream(),
+            positionSeconds: 7000,
+            durationSeconds: 7000,
+            watched: true
+        )
+        store.markWatched(meta: watchedOnce, episode: nil, watched: true)
+
+        let onlyWatched = store.sortedListMetas(for: .favorites, kindFilter: nil, sort: .watched)
+        XCTAssertEqual(Set(onlyWatched.map(\.id)), Set(["tt_w1", "tt_w2"]))
+        XCTAssertFalse(onlyWatched.contains(where: { $0.id == "tt_u1" }))
+
+        let onlyUnwatched = store.sortedListMetas(for: .favorites, kindFilter: nil, sort: .notWatched)
+        XCTAssertEqual(onlyUnwatched.map(\.id), ["tt_u1"])
+
+        let byLastWatched = store.sortedListMetas(for: .favorites, kindFilter: nil, sort: .lastWatched)
+        XCTAssertEqual(byLastWatched.first?.id, "tt_w1")
+        XCTAssertEqual(byLastWatched.last?.id, "tt_u1")
+
+        let byTimesWatched = store.sortedListMetas(for: .favorites, kindFilter: nil, sort: .timesWatched)
+        XCTAssertEqual(byTimesWatched.last?.id, "tt_u1")
+
+        let singleUnwatched = makeMovie(id: "tt_single", name: "Solo Unwatched")
+        store.addToList(WatchlistConstants.watchLaterId, meta: singleUnwatched, nowMs: 4_000)
+        XCTAssertTrue(store.sortedListMetas(for: .watchLater, kindFilter: nil, sort: .watched).isEmpty)
+        XCTAssertEqual(store.sortedListMetas(for: .watchLater, kindFilter: nil, sort: .notWatched).map(\.id), ["tt_single"])
+
+        let syncedSeries = makeSeries(id: "tt_inprog", name: "In Progress Show")
+        store.markWatched(
+            meta: syncedSeries,
+            episode: makeEpisode(id: "tt_inprog:1:1", season: 1, episode: 1, title: "Ep 1", released: "2026-01-01"),
+            watched: true
+        )
+        store.recordProgress(
+            meta: syncedSeries,
+            episode: makeEpisode(id: "tt_inprog:1:2", season: 1, episode: 2, title: "Ep 2", released: "2026-01-08"),
+            stream: makeStream(),
+            positionSeconds: 300,
+            durationSeconds: 1800,
+            watched: false
+        )
+        XCTAssertFalse(store.isMediaWatched(syncedSeries))
+    }
 }
 
 private final class MockSyncURLProtocol: URLProtocol, @unchecked Sendable {
