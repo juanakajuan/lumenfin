@@ -57,6 +57,7 @@ fn local_push_does_not_skip_another_devices_progress() {
             duration_ms: 120000,
             watched: false,
             times_watched: 0,
+            watch_periods: None,
             updated_at_ms: 1000,
             removed: false,
         };
@@ -306,6 +307,7 @@ fn resolve_mpris_command_maps_playback_controls_and_validates_bounds() {
         duration: 600.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 0,
     };

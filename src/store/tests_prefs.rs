@@ -19,6 +19,7 @@ fn entry(id: &str, position: f64) -> Entry {
         duration: 90.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 0,
     }

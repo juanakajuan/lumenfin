@@ -472,6 +472,7 @@ mod tests {
             duration,
             watched,
             times_watched: u32::from(watched),
+            watch_periods: None,
             last_stream: None,
             updated_at,
         }

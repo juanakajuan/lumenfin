@@ -121,6 +121,22 @@ impl Session {
 
         let logo_node = self.render_details_hero_logo(&meta);
         let facts_row = self.render_details_hero_facts(&meta, seasons, is_series);
+        let stats =
+            crate::store::TitleStats::for_meta(&self.data, &meta, Local::now().date_naive()).map(
+                |stats| {
+                    components::row()
+                        .gap(sp(7.))
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ca(ON_MEDIA_FG_STRONG))
+                        .child(icons::icon(
+                            icons::NETWORK_STATS,
+                            15.,
+                            cha(ON_MEDIA_FG_STRONG),
+                        ))
+                        .child(crate::ui::watch_stats::detail_summary(&stats))
+                },
+            );
         let genres_node = render_details_hero_genres(&meta, cx);
         let synopsis_node = self.render_details_hero_synopsis(&meta, cx);
         let cta_row = self.render_details_hero_actions(
@@ -143,6 +159,7 @@ impl Session {
             .child(logo_node)
             .child(facts_row)
             .children(genres_node)
+            .children(stats)
             .children(synopsis_node)
             .child(cta_row)
     }

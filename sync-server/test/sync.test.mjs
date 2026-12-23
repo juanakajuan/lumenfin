@@ -220,6 +220,26 @@ test("exact timestamp invariant: 29m30s / 30m stays unwatched at exact position_
   assert.equal(pullRes.json.cursor, 1);
   assert.equal(pullRes.json.progress.length, 1);
   assert.deepEqual(pullRes.json.progress[0], exactRecord);
+
+  const updated = {
+    ...exactRecord,
+    updated_at_ms: exactRecord.updated_at_ms + 1,
+    watch_periods: { month_ms: 200_000, year_ms: 900_000 },
+  };
+  for (const watch_periods of [null, {}, { month_ms: -1, year_ms: 2 },
+    { month_ms: 3, year_ms: 2 }, { month_ms: 0, year_ms: 2.5 }]) {
+    const invalid = await harness.request("PUT", "/v1/sync/progress", {
+      token, body: { ...updated, watch_periods },
+    });
+    assert.equal(invalid.status, 400);
+  }
+  const put = await harness.request("PUT", "/v1/sync/progress", { token, body: updated });
+  assert.equal(put.json.cursor, 2);
+  const stale = await harness.request("PUT", "/v1/sync/progress", { token, body: exactRecord });
+  assert.equal(stale.json.applied, false);
+  const delta = await harness.request("GET", "/v1/sync/pull?since=1", { token });
+  assert.equal(delta.json.cursor, 2);
+  assert.deepEqual(delta.json.progress, [updated]);
 });
 
 test("LWW conflict resolution rejects stale writes and accepts newer writes", async (t) => {
@@ -950,6 +970,7 @@ test("clear cloud history tombstones progress for delta pull, preserves library,
           duration_ms: 1_800_000,
           watched: true,
           times_watched: 2,
+          watch_periods: { month_ms: 1200, year_ms: 6000 },
           updated_at_ms: futureSkewMs,
           removed: false,
         },
@@ -1035,6 +1056,7 @@ test("clear cloud history tombstones progress for delta pull, preserves library,
   assert.equal(skewedTombstone.duration_ms, 0);
   assert.equal(skewedTombstone.watched, false);
   assert.equal(skewedTombstone.times_watched, 0);
+  assert.equal(skewedTombstone.watch_periods, undefined);
   assert.equal(skewedTombstone.updated_at_ms, futureSkewMs + 1);
 
   const fullPull = await harness.request("GET", "/v1/sync/pull?since=0", {

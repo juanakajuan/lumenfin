@@ -304,6 +304,7 @@ fn enrich_stored_meta_updates_library_and_history_preserving_entry_state() {
                     duration: 2800.0,
                     watched: false,
                     times_watched: 2,
+                    watch_periods: None,
                     last_stream: Some(saved_stream.clone()),
                     updated_at: 1_700_000_123,
                 },
@@ -314,6 +315,7 @@ fn enrich_stored_meta_updates_library_and_history_preserving_entry_state() {
                     duration: 5000.0,
                     watched: false,
                     times_watched: 0,
+                    watch_periods: None,
                     last_stream: None,
                     updated_at: 1_700_000_000,
                 },
@@ -355,6 +357,7 @@ fn entry_needs_watched_meta_hydration_covers_all_cases() {
         duration: 1800.0,
         watched,
         times_watched: 1,
+        watch_periods: None,
         last_stream: None,
         updated_at: 100,
     };
@@ -441,6 +444,7 @@ fn entry_needs_continue_watching_meta_hydration_covers_all_cases() {
         duration: 1800.0,
         watched,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 100,
     };

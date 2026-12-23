@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS progress (
   duration_ms INTEGER NOT NULL,
   watched INTEGER NOT NULL,
   times_watched INTEGER NOT NULL,
+  watch_month_ms INTEGER,
+  watch_year_ms INTEGER,
   updated_at_ms INTEGER NOT NULL,
   removed INTEGER NOT NULL,
   server_seq INTEGER NOT NULL,

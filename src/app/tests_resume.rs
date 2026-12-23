@@ -117,6 +117,7 @@ fn resolve_continue_watching_resume_handles_saved_local_fallback_and_unwatched_p
         duration: 2400.0,
         watched: true,
         times_watched: 1,
+        watch_periods: None,
         last_stream: None,
         updated_at: 100,
     };
@@ -127,6 +128,7 @@ fn resolve_continue_watching_resume_handles_saved_local_fallback_and_unwatched_p
         duration: 2400.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: Some(saved_with_binge.clone()),
         updated_at: 200,
     };
@@ -157,6 +159,7 @@ fn resolve_continue_watching_resume_handles_saved_local_fallback_and_unwatched_p
         duration: 2400.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: Some(saved_with_binge.clone()),
         updated_at: 200,
     };
@@ -174,6 +177,7 @@ fn resolve_continue_watching_resume_handles_saved_local_fallback_and_unwatched_p
         duration: 2400.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 200,
     };
@@ -210,6 +214,7 @@ fn resolve_continue_watching_resume_handles_saved_local_fallback_and_unwatched_p
         duration: 300.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 300,
     };
@@ -241,6 +246,7 @@ fn resolve_continue_watching_resume_handles_saved_local_fallback_and_unwatched_p
         duration: 300.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 300,
     };
@@ -272,6 +278,7 @@ fn resolve_continue_watching_resume_handles_saved_local_fallback_and_unwatched_p
         duration: 300.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: Some(saved_with_binge),
         updated_at: 300,
     };
@@ -306,6 +313,7 @@ fn apply_playback_watch_completion_marks_once_without_double_incrementing() {
         duration: 2640.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 0,
     };
@@ -354,6 +362,18 @@ fn apply_playback_watch_completion_marks_once_without_double_incrementing() {
     data.record(entry);
     assert_eq!(data.history[0].times_watched, 1);
     assert!(data.history[0].watched);
+
+    let mut replay = data.history[0].clone();
+    replay.watched = false;
+    auto_watch = AutoWatchState::Armed;
+    assert!(apply_playback_watch_completion(
+        &mut replay,
+        &mut auto_watch,
+        false,
+        true
+    ));
+    data.record(replay);
+    assert_eq!(data.history[0].times_watched, 2);
 }
 
 #[test]
@@ -371,6 +391,7 @@ fn apply_playback_watch_completion_respects_suppressed_state() {
         duration: 7200.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 0,
     };
@@ -419,6 +440,7 @@ fn apply_playback_watch_completion_marks_watched_on_next_episode_advance() {
         duration: 2640.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 0,
     };
@@ -485,6 +507,7 @@ fn is_advancing_to_next_episode_checks_adjacent_same_show_episodes() {
         duration: 2640.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 0,
     };
@@ -536,6 +559,7 @@ fn dismiss_continue_watching_history_emits_sync_tombstones() {
             duration: 2800.0,
             watched: false,
             times_watched: 0,
+            watch_periods: None,
             last_stream: None,
             updated_at: 5_000,
         },
@@ -546,6 +570,7 @@ fn dismiss_continue_watching_history_emits_sync_tombstones() {
             duration: 2800.0,
             watched: true,
             times_watched: 1,
+            watch_periods: None,
             last_stream: None,
             updated_at: 6_000,
         },
@@ -556,6 +581,7 @@ fn dismiss_continue_watching_history_emits_sync_tombstones() {
             duration: 900.0,
             watched: false,
             times_watched: 0,
+            watch_periods: None,
             last_stream: None,
             updated_at: 4_000,
         },
@@ -590,6 +616,7 @@ fn dismiss_continue_watching_history_emits_sync_tombstones() {
         duration: 2800.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 5_000,
     });

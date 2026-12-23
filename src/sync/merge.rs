@@ -40,9 +40,14 @@ pub fn entry_to_record(entry: &Entry) -> ProgressRecord {
         title: entry.meta.name.clone(),
         poster: entry.meta.poster.clone(),
         position_ms: secs_to_ms(entry.position),
-        duration_ms: secs_to_ms(entry.duration),
+        duration_ms: if entry.watched && entry.duration == 0.0 {
+            entry.runtime_ms()
+        } else {
+            secs_to_ms(entry.duration)
+        },
         watched: entry.watched,
         times_watched: entry.times_watched,
+        watch_periods: entry.watch_periods,
         updated_at_ms: entry.updated_at,
         removed: false,
     }
@@ -467,6 +472,7 @@ pub fn merge_remote(
             existing.duration = duration;
             existing.watched = rec.watched;
             existing.times_watched = rec.times_watched;
+            existing.watch_periods = rec.watch_periods;
             existing.updated_at = rec.updated_at_ms;
             summary.progress_updated += 1;
         } else {
@@ -487,6 +493,7 @@ pub fn merge_remote(
                 duration,
                 watched: rec.watched,
                 times_watched: rec.times_watched,
+                watch_periods: rec.watch_periods,
                 last_stream: None,
                 updated_at: rec.updated_at_ms,
             });

@@ -32,6 +32,7 @@ fn sample_movie_entry() -> Entry {
         duration: 8160.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 0,
     }
@@ -59,6 +60,7 @@ fn sample_series_entry() -> Entry {
         duration: 2880.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 0,
     }

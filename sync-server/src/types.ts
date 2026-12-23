@@ -100,6 +100,10 @@ export interface ProgressRecord {
   readonly duration_ms: number;
   readonly watched: boolean;
   readonly times_watched: number;
+  readonly watch_periods?: {
+    readonly month_ms: number;
+    readonly year_ms: number;
+  };
   readonly updated_at_ms: number;
   readonly removed: boolean;
 }
@@ -507,6 +511,16 @@ export function parseProgressRecord(
   if (!watched.ok) return watched;
   const timesWatched = parseNonNegativeInt(input, "times_watched");
   if (!timesWatched.ok) return timesWatched;
+  let periods: ProgressRecord["watch_periods"];
+  if (input.watch_periods !== undefined) {
+    if (!isRecord(input.watch_periods)) return fail("watch_periods must be an object");
+    const month = parseNonNegativeInt(input.watch_periods, "month_ms");
+    if (!month.ok) return month;
+    const year = parseNonNegativeInt(input.watch_periods, "year_ms");
+    if (!year.ok) return year;
+    if (month.value > year.value) return fail("month_ms cannot exceed year_ms");
+    periods = { month_ms: month.value, year_ms: year.value };
+  }
   const updatedAtMs = parseNonNegativeInt(input, "updated_at_ms");
   if (!updatedAtMs.ok) return updatedAtMs;
   const removed = parseBoolean(input, "removed");
@@ -522,6 +536,7 @@ export function parseProgressRecord(
     duration_ms: durationMs.value,
     watched: watched.value,
     times_watched: timesWatched.value,
+    ...(periods && !removed.value ? { watch_periods: periods } : {}),
     updated_at_ms: updatedAtMs.value,
     removed: removed.value,
   });

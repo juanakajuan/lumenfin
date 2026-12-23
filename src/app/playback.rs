@@ -471,7 +471,7 @@ impl Session {
         let (start, prev_duration) = existing
             .filter(|e| !e.watched)
             .map_or((0., 0.), |e| (e.position, e.duration));
-        let prev_times = existing.map_or(0, |e| e.times_watched);
+        let prev_times = existing.map_or(0, Entry::completions);
         if let Some(ep_season) = meta.videos.iter().find(|v| v.id == id).map(|v| v.season) {
             self.screen.season = ep_season;
         }
@@ -482,6 +482,7 @@ impl Session {
             duration: prev_duration,
             watched: false,
             times_watched: prev_times,
+            watch_periods: None,
             last_stream: Some(saved_stream),
             updated_at: 0,
         };

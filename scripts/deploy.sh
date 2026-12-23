@@ -234,9 +234,7 @@ deploy_sync() {
     echo "==> Deploying Lumenfin Sync Server..."
     local d1_id="ed5fe164-f3b5-4a5a-a804-5191424238bd"
     if [[ -x sync-server/node_modules/.bin/cf ]]; then
-        local sql
-        sql=$(cat sync-server/schema.sql)
-        (cd sync-server && ./node_modules/.bin/cf d1 query "$d1_id" --sql "$sql" >/dev/null && ./node_modules/.bin/cf deploy)
+        (cd sync-server && bash apply-schema.sh "$d1_id" && ./node_modules/.bin/cf deploy)
         return 0
     fi
 
@@ -255,7 +253,7 @@ deploy_sync() {
         ssh "$sync_host" "bash -lc 'set -euo pipefail; cd ${sync_dir}/.. && git fetch origin main && git merge --ff-only origin/main'"
     fi
 
-    ssh "$sync_host" "bash -lc 'set -euo pipefail; cd ${sync_dir} && sql=\$(cat schema.sql) && ./node_modules/.bin/cf d1 query ${d1_id} --sql \"\$sql\" >/dev/null && ./node_modules/.bin/cf deploy'"
+    ssh "$sync_host" "bash -lc 'set -euo pipefail; cd ${sync_dir} && bash apply-schema.sh ${d1_id} && ./node_modules/.bin/cf deploy'"
 }
 
 if (( deploy_sync_flag == 1 )); then

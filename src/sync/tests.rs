@@ -101,6 +101,7 @@ fn exact_position_roundtrip_preserves_29m30s_and_unwatched_flag() {
         duration: 1800.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 1_700_000_000_000,
     };
@@ -158,6 +159,7 @@ fn lww_merge_preserves_last_stream_and_rich_meta_and_blocks_older_remote() {
         duration: 1800.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: Some(saved_stream.clone()),
         updated_at: 2_000,
     });
@@ -172,6 +174,7 @@ fn lww_merge_preserves_last_stream_and_rich_meta_and_blocks_older_remote() {
         duration_ms: 1_800_000,
         watched: true,
         times_watched: 1,
+        watch_periods: None,
         updated_at_ms: 1_500,
         removed: false,
     };
@@ -197,6 +200,7 @@ fn lww_merge_preserves_last_stream_and_rich_meta_and_blocks_older_remote() {
         duration_ms: 1_800_000,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         updated_at_ms: 3_000,
         removed: false,
     };
@@ -236,6 +240,7 @@ fn merge_sorts_history_descending_and_handles_tombstones() {
             duration_ms: 100_000,
             watched: false,
             times_watched: 0,
+            watch_periods: None,
             updated_at_ms: 1_000,
             removed: false,
         },
@@ -249,6 +254,7 @@ fn merge_sorts_history_descending_and_handles_tombstones() {
             duration_ms: 100_000,
             watched: false,
             times_watched: 0,
+            watch_periods: None,
             updated_at_ms: 5_000,
             removed: false,
         },
@@ -279,6 +285,7 @@ fn merge_sorts_history_descending_and_handles_tombstones() {
         duration_ms: 0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         updated_at_ms: 6_000,
         removed: true,
     }];
@@ -352,6 +359,7 @@ fn http_register_login_push_progress_pull_and_errors() {
         duration_ms: 1_800_000,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         updated_at_ms: 9_000,
         removed: false,
     };
@@ -783,6 +791,7 @@ fn lists_and_list_items_lww_roundtrip_and_legacy_library_fallback() {
             duration_ms: 1_800_000,
             watched: false,
             times_watched: 0,
+            watch_periods: None,
             updated_at_ms: 2_000,
             removed: false,
         }],
@@ -835,6 +844,7 @@ fn lists_and_list_items_lww_roundtrip_and_legacy_library_fallback() {
                 duration_ms: 5_000,
                 watched: true,
                 times_watched: 1,
+                watch_periods: None,
                 updated_at_ms: 2_000,
                 removed: false,
             },
@@ -848,6 +858,7 @@ fn lists_and_list_items_lww_roundtrip_and_legacy_library_fallback() {
                 duration_ms: 1_400_000,
                 watched: false,
                 times_watched: 0,
+                watch_periods: None,
                 updated_at_ms: 2_100,
                 removed: false,
             },
@@ -959,6 +970,7 @@ fn push_batch_chunks_large_payloads_lists_first() {
             duration_ms: 2_000,
             watched: true,
             times_watched: 1,
+            watch_periods: None,
             updated_at_ms: 1_000 + i as i64,
             removed: false,
         })
@@ -1038,6 +1050,7 @@ fn release_notifications_payload_and_lww_merge_roundtrip() {
         duration: 0.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 1_000,
     });

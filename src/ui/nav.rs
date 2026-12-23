@@ -81,7 +81,8 @@ const SECONDARY_RAIL_TABS: [NavTabSpec; 2] = [
 ];
 
 fn is_tab_active(current: Page, tab: Page) -> bool {
-    current == tab || (tab == Page::Library && current == Page::ContinueWatching)
+    current == tab
+        || (tab == Page::Library && matches!(current, Page::ContinueWatching | Page::WatchStats))
 }
 
 fn centered_btn(id: impl Into<ElementId>) -> Stateful<Div> {
@@ -196,7 +197,7 @@ impl Session {
 
     fn nav_back_or_logo(&self, page: Page, style: NavStyle, cx: &Context<Self>) -> Stateful<Div> {
         let is_minimal = style == NavStyle::Minimalistic;
-        if matches!(page, Page::Details | Page::Search) {
+        if matches!(page, Page::Details | Page::Search | Page::WatchStats) {
             nav_icon_button(
                 if is_minimal {
                     "float-back-btn"
@@ -869,6 +870,14 @@ impl Session {
                 "View in-progress titles",
                 None,
                 |s, _| s.navigate(Page::ContinueWatching),
+            ),
+            ProfileMenuItem::new(
+                "menu-watch-stats",
+                icons::NETWORK_STATS,
+                "Watch Stats",
+                "View watch time, rewatches and history for this profile",
+                None,
+                |s, _| s.navigate(Page::WatchStats),
             ),
             ProfileMenuItem::new(
                 "menu-downloads",

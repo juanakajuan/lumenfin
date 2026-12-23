@@ -190,6 +190,8 @@ pub struct Entry {
     pub watched: bool,
     #[serde(default)]
     pub times_watched: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_periods: Option<crate::store::WatchPeriods>,
     #[serde(default)]
     pub last_stream: Option<SavedStream>,
     #[serde(default)]
@@ -512,6 +514,7 @@ impl Data {
                         duration: 0.0,
                         watched: true,
                         times_watched: 1,
+                        watch_periods: None,
                         last_stream: None,
                         updated_at: now_ms,
                     });
@@ -525,6 +528,7 @@ impl Data {
                 if let Some(entry) = self.history.iter_mut().find(|e| {
                     e.meta.kind == meta.kind && e.video_id == *vid && e.last_stream.is_some()
                 }) {
+                    entry.watch_periods = Some(entry.periods_at(now_ms));
                     entry.watched = false;
                     entry.position = 0.0;
                     entry.updated_at = now_ms;
@@ -547,6 +551,7 @@ impl Data {
                         duration_ms: 0,
                         watched: false,
                         times_watched: 0,
+                        watch_periods: None,
                         updated_at_ms: now_ms,
                         removed: false,
                     });
@@ -560,15 +565,18 @@ impl Data {
         if entry.updated_at <= 0 {
             entry.updated_at = chrono::Utc::now().timestamp_millis();
         }
-        let (prev_watched, prev_times) =
-            if let Some(old) = self.history_entry(&entry.meta.kind, &entry.video_id) {
-                if entry.last_stream.is_none() {
-                    entry.last_stream = old.last_stream.clone();
-                }
-                (old.watched, old.times_watched)
-            } else {
-                (false, 0)
-            };
+        let previous = self.history_entry(&entry.meta.kind, &entry.video_id);
+        let (prev_watched, prev_times) = if let Some(old) = previous {
+            if entry.last_stream.is_none() {
+                entry.last_stream = old.last_stream.clone();
+            }
+            if entry.duration == 0.0 {
+                entry.duration = old.duration;
+            }
+            (old.watched, old.completions())
+        } else {
+            (false, 0)
+        };
         entry.times_watched = if entry.watched {
             if !prev_watched || entry.times_watched > prev_times {
                 prev_times.saturating_add(1).max(entry.times_watched).max(1)
@@ -578,6 +586,7 @@ impl Data {
         } else {
             prev_times.max(entry.times_watched)
         };
+        entry.update_watch_periods(previous);
         self.history
             .retain(|old| old.meta.kind != entry.meta.kind || old.video_id != entry.video_id);
         self.history.insert(0, entry);

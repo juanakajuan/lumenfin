@@ -28,6 +28,8 @@ pub struct ProgressRecord {
     pub watched: bool,
     #[serde(default)]
     pub times_watched: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_periods: Option<crate::store::WatchPeriods>,
     pub updated_at_ms: i64,
     #[serde(default)]
     pub removed: bool,

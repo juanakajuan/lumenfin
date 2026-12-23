@@ -773,6 +773,7 @@ mod tests {
             duration: 120.0,
             watched: false,
             times_watched: 0,
+            watch_periods: None,
             last_stream: None,
             updated_at: 1_700_000_000_500,
         });

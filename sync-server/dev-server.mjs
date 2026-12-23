@@ -19,6 +19,9 @@ class PayloadTooLargeError extends Error {
 export function createSqliteD1(dbPath = ":memory:") {
   const sqlite = new DatabaseSync(dbPath);
   sqlite.exec(SCHEMA_SQL);
+  if (!sqlite.prepare("SELECT 1 FROM pragma_table_info('progress') WHERE name = 'watch_month_ms'").get()) {
+    sqlite.exec(readFileSync(join(__dirname, "migrations/0001_watch_periods.sql"), "utf8"));
+  }
 
   const d1 = {
     prepare(query) {

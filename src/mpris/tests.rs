@@ -57,6 +57,7 @@ fn sample_entry(meta: Meta, video_id: &str, position: f64, duration: f64) -> Ent
         duration,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 0,
     }

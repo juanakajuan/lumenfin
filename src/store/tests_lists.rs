@@ -207,6 +207,7 @@ fn smart_migration_routes_legacy_library_to_lists_and_local_files_and_is_idempot
         duration: 1800.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 4_000,
     });
@@ -217,6 +218,7 @@ fn smart_migration_routes_legacy_library_to_lists_and_local_files_and_is_idempot
         duration: 7200.0,
         watched: true,
         times_watched: 1,
+        watch_periods: None,
         last_stream: None,
         updated_at: 6_000,
     });
@@ -548,6 +550,7 @@ fn calendar_series_combines_following_and_continue_watching_without_duplicates()
         duration: 1800.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 2_000,
     });
@@ -558,6 +561,7 @@ fn calendar_series_combines_following_and_continue_watching_without_duplicates()
         duration: 1800.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 2_100,
     });
@@ -568,6 +572,7 @@ fn calendar_series_combines_following_and_continue_watching_without_duplicates()
         duration: 1800.0,
         watched: true,
         times_watched: 1,
+        watch_periods: None,
         last_stream: None,
         updated_at: 2_200,
     });

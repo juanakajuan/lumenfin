@@ -266,6 +266,12 @@ function decodeProgressRow(raw: unknown): ProgressRecord {
     duration_ms: readNumber(raw, "duration_ms"),
     watched: readBoolInt(raw, "watched"),
     times_watched: readNumber(raw, "times_watched"),
+    ...(raw.watch_month_ms == null ? {} : {
+      watch_periods: {
+        month_ms: readNumber(raw, "watch_month_ms"),
+        year_ms: readNumber(raw, "watch_year_ms"),
+      },
+    }),
     updated_at_ms: readNumber(raw, "updated_at_ms"),
     removed: readBoolInt(raw, "removed"),
   };
@@ -352,6 +358,8 @@ const PROGRESS_SPEC: CompiledSyncTableSpec<ProgressRecord> =
       "duration_ms",
       "watched",
       "times_watched",
+      "watch_month_ms",
+      "watch_year_ms",
       "updated_at_ms",
       "removed",
     ],
@@ -366,6 +374,8 @@ const PROGRESS_SPEC: CompiledSyncTableSpec<ProgressRecord> =
       record.duration_ms,
       record.watched ? 1 : 0,
       record.times_watched,
+      record.watch_periods?.month_ms ?? null,
+      record.watch_periods?.year_ms ?? null,
       record.updated_at_ms,
       record.removed ? 1 : 0,
     ],
@@ -1023,6 +1033,8 @@ export class D1SyncDatabase implements SyncDatabase {
                duration_ms = 0,
                watched = 0,
                times_watched = 0,
+               watch_month_ms = NULL,
+               watch_year_ms = NULL,
                updated_at_ms = MAX(updated_at_ms + 1, ?),
                server_seq = (
                  SELECT t.next_seq

@@ -17,6 +17,7 @@ fn entry(id: &str, position: f64) -> Entry {
         duration: 90.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 0,
     }
@@ -168,6 +169,7 @@ fn times_watched_increments_on_rewatch_and_deserializes_legacy_entries() {
         duration: 7200.0,
         watched,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 0,
     };
@@ -409,6 +411,7 @@ fn set_videos_watched_preserves_last_stream_and_emits_sync_records() {
         duration: 1800.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: Some(saved_stream.clone()),
         updated_at: 1_000,
     });
@@ -555,6 +558,7 @@ fn read_promotes_legacy_completed_history_entries_across_profiles_preserving_upd
         duration: 7200.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 1_700_000_001_000,
     });
@@ -565,6 +569,7 @@ fn read_promotes_legacy_completed_history_entries_across_profiles_preserving_upd
         duration: 3000.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 1_700_000_002_000,
     });
@@ -582,6 +587,7 @@ fn read_promotes_legacy_completed_history_entries_across_profiles_preserving_upd
         duration: 2640.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 1_700_000_003_000,
     });
@@ -592,6 +598,7 @@ fn read_promotes_legacy_completed_history_entries_across_profiles_preserving_upd
         duration: 7200.0,
         watched: false,
         times_watched: 0,
+        watch_periods: None,
         last_stream: None,
         updated_at: 1_700_000_004_000,
     });

@@ -17,6 +17,7 @@ struct LibraryRow {
 
 enum WatchlistToolbarAction {
     Calendar,
+    WatchStats,
     CustomList(String),
     AddLocalFiles,
     None,
@@ -73,7 +74,7 @@ impl WatchlistViewSpec {
                 empty_subtitle: "Movies and series you finish watching or mark as watched will appear here.".to_owned(),
                 removed_toast: String::new(),
                 invalidates_calendar: false,
-                toolbar_action: WatchlistToolbarAction::None,
+                toolbar_action: WatchlistToolbarAction::WatchStats,
             },
             WatchlistView::Custom(list_id) => {
                 let list_name = data.custom_list_by_id(list_id).map(|l| l.name.as_str());
@@ -724,6 +725,13 @@ impl Session {
             .child(sort_chips);
 
         let toolbar_right: Option<Div> = match &spec.toolbar_action {
+            WatchlistToolbarAction::WatchStats => Some(row().child(surface_pill_btn(
+                "wl-watch-stats",
+                Some(icons::NETWORK_STATS),
+                "Watch Stats",
+                cx,
+                |s, _| s.navigate(Page::WatchStats),
+            ))),
             WatchlistToolbarAction::Calendar => Some(
                 row().flex_shrink_0().gap(sp(8.)).child(
                     surface_pill_btn(

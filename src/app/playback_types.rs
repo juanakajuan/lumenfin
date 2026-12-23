@@ -479,6 +479,7 @@ pub(super) fn apply_playback_watch_completion(
         && entry.should_auto_mark_watched(advancing_next, ended)
     {
         entry.watched = true;
+        entry.times_watched = entry.times_watched.saturating_add(1);
         *auto_watch = AutoWatchState::Marked;
         return true;
     }

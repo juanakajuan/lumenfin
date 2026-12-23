@@ -341,6 +341,7 @@ mod tests {
             duration: 3000.,
             watched,
             times_watched: u32::from(watched),
+            watch_periods: None,
             last_stream: None,
             updated_at: 0,
         }
@@ -675,6 +676,7 @@ mod tests {
             duration: 1800.0,
             watched: true,
             times_watched: 1,
+            watch_periods: None,
             last_stream: None,
             updated_at: 0,
         }];

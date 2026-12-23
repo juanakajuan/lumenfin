@@ -4,6 +4,7 @@ mod model;
 mod persistence;
 mod prefs;
 mod profiles;
+mod watch_stats;
 
 #[cfg(test)]
 mod tests_history;
@@ -21,3 +22,4 @@ pub use model::*;
 pub use persistence::*;
 pub(crate) use prefs::normalize_css_hex;
 pub use prefs::*;
+pub use watch_stats::*;

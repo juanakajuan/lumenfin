@@ -11,6 +11,7 @@ pub mod player;
 pub(crate) mod search;
 pub(crate) mod spotlight;
 pub mod theme;
+mod watch_stats;
 
 use crate::{ActiveInput, Dropdown, Modal, Page, Session, player::Control, store::NavStyle};
 use components::TooltipExt;
@@ -150,6 +151,7 @@ impl Render for Session {
                 cx,
             ),
             Page::Discover => self.render_discover(discover_grid, cx),
+            Page::WatchStats => self.render_watch_stats(content_width, cx),
             Page::Library => self.render_library(false, library_grid, cx),
             Page::ContinueWatching => self.render_library(true, library_cw, cx),
             Page::Calendar => self.render_calendar(content_width, content_height, cx),

@@ -23,6 +23,7 @@ struct EpisodeCardCtx<'a> {
     meta: &'a Arc<Meta>,
     enrichment: Option<&'a DetailsEnrichment>,
     watch_states: &'a HashMap<String, EpisodeWatchState>,
+    completions: HashMap<String, u32>,
     active_video_id: &'a str,
     blur_unwatched: bool,
     today: NaiveDate,
@@ -569,6 +570,13 @@ impl Session {
             meta: &meta,
             enrichment,
             watch_states,
+            completions: self
+                .data
+                .history
+                .iter()
+                .filter(|entry| entry.meta.kind == meta.kind && entry.meta.id == meta.id)
+                .map(|entry| (entry.video_id.clone(), entry.completions()))
+                .collect(),
             active_video_id: &active_video_id,
             blur_unwatched,
             today,
@@ -729,6 +737,11 @@ impl Session {
             None
         };
 
+        let watches = ctx.completions.get(&ep.id).copied().unwrap_or_default();
+        let mut code = format!("S{} E{}", ep.season, ep.episode);
+        if watches > 0 {
+            code.push_str(&format!("  ·  Watched {watches}×"));
+        }
         let code_pill = div().flex().child(
             div()
                 .px(sp(7.))
@@ -740,7 +753,7 @@ impl Session {
                 .text_size(sp(11.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ca(ON_MEDIA_FG_STRONG))
-                .child(format!("S{} E{}", ep.season, ep.episode)),
+                .child(code),
         );
 
         let footer_left = components::row()

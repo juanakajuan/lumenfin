@@ -151,6 +151,7 @@ pub(super) fn dismiss_continue_watching_history(
             {
                 let mut record = sync::entry_to_record(&entry);
                 record.removed = true;
+                record.watch_periods = None;
                 record.updated_at_ms = now_ms.max(entry.updated_at.saturating_add(1));
                 tombstones.push(record);
             }
@@ -222,32 +223,45 @@ impl Session {
                     let has_series_videos = series_with_videos
                         .contains(&(entry.meta.kind.as_str(), entry.meta.id.as_str()));
                     entry_needs_watched_meta_hydration(entry, has_series_videos)
+                        || (self.screen.page == Page::WatchStats
+                            && entry.meta.local.is_none()
+                            && (entry.completions() > 0 || entry.position > 0.)
+                            && entry.meta.genres.is_empty()
+                            && self
+                                .data
+                                .saved_meta(&entry.meta.kind, &entry.meta.id)
+                                .is_none_or(|saved| saved.genres.is_empty()))
                 })
                 .filter(|entry| seen.insert((entry.meta.kind.as_str(), entry.meta.id.as_str())))
                 .map(|entry| (entry.meta.kind.clone(), entry.meta.id.clone()))
                 .collect()
         };
 
-        for (kind, id) in to_fetch {
-            if !self
-                .data
-                .addons
-                .iter()
-                .any(|a| a.supports("meta", &kind, &id))
-            {
-                continue;
-            }
-            if !self
-                .hydrated_watched_meta
-                .insert((kind.clone(), id.clone()))
-            {
-                continue;
-            }
+        let pending: Vec<_> = to_fetch
+            .into_iter()
+            .filter(|(kind, id)| {
+                self.data
+                    .addons
+                    .iter()
+                    .any(|a| a.supports("meta", kind, id))
+                    && self
+                        .hydrated_watched_meta
+                        .insert((kind.clone(), id.clone()))
+            })
+            .collect();
+        for batch in pending.chunks(pending.len().div_ceil(4).max(1)) {
+            let batch = batch.to_vec();
             let addons = self.data.addons.clone();
             let tx = self.tx.clone();
             thread::spawn(move || {
-                if let Ok(meta) = fetch_meta_from_addons(&addons, &kind, &id) {
-                    let _ = tx.send_blocking(Message::HistoryMeta(Box::new(meta)));
+                for (kind, id) in batch {
+                    if let Ok(meta) = fetch_meta_from_addons(&addons, &kind, &id)
+                        && tx
+                            .send_blocking(Message::HistoryMeta(Box::new(meta)))
+                            .is_err()
+                    {
+                        break;
+                    }
                 }
             });
         }
@@ -528,7 +542,7 @@ impl Session {
             self.nav_history.record(self.screen.clone());
         }
         self.load_page(page);
-        if page == Page::Library && self.data.sync_account.is_some() {
+        if matches!(page, Page::Library | Page::WatchStats) && self.data.sync_account.is_some() {
             self.sync_pull_background();
         }
     }
