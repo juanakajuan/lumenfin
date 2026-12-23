@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 import { createSqliteD1, startDevServer } from "../dev-server.mjs";
@@ -174,6 +177,38 @@ test("auth lifecycle: register, duplicate, mismatch, login, wrong password, me, 
   assert.equal(meExpired.status, 401);
 });
 
+test("watch period migration preserves legacy progress and tolerates repeated opens", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "lumenfin-stats-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "history.db");
+  const legacy = createSqliteD1(file);
+  try {
+    await legacy.d1.prepare("ALTER TABLE progress DROP COLUMN watch_month_ms").run();
+    await legacy.d1.prepare("ALTER TABLE progress DROP COLUMN watch_year_ms").run();
+    await legacy.d1.prepare(
+      "INSERT INTO accounts VALUES ('a', 'test@example.org', 'test', 1, 1)",
+    ).run();
+    await legacy.d1.prepare(
+      "INSERT INTO progress VALUES ('a', 'movie', 'm', 'm', 'Title', NULL, 10, 200, 0, 1, 100, 0, 1)",
+    ).run();
+  } finally {
+    legacy.close();
+  }
+  for (let i = 0; i < 2; i++) {
+    const upgraded = createSqliteD1(file);
+    try {
+      const pull = await new D1SyncDatabase(upgraded.d1).pullSince("a", 0);
+      assert.equal(pull.cursor, 1);
+      assert.equal(pull.progress.length, 1);
+      assert.equal(pull.progress[0].times_watched, 1);
+      assert.equal(pull.progress[0].position_ms, 10);
+      assert.equal(pull.progress[0].watch_periods, undefined);
+    } finally {
+      upgraded.close();
+    }
+  }
+});
+
 test("exact timestamp invariant: 29m30s / 30m stays unwatched at exact position_ms", async (t) => {
   const harness = createTestHarness();
   t.after(() => harness.close());
@@ -226,10 +261,16 @@ test("exact timestamp invariant: 29m30s / 30m stays unwatched at exact position_
     updated_at_ms: exactRecord.updated_at_ms + 1,
     watch_periods: { month_ms: 200_000, year_ms: 900_000 },
   };
-  for (const watch_periods of [null, {}, { month_ms: -1, year_ms: 2 },
-    { month_ms: 3, year_ms: 2 }, { month_ms: 0, year_ms: 2.5 }]) {
+  for (const watch_periods of [
+    null,
+    {},
+    { month_ms: -1, year_ms: 2 },
+    { month_ms: 3, year_ms: 2 },
+    { month_ms: 0, year_ms: 2.5 },
+  ]) {
     const invalid = await harness.request("PUT", "/v1/sync/progress", {
-      token, body: { ...updated, watch_periods },
+      token,
+      body: { ...updated, watch_periods },
     });
     assert.equal(invalid.status, 400);
   }

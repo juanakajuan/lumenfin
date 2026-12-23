@@ -244,19 +244,26 @@ impl<'a> WatchStats<'a> {
         let mut kinds = [("Movies", 0u64), ("Series", 0), ("Anime", 0), ("Other", 0)];
         let mut genres = HashMap::new();
         for ((kind, id), entries) in groups {
-            let meta = entries
+            let candidates = entries
                 .iter()
-                .map(|e| &e.meta)
-                .chain(data.saved_meta(kind, id))
-                .max_by_key(|m| {
+                .map(|e| (&e.meta, e.updated_at, e.video_id.as_str()))
+                .chain(data.saved_meta(kind, id).map(|m| (m, 0, "")));
+            let (meta, _, _) = candidates
+                .clone()
+                .max_by_key(|(m, updated_at, video)| {
                     (
                         m.videos.len(),
-                        !m.genres.is_empty(),
                         !m.name.is_empty(),
                         m.poster.is_some(),
+                        *updated_at,
+                        *video,
                     )
                 })
                 .expect("a title group has at least one entry");
+            let genre_source = candidates
+                .filter(|(m, _, _)| !m.genres.is_empty())
+                .max_by_key(|(_, updated_at, video)| (*updated_at, *video))
+                .map_or(meta, |(m, _, _)| m);
             let title = TitleStats::from_entries(meta, &entries, now.date_naive());
             if title.episodic {
                 stats.episodes += title.completions;
@@ -272,7 +279,7 @@ impl<'a> WatchStats<'a> {
             kinds[index].1 = kinds[index].1.saturating_add(title.time_ms);
             stats.total_ms = stats.total_ms.saturating_add(title.time_ms);
             let mut seen = HashSet::new();
-            for genre in meta
+            for genre in genre_source
                 .genres
                 .iter()
                 .map(|g| g.trim())
@@ -458,6 +465,31 @@ mod tests {
         assert_eq!(stats.titles[0].0.name, "Movie");
         let later = TitleStats::for_meta(&data, &show, date(2027, 3).date_naive()).unwrap();
         assert_eq!(later.series_runs, Some(0));
+    }
+
+    #[test]
+    fn slim_synced_entries_use_saved_genres_and_latest_video_progress() {
+        let mut data = Data::default();
+        let mut entry = movie(1, 0.);
+        entry.meta.kind = "anime".into();
+        entry.meta.genres.clear();
+        entry.meta.videos.push(Video {
+            id: "m".into(),
+            ..Video::default()
+        });
+        let mut saved = entry.meta.clone();
+        saved.genres = vec!["Adventure".into()];
+        saved.videos.clear();
+        data.upsert_saved_meta(saved);
+        let mut stale = entry.clone();
+        stale.updated_at -= 1;
+        stale.times_watched = 5;
+        data.history = vec![stale, entry];
+        let stats = WatchStats::build(&data, date(2026, 3), WatchSort::default());
+        assert_eq!(stats.episodes, 1);
+        assert_eq!(stats.movies, 0);
+        assert_eq!(stats.kinds[2], ("Anime", 3_600_000));
+        assert_eq!(stats.genres, [("Adventure", 3_600_000)]);
     }
 
     #[test]
