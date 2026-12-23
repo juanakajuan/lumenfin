@@ -76,6 +76,8 @@ public struct LibraryView: View {
             return store.listMetas(for: WatchlistConstants.followingId).map(\.meta)
         case .favorites:
             return store.listMetas(for: WatchlistConstants.favoritesId).map(\.meta)
+        case .watched:
+            return store.watchedMetas()
         case .custom(let listId):
             return store.listMetas(for: listId).map(\.meta)
         case .localFiles:
@@ -118,6 +120,8 @@ public struct LibraryView: View {
             return "Following"
         case .favorites:
             return "Favorites"
+        case .watched:
+            return "Watched"
         case .custom(let listId):
             return store.customList(byId: listId)?.name ?? "List"
         case .localFiles:
@@ -140,6 +144,14 @@ public struct LibraryView: View {
             .filter(\.needsContinueWatchingMetadataHydration)
             .map(\.id)
             .joined(separator: "|")
+    }
+
+    private var watchedHydrationKey: String {
+        guard selectedSegment == .saved, resolvedActiveView == .watched else { return "" }
+        let pending = store.watchedEntriesNeedingMetadataHydration
+        guard !pending.isEmpty else { return "" }
+        let addonSignature = store.addons.map(\.id).joined(separator: ",")
+        return "\(addonSignature)::\(pending.joined(separator: "|"))"
     }
 
     public var body: some View {
@@ -258,14 +270,20 @@ public struct LibraryView: View {
                 guard !continueWatchingHydrationKey.isEmpty else { return }
                 await store.hydrateContinueWatchingMetadataIfNeeded()
             }
+            .task(id: watchedHydrationKey) {
+                guard !watchedHydrationKey.isEmpty else { return }
+                await store.hydrateWatchedMetadataIfNeeded()
+            }
         }
     }
 
     private func consumePendingWatchlistView() {
         guard let pending = router.pendingWatchlistView else { return }
+        let resolved = store.resolveWatchlistView(pending)
         selectedSegment = .saved
-        activeView = store.resolveWatchlistView(pending)
+        activeView = resolved
         selectedKindFilter = "all"
+        selectedSort = selectedSort.resolved(for: resolved)
         router.pendingWatchlistView = nil
     }
 
@@ -307,6 +325,7 @@ public struct LibraryView: View {
         let wlCount = store.listItemCount(for: WatchlistConstants.watchLaterId)
         let folCount = store.listItemCount(for: WatchlistConstants.followingId)
         let favCount = store.listItemCount(for: WatchlistConstants.favoritesId)
+        let watchedCount = store.watchedMetas().count
         let customLists = store.activeCustomLists
         let localCount = store.localFiles.count
 
@@ -337,6 +356,15 @@ public struct LibraryView: View {
                     isSelected: currentView == .favorites
                 ) {
                     selectWatchlistView(.favorites)
+                }
+
+                watchlistPill(
+                    title: "Watched",
+                    count: watchedCount,
+                    systemImage: "checkmark",
+                    isSelected: currentView == .watched
+                ) {
+                    selectWatchlistView(.watched)
                 }
 
                 ForEach(customLists) { list in
@@ -598,9 +626,10 @@ public struct LibraryView: View {
 
                         LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 18) {
                             ForEach(items) { meta in
-                                let watched = store.isMediaWatched(meta)
+                                let watched = resolvedActiveView == .watched || store.isMediaWatched(meta)
                                 let entry = store.historyEntry(for: meta)
                                 let progress: Double? = {
+                                    guard resolvedActiveView != .watched else { return nil }
                                     guard let entry, !entry.watched, entry.progress > 0.01 else { return nil }
                                     return entry.progress
                                 }()
@@ -627,10 +656,12 @@ public struct LibraryView: View {
                                         )
                                     }
 
-                                    Button(role: .destructive) {
-                                        removeFromActiveList(meta)
-                                    } label: {
-                                        Label("Remove from \(activeListTitle)", systemImage: "bookmark.slash")
+                                    if resolvedActiveView != .watched {
+                                        Button(role: .destructive) {
+                                            removeFromActiveList(meta)
+                                        } label: {
+                                            Label("Remove from \(activeListTitle)", systemImage: "bookmark.slash")
+                                        }
                                     }
                                 }
                             }
@@ -661,6 +692,8 @@ public struct LibraryView: View {
             store.removeFromList(WatchlistConstants.followingId, kind: meta.kind, id: meta.id)
         case .favorites:
             store.removeFromList(WatchlistConstants.favoritesId, kind: meta.kind, id: meta.id)
+        case .watched:
+            break
         case .custom(let listId):
             store.removeFromList(listId, kind: meta.kind, id: meta.id)
         case .localFiles:
@@ -811,6 +844,22 @@ public struct LibraryView: View {
                 .padding(.top, 4)
             }
 
+        case .watched:
+            ContentUnavailableView {
+                Label("No Watched Titles Yet", systemImage: "checkmark")
+            } description: {
+                Text("Movies and series you finish watching or mark as watched will appear here.")
+            } actions: {
+                Button {
+                    router.openTab(.discover)
+                } label: {
+                    Text("Open Discover")
+                        .frame(minWidth: 180)
+                }
+                .lumenfinButton(.primary)
+                .padding(.top, 4)
+            }
+
         case .custom:
             ContentUnavailableView {
                 Label("\"\(activeListTitle)\" is Empty", systemImage: "text.badge.plus")
@@ -841,7 +890,11 @@ public struct LibraryView: View {
         let title: String
         let message: String
         let icon: String
-        if currentSort == .watched {
+        if resolvedActiveView == .watched {
+            title = "No \(Self.kindLabel(for: effectiveKindFilter)) Titles"
+            message = "No watched titles match the active type filter."
+            icon = "checkmark"
+        } else if currentSort == .watched {
             title = "No Watched Titles"
             message = "None of the titles in \(activeListTitle) are marked as watched."
             icon = "checkmark.circle"
