@@ -174,10 +174,10 @@ impl Render for Tooltip {
             .gap(sp(8.))
             .child(
                 div()
+                    .min_w_0()
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(ca(FG_PRIMARY))
-                    .when(self.text.len() <= 48, |d| d.whitespace_nowrap())
                     .child(self.text.clone()),
             );
 
