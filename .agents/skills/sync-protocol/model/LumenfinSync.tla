@@ -16,7 +16,9 @@ VARIABLES
     serverCursor,
     progRow,
     libRow,
+    listRow,
     maxAcceptedProgTs,
+    maxAcceptedListTs,
     seenSeqs,
     duplicateSeqAllocated,
     pushAdvancedCursor,
@@ -24,6 +26,7 @@ VARIABLES
     devCursor,
     devSeenProgSeq,
     devSeenLibSeq,
+    devSeenListSeq,
     devMaxCursor,
     devGen,
     devBusy,
@@ -37,22 +40,24 @@ VARIABLES
     pullRespCursor,
     pullRespProgSeq,
     pullRespLibSeq,
+    pullRespListSeq,
     clearState,
     clearGen,
     clearSeq
 
 vars == <<
-    serverCursor, progRow, libRow, maxAcceptedProgTs,
+    serverCursor, progRow, libRow, listRow, maxAcceptedProgTs, maxAcceptedListTs,
     seenSeqs, duplicateSeqAllocated,
     pushAdvancedCursor, clearedPostClearProgress,
-    devCursor, devSeenProgSeq, devSeenLibSeq, devMaxCursor, devGen, devBusy,
+    devCursor, devSeenProgSeq, devSeenLibSeq, devSeenListSeq, devMaxCursor, devGen, devBusy,
     pushInFlight, pushGen, pushRespCursor, pushRespApplied, pushRespProgSeq,
-    pullInFlight, pullGen, pullRespCursor, pullRespProgSeq, pullRespLibSeq,
+    pullInFlight, pullGen, pullRespCursor, pullRespProgSeq, pullRespLibSeq, pullRespListSeq,
     clearState, clearGen, clearSeq
 >>
 
 NoProgRow == [present |-> FALSE, ts |-> 0, seq |-> 0, removed |-> FALSE]
 NoLibRow  == [present |-> FALSE, ts |-> 0, seq |-> 0]
+NoListRow == [present |-> FALSE, ts |-> 0, seq |-> 0]
 
 ClearStates == {"idle", "waiting_server", "waiting_client"}
 
@@ -60,7 +65,9 @@ TypeOK ==
     /\ serverCursor \in 0..MaxSeq
     /\ progRow \in [present: BOOLEAN, ts: 0..(MaxTs + MaxSeq), seq: 0..MaxSeq, removed: BOOLEAN]
     /\ libRow \in [present: BOOLEAN, ts: 0..MaxTs, seq: 0..MaxSeq]
+    /\ listRow \in [present: BOOLEAN, ts: 0..MaxTs, seq: 0..MaxSeq]
     /\ maxAcceptedProgTs \in 0..(MaxTs + MaxSeq)
+    /\ maxAcceptedListTs \in 0..MaxTs
     /\ seenSeqs \subseteq 1..MaxSeq
     /\ duplicateSeqAllocated \in BOOLEAN
     /\ pushAdvancedCursor \in BOOLEAN
@@ -68,6 +75,7 @@ TypeOK ==
     /\ devCursor \in [Devices -> 0..MaxSeq]
     /\ devSeenProgSeq \in [Devices -> 0..MaxSeq]
     /\ devSeenLibSeq \in [Devices -> 0..MaxSeq]
+    /\ devSeenListSeq \in [Devices -> 0..MaxSeq]
     /\ devMaxCursor \in [Devices -> 0..MaxSeq]
     /\ devGen \in [Devices -> 0..1]
     /\ devBusy \in [Devices -> BOOLEAN]
@@ -81,6 +89,7 @@ TypeOK ==
     /\ pullRespCursor \in [Devices -> 0..MaxSeq]
     /\ pullRespProgSeq \in [Devices -> 0..MaxSeq]
     /\ pullRespLibSeq \in [Devices -> 0..MaxSeq]
+    /\ pullRespListSeq \in [Devices -> 0..MaxSeq]
     /\ clearState \in [Devices -> ClearStates]
     /\ clearGen \in [Devices -> 0..1]
     /\ clearSeq \in [Devices -> 0..MaxSeq]
@@ -89,7 +98,9 @@ Init ==
     /\ serverCursor = 0
     /\ progRow = NoProgRow
     /\ libRow = NoLibRow
+    /\ listRow = NoListRow
     /\ maxAcceptedProgTs = 0
+    /\ maxAcceptedListTs = 0
     /\ seenSeqs = {}
     /\ duplicateSeqAllocated = FALSE
     /\ pushAdvancedCursor = FALSE
@@ -97,6 +108,7 @@ Init ==
     /\ devCursor = [d \in Devices |-> 0]
     /\ devSeenProgSeq = [d \in Devices |-> 0]
     /\ devSeenLibSeq = [d \in Devices |-> 0]
+    /\ devSeenListSeq = [d \in Devices |-> 0]
     /\ devMaxCursor = [d \in Devices |-> 0]
     /\ devGen = [d \in Devices |-> 0]
     /\ devBusy = [d \in Devices |-> FALSE]
@@ -110,6 +122,7 @@ Init ==
     /\ pullRespCursor = [d \in Devices |-> 0]
     /\ pullRespProgSeq = [d \in Devices |-> 0]
     /\ pullRespLibSeq = [d \in Devices |-> 0]
+    /\ pullRespListSeq = [d \in Devices |-> 0]
     /\ clearState = [d \in Devices |-> "idle"]
     /\ clearGen = [d \in Devices |-> 0]
     /\ clearSeq = [d \in Devices |-> 0]
@@ -151,9 +164,9 @@ ExecuteUpsertProgress(d, ts) ==
                   /\ pushRespCursor' = [pushRespCursor EXCEPT ![d] = nextSeq]
                   /\ pushRespApplied' = [pushRespApplied EXCEPT ![d] = TRUE]
                   /\ pushRespProgSeq' = [pushRespProgSeq EXCEPT ![d] = nextSeq]
-    /\ UNCHANGED <<libRow, pushAdvancedCursor, clearedPostClearProgress,
-                   devCursor, devSeenProgSeq, devSeenLibSeq, devMaxCursor, devGen, devBusy,
-                   pullInFlight, pullGen, pullRespCursor, pullRespProgSeq, pullRespLibSeq,
+    /\ UNCHANGED <<libRow, listRow, maxAcceptedListTs, pushAdvancedCursor, clearedPostClearProgress,
+                   devCursor, devSeenProgSeq, devSeenLibSeq, devSeenListSeq, devMaxCursor, devGen, devBusy,
+                   pullInFlight, pullGen, pullRespCursor, pullRespProgSeq, pullRespLibSeq, pullRespListSeq,
                    clearState, clearGen, clearSeq>>
 
 (*
@@ -179,10 +192,10 @@ DeliverUpsertProgressResp(d) ==
     /\ pushRespCursor' = [pushRespCursor EXCEPT ![d] = 0]
     /\ pushRespApplied' = [pushRespApplied EXCEPT ![d] = FALSE]
     /\ pushRespProgSeq' = [pushRespProgSeq EXCEPT ![d] = 0]
-    /\ UNCHANGED <<serverCursor, progRow, libRow, maxAcceptedProgTs,
+    /\ UNCHANGED <<serverCursor, progRow, libRow, listRow, maxAcceptedProgTs, maxAcceptedListTs,
                    seenSeqs, duplicateSeqAllocated, clearedPostClearProgress,
-                   devSeenLibSeq, devGen, devBusy,
-                   pullInFlight, pullGen, pullRespCursor, pullRespProgSeq, pullRespLibSeq,
+                   devSeenLibSeq, devSeenListSeq, devGen, devBusy,
+                   pullInFlight, pullGen, pullRespCursor, pullRespProgSeq, pullRespLibSeq, pullRespListSeq,
                    clearState, clearGen, clearSeq>>
 
 (*
@@ -198,14 +211,40 @@ PushLibrary(d) ==
           /\ seenSeqs' = seenSeqs \cup {nextSeq}
           /\ libRow' = [present |-> TRUE, ts |-> 1, seq |-> nextSeq]
           /\ devSeenLibSeq' = [devSeenLibSeq EXCEPT ![d] = Max(@, nextSeq)]
-    /\ UNCHANGED <<progRow, maxAcceptedProgTs, pushAdvancedCursor, clearedPostClearProgress,
-                   devCursor, devSeenProgSeq, devMaxCursor, devGen, devBusy,
+    /\ UNCHANGED <<progRow, listRow, maxAcceptedProgTs, maxAcceptedListTs, pushAdvancedCursor, clearedPostClearProgress,
+                   devCursor, devSeenProgSeq, devSeenListSeq, devMaxCursor, devGen, devBusy,
                    pushInFlight, pushGen, pushRespCursor, pushRespApplied, pushRespProgSeq,
-                   pullInFlight, pullGen, pullRespCursor, pullRespProgSeq, pullRespLibSeq,
+                   pullInFlight, pullGen, pullRespCursor, pullRespProgSeq, pullRespLibSeq, pullRespListSeq,
+                   clearState, clearGen, clearSeq>>
+
+(*
+ * Atomic list / list_item write via POST /v1/sync/push ->
+ * D1SyncDatabase.#upsertList / #upsertListItem (sync-server/src/db.ts)
+ * using db.batch() with SQL-level LWW guard. Neither client advances devCursor.
+ *)
+PushList(d, ts) ==
+    /\ ts \in 1..MaxTs
+    /\ IF listRow.present /\ ts < listRow.ts
+       THEN UNCHANGED <<serverCursor, listRow, maxAcceptedListTs,
+                        seenSeqs, duplicateSeqAllocated, devSeenListSeq>>
+       ELSE /\ serverCursor < MaxSeq
+            /\ LET nextSeq == serverCursor + 1
+               IN /\ serverCursor' = nextSeq
+                  /\ duplicateSeqAllocated' = (duplicateSeqAllocated \/ nextSeq \in seenSeqs)
+                  /\ seenSeqs' = seenSeqs \cup {nextSeq}
+                  /\ listRow' = [present |-> TRUE, ts |-> ts, seq |-> nextSeq]
+                  /\ maxAcceptedListTs' = Max(maxAcceptedListTs, ts)
+                  /\ devSeenListSeq' = [devSeenListSeq EXCEPT ![d] = Max(@, nextSeq)]
+    /\ UNCHANGED <<progRow, libRow, maxAcceptedProgTs,
+                   pushAdvancedCursor, clearedPostClearProgress,
+                   devCursor, devSeenProgSeq, devSeenLibSeq, devMaxCursor, devGen, devBusy,
+                   pushInFlight, pushGen, pushRespCursor, pushRespApplied, pushRespProgSeq,
+                   pullInFlight, pullGen, pullRespCursor, pullRespProgSeq, pullRespLibSeq, pullRespListSeq,
                    clearState, clearGen, clearSeq>>
 
 (*
  * Atomic D1SyncDatabase.pullSince via db.batch() (sync-server/src/db.ts).
+ * Reads accounts, progress, library, lists, and list_items in one transaction.
  * Guarded by ~devBusy[d] on both Desktop (sync_busy) and iOS (isSyncing).
  *)
 ExecutePull(d) ==
@@ -214,16 +253,18 @@ ExecutePull(d) ==
     /\ LET since == devCursor[d]
            pSeq  == IF progRow.present /\ progRow.seq > since THEN progRow.seq ELSE 0
            lSeq  == IF libRow.present /\ libRow.seq > since THEN libRow.seq ELSE 0
+           liSeq == IF listRow.present /\ listRow.seq > since THEN listRow.seq ELSE 0
        IN /\ devBusy' = [devBusy EXCEPT ![d] = TRUE]
           /\ pullInFlight' = [pullInFlight EXCEPT ![d] = TRUE]
           /\ pullGen' = [pullGen EXCEPT ![d] = devGen[d]]
           /\ pullRespCursor' = [pullRespCursor EXCEPT ![d] = serverCursor]
           /\ pullRespProgSeq' = [pullRespProgSeq EXCEPT ![d] = pSeq]
           /\ pullRespLibSeq' = [pullRespLibSeq EXCEPT ![d] = lSeq]
-    /\ UNCHANGED <<serverCursor, progRow, libRow, maxAcceptedProgTs,
+          /\ pullRespListSeq' = [pullRespListSeq EXCEPT ![d] = liSeq]
+    /\ UNCHANGED <<serverCursor, progRow, libRow, listRow, maxAcceptedProgTs, maxAcceptedListTs,
                    seenSeqs, duplicateSeqAllocated,
                    pushAdvancedCursor, clearedPostClearProgress,
-                   devCursor, devSeenProgSeq, devSeenLibSeq, devMaxCursor, devGen,
+                   devCursor, devSeenProgSeq, devSeenLibSeq, devSeenListSeq, devMaxCursor, devGen,
                    pushInFlight, pushGen, pushRespCursor, pushRespApplied, pushRespProgSeq,
                    clearState, clearGen, clearSeq>>
 
@@ -234,10 +275,11 @@ ExecutePull(d) ==
 DeliverPullResp(d) ==
     /\ pullInFlight[d]
     /\ IF pullGen[d] /= devGen[d]
-       THEN UNCHANGED <<devSeenProgSeq, devSeenLibSeq, devCursor, devMaxCursor, devBusy>>
+       THEN UNCHANGED <<devSeenProgSeq, devSeenLibSeq, devSeenListSeq, devCursor, devMaxCursor, devBusy>>
        ELSE LET nextCur == Max(devCursor[d], pullRespCursor[d])
             IN /\ devSeenProgSeq' = [devSeenProgSeq EXCEPT ![d] = Max(@, pullRespProgSeq[d])]
                /\ devSeenLibSeq' = [devSeenLibSeq EXCEPT ![d] = Max(@, pullRespLibSeq[d])]
+               /\ devSeenListSeq' = [devSeenListSeq EXCEPT ![d] = Max(@, pullRespListSeq[d])]
                /\ devCursor' = [devCursor EXCEPT ![d] = nextCur]
                /\ devMaxCursor' = [devMaxCursor EXCEPT ![d] = Max(@, nextCur)]
                /\ devBusy' = [devBusy EXCEPT ![d] = FALSE]
@@ -246,7 +288,8 @@ DeliverPullResp(d) ==
     /\ pullRespCursor' = [pullRespCursor EXCEPT ![d] = 0]
     /\ pullRespProgSeq' = [pullRespProgSeq EXCEPT ![d] = 0]
     /\ pullRespLibSeq' = [pullRespLibSeq EXCEPT ![d] = 0]
-    /\ UNCHANGED <<serverCursor, progRow, libRow, maxAcceptedProgTs,
+    /\ pullRespListSeq' = [pullRespListSeq EXCEPT ![d] = 0]
+    /\ UNCHANGED <<serverCursor, progRow, libRow, listRow, maxAcceptedProgTs, maxAcceptedListTs,
                    seenSeqs, duplicateSeqAllocated,
                    pushAdvancedCursor, clearedPostClearProgress, devGen,
                    pushInFlight, pushGen, pushRespCursor, pushRespApplied, pushRespProgSeq,
@@ -267,16 +310,16 @@ StartClearCloudHistory(d) ==
           /\ clearState' = [clearState EXCEPT ![d] = "waiting_server"]
           /\ clearGen' = [clearGen EXCEPT ![d] = nextGen]
           /\ clearSeq' = [clearSeq EXCEPT ![d] = 0]
-    /\ UNCHANGED <<serverCursor, progRow, libRow, maxAcceptedProgTs,
+    /\ UNCHANGED <<serverCursor, progRow, libRow, listRow, maxAcceptedProgTs, maxAcceptedListTs,
                    seenSeqs, duplicateSeqAllocated,
                    pushAdvancedCursor, clearedPostClearProgress,
-                   devCursor, devSeenProgSeq, devSeenLibSeq, devMaxCursor,
+                   devCursor, devSeenProgSeq, devSeenLibSeq, devSeenListSeq, devMaxCursor,
                    pushInFlight, pushGen, pushRespCursor, pushRespApplied, pushRespProgSeq,
-                   pullInFlight, pullGen, pullRespCursor, pullRespProgSeq, pullRespLibSeq>>
+                   pullInFlight, pullGen, pullRespCursor, pullRespProgSeq, pullRespLibSeq, pullRespListSeq>>
 
 (*
  * Step 2 of ClearCloudHistory: Atomic server D1SyncDatabase.clearProgressHistory
- * via db.batch() (sync-server/src/db.ts).
+ * via db.batch() (sync-server/src/db.ts). Preserves library, lists, and list_items.
  *)
 ServerExecClearCloudHistory(d) ==
     /\ clearState[d] = "waiting_server"
@@ -295,10 +338,10 @@ ServerExecClearCloudHistory(d) ==
             /\ clearState' = [clearState EXCEPT ![d] = "waiting_client"]
             /\ UNCHANGED <<serverCursor, duplicateSeqAllocated, seenSeqs,
                            progRow, maxAcceptedProgTs>>
-    /\ UNCHANGED <<libRow, pushAdvancedCursor, clearedPostClearProgress,
-                   devCursor, devSeenProgSeq, devSeenLibSeq, devMaxCursor, devGen, devBusy,
+    /\ UNCHANGED <<libRow, listRow, maxAcceptedListTs, pushAdvancedCursor, clearedPostClearProgress,
+                   devCursor, devSeenProgSeq, devSeenLibSeq, devSeenListSeq, devMaxCursor, devGen, devBusy,
                    pushInFlight, pushGen, pushRespCursor, pushRespApplied, pushRespProgSeq,
-                   pullInFlight, pullGen, pullRespCursor, pullRespProgSeq, pullRespLibSeq,
+                   pullInFlight, pullGen, pullRespCursor, pullRespProgSeq, pullRespLibSeq, pullRespListSeq,
                    clearGen>>
 
 (*
@@ -318,11 +361,11 @@ FinishClearCloudHistory(d) ==
     /\ clearState' = [clearState EXCEPT ![d] = "idle"]
     /\ clearGen' = [clearGen EXCEPT ![d] = 0]
     /\ clearSeq' = [clearSeq EXCEPT ![d] = 0]
-    /\ UNCHANGED <<serverCursor, progRow, libRow, maxAcceptedProgTs,
+    /\ UNCHANGED <<serverCursor, progRow, libRow, listRow, maxAcceptedProgTs, maxAcceptedListTs,
                    seenSeqs, duplicateSeqAllocated, pushAdvancedCursor,
-                   devCursor, devSeenLibSeq, devMaxCursor, devGen,
+                   devCursor, devSeenLibSeq, devSeenListSeq, devMaxCursor, devGen,
                    pushInFlight, pushGen, pushRespCursor, pushRespApplied, pushRespProgSeq,
-                   pullInFlight, pullGen, pullRespCursor, pullRespProgSeq, pullRespLibSeq>>
+                   pullInFlight, pullGen, pullRespCursor, pullRespProgSeq, pullRespLibSeq, pullRespListSeq>>
 
 Done ==
     /\ serverCursor = MaxSeq
@@ -336,6 +379,7 @@ Next ==
     \/ \E d \in Devices, ts \in 1..MaxTs : ExecuteUpsertProgress(d, ts)
     \/ \E d \in Devices : DeliverUpsertProgressResp(d)
     \/ \E d \in Devices : PushLibrary(d)
+    \/ \E d \in Devices, ts \in 1..MaxTs : PushList(d, ts)
     \/ \E d \in Devices : ExecutePull(d)
     \/ \E d \in Devices : DeliverPullResp(d)
     \/ \E d \in Devices : StartClearCloudHistory(d)
@@ -367,6 +411,9 @@ ClearNeverWipesPostClearProgress ==
 ServerLwwMonotonic ==
     progRow.present => progRow.ts >= maxAcceptedProgTs
 
+ServerListLwwMonotonic ==
+    listRow.present => listRow.ts >= maxAcceptedListTs
+
 NoSkippedProgressUpdate ==
     \A d \in Devices :
         (progRow.present /\ devCursor[d] >= progRow.seq) => devSeenProgSeq[d] >= progRow.seq
@@ -374,5 +421,9 @@ NoSkippedProgressUpdate ==
 NoSkippedLibraryUpdate ==
     \A d \in Devices :
         (libRow.present /\ devCursor[d] >= libRow.seq) => devSeenLibSeq[d] >= libRow.seq
+
+NoSkippedListUpdate ==
+    \A d \in Devices :
+        (listRow.present /\ devCursor[d] >= listRow.seq) => devSeenListSeq[d] >= listRow.seq
 
 =============================================================================

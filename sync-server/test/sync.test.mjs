@@ -1326,7 +1326,13 @@ test("account deletion verifies password, purges sessions and data, and allows c
     token: rereg.json.token,
   });
   assert.equal(freshPull.status, 200);
-  assert.deepEqual(freshPull.json, { cursor: 0, progress: [], library: [] });
+  assert.deepEqual(freshPull.json, {
+    cursor: 0,
+    progress: [],
+    library: [],
+    lists: [],
+    list_items: [],
+  });
 });
 
 test("live HTTP smoke test for account settings and DELETE endpoints against dev-server.mjs", async (t) => {
@@ -1588,4 +1594,627 @@ test("atomic batch transactions prevent cursor-ahead-of-write and LWW overwrite 
   assert.equal(finalPull.library.length, 1);
   assert.equal(finalPull.library[0].title, "Newer Library Title");
   assert.equal(finalPull.library[0].removed, false);
+});
+
+test("lists and list_items sync: built-in & custom lists, delta pulls, LWW, and account isolation", async (t) => {
+  const harness = createTestHarness(1_700_000_000_000);
+  t.after(() => harness.close());
+
+  const regA = await harness.request("POST", "/v1/auth/register", {
+    body: {
+      email: "lists@example.com",
+      password: "password123",
+      confirm_password: "password123",
+    },
+  });
+  const desktopToken = regA.json.token;
+
+  const loginIphone = await harness.request("POST", "/v1/auth/login", {
+    body: { email: "lists@example.com", password: "password123" },
+  });
+  const iphoneToken = loginIphone.json.token;
+
+  const regB = await harness.request("POST", "/v1/auth/register", {
+    body: {
+      email: "other-lists@example.com",
+      password: "password123",
+      confirm_password: "password123",
+    },
+  });
+  const otherToken = regB.json.token;
+
+  const push1 = await harness.request("POST", "/v1/sync/push", {
+    token: desktopToken,
+    body: {
+      progress: [],
+      library: [],
+      lists: [
+        {
+          id: "weekend_scifi",
+          name: "Weekend Sci-Fi",
+          position: 0,
+          removed: false,
+          updated_at_ms: 10_000,
+        },
+        {
+          id: "anime-2026",
+          name: "Anime 2026",
+          position: 1,
+          removed: false,
+          updated_at_ms: 10_001,
+        },
+      ],
+      list_items: [
+        {
+          list_id: "watch_later",
+          kind: "movie",
+          meta_id: "tt0133093",
+          title: "The Matrix",
+          poster: "https://img/matrix.jpg",
+          removed: false,
+          updated_at_ms: 10_002,
+        },
+        {
+          list_id: "following",
+          kind: "series",
+          meta_id: "tt0944947",
+          title: "Game of Thrones",
+          poster: null,
+          removed: false,
+          updated_at_ms: 10_003,
+        },
+        {
+          list_id: "favorites",
+          kind: "movie",
+          meta_id: "tt0133093",
+          title: "The Matrix",
+          poster: "https://img/matrix.jpg",
+          removed: false,
+          updated_at_ms: 10_004,
+        },
+        {
+          list_id: "weekend_scifi",
+          kind: "movie",
+          meta_id: "tt1160419",
+          title: "Dune",
+          poster: "https://img/dune.jpg",
+          removed: false,
+          updated_at_ms: 10_005,
+        },
+      ],
+    },
+  });
+  assert.equal(push1.status, 200);
+  assert.deepEqual(push1.json, {
+    cursor: 6,
+    applied_progress: 0,
+    applied_library: 0,
+    applied_lists: 2,
+    applied_list_items: 4,
+  });
+
+  const iphonePull1 = await harness.request("GET", "/v1/sync/pull?since=0", {
+    token: iphoneToken,
+  });
+  assert.equal(iphonePull1.status, 200);
+  assert.equal(iphonePull1.json.cursor, 6);
+  assert.deepEqual(
+    iphonePull1.json.lists.map((l) => l.id),
+    ["weekend_scifi", "anime-2026"],
+  );
+  assert.deepEqual(
+    iphonePull1.json.list_items.map((i) => `${i.list_id}:${i.meta_id}`),
+    [
+      "watch_later:tt0133093",
+      "following:tt0944947",
+      "favorites:tt0133093",
+      "weekend_scifi:tt1160419",
+    ],
+  );
+
+  const otherPull = await harness.request("GET", "/v1/sync/pull?since=0", {
+    token: otherToken,
+  });
+  assert.equal(otherPull.status, 200);
+  assert.deepEqual(otherPull.json.lists, []);
+  assert.deepEqual(otherPull.json.list_items, []);
+
+  const push2 = await harness.request("POST", "/v1/sync/push", {
+    token: iphoneToken,
+    body: {
+      progress: [],
+      library: [],
+      lists: [
+        {
+          id: "weekend_scifi",
+          name: "Stale Name",
+          position: 9,
+          removed: false,
+          updated_at_ms: 9_999,
+        },
+        {
+          id: "weekend_scifi",
+          name: "Classic Sci-Fi",
+          position: 2,
+          removed: false,
+          updated_at_ms: 20_000,
+        },
+        {
+          id: "anime-2026",
+          name: "",
+          position: 1,
+          removed: true,
+          updated_at_ms: 20_001,
+        },
+      ],
+      list_items: [
+        {
+          list_id: "watch_later",
+          kind: "movie",
+          meta_id: "tt0133093",
+          title: "Stale Removal",
+          poster: null,
+          removed: true,
+          updated_at_ms: 10_001,
+        },
+        {
+          list_id: "favorites",
+          kind: "movie",
+          meta_id: "tt0133093",
+          title: "The Matrix",
+          poster: "https://img/matrix.jpg",
+          removed: true,
+          updated_at_ms: 20_002,
+        },
+      ],
+    },
+  });
+  assert.equal(push2.status, 200);
+  assert.deepEqual(push2.json, {
+    cursor: 9,
+    applied_progress: 0,
+    applied_library: 0,
+    applied_lists: 2,
+    applied_list_items: 1,
+  });
+
+  const desktopDelta1 = await harness.request("GET", "/v1/sync/pull?since=6", {
+    token: desktopToken,
+  });
+  assert.equal(desktopDelta1.status, 200);
+  assert.equal(desktopDelta1.json.cursor, 9);
+  assert.deepEqual(desktopDelta1.json.lists, [
+    {
+      id: "weekend_scifi",
+      name: "Classic Sci-Fi",
+      position: 2,
+      removed: false,
+      updated_at_ms: 20_000,
+    },
+    {
+      id: "anime-2026",
+      name: "",
+      position: 1,
+      removed: true,
+      updated_at_ms: 20_001,
+    },
+  ]);
+  assert.deepEqual(desktopDelta1.json.list_items, [
+    {
+      list_id: "favorites",
+      kind: "movie",
+      meta_id: "tt0133093",
+      title: "The Matrix",
+      poster: "https://img/matrix.jpg",
+      removed: true,
+      updated_at_ms: 20_002,
+    },
+  ]);
+
+  const push3 = await harness.request("POST", "/v1/sync/push", {
+    token: desktopToken,
+    body: {
+      progress: [],
+      library: [],
+      lists: [
+        {
+          id: "anime-2026",
+          name: "Anime Revived",
+          position: -1,
+          removed: false,
+          updated_at_ms: 30_000,
+        },
+        {
+          id: "weekend_scifi",
+          name: "Classic Sci-Fi Tied",
+          position: 0,
+          removed: false,
+          updated_at_ms: 20_000,
+        },
+      ],
+      list_items: [
+        {
+          list_id: "favorites",
+          kind: "movie",
+          meta_id: "tt0133093",
+          title: "The Matrix",
+          poster: "https://img/matrix.jpg",
+          removed: false,
+          updated_at_ms: 30_001,
+        },
+      ],
+    },
+  });
+  assert.equal(push3.status, 200);
+  assert.deepEqual(push3.json, {
+    cursor: 12,
+    applied_progress: 0,
+    applied_library: 0,
+    applied_lists: 2,
+    applied_list_items: 1,
+  });
+
+  const iphoneDelta2 = await harness.request("GET", "/v1/sync/pull?since=9", {
+    token: iphoneToken,
+  });
+  assert.equal(iphoneDelta2.status, 200);
+  assert.equal(iphoneDelta2.json.cursor, 12);
+  assert.deepEqual(iphoneDelta2.json.lists, [
+    {
+      id: "anime-2026",
+      name: "Anime Revived",
+      position: -1,
+      removed: false,
+      updated_at_ms: 30_000,
+    },
+    {
+      id: "weekend_scifi",
+      name: "Classic Sci-Fi Tied",
+      position: 0,
+      removed: false,
+      updated_at_ms: 20_000,
+    },
+  ]);
+  assert.equal(iphoneDelta2.json.list_items.length, 1);
+  assert.equal(iphoneDelta2.json.list_items[0].removed, false);
+
+  const emptyDelta = await harness.request("GET", "/v1/sync/pull?since=12", {
+    token: iphoneToken,
+  });
+  assert.equal(emptyDelta.status, 200);
+  assert.deepEqual(emptyDelta.json, {
+    cursor: 12,
+    progress: [],
+    library: [],
+    lists: [],
+    list_items: [],
+  });
+});
+
+test("lists backward compatibility, validation, export, clear-history preservation, and delete cleanup", async (t) => {
+  const startMs = 1_700_000_000_000;
+  const harness = createTestHarness(startMs);
+  t.after(() => harness.close());
+
+  const reg = await harness.request("POST", "/v1/auth/register", {
+    body: {
+      email: "compat@example.com",
+      password: "password123",
+      confirm_password: "password123",
+    },
+  });
+  const token = reg.json.token;
+
+  const legacyPush = await harness.request("POST", "/v1/sync/push", {
+    token,
+    body: {
+      progress: [
+        {
+          kind: "movie",
+          meta_id: "tt100",
+          video_id: "tt100",
+          title: "Legacy Movie",
+          poster: null,
+          position_ms: 60_000,
+          duration_ms: 120_000,
+          watched: false,
+          times_watched: 0,
+          updated_at_ms: startMs + 1,
+          removed: false,
+        },
+      ],
+      library: [
+        {
+          kind: "movie",
+          meta_id: "tt100",
+          title: "Legacy Movie",
+          poster: null,
+          removed: false,
+          updated_at_ms: startMs + 2,
+        },
+      ],
+    },
+  });
+  assert.equal(legacyPush.status, 200);
+  assert.deepEqual(legacyPush.json, {
+    cursor: 2,
+    applied_progress: 1,
+    applied_library: 1,
+    applied_lists: 0,
+    applied_list_items: 0,
+  });
+
+  const invalidPayloads = [
+    { progress: [], library: [], lists: "not-array" },
+    { progress: [], library: [], list_items: {} },
+    {
+      progress: [],
+      library: [],
+      lists: [
+        {
+          id: "bad id!",
+          name: "Ok",
+          position: 0,
+          removed: false,
+          updated_at_ms: 1,
+        },
+      ],
+    },
+    {
+      progress: [],
+      library: [],
+      lists: [
+        {
+          id: "a".repeat(65),
+          name: "Ok",
+          position: 0,
+          removed: false,
+          updated_at_ms: 1,
+        },
+      ],
+    },
+    {
+      progress: [],
+      library: [],
+      lists: [
+        {
+          id: "valid_id",
+          name: "   ",
+          position: 0,
+          removed: false,
+          updated_at_ms: 1,
+        },
+      ],
+    },
+    {
+      progress: [],
+      library: [],
+      lists: [
+        {
+          id: "valid_id",
+          name: "x".repeat(121),
+          position: 0,
+          removed: false,
+          updated_at_ms: 1,
+        },
+      ],
+    },
+    {
+      progress: [],
+      library: [],
+      lists: [
+        {
+          id: "valid_id",
+          name: "Valid",
+          position: 1.5,
+          removed: false,
+          updated_at_ms: 1,
+        },
+      ],
+    },
+    {
+      progress: [],
+      library: [],
+      list_items: [
+        {
+          list_id: "invalid space",
+          kind: "movie",
+          meta_id: "tt1",
+          title: "T",
+          poster: null,
+          removed: false,
+          updated_at_ms: 1,
+        },
+      ],
+    },
+  ];
+  for (const body of invalidPayloads) {
+    const res = await harness.request("POST", "/v1/sync/push", { token, body });
+    assert.equal(res.status, 400);
+  }
+
+  const listPush = await harness.request("POST", "/v1/sync/push", {
+    token,
+    body: {
+      progress: [],
+      library: [],
+      lists: [
+        {
+          id: "my_picks",
+          name: "My Picks",
+          position: 0,
+          removed: false,
+          updated_at_ms: startMs + 3,
+        },
+      ],
+      list_items: [
+        {
+          list_id: "my_picks",
+          kind: "movie",
+          meta_id: "tt100",
+          title: "Legacy Movie",
+          poster: null,
+          removed: false,
+          updated_at_ms: startMs + 4,
+        },
+      ],
+    },
+  });
+  assert.equal(listPush.status, 200);
+  assert.equal(listPush.json.cursor, 4);
+
+  const clearRes = await harness.request("POST", "/v1/sync/history/clear", {
+    token,
+  });
+  assert.equal(clearRes.status, 200);
+  assert.equal(clearRes.json.cleared, 1);
+
+  const exportRes = await harness.request("GET", "/v1/account/export", {
+    token,
+  });
+  assert.equal(exportRes.status, 200);
+  assert.deepEqual(exportRes.json.lists, [
+    {
+      id: "my_picks",
+      name: "My Picks",
+      position: 0,
+      removed: false,
+      updated_at_ms: startMs + 3,
+    },
+  ]);
+  assert.deepEqual(exportRes.json.list_items, [
+    {
+      list_id: "my_picks",
+      kind: "movie",
+      meta_id: "tt100",
+      title: "Legacy Movie",
+      poster: null,
+      removed: false,
+      updated_at_ms: startMs + 4,
+    },
+  ]);
+
+  const delRes = await harness.request("DELETE", "/v1/account", {
+    token,
+    body: { password: "password123" },
+  });
+  assert.equal(delRes.status, 200);
+
+  const rereg = await harness.request("POST", "/v1/auth/register", {
+    body: {
+      email: "compat@example.com",
+      password: "password123",
+      confirm_password: "password123",
+    },
+  });
+  assert.equal(rereg.status, 201);
+  const freshPull = await harness.request("GET", "/v1/sync/pull?since=0", {
+    token: rereg.json.token,
+  });
+  assert.equal(freshPull.status, 200);
+  assert.deepEqual(freshPull.json, {
+    cursor: 0,
+    progress: [],
+    library: [],
+    lists: [],
+    list_items: [],
+  });
+});
+
+test("atomic batch transactions protect lists and list_items LWW and concurrent pull visibility", async (t) => {
+  const { d1, close } = createSqliteD1(":memory:");
+  t.after(() => close());
+
+  const db = new D1SyncDatabase(d1);
+  await db.createAccount({
+    id: "acc_lists_atomic",
+    email: "lists-atomic@example.com",
+    passwordHash: "hash",
+    createdAtMs: 1_000,
+  });
+
+  const [newerList, olderList, newerItem, olderItem, concurrentPull] =
+    await Promise.all([
+      db.pushBatch(
+        "acc_lists_atomic",
+        [],
+        [],
+        [
+          {
+            id: "sci_fi",
+            name: "Newer Sci-Fi",
+            position: 1,
+            removed: false,
+            updated_at_ms: 5_000,
+          },
+        ],
+        [],
+      ),
+      db.pushBatch(
+        "acc_lists_atomic",
+        [],
+        [],
+        [
+          {
+            id: "sci_fi",
+            name: "Stale Sci-Fi",
+            position: 9,
+            removed: true,
+            updated_at_ms: 2_000,
+          },
+        ],
+        [],
+      ),
+      db.pushBatch(
+        "acc_lists_atomic",
+        [],
+        [],
+        [],
+        [
+          {
+            list_id: "watch_later",
+            kind: "movie",
+            meta_id: "tt500",
+            title: "Newer Item",
+            poster: null,
+            removed: false,
+            updated_at_ms: 6_000,
+          },
+        ],
+      ),
+      db.pushBatch(
+        "acc_lists_atomic",
+        [],
+        [],
+        [],
+        [
+          {
+            list_id: "watch_later",
+            kind: "movie",
+            meta_id: "tt500",
+            title: "Stale Item",
+            poster: null,
+            removed: true,
+            updated_at_ms: 3_000,
+          },
+        ],
+      ),
+      db.pullSince("acc_lists_atomic", 0),
+    ]);
+
+  assert.equal(newerList.applied_lists, 1);
+  assert.equal(olderList.applied_lists, 0);
+  assert.equal(newerItem.applied_list_items, 1);
+  assert.equal(olderItem.applied_list_items, 0);
+
+  const followUp = await db.pullSince("acc_lists_atomic", concurrentPull.cursor);
+  const allLists = [...concurrentPull.lists, ...followUp.lists];
+  const allItems = [...concurrentPull.list_items, ...followUp.list_items];
+  assert.equal(followUp.cursor, 2);
+  assert.equal(allLists.length, 1);
+  assert.equal(allLists[0].name, "Newer Sci-Fi");
+  assert.equal(allLists[0].removed, false);
+  assert.equal(allItems.length, 1);
+  assert.equal(allItems[0].title, "Newer Item");
+  assert.equal(allItems[0].removed, false);
 });

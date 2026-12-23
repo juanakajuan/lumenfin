@@ -6,6 +6,8 @@ import {
   type ClearHistoryResponse,
   type D1DatabaseLike,
   type LibraryRecord,
+  type ListItemRecord,
+  type ListRecord,
   type ProgressRecord,
   type ProgressUpsertResponse,
   type PullResponse,
@@ -59,6 +61,8 @@ export interface SyncDatabase {
     accountId: string,
     progress: readonly ProgressRecord[],
     library: readonly LibraryRecord[],
+    lists?: readonly ListRecord[],
+    listItems?: readonly ListItemRecord[],
   ): Promise<PushResponse>;
   pullSince(accountId: string, since: number): Promise<PullResponse>;
   clearProgressHistory(
@@ -160,6 +164,34 @@ function decodeLibraryRow(raw: unknown): LibraryRecord {
     throw new Error("Expected library row object");
   }
   return {
+    kind: readString(raw, "kind"),
+    meta_id: readString(raw, "meta_id"),
+    title: readString(raw, "title"),
+    poster: readNullableString(raw, "poster"),
+    removed: readBoolInt(raw, "removed"),
+    updated_at_ms: readNumber(raw, "updated_at_ms"),
+  };
+}
+
+function decodeListRow(raw: unknown): ListRecord {
+  if (!isRecord(raw)) {
+    throw new Error("Expected list row object");
+  }
+  return {
+    id: readString(raw, "id"),
+    name: readString(raw, "name"),
+    position: readNumber(raw, "position"),
+    removed: readBoolInt(raw, "removed"),
+    updated_at_ms: readNumber(raw, "updated_at_ms"),
+  };
+}
+
+function decodeListItemRow(raw: unknown): ListItemRecord {
+  if (!isRecord(raw)) {
+    throw new Error("Expected list item row object");
+  }
+  return {
+    list_id: readString(raw, "list_id"),
     kind: readString(raw, "kind"),
     meta_id: readString(raw, "meta_id"),
     title: readString(raw, "title"),
@@ -554,13 +586,163 @@ export class D1SyncDatabase implements SyncDatabase {
     };
   }
 
+  async #upsertList(
+    accountId: string,
+    record: ListRecord,
+  ): Promise<{ readonly cursor: number; readonly applied: boolean }> {
+    const [cursorBump, , cursorResult] = await this.#db.batch([
+      this.#db
+        .prepare(
+          `UPDATE accounts
+           SET sync_cursor = sync_cursor + 1
+           WHERE id = ?
+             AND NOT EXISTS (
+               SELECT 1
+               FROM lists
+               WHERE account_id = ? AND id = ?
+                 AND updated_at_ms > ?
+             )
+           RETURNING sync_cursor`,
+        )
+        .bind(accountId, accountId, record.id, record.updated_at_ms),
+      this.#db
+        .prepare(
+          `INSERT INTO lists (
+             account_id, id, name, position, removed, updated_at_ms, server_seq
+           )
+           SELECT
+             a.id, ?, ?, ?, ?, ?, a.sync_cursor
+           FROM accounts a
+           WHERE a.id = ?
+             AND NOT EXISTS (
+               SELECT 1
+               FROM lists l
+               WHERE l.account_id = a.id AND l.id = ?
+                 AND l.updated_at_ms > ?
+             )
+           ON CONFLICT (account_id, id) DO UPDATE SET
+             name = excluded.name,
+             position = excluded.position,
+             removed = excluded.removed,
+             updated_at_ms = excluded.updated_at_ms,
+             server_seq = excluded.server_seq
+           WHERE excluded.updated_at_ms >= lists.updated_at_ms`,
+        )
+        .bind(
+          record.id,
+          record.name,
+          record.position,
+          record.removed ? 1 : 0,
+          record.updated_at_ms,
+          accountId,
+          record.id,
+          record.updated_at_ms,
+        ),
+      this.#db
+        .prepare(`SELECT sync_cursor FROM accounts WHERE id = ?`)
+        .bind(accountId),
+    ]);
+
+    const cursorRow = cursorResult?.results[0];
+    if (cursorRow === undefined || !isRecord(cursorRow)) {
+      throw new Error("Account not found");
+    }
+    return {
+      cursor: readNumber(cursorRow, "sync_cursor"),
+      applied: (cursorBump?.results.length ?? 0) > 0,
+    };
+  }
+
+  async #upsertListItem(
+    accountId: string,
+    record: ListItemRecord,
+  ): Promise<{ readonly cursor: number; readonly applied: boolean }> {
+    const [cursorBump, , cursorResult] = await this.#db.batch([
+      this.#db
+        .prepare(
+          `UPDATE accounts
+           SET sync_cursor = sync_cursor + 1
+           WHERE id = ?
+             AND NOT EXISTS (
+               SELECT 1
+               FROM list_items
+               WHERE account_id = ? AND list_id = ? AND kind = ? AND meta_id = ?
+                 AND updated_at_ms > ?
+             )
+           RETURNING sync_cursor`,
+        )
+        .bind(
+          accountId,
+          accountId,
+          record.list_id,
+          record.kind,
+          record.meta_id,
+          record.updated_at_ms,
+        ),
+      this.#db
+        .prepare(
+          `INSERT INTO list_items (
+             account_id, list_id, kind, meta_id, title, poster,
+             removed, updated_at_ms, server_seq
+           )
+           SELECT
+             a.id, ?, ?, ?, ?, ?, ?, ?, a.sync_cursor
+           FROM accounts a
+           WHERE a.id = ?
+             AND NOT EXISTS (
+               SELECT 1
+               FROM list_items li
+               WHERE li.account_id = a.id AND li.list_id = ? AND li.kind = ? AND li.meta_id = ?
+                 AND li.updated_at_ms > ?
+             )
+           ON CONFLICT (account_id, list_id, kind, meta_id) DO UPDATE SET
+             title = excluded.title,
+             poster = excluded.poster,
+             removed = excluded.removed,
+             updated_at_ms = excluded.updated_at_ms,
+             server_seq = excluded.server_seq
+           WHERE excluded.updated_at_ms >= list_items.updated_at_ms`,
+        )
+        .bind(
+          record.list_id,
+          record.kind,
+          record.meta_id,
+          record.title,
+          record.poster,
+          record.removed ? 1 : 0,
+          record.updated_at_ms,
+          accountId,
+          record.list_id,
+          record.kind,
+          record.meta_id,
+          record.updated_at_ms,
+        ),
+      this.#db
+        .prepare(`SELECT sync_cursor FROM accounts WHERE id = ?`)
+        .bind(accountId),
+    ]);
+
+    const cursorRow = cursorResult?.results[0];
+    if (cursorRow === undefined || !isRecord(cursorRow)) {
+      throw new Error("Account not found");
+    }
+    return {
+      cursor: readNumber(cursorRow, "sync_cursor"),
+      applied: (cursorBump?.results.length ?? 0) > 0,
+    };
+  }
+
   async pushBatch(
     accountId: string,
     progress: readonly ProgressRecord[],
     library: readonly LibraryRecord[],
+    lists: readonly ListRecord[] = [],
+    listItems: readonly ListItemRecord[] = [],
   ): Promise<PushResponse> {
     let appliedProgress = 0;
     let appliedLibrary = 0;
+    let appliedLists = 0;
+    let appliedListItems = 0;
     let latestCursor: number | null = null;
 
     for (const item of progress) {
@@ -585,16 +767,46 @@ export class D1SyncDatabase implements SyncDatabase {
       }
     }
 
+    for (const item of lists) {
+      const result = await this.#upsertList(accountId, item);
+      latestCursor =
+        latestCursor === null
+          ? result.cursor
+          : Math.max(latestCursor, result.cursor);
+      if (result.applied) {
+        appliedLists += 1;
+      }
+    }
+
+    for (const item of listItems) {
+      const result = await this.#upsertListItem(accountId, item);
+      latestCursor =
+        latestCursor === null
+          ? result.cursor
+          : Math.max(latestCursor, result.cursor);
+      if (result.applied) {
+        appliedListItems += 1;
+      }
+    }
+
     const cursor = latestCursor ?? (await this.#currentCursor(accountId));
     return {
       cursor,
       applied_progress: appliedProgress,
       applied_library: appliedLibrary,
+      applied_lists: appliedLists,
+      applied_list_items: appliedListItems,
     };
   }
 
   async pullSince(accountId: string, since: number): Promise<PullResponse> {
-    const [cursorResult, progressResult, libraryResult] = await this.#db.batch([
+    const [
+      cursorResult,
+      progressResult,
+      libraryResult,
+      listsResult,
+      listItemsResult,
+    ] = await this.#db.batch([
       this.#db
         .prepare(`SELECT sync_cursor FROM accounts WHERE id = ?`)
         .bind(accountId),
@@ -615,6 +827,22 @@ export class D1SyncDatabase implements SyncDatabase {
            ORDER BY server_seq ASC`,
         )
         .bind(accountId, since),
+      this.#db
+        .prepare(
+          `SELECT id, name, position, removed, updated_at_ms
+           FROM lists
+           WHERE account_id = ? AND server_seq > ?
+           ORDER BY server_seq ASC`,
+        )
+        .bind(accountId, since),
+      this.#db
+        .prepare(
+          `SELECT list_id, kind, meta_id, title, poster, removed, updated_at_ms
+           FROM list_items
+           WHERE account_id = ? AND server_seq > ?
+           ORDER BY server_seq ASC`,
+        )
+        .bind(accountId, since),
     ]);
 
     const cursorRow = cursorResult?.results[0];
@@ -626,6 +854,8 @@ export class D1SyncDatabase implements SyncDatabase {
       cursor: readNumber(cursorRow, "sync_cursor"),
       progress: (progressResult?.results ?? []).map(decodeProgressRow),
       library: (libraryResult?.results ?? []).map(decodeLibraryRow),
+      lists: (listsResult?.results ?? []).map(decodeListRow),
+      list_items: (listItemsResult?.results ?? []).map(decodeListItemRow),
     };
   }
 
@@ -744,6 +974,26 @@ export class D1SyncDatabase implements SyncDatabase {
       .bind(accountId)
       .all();
 
+    const listsResult = await this.#db
+      .prepare(
+        `SELECT id, name, position, removed, updated_at_ms
+         FROM lists
+         WHERE account_id = ?
+         ORDER BY server_seq ASC`,
+      )
+      .bind(accountId)
+      .all();
+
+    const listItemsResult = await this.#db
+      .prepare(
+        `SELECT list_id, kind, meta_id, title, poster, removed, updated_at_ms
+         FROM list_items
+         WHERE account_id = ?
+         ORDER BY server_seq ASC`,
+      )
+      .bind(accountId)
+      .all();
+
     return {
       exported_at_ms: nowMs,
       account,
@@ -751,6 +1001,8 @@ export class D1SyncDatabase implements SyncDatabase {
       active_sessions: activeSessions,
       progress: progressResult.results.map(decodeProgressRow),
       library: libraryResult.results.map(decodeLibraryRow),
+      lists: listsResult.results.map(decodeListRow),
+      list_items: listItemsResult.results.map(decodeListItemRow),
     };
   }
 
@@ -765,6 +1017,14 @@ export class D1SyncDatabase implements SyncDatabase {
       .run();
     await this.#db
       .prepare(`DELETE FROM library WHERE account_id = ?`)
+      .bind(accountId)
+      .run();
+    await this.#db
+      .prepare(`DELETE FROM list_items WHERE account_id = ?`)
+      .bind(accountId)
+      .run();
+    await this.#db
+      .prepare(`DELETE FROM lists WHERE account_id = ?`)
       .bind(accountId)
       .run();
     await this.#db

@@ -263,6 +263,103 @@ const results = [];
   close();
 }
 
+{
+  const { d1, close } = createHookedD1();
+  const db = new D1SyncDatabase(d1);
+  await db.createAccount({
+    id: "acc1",
+    email: "a@example.com",
+    passwordHash: "h",
+    createdAtMs: 1,
+  });
+
+  const [newerListRes, staleListRes, newerItemRes, staleItemRes] =
+    await Promise.all([
+      db.pushBatch(
+        "acc1",
+        [],
+        [],
+        [
+          {
+            id: "weekend",
+            name: "Weekend",
+            position: 0,
+            removed: false,
+            updated_at_ms: 2000,
+          },
+        ],
+        [],
+      ),
+      db.pushBatch(
+        "acc1",
+        [],
+        [],
+        [
+          {
+            id: "weekend",
+            name: "Stale",
+            position: 5,
+            removed: true,
+            updated_at_ms: 1000,
+          },
+        ],
+        [],
+      ),
+      db.pushBatch(
+        "acc1",
+        [],
+        [],
+        [],
+        [
+          {
+            list_id: "watch_later",
+            kind: "movie",
+            meta_id: "tt1",
+            title: "Movie",
+            poster: null,
+            removed: false,
+            updated_at_ms: 2000,
+          },
+        ],
+      ),
+      db.pushBatch(
+        "acc1",
+        [],
+        [],
+        [],
+        [
+          {
+            list_id: "watch_later",
+            kind: "movie",
+            meta_id: "tt1",
+            title: "Stale Movie",
+            poster: null,
+            removed: true,
+            updated_at_ms: 1000,
+          },
+        ],
+      ),
+    ]);
+
+  await db.clearProgressHistory("acc1", 3000);
+  const pullAll = await db.pullSince("acc1", 0);
+  const listRow = pullAll.lists[0];
+  const itemRow = pullAll.list_items[0];
+  const broken =
+    listRow === undefined ||
+    listRow.updated_at_ms < 2000 ||
+    listRow.removed ||
+    itemRow === undefined ||
+    itemRow.updated_at_ms < 2000 ||
+    itemRow.removed;
+  results.push({
+    finding: "ServerListLwwMonotonic & NoSkippedListUpdate",
+    reproduced: broken,
+    detail: `list=(applied=${newerListRes.applied_lists}/${staleListRes.applied_lists}, ts=${listRow?.updated_at_ms}), item=(applied=${newerItemRes.applied_list_items}/${staleItemRes.applied_list_items}, ts=${itemRow?.updated_at_ms})`,
+  });
+  close();
+}
+
 for (const item of results) {
   console.log(`${item.reproduced ? "REPRODUCED" : "FIXED"} | ${item.finding} | ${item.detail}`);
 }

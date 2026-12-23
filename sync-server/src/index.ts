@@ -384,6 +384,8 @@ export function createRouter(
         auth.account.id,
         parsed.value.progress,
         parsed.value.library,
+        parsed.value.lists,
+        parsed.value.list_items,
       );
       return jsonResponse(result, 200);
     }

@@ -5,7 +5,7 @@ description: "Formally verify Lumenfin multi-device cloud sync cursor progressio
 
 # Sync Protocol Formal Verification
 
-Checks every concurrent interleaving of two devices (`desktop` and `ios`) syncing watch progress, library items, delta pulls, and 3-step cloud history clears against `sync-server` (`D1SyncDatabase`), including concurrent push + pull + clear on the same device.
+Checks every concurrent interleaving of two devices (`desktop` and `ios`) syncing watch progress, library items, custom lists / list items, delta pulls, and 3-step cloud history clears against `sync-server` (`D1SyncDatabase`), including concurrent push + pull + clear on the same device.
 
 ## Coverage Record
 
@@ -18,9 +18,9 @@ Checks every concurrent interleaving of two devices (`desktop` and `ios`) syncin
 
 | File | Functions / Handlers | Modeled Atomic Steps |
 | --- | --- | --- |
-| `sync-server/src/db.ts` | `D1SyncDatabase.upsertProgress`, `#upsertLibrary`, `pullSince`, `clearProgressHistory` | Single atomic `db.batch([...])` SQLite transaction per operation with SQL-level LWW guards (`NOT EXISTS (... updated_at_ms > ?)` + `ON CONFLICT ... WHERE excluded.updated_at_ms >= ...`) and `WITH targets AS MATERIALIZED` |
+| `sync-server/src/db.ts` | `D1SyncDatabase.upsertProgress`, `#upsertLibrary`, `#upsertList`, `#upsertListItem`, `pullSince`, `clearProgressHistory` | Single atomic `db.batch([...])` SQLite transaction per operation with SQL-level LWW guards (`NOT EXISTS (... updated_at_ms > ?)` + `ON CONFLICT ... WHERE excluded.updated_at_ms >= ...`) and `WITH targets AS MATERIALIZED` |
 | `sync-server/src/types.ts` & `sync-server/dev-server.mjs` | `D1DatabaseLike.batch`, `createSqliteD1().batch` | Implicit SQLite `BEGIN IMMEDIATE ... COMMIT` transaction per `batch()` call |
-| `sync-server/schema.sql` | `accounts.sync_cursor`, `progress.server_seq`, `library.server_seq` | Per-account monotonic cursor and per-row `server_seq` |
+| `sync-server/schema.sql` | `accounts.sync_cursor`, `progress.server_seq`, `library.server_seq`, `lists.server_seq`, `list_items.server_seq` | Per-account monotonic cursor and per-row `server_seq` |
 | `src/main.rs` | `sync_pull_background`, `confirm_clear_cloud_history`, `Message::SyncPull`, `Message::SyncHistoryCleared`, `apply_sync_pull`, `handle_progress_push` | Desktop monotonic pull cursor (`account.cursor.max(pulled.cursor)`), push (never advances cursor), clear history (bumps `sync_generation` + sets `sync_busy` before RPC, leaves `acc.cursor` unchanged) |
 | `src/sync.rs` | `push_progress`, `pull_since`, `clear_cloud_history`, `merge_remote` | Client RPC boundaries and LWW merge semantics |
 | `ios/Lumenfin/Core/AppStore.swift` | `syncNow`, `clearCloudHistory`, `pushProgressRecordInBackground`, `pushProgressBatchInBackground`, `pushLibraryRecordsInBackground` | iOS monotonic pull cursor, `clearCloudHistory` (bumps `syncGeneration` + sets `isSyncing` before `await`, leaves `syncCursor` unchanged), and push helpers (never advance `syncCursor`) |
@@ -54,12 +54,14 @@ If any listed function changed (new `await` boundary outside `db.batch()`, remov
 | `PushNeverAdvancesCursor` | Neither Desktop nor iOS advances its sync cursor from any push response. | Local push skips unseen progress or library changes from another device. | **PASS** |
 | `ClearNeverWipesPostClearProgress` | An in-flight clear-cloud-history cannot let a concurrent pull advance the cursor past `clearSeq` and then wipe that post-clear progress locally. | Post-clear watch progress from another device is permanently lost. | **PASS** |
 | `ServerLwwMonotonic` | Once the server commits a progress record with `updated_at_ms = T`, no concurrent older write overwrites it with `< T`. | Newer watch progress is silently rolled back to an older position. | **PASS** |
+| `ServerListLwwMonotonic` | Once the server commits a list or list item record with `updated_at_ms = T`, no concurrent older write overwrites it with `< T`. | Newer list renames, removals, or item memberships are silently rolled back. | **PASS** |
 | `NoSkippedProgressUpdate` | No device's cursor reaches or passes a committed progress row's `server_seq` without observing it. | Watch progress from another device never arrives on delta pull. | **PASS** |
 | `NoSkippedLibraryUpdate` | No device's cursor reaches or passes a committed library row's `server_seq` without observing it. | Library additions or removals from another device never arrive on delta pull. | **PASS** |
+| `NoSkippedListUpdate` | No device's cursor reaches or passes a committed list or list item row's `server_seq` without observing it. | List creations, renames, or item changes from another device never arrive on delta pull. | **PASS** |
 
 ## Bounds and Scope
 
-- **Checked scope:** Exhaustive BFS over `Devices = {"desktop", "ios"}`, `MaxSeq = 2`, `MaxTs = 2`, `devGen \in 0..1`, one progress key `(kind, video_id)` and one library key `(kind, meta_id)` with concurrent push, pull, and 3-step clear-cloud-history per device (300,758 distinct states, ~5 s in TLC).
+- **Checked scope:** Exhaustive BFS over `Devices = {"desktop", "ios"}`, `MaxSeq = 2`, `MaxTs = 2`, `devGen \in 0..1`, one progress key `(kind, video_id)`, one library key `(kind, meta_id)`, and one synced list / list-item key with concurrent push, pull, and 3-step clear-cloud-history per device (684,652 distinct states, ~15 s in TLC).
 - **Assumptions:** Cloudflare D1 `batch()` and `dev-server.mjs` `BEGIN IMMEDIATE ... COMMIT` execute all statements in a single atomic SQLite transaction (so `pullSince` never observes an incremented `sync_cursor` ahead of its row write). Network responses can arrive in any interleaving order relative to other devices' requests and local clear-history actions. Network requests do not corrupt JSON payloads.
 - **Out of scope:** Authentication, password hashing, session revocation, account export/deletion, exact-position resume math (`position_ms` / `watched`), multi-item `pushBatch` partial-failure interleavings, client disk persistence crashes, and clock skew semantics beyond arbitrary `updated_at_ms` ordering.
 

@@ -85,6 +85,8 @@ export interface AccountExportResponse {
   readonly active_sessions: number;
   readonly progress: readonly ProgressRecord[];
   readonly library: readonly LibraryRecord[];
+  readonly lists: readonly ListRecord[];
+  readonly list_items: readonly ListItemRecord[];
 }
 
 export interface ProgressRecord {
@@ -110,9 +112,37 @@ export interface LibraryRecord {
   readonly updated_at_ms: number;
 }
 
+export const BUILTIN_LIST_IDS = [
+  "watch_later",
+  "following",
+  "favorites",
+] as const;
+
+export type BuiltinListId = (typeof BUILTIN_LIST_IDS)[number];
+
+export interface ListRecord {
+  readonly id: string;
+  readonly name: string;
+  readonly position: number;
+  readonly removed: boolean;
+  readonly updated_at_ms: number;
+}
+
+export interface ListItemRecord {
+  readonly list_id: string;
+  readonly kind: string;
+  readonly meta_id: string;
+  readonly title: string;
+  readonly poster: string | null;
+  readonly removed: boolean;
+  readonly updated_at_ms: number;
+}
+
 export interface PushRequest {
   readonly progress: readonly ProgressRecord[];
   readonly library: readonly LibraryRecord[];
+  readonly lists: readonly ListRecord[];
+  readonly list_items: readonly ListItemRecord[];
 }
 
 export interface ProgressUpsertResponse {
@@ -125,12 +155,16 @@ export interface PushResponse {
   readonly cursor: number;
   readonly applied_progress: number;
   readonly applied_library: number;
+  readonly applied_lists: number;
+  readonly applied_list_items: number;
 }
 
 export interface PullResponse {
   readonly cursor: number;
   readonly progress: readonly ProgressRecord[];
   readonly library: readonly LibraryRecord[];
+  readonly lists: readonly ListRecord[];
+  readonly list_items: readonly ListItemRecord[];
 }
 
 export type D1BindValue = string | number | null;
@@ -156,6 +190,8 @@ export interface D1DatabaseLike {
 
 const MIN_PASSWORD_LENGTH = 8;
 const MAX_PASSWORD_LENGTH = 128;
+const LIST_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
+const MAX_LIST_NAME_LENGTH = 120;
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -241,6 +277,30 @@ function parseNonNegativeInt(
     value < 0
   ) {
     return fail(`${field} must be a non-negative integer`);
+  }
+  return ok(value);
+}
+
+function parseSafeInt(
+  obj: Record<string, unknown>,
+  field: string,
+): ParseResult<number> {
+  const value = obj[field];
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) {
+    return fail(`${field} must be a safe integer`);
+  }
+  return ok(value);
+}
+
+function parseListId(
+  obj: Record<string, unknown>,
+  field: string,
+): ParseResult<string> {
+  const value = obj[field];
+  if (typeof value !== "string" || !LIST_ID_PATTERN.test(value)) {
+    return fail(
+      `${field} must be 1-64 characters matching [a-zA-Z0-9_-]`,
+    );
   }
   return ok(value);
 }
@@ -465,17 +525,85 @@ function parseLibraryRecord(input: unknown): ParseResult<LibraryRecord> {
   });
 }
 
+function parseListRecord(input: unknown): ParseResult<ListRecord> {
+  if (!isRecord(input)) {
+    return fail("list record must be a JSON object");
+  }
+  const id = parseListId(input, "id");
+  if (!id.ok) return id;
+  const name = parseString(input, "name");
+  if (!name.ok) return name;
+  if (name.value.length > MAX_LIST_NAME_LENGTH) {
+    return fail(`name must be at most ${MAX_LIST_NAME_LENGTH} characters`);
+  }
+  const position = parseSafeInt(input, "position");
+  if (!position.ok) return position;
+  const removed = parseBoolean(input, "removed");
+  if (!removed.ok) return removed;
+  if (!removed.value && name.value.trim().length === 0) {
+    return fail("name must be a non-empty string when removed is false");
+  }
+  const updatedAtMs = parseNonNegativeInt(input, "updated_at_ms");
+  if (!updatedAtMs.ok) return updatedAtMs;
+
+  return ok({
+    id: id.value,
+    name: name.value,
+    position: position.value,
+    removed: removed.value,
+    updated_at_ms: updatedAtMs.value,
+  });
+}
+
+function parseListItemRecord(input: unknown): ParseResult<ListItemRecord> {
+  if (!isRecord(input)) {
+    return fail("list item record must be a JSON object");
+  }
+  const listId = parseListId(input, "list_id");
+  if (!listId.ok) return listId;
+  const kind = parseNonEmptyString(input, "kind");
+  if (!kind.ok) return kind;
+  const metaId = parseNonEmptyString(input, "meta_id");
+  if (!metaId.ok) return metaId;
+  const title = parseString(input, "title");
+  if (!title.ok) return title;
+  const poster = parseNullableString(input, "poster");
+  if (!poster.ok) return poster;
+  const removed = parseBoolean(input, "removed");
+  if (!removed.ok) return removed;
+  const updatedAtMs = parseNonNegativeInt(input, "updated_at_ms");
+  if (!updatedAtMs.ok) return updatedAtMs;
+
+  return ok({
+    list_id: listId.value,
+    kind: kind.value,
+    meta_id: metaId.value,
+    title: title.value,
+    poster: poster.value,
+    removed: removed.value,
+    updated_at_ms: updatedAtMs.value,
+  });
+}
+
 export function parsePushRequest(input: unknown): ParseResult<PushRequest> {
   if (!isRecord(input)) {
     return fail("request body must be a JSON object");
   }
   const rawProgress = input["progress"];
   const rawLibrary = input["library"];
+  const rawLists = input["lists"];
+  const rawListItems = input["list_items"];
   if (!Array.isArray(rawProgress)) {
     return fail("progress must be an array");
   }
   if (!Array.isArray(rawLibrary)) {
     return fail("library must be an array");
+  }
+  if (rawLists !== undefined && !Array.isArray(rawLists)) {
+    return fail("lists must be an array");
+  }
+  if (rawListItems !== undefined && !Array.isArray(rawListItems)) {
+    return fail("list_items must be an array");
   }
 
   const progress: ProgressRecord[] = [];
@@ -496,7 +624,29 @@ export function parsePushRequest(input: unknown): ParseResult<PushRequest> {
     library.push(parsed.value);
   }
 
-  return ok({ progress, library });
+  const lists: ListRecord[] = [];
+  if (rawLists !== undefined) {
+    for (let i = 0; i < rawLists.length; i++) {
+      const parsed = parseListRecord(rawLists[i]);
+      if (!parsed.ok) {
+        return fail(`lists[${i}]: ${parsed.error}`);
+      }
+      lists.push(parsed.value);
+    }
+  }
+
+  const listItems: ListItemRecord[] = [];
+  if (rawListItems !== undefined) {
+    for (let i = 0; i < rawListItems.length; i++) {
+      const parsed = parseListItemRecord(rawListItems[i]);
+      if (!parsed.ok) {
+        return fail(`list_items[${i}]: ${parsed.error}`);
+      }
+      listItems.push(parsed.value);
+    }
+  }
+
+  return ok({ progress, library, lists, list_items: listItems });
 }
 
 export function parseSinceCursor(raw: string | null): ParseResult<number> {

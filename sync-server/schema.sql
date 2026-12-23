@@ -49,3 +49,31 @@ CREATE TABLE IF NOT EXISTS library (
 );
 
 CREATE INDEX IF NOT EXISTS idx_library_account_seq ON library(account_id, server_seq);
+
+CREATE TABLE IF NOT EXISTS lists (
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  position INTEGER NOT NULL DEFAULT 0,
+  removed INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  server_seq INTEGER NOT NULL,
+  PRIMARY KEY (account_id, id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_lists_account_seq ON lists(account_id, server_seq);
+
+CREATE TABLE IF NOT EXISTS list_items (
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  list_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  meta_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  poster TEXT,
+  removed INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  server_seq INTEGER NOT NULL,
+  PRIMARY KEY (account_id, list_id, kind, meta_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_list_items_account_seq ON list_items(account_id, server_seq);
