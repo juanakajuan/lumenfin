@@ -52,8 +52,7 @@ xcodebuild -project "$DIR/Lumenfin.xcodeproj" \
   ${XCODEBUILD_EXTRA_ARGS[@]+"${XCODEBUILD_EXTRA_ARGS[@]}"} \
   build
 
-echo "4/4 Installing and launching Lumenfin on iPhone..."
+echo "4/4 Installing Lumenfin on iPhone..."
 xcrun devicectl device install app --device "$DEVICE" \
   "$DIR/DerivedData/Build/Products/${CONFIGURATION}-iphoneos/Lumenfin.app"
-xcrun devicectl device process launch --device "$DEVICE" com.juanix.lumenfin
-echo "Done! Lumenfin is running on your iPhone."
+echo "Done! Lumenfin is installed on your iPhone."
