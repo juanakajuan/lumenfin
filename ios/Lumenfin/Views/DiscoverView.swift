@@ -621,7 +621,7 @@ public struct CatalogGridView: View {
 
     private var genreFilterRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(spacing: 8) {
+            HStack(spacing: 8) {
                 if !isGenreRequired {
                     genreChip(title: L10n.tr(.downloadsAll), isSelected: effectiveGenre == nil) {
                         selectedGenre = nil
