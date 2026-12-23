@@ -76,7 +76,7 @@ Use the bound `$AD` command returned by `device_open`. Prefer accessibility refs
   --launch-args --verify-show-stats
 ```
 
-Supported `--verify-tab` values: `home` (Board), `discover`, `library`, `calendar`, `addons` (`settings`).
+Supported `--verify-tab` values: `home` (`board`), `discover`, `watchlist` (`library`), `calendar`, `search`, `addons` (`add-ons`, `settings`).
 
 ### Core `agent-device` interactions
 
@@ -131,8 +131,8 @@ Proof standards:
   > ".audit/verify-ios-evidence/<run-id>/fixture-requests.json"
 ```
 
-- **Verify side effects** alongside UI state: confirm `/stremio/fixture/manifest.json`, `/catalog/...`, `/meta/...`, `/stream/...`, `/subtitles.vtt`, and `/clip.mp4` (or `/clip.mkv`, HTTP `200`/`206`) appear in `fixture-requests.json`, and confirm saved mutations (library items, profiles, add-ons, downloads, watch progress) persist across tab switches or app relaunch.
-- **Mocks only at production boundaries:** the local Stremio fixture server mocks only external HTTP Stremio add-ons and media hosts. Features requiring external infrastructure not run by this harness (Lumenfin Cloud Sync account server, live Official/Community add-on directory, TVMaze / IMDb Suggestion enrichment, iPad/physical-iPhone PiP) must be reported with their concrete prerequisite rather than weakened.
+- **Verify side effects** alongside UI state: confirm `/stremio/fixture/manifest.json`, `/catalog/...`, `/meta/...`, `/stream/...`, `/subtitles.vtt`, and `/clip.mp4` (or `/clip.mkv`, HTTP `200`/`206`) appear in `fixture-requests.json`, and confirm saved mutations (Watchlist lists, profiles, add-ons, downloads, watch progress) persist across tab switches or app relaunch.
+- **Mocks only at production boundaries:** the local Stremio fixture server mocks only external HTTP Stremio add-ons and media hosts. Features requiring external infrastructure not run by this harness (Lumenfin Cloud Sync account server, live Official/Community add-on directory, TVMaze / IMDb Suggestion / JustWatch GraphQL enrichment, IntroDB / TheIntroDB / AniSkip skip segments, iPad/physical-iPhone PiP) must be reported with their concrete prerequisite rather than weakened.
 
 ## Cleanup
 
