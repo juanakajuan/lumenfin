@@ -386,8 +386,8 @@ impl Render for Session {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|s, _, _, cx| {
-                    if s.cw_context_menu.is_some() {
-                        s.cw_context_menu = None;
+                    if s.card_context_menu.is_some() {
+                        s.card_context_menu = None;
                         cx.notify();
                     }
                 }),
@@ -411,8 +411,8 @@ impl Render for Session {
             .on_click(cx.listener(|s, _, _, cx| {
                 s.record_profile_activity();
                 let mut changed = false;
-                if s.cw_context_menu.is_some() {
-                    s.cw_context_menu = None;
+                if s.card_context_menu.is_some() {
+                    s.card_context_menu = None;
                     changed = true;
                 }
                 if s.dropdown != Dropdown::None {
@@ -460,7 +460,7 @@ impl Render for Session {
             })
             .children(update_banner)
             .children(toast)
-            .children(self.render_cw_context_menu(window, cx))
+            .children(self.render_card_context_menu(window, cx))
             .children(modal)
     }
 }

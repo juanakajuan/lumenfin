@@ -185,10 +185,21 @@ pub enum ContinueWatchingDismissScope {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct ContinueWatchingContextMenu {
-    pub target: ContinueWatchingTarget,
+pub enum CardContextMenuTarget {
+    ContinueWatching {
+        target: ContinueWatchingTarget,
+        dismiss_scope: ContinueWatchingDismissScope,
+    },
+    Watchlist {
+        meta: Box<Meta>,
+        view: WatchlistView,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CardContextMenu {
+    pub target: CardContextMenuTarget,
     pub position: Point<Pixels>,
-    pub dismiss_scope: ContinueWatchingDismissScope,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

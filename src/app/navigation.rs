@@ -1,5 +1,5 @@
 use super::{
-    ActiveInput, CINEMA, ContinueWatchingContextMenu, ContinueWatchingDismissScope,
+    ActiveInput, CINEMA, CardContextMenu, CardContextMenuTarget, ContinueWatchingDismissScope,
     ContinueWatchingTarget, Dropdown, Message, Modal, NavButtonAction, Page, Screen, SearchAction,
     Session, Shelf, classify_search_input, resolve_nav_button_action,
 };
@@ -367,7 +367,7 @@ impl Session {
         self.input.clear();
         self.search_state.reset(0);
         self.dropdown = Dropdown::None;
-        self.cw_context_menu = None;
+        self.card_context_menu = None;
         self.close_modal();
         self.active_input = ActiveInput::None;
     }
@@ -811,7 +811,7 @@ impl Session {
     }
 
     pub fn open_continue_watching_details(&mut self, target: &ContinueWatchingTarget) {
-        self.cw_context_menu = None;
+        self.card_context_menu = None;
         let meta = self
             .data
             .history
@@ -840,7 +840,7 @@ impl Session {
         target: &ContinueWatchingTarget,
         scope: ContinueWatchingDismissScope,
     ) {
-        self.cw_context_menu = None;
+        self.card_context_menu = None;
         let now_ms = chrono::Utc::now().timestamp_millis();
         let tombstones =
             dismiss_continue_watching_history(&mut self.data.history, target, scope, now_ms);
@@ -849,17 +849,12 @@ impl Session {
         self.show_toast("Removed from Continue Watching.");
     }
 
-    pub fn open_cw_context_menu(
+    pub fn open_card_context_menu(
         &mut self,
-        target: ContinueWatchingTarget,
+        target: CardContextMenuTarget,
         position: Point<Pixels>,
-        dismiss_scope: ContinueWatchingDismissScope,
     ) {
         self.dropdown = Dropdown::None;
-        self.cw_context_menu = Some(ContinueWatchingContextMenu {
-            target,
-            position,
-            dismiss_scope,
-        });
+        self.card_context_menu = Some(CardContextMenu { target, position });
     }
 }

@@ -1,6 +1,7 @@
-use super::{SessionAction, TooltipExt, row};
+use super::{TooltipExt, row};
 use crate::{
-    ContinueWatchingDismissScope, ContinueWatchingTarget, Session,
+    CardContextMenuTarget, ContinueWatchingDismissScope, ContinueWatchingTarget, Session,
+    WatchlistView,
     addon::Meta,
     store::Entry,
     ui::{icons, theme::*},
@@ -12,7 +13,6 @@ pub struct CardOptions {
     pub selected: bool,
     pub progress: Option<f32>,
     pub watched: bool,
-    pub show_dismiss: bool,
 }
 
 impl Default for CardOptions {
@@ -22,7 +22,6 @@ impl Default for CardOptions {
             selected: false,
             progress: None,
             watched: false,
-            show_dismiss: false,
         }
     }
 }
@@ -77,7 +76,7 @@ pub fn art_cover_rounded_chain(
     art_cover_rounded_chain_loaded(session, candidates, radius, fallback_icon)
 }
 
-fn cw_context_menu_item(
+fn card_context_menu_item(
     id: &'static str,
     icon_bytes: &'static [u8],
     label: &'static str,
@@ -132,7 +131,7 @@ impl Session {
         opts: CardOptions,
         cx: &Context<Self>,
         on_click: impl Fn(&mut Session, &mut Context<Self>) + 'static,
-        on_dismiss: Option<SessionAction>,
+        context_menu: Option<CardContextMenuTarget>,
     ) -> Stateful<Div> {
         let card_id: ElementId = id.into();
         let height = opts.width * 1.464;
@@ -171,37 +170,6 @@ impl Session {
                     .items_center()
                     .justify_center()
                     .child(icons::icon(icons::CHECK, 13., ch(NOTICE_FG))),
-            );
-        }
-
-        if opts.show_dismiss
-            && let Some(dismiss_fn) = on_dismiss
-        {
-            let dismiss_id = ElementId::Name(SharedString::from(format!(
-                "dismiss-{card_id:?}-{}-{}",
-                meta.kind, meta.id
-            )));
-            poster = poster.child(
-                div()
-                    .id(dismiss_id)
-                    .absolute()
-                    .top(sp(8.))
-                    .right(sp(8.))
-                    .size(sp(26.))
-                    .rounded_full()
-                    .bg(ca(OVERLAY_BADGE))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c(DANGER)))
-                    .child(icons::icon(icons::CLOSE, 13., cha(FG_PRIMARY)))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        cx.stop_propagation();
-                        dismiss_fn(s, cx);
-                        cx.notify();
-                    }))
-                    .tip("Remove"),
             );
         }
 
@@ -262,7 +230,19 @@ impl Session {
                 on_click(s, cx);
                 cx.notify();
             }))
-            .tip(meta.name.clone())
+            .when_some(context_menu, |card, target| {
+                card.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        s.open_card_context_menu(target.clone(), e.position);
+                        cx.notify();
+                    }),
+                )
+            })
+            .when(self.card_context_menu.is_none(), |card| {
+                card.tip(meta.name.clone())
+            })
     }
 
     pub fn continue_watching_card(
@@ -285,7 +265,10 @@ impl Session {
             video_id: entry.video_id.clone(),
         };
         let target_click = target.clone();
-        let target_ctx = target.clone();
+        let target_ctx = CardContextMenuTarget::ContinueWatching {
+            target: target.clone(),
+            dismiss_scope,
+        };
         let target_dismiss = target.clone();
         let target_details = target;
 
@@ -497,7 +480,7 @@ impl Session {
             MouseButton::Right,
             cx.listener(move |s, e: &MouseDownEvent, _, cx| {
                 cx.stop_propagation();
-                s.open_cw_context_menu(target_ctx.clone(), e.position, dismiss_scope);
+                s.open_card_context_menu(target_ctx.clone(), e.position);
                 cx.notify();
             }),
         )
@@ -505,11 +488,11 @@ impl Session {
             s.resume_continue_watching(target_click.clone());
             cx.notify();
         }))
-        .tip(cw_tip)
+        .when(self.card_context_menu.is_none(), |card| card.tip(cw_tip))
     }
 
-    pub fn render_cw_context_menu(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
-        let menu = self.cw_context_menu.as_ref()?;
+    pub fn render_card_context_menu(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
+        let menu = self.card_context_menu.as_ref()?;
         let scale = self.ui_scale_factor();
         let vp = window.viewport_size();
         let menu_w = 272.0 * scale;
@@ -521,8 +504,17 @@ impl Session {
         let top = f32::from(menu.position.y).clamp(margin, max_y);
 
         let target_details = menu.target.clone();
-        let target_dismiss = menu.target.clone();
-        let dismiss_scope = menu.dismiss_scope;
+        let target_remove = menu.target.clone();
+        let remove_label = match &menu.target {
+            CardContextMenuTarget::ContinueWatching { .. } => "Remove from Continue Watching",
+            CardContextMenuTarget::Watchlist { view, .. } => match view {
+                WatchlistView::WatchLater => "Remove from Watch Later",
+                WatchlistView::Following => "Unfollow",
+                WatchlistView::Favorites => "Remove from Favorites",
+                WatchlistView::LocalFiles => "Remove from Local Files",
+                WatchlistView::Custom(_) | WatchlistView::Watched => "Remove from List",
+            },
+        };
 
         Some(
             div()
@@ -532,7 +524,7 @@ impl Session {
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
-                        .id("cw-context-menu")
+                        .id("card-context-menu")
                         .w(sp(272.))
                         .p(sp(6.))
                         .rounded(sp(10.))
@@ -545,22 +537,36 @@ impl Session {
                         .flex_col()
                         .gap(sp(2.))
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(cw_context_menu_item(
-                            "cw-ctx-details",
+                        .child(card_context_menu_item(
+                            "card-ctx-details",
                             icons::INFO,
                             "Details",
                             false,
                             cx,
-                            move |s, _| s.open_continue_watching_details(&target_details),
+                            move |s, _| match &target_details {
+                                CardContextMenuTarget::ContinueWatching { target, .. } => {
+                                    s.open_continue_watching_details(target);
+                                }
+                                CardContextMenuTarget::Watchlist { meta, .. } => {
+                                    s.card_context_menu = None;
+                                    s.details(meta.as_ref().clone());
+                                }
+                            },
                         ))
-                        .child(cw_context_menu_item(
-                            "cw-ctx-remove",
+                        .child(card_context_menu_item(
+                            "card-ctx-remove",
                             icons::CLOSE,
-                            "Remove from Continue Watching",
+                            remove_label,
                             true,
                             cx,
-                            move |s, _| {
-                                s.dismiss_continue_watching(&target_dismiss, dismiss_scope);
+                            move |s, _| match &target_remove {
+                                CardContextMenuTarget::ContinueWatching {
+                                    target,
+                                    dismiss_scope,
+                                } => s.dismiss_continue_watching(target, *dismiss_scope),
+                                CardContextMenuTarget::Watchlist { meta, view } => {
+                                    s.remove_from_watchlist_view(view, &meta.kind, &meta.id);
+                                }
                             },
                         )),
                 ),

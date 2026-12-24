@@ -194,7 +194,7 @@ impl Session {
     }
 
     pub fn resume_continue_watching(&mut self, target: ContinueWatchingTarget) {
-        self.cw_context_menu = None;
+        self.card_context_menu = None;
         if self.playing.is_some() {
             self.show_toast("Close the current player first.");
             return;
@@ -455,7 +455,7 @@ impl Session {
             self.show_toast("Close the current player first.");
             return;
         }
-        self.cw_context_menu = None;
+        self.card_context_menu = None;
         self.pending_episode = None;
         let hydrate_meta = should_hydrate_playing_meta(&meta, &id);
         let saved_stream = store::SavedStream::from_stream(&stream, provider_url);

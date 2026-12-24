@@ -1,7 +1,7 @@
 use super::{kind_label, open_discover_series};
 use crate::{
-    ContinueWatchingDismissScope, Dropdown, LibrarySort, Page, Session, SettingsSection,
-    WatchlistView,
+    CardContextMenuTarget, ContinueWatchingDismissScope, Dropdown, LibrarySort, Page, Session,
+    SettingsSection, WatchlistView,
     addon::Meta,
     store::{Data, LIST_FAVORITES, LIST_FOLLOWING, LIST_WATCH_LATER},
     ui::{GridLayout, components::*, icons, theme::*},
@@ -148,6 +148,7 @@ fn select_watchlist_view(s: &mut Session, view: WatchlistView) {
     s.screen.watchlist_view = view;
     s.screen.library_type = None;
     s.dropdown = Dropdown::None;
+    s.card_context_menu = None;
 }
 
 fn library_page_shell(header: Div, grid_scroll: Stateful<Div>) -> Div {
@@ -509,20 +510,15 @@ impl Session {
                 .grid()
                 .grid_cols(layout.cols as u16)
                 .gap(sp(16.));
-            let show_dismiss = active_view != WatchlistView::Watched;
             for (idx, item) in items.into_iter().enumerate() {
                 let meta = &view_metas[item.orig_idx];
                 let click_meta = meta.clone();
-                let dismiss_id = meta.id.clone();
-                let dismiss_kind = meta.kind.clone();
-                let dismiss_view = active_view.clone();
-                let on_dismiss: Option<SessionAction> = if show_dismiss {
-                    Some(Box::new(move |s, _| {
-                        s.remove_from_watchlist_view(&dismiss_view, &dismiss_kind, &dismiss_id);
-                    }))
-                } else {
-                    None
-                };
+                let context_menu = (active_view != WatchlistView::Watched).then(|| {
+                    CardContextMenuTarget::Watchlist {
+                        meta: Box::new(meta.clone()),
+                        view: active_view.clone(),
+                    }
+                });
                 grid = grid.child(self.poster_card(
                     ("lib-card", idx),
                     meta,
@@ -530,12 +526,11 @@ impl Session {
                         width: layout.card_width,
                         progress: item.progress,
                         watched: item.watched,
-                        show_dismiss,
                         ..Default::default()
                     },
                     cx,
                     move |s, _| s.details(click_meta.clone()),
-                    on_dismiss,
+                    context_menu,
                 ));
             }
             grid_scroll = grid_scroll.child(grid);
@@ -805,7 +800,8 @@ impl Session {
             )
     }
 
-    fn remove_from_watchlist_view(&mut self, view: &WatchlistView, kind: &str, id: &str) {
+    pub fn remove_from_watchlist_view(&mut self, view: &WatchlistView, kind: &str, id: &str) {
+        self.card_context_menu = None;
         if *view == WatchlistView::Watched {
             return;
         }
