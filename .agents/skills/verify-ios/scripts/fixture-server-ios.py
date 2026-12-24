@@ -279,7 +279,7 @@ class FixtureRequestHandler(BaseHTTPRequestHandler):
             "description": "Deterministic local Stremio fixture add-on for Lumenfin iOS verification",
             "resources": ["catalog", "meta", "stream", "subtitles"],
             "types": ["movie", "series"],
-            "idPrefixes": ["lumenfix:"],
+            "idPrefixes": ["lumenfix:", LEGACY_MOVIE_ID],
             "catalogs": [
                 {
                     "type": "movie",
