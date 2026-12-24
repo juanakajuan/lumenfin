@@ -69,22 +69,12 @@ public struct WatchStatsBreakdownItem: Identifiable, Hashable, Sendable {
     public var id: String { label }
     public let label: String
     public let timeMs: Int64
-
-    public init(label: String, timeMs: Int64) {
-        self.label = label
-        self.timeMs = timeMs
-    }
 }
 
 public struct WatchStatsTitleItem: Identifiable, Hashable, Sendable {
     public var id: String { "\(meta.kind)::\(meta.id)" }
     public let meta: MediaMeta
     public let stats: TitleStats
-
-    public init(meta: MediaMeta, stats: TitleStats) {
-        self.meta = meta
-        self.stats = stats
-    }
 }
 
 public struct WatchStats: Hashable, Sendable {

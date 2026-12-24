@@ -1,7 +1,4 @@
 import Foundation
-#if canImport(UserNotifications)
-@preconcurrency import UserNotifications
-#endif
 #if canImport(BackgroundTasks)
 @preconcurrency import BackgroundTasks
 #endif
@@ -304,55 +301,27 @@ public final class DigitalReleaseNotificationScheduler: Sendable {
 
     public init() {}
 
-    private static var canUseNotificationCenter: Bool {
-        Bundle.main.bundleURL.pathExtension == "app"
-    }
-
     public func requestAuthorizationIfNeeded() async -> Bool {
-        guard Self.canUseNotificationCenter else { return false }
-        let center = UNUserNotificationCenter.current()
-        let settings = await center.notificationSettings()
-        switch settings.authorizationStatus {
-        case .authorized, .provisional:
-            return true
-        case .notDetermined:
-            return (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
-        default:
-            return false
-        }
+        await LocalNotificationCenter.requestAuthorizationIfNeeded()
     }
 
     public func deliverAlerts(_ alerts: [DigitalReleaseNotificationEngine.ReleaseAvailability]) async -> [String] {
-        guard Self.canUseNotificationCenter, !alerts.isEmpty else {
-            return []
-        }
-
-        let center = UNUserNotificationCenter.current()
-        let status = await center.notificationSettings().authorizationStatus
-        guard status == .authorized || status == .provisional else {
+        guard !alerts.isEmpty, await LocalNotificationCenter.isAuthorized() else {
             return []
         }
 
         var deliveredKeys: [String] = []
         for availability in alerts.prefix(DigitalReleaseNotificationEngine.maxCheckCount) {
             let text = DigitalReleaseNotificationEngine.notificationContent(for: availability)
-            let content = UNMutableNotificationContent()
-            content.title = text.title
-            content.body = text.body
-            content.sound = .default
-            content.userInfo = [
-                "metaId": availability.meta.id,
-                "metaKind": availability.meta.kind,
-                "videoId": availability.videoId,
-            ]
-
-            let identifier = DigitalReleaseNotificationEngine.notificationIdentifier(for: availability)
-            let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
-            do {
-                try await center.add(request)
+            let notification = MediaNotification(
+                identifier: DigitalReleaseNotificationEngine.notificationIdentifier(for: availability),
+                title: text.title,
+                body: text.body,
+                meta: availability.meta,
+                videoId: availability.videoId
+            )
+            if await LocalNotificationCenter.add(notification) {
                 deliveredKeys.append(availability.key)
-            } catch {
-                continue
             }
         }
         return deliveredKeys

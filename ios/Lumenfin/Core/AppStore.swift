@@ -393,6 +393,7 @@ public final class AppStore {
     @ObservationIgnored private var attemptedContinueWatchingHydrationKeys: Set<String> = []
     @ObservationIgnored private var attemptedWatchedHydrationKeys: Set<String> = []
     @ObservationIgnored private var attemptedWatchStatsHydrationKeys: Set<String> = []
+    @ObservationIgnored private var metadataHydrationTasks: [UUID: Task<[MediaMeta], Never>] = [:]
 
     public init() {
         self.addonClient = AddonClient()
@@ -1043,133 +1044,76 @@ public final class AppStore {
         return best
     }
 
-    public var watchedEntriesNeedingMetadataHydration: [String] {
-        let seriesWithVideos = seriesKeysWithVideos()
+    private struct MetadataHydrationTarget: Sendable {
+        let kind: String
+        let id: String
+        let key: String
+    }
+
+    private func metadataHydrationTargets(
+        where isEligible: (WatchHistoryEntry, String) -> Bool
+    ) -> [MetadataHydrationTarget] {
         var seen = Set<String>()
-        var result: [String] = []
+        var targets: [MetadataHydrationTarget] = []
         for entry in history {
-            let savedKey = WatchlistConstants.savedMetaKey(kind: entry.meta.kind, id: entry.meta.id)
-            let hasVideos = seriesWithVideos.contains(savedKey)
-            guard entry.needsWatchedMetadataHydration(hasSeriesVideos: hasVideos) else { continue }
-            if seen.insert(savedKey).inserted {
-                result.append(savedKey)
-            }
+            let key = WatchlistConstants.savedMetaKey(kind: entry.meta.kind, id: entry.meta.id)
+            guard isEligible(entry, key), seen.insert(key).inserted else { continue }
+            targets.append(MetadataHydrationTarget(kind: entry.meta.kind, id: entry.meta.id, key: key))
         }
-        return result
+        return targets
+    }
+
+    private func watchedMetadataHydrationTargets() -> [MetadataHydrationTarget] {
+        let seriesWithVideos = seriesKeysWithVideos()
+        return metadataHydrationTargets { entry, key in
+            entry.needsWatchedMetadataHydration(hasSeriesVideos: seriesWithVideos.contains(key))
+        }
+    }
+
+    private func watchStatsMetadataHydrationTargets() -> [MetadataHydrationTarget] {
+        let seriesWithVideos = seriesKeysWithVideos()
+        return metadataHydrationTargets { entry, key in
+            guard Self.countsTowardWatchStats(entry) else { return false }
+            return entry.needsWatchedMetadataHydration(hasSeriesVideos: seriesWithVideos.contains(key))
+                || (entry.meta.genres.isEmpty && (savedMetas[key]?.genres.isEmpty ?? true))
+        }
+    }
+
+    private static func countsTowardWatchStats(_ entry: WatchHistoryEntry) -> Bool {
+        entry.meta.kind != "local" && (entry.completions > 0 || entry.positionSeconds > 0)
+    }
+
+    public var watchedEntriesNeedingMetadataHydration: [String] {
+        watchedMetadataHydrationTargets().map(\.key)
     }
 
     public var watchStatsEntriesNeedingMetadataHydration: [String] {
-        let seriesWithVideos = seriesKeysWithVideos()
-        var seen = Set<String>()
-        var result: [String] = []
-        for entry in history {
-            guard entry.meta.kind != "local",
-                  entry.completions > 0 || entry.positionSeconds > 0
-            else {
-                continue
-            }
-            let savedKey = WatchlistConstants.savedMetaKey(kind: entry.meta.kind, id: entry.meta.id)
-            let hasVideos = seriesWithVideos.contains(savedKey)
-            let needsWatchedMeta = entry.needsWatchedMetadataHydration(hasSeriesVideos: hasVideos)
-            let needsGenres = entry.meta.genres.isEmpty
-                && (savedMetas[savedKey]?.genres.isEmpty ?? true)
-            guard needsWatchedMeta || needsGenres else { continue }
-            if seen.insert(savedKey).inserted {
-                result.append(savedKey)
-            }
-        }
-        return result
+        watchStatsMetadataHydrationTargets().map(\.key)
     }
 
     public func hydrateWatchStatsMetadataIfNeeded() async {
         guard !history.isEmpty else { return }
 
         let initialSeriesWithVideos = seriesKeysWithVideos()
-        var richerFromSaved: [MediaMeta] = []
-        var seenSavedKeys = Set<String>()
-        for entry in history {
-            guard entry.meta.kind != "local",
-                  entry.completions > 0 || entry.positionSeconds > 0
-            else {
-                continue
-            }
-            let savedKey = WatchlistConstants.savedMetaKey(kind: entry.meta.kind, id: entry.meta.id)
-            guard seenSavedKeys.insert(savedKey).inserted,
-                  let saved = savedMetas[savedKey]
-            else {
-                continue
-            }
-            let addsName = entry.meta.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && !saved.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            let addsPoster = entry.meta.poster == nil && saved.poster != nil
-            let addsGenres = entry.meta.genres.isEmpty && !saved.genres.isEmpty
-            let addsVideos = saved.videos.count > entry.meta.videos.count
-            if addsName || addsPoster || addsGenres || addsVideos {
-                richerFromSaved.append(saved)
-            }
-        }
-        if !richerFromSaved.isEmpty {
-            for saved in richerFromSaved {
-                recordSeriesVideos(for: saved)
-            }
-            enrichHistoryMetadata(with: richerFromSaved)
+        applyRicherSavedMetadata(includingGenres: true) { entry, _ in
+            Self.countsTowardWatchStats(entry)
         }
 
-        let updatedSeriesWithVideos = seriesKeysWithVideos()
-        var targets: [(kind: String, id: String, key: String)] = []
-        var seenFetchKeys = Set<String>()
-        for entry in history {
-            guard entry.meta.kind != "local",
-                  entry.completions > 0 || entry.positionSeconds > 0
-            else {
-                continue
-            }
-            let savedKey = WatchlistConstants.savedMetaKey(kind: entry.meta.kind, id: entry.meta.id)
-            let hasVideos = updatedSeriesWithVideos.contains(savedKey)
-            let needsWatchedMeta = entry.needsWatchedMetadataHydration(hasSeriesVideos: hasVideos)
-            let needsGenres = entry.meta.genres.isEmpty
-                && (savedMetas[savedKey]?.genres.isEmpty ?? true)
-            guard needsWatchedMeta || needsGenres else { continue }
-            guard seenFetchKeys.insert(savedKey).inserted else { continue }
-            guard !attemptedWatchStatsHydrationKeys.contains(savedKey) else { continue }
-            guard addons.contains(where: { $0.supports(resource: "meta", kind: entry.meta.kind, id: entry.meta.id) }) else {
-                continue
-            }
-            targets.append((kind: entry.meta.kind, id: entry.meta.id, key: savedKey))
-        }
-
+        let targets = fetchableTargets(
+            watchStatsMetadataHydrationTargets(),
+            excluding: attemptedWatchStatsHydrationKeys
+        )
         guard !targets.isEmpty else { return }
-        for target in targets {
-            attemptedWatchStatsHydrationKeys.insert(target.key)
-            if !initialSeriesWithVideos.contains(target.key) {
-                attemptedWatchedHydrationKeys.insert(target.key)
-            }
-        }
+        let statsKeys = Set(targets.map(\.key))
+        let watchedKeys = statsKeys
+            .subtracting(initialSeriesWithVideos)
+            .subtracting(attemptedWatchedHydrationKeys)
+        attemptedWatchStatsHydrationKeys.formUnion(statsKeys)
+        attemptedWatchedHydrationKeys.formUnion(watchedKeys)
 
-        let addonsSnapshot = addons
-        let client = addonClient
-        let fetchedMetas: [MediaMeta] = await targets.concurrentCompactMap(maxConcurrency: 4) { target in
-            let supporting = addonsSnapshot.filter {
-                $0.supports(resource: "meta", kind: target.kind, id: target.id)
-            }
-            for addon in supporting {
-                if let full = try? await client.fetchMeta(
-                    addon: addon,
-                    kind: target.kind,
-                    id: target.id
-                ) {
-                    return full
-                }
-            }
-            return nil
-        }
-
-        if !fetchedMetas.isEmpty {
-            for full in fetchedMetas {
-                enrichStoredMeta(with: full)
-                recordSeriesVideos(for: full, preferIncoming: true)
-            }
-            enrichHistoryMetadata(with: fetchedMetas)
+        if await fetchAndApplyMetadata(for: targets) == .cancelled {
+            attemptedWatchStatsHydrationKeys.subtract(statsKeys)
+            attemptedWatchedHydrationKeys.subtract(watchedKeys)
         }
     }
 
@@ -1177,90 +1121,116 @@ public final class AppStore {
         guard !history.isEmpty else { return }
 
         let initialSeriesWithVideos = seriesKeysWithVideos()
-        var richerFromSaved: [MediaMeta] = []
-        var seenSavedKeys = Set<String>()
+        applyRicherSavedMetadata(includingGenres: false) { entry, key in
+            entry.needsWatchedMetadataHydration(hasSeriesVideos: initialSeriesWithVideos.contains(key))
+        }
+
+        let targets = fetchableTargets(
+            watchedMetadataHydrationTargets(),
+            excluding: attemptedWatchedHydrationKeys
+        )
+        guard !targets.isEmpty else { return }
+        let watchedKeys = Set(targets.map(\.key))
+        attemptedWatchedHydrationKeys.formUnion(watchedKeys)
+
+        if await fetchAndApplyMetadata(for: targets) == .cancelled {
+            attemptedWatchedHydrationKeys.subtract(watchedKeys)
+        }
+    }
+
+    private func applyRicherSavedMetadata(
+        includingGenres: Bool,
+        where isEligible: (WatchHistoryEntry, String) -> Bool
+    ) {
+        var richer: [MediaMeta] = []
+        var seen = Set<String>()
         for entry in history {
-            let savedKey = WatchlistConstants.savedMetaKey(kind: entry.meta.kind, id: entry.meta.id)
-            let hasVideos = initialSeriesWithVideos.contains(savedKey)
-            guard entry.needsWatchedMetadataHydration(hasSeriesVideos: hasVideos) else { continue }
-            guard seenSavedKeys.insert(savedKey).inserted,
-                  let saved = savedMetas[savedKey]
+            let key = WatchlistConstants.savedMetaKey(kind: entry.meta.kind, id: entry.meta.id)
+            guard isEligible(entry, key),
+                  seen.insert(key).inserted,
+                  let saved = savedMetas[key]
             else {
                 continue
             }
             let addsName = entry.meta.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 && !saved.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let addsPoster = entry.meta.poster == nil && saved.poster != nil
+            let addsGenres = includingGenres && entry.meta.genres.isEmpty && !saved.genres.isEmpty
             let addsVideos = saved.videos.count > entry.meta.videos.count
-            if addsName || addsPoster || addsVideos {
-                richerFromSaved.append(saved)
+            if addsName || addsPoster || addsGenres || addsVideos {
+                richer.append(saved)
             }
         }
-        if !richerFromSaved.isEmpty {
-            for saved in richerFromSaved {
-                recordSeriesVideos(for: saved)
-            }
-            enrichHistoryMetadata(with: richerFromSaved)
+        for saved in richer {
+            recordSeriesVideos(for: saved)
         }
+        enrichHistoryMetadata(with: richer)
+    }
 
-        let updatedSeriesWithVideos = seriesKeysWithVideos()
-        var targets: [(kind: String, id: String, key: String)] = []
-        var seenFetchKeys = Set<String>()
-        for entry in history {
-            let savedKey = WatchlistConstants.savedMetaKey(kind: entry.meta.kind, id: entry.meta.id)
-            let hasVideos = updatedSeriesWithVideos.contains(savedKey)
-            guard entry.needsWatchedMetadataHydration(hasSeriesVideos: hasVideos) else { continue }
-            guard seenFetchKeys.insert(savedKey).inserted else { continue }
-            guard !attemptedWatchedHydrationKeys.contains(savedKey) else { continue }
-            guard addons.contains(where: { $0.supports(resource: "meta", kind: entry.meta.kind, id: entry.meta.id) }) else {
-                continue
-            }
-            targets.append((kind: entry.meta.kind, id: entry.meta.id, key: savedKey))
+    private func fetchableTargets(
+        _ targets: [MetadataHydrationTarget],
+        excluding attemptedKeys: Set<String>
+    ) -> [MetadataHydrationTarget] {
+        targets.filter { target in
+            !attemptedKeys.contains(target.key)
+                && addons.contains { $0.supports(resource: "meta", kind: target.kind, id: target.id) }
         }
+    }
 
-        guard !targets.isEmpty else { return }
-        for target in targets {
-            attemptedWatchedHydrationKeys.insert(target.key)
-        }
+    private enum MetadataHydrationOutcome {
+        case finished
+        case cancelled
+        case profileChanged
+    }
 
+    private func fetchAndApplyMetadata(
+        for targets: [MetadataHydrationTarget]
+    ) async -> MetadataHydrationOutcome {
         let addonsSnapshot = addons
         let client = addonClient
-        var fetchedMetas: [MediaMeta] = []
-
-        await withTaskGroup(of: MediaMeta?.self) { group in
-            for target in targets {
-                let supporting = addonsSnapshot.filter {
-                    $0.supports(resource: "meta", kind: target.kind, id: target.id)
-                }
-                guard !supporting.isEmpty else { continue }
-                group.addTask {
-                    for addon in supporting {
-                        if let full = try? await client.fetchMeta(
-                            addon: addon,
-                            kind: target.kind,
-                            id: target.id
-                        ) {
-                            return full
-                        }
+        let fetch = Task {
+            await targets.concurrentCompactMap(maxConcurrency: 4) { target -> MediaMeta? in
+                for addon in addonsSnapshot
+                    where addon.supports(resource: "meta", kind: target.kind, id: target.id)
+                {
+                    guard !Task.isCancelled else { return nil }
+                    if let full = try? await client.fetchMeta(addon: addon, kind: target.kind, id: target.id) {
+                        return full
                     }
-                    return nil
                 }
-            }
-
-            for await result in group {
-                if let full = result {
-                    fetchedMetas.append(full)
-                }
+                return nil
             }
         }
-
-        if !fetchedMetas.isEmpty {
-            for full in fetchedMetas {
-                enrichStoredMeta(with: full)
-                recordSeriesVideos(for: full, preferIncoming: true)
-            }
-            enrichHistoryMetadata(with: fetchedMetas)
+        let fetchId = UUID()
+        metadataHydrationTasks[fetchId] = fetch
+        let fetchedMetas = await withTaskCancellationHandler {
+            await fetch.value
+        } onCancel: {
+            fetch.cancel()
         }
+        guard metadataHydrationTasks.removeValue(forKey: fetchId) != nil else {
+            return .profileChanged
+        }
+
+        for full in fetchedMetas {
+            enrichStoredMeta(with: full)
+        }
+        enrichHistoryMetadata(with: fetchedMetas)
+        return fetch.isCancelled ? .cancelled : .finished
+    }
+
+    private func resetMetadataHydrationAttempts() {
+        attemptedContinueWatchingHydrationKeys.removeAll()
+        attemptedWatchedHydrationKeys.removeAll()
+        attemptedWatchStatsHydrationKeys.removeAll()
+    }
+
+    private func cancelMetadataHydration() {
+        for task in metadataHydrationTasks.values {
+            task.cancel()
+        }
+        metadataHydrationTasks.removeAll()
+        resetMetadataHydrationAttempts()
     }
 
     public func hydrateContinueWatchingMetadataIfNeeded() async {
@@ -1504,8 +1474,7 @@ public final class AppStore {
         }
         addonStatusMessage = "Refreshed \(refreshed.name)."
         addonErrorMessage = nil
-        attemptedContinueWatchingHydrationKeys.removeAll()
-        attemptedWatchedHydrationKeys.removeAll()
+        resetMetadataHydrationAttempts()
         saveProfile()
         await refreshBoard()
     }
@@ -1525,8 +1494,7 @@ public final class AppStore {
                 addons.append(addon)
                 addonStatusMessage = "Installed \(addon.name)."
             }
-            attemptedContinueWatchingHydrationKeys.removeAll()
-            attemptedWatchedHydrationKeys.removeAll()
+            resetMetadataHydrationAttempts()
             saveProfile()
             await refreshBoard()
         } catch {
@@ -1537,8 +1505,7 @@ public final class AppStore {
     public func removeAddon(_ addon: Addon) {
         guard !isCoreAddon(addon) else { return }
         addons.removeAll { $0.id == addon.id }
-        attemptedContinueWatchingHydrationKeys.removeAll()
-        attemptedWatchedHydrationKeys.removeAll()
+        resetMetadataHydrationAttempts()
         saveProfile()
         Task { [weak self] in
             await self?.refreshBoard()
@@ -2349,12 +2316,6 @@ public final class AppStore {
         saveProfile()
         requestListSync()
         return true
-    }
-
-    public func addLocalFile(_ meta: MediaMeta) {
-        localFiles.removeAll { $0.kind == meta.kind && $0.id == meta.id }
-        localFiles.insert(meta, at: 0)
-        saveProfile()
     }
 
     @discardableResult
@@ -3223,7 +3184,7 @@ public final class AppStore {
         } else {
             scheduleSave()
             if isSyncSignedIn && !syncRecords.isEmpty {
-                pushProgressBatchInBackground(syncRecords)
+                pushBatchInBackground(progress: syncRecords)
             }
         }
     }
@@ -3260,9 +3221,7 @@ public final class AppStore {
         let removedEntries = history
         history = []
         seriesVideosCache.removeAll()
-        attemptedContinueWatchingHydrationKeys.removeAll()
-        attemptedWatchedHydrationKeys.removeAll()
-        attemptedWatchStatsHydrationKeys.removeAll()
+        resetMetadataHydrationAttempts()
         saveProfile()
 
         guard !removedEntries.isEmpty else { return }
@@ -3288,7 +3247,7 @@ public final class AppStore {
         }
 
         guard isSyncSignedIn else { return }
-        pushProgressBatchInBackground(tombstones)
+        pushBatchInBackground(progress: tombstones)
     }
 
     @discardableResult
@@ -3621,67 +3580,57 @@ public final class AppStore {
     }
 
     private func requestListSync() {
-        guard isSyncSignedIn else { return }
-        if syncCursor == 0 {
-            Task { @MainActor [weak self] in
-                await self?.syncNow(backgroundPoll: true, pushLocal: true)
-            }
-            return
-        }
-        pushListsInBackground()
-    }
-
-    private func pushListsInBackground() {
-        guard isSyncSignedIn, let token = syncToken else { return }
-        let lists = localListRecords()
-        let listItems = localListItemRecords()
-        guard !lists.isEmpty || !listItems.isEmpty else { return }
-        let generation = syncGeneration
-        let serverURL = syncServerURL
-
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let client = try self.resolvedSyncClient(for: serverURL)
-                await client.setAuthToken(token)
-                _ = try await client.pushBatch(
-                    progress: [],
-                    library: [],
-                    lists: lists,
-                    listItems: listItems
-                )
-                guard self.syncGeneration == generation else { return }
-                let now = Date()
-                self.lastSyncDate = now
-                self.lastSyncedAtMs = Self.epochMilliseconds(now)
-                self.syncErrorMessage = nil
-                self.scheduleSave()
-            } catch is CancellationError {
-                return
-            } catch {
-                guard self.syncGeneration == generation else { return }
-                self.syncErrorMessage = error.localizedDescription
-            }
+        pullFirstIfNeeded {
+            pushBatchInBackground(lists: localListRecords(), listItems: localListItemRecords())
         }
     }
 
     private func requestReleaseNotificationSync(includeLists: Bool) {
-        guard isSyncSignedIn else { return }
-        if syncCursor == 0 {
-            Task { @MainActor [weak self] in
-                await self?.syncNow(backgroundPoll: true, pushLocal: true)
-            }
-            return
+        pullFirstIfNeeded {
+            pushBatchInBackground(
+                lists: includeLists ? localListRecords() : [],
+                listItems: includeLists ? localListItemRecords() : [],
+                releaseNotifications: localReleaseNotificationRecords()
+            )
         }
-        pushReleaseNotificationsInBackground(includeLists: includeLists)
     }
 
-    private func pushReleaseNotificationsInBackground(includeLists: Bool) {
+    private func pullFirstIfNeeded(push: () -> Void) {
+        guard isSyncSignedIn else { return }
+        guard syncCursor == 0 else {
+            push()
+            return
+        }
+        Task { @MainActor [weak self] in
+            await self?.syncNow(backgroundPoll: true, pushLocal: true)
+        }
+    }
+
+    private func pushBatchInBackground(
+        progress: [SyncProgressRecord] = [],
+        lists: [SyncListRecord] = [],
+        listItems: [SyncListItemRecord] = [],
+        releaseNotifications: [SyncReleaseNotificationRecord] = []
+    ) {
+        guard !progress.isEmpty || !lists.isEmpty || !listItems.isEmpty || !releaseNotifications.isEmpty else {
+            return
+        }
+        pushInBackground { client in
+            try await client.pushBatch(
+                progress: progress,
+                library: [],
+                lists: lists,
+                listItems: listItems,
+                releaseNotifications: releaseNotifications
+            )
+        }
+    }
+
+    private func pushInBackground<Response: Sendable>(
+        _ send: @escaping @Sendable (LumenfinSyncClient) async throws -> Response,
+        onResponse: @escaping @MainActor (AppStore, Response) -> Void = { _, _ in }
+    ) {
         guard isSyncSignedIn, let token = syncToken else { return }
-        let releaseNotificationRecords = localReleaseNotificationRecords()
-        let lists = includeLists ? localListRecords() : []
-        let listItems = includeLists ? localListItemRecords() : []
-        guard !releaseNotificationRecords.isEmpty || !lists.isEmpty || !listItems.isEmpty else { return }
         let generation = syncGeneration
         let serverURL = syncServerURL
 
@@ -3690,14 +3639,9 @@ public final class AppStore {
             do {
                 let client = try self.resolvedSyncClient(for: serverURL)
                 await client.setAuthToken(token)
-                _ = try await client.pushBatch(
-                    progress: [],
-                    library: [],
-                    lists: lists,
-                    listItems: listItems,
-                    releaseNotifications: releaseNotificationRecords
-                )
+                let response = try await send(client)
                 guard self.syncGeneration == generation else { return }
+                onResponse(self, response)
                 let now = Date()
                 self.lastSyncDate = now
                 self.lastSyncedAtMs = Self.epochMilliseconds(now)
@@ -3966,8 +3910,7 @@ public final class AppStore {
         lastProgressPushTimes = [:]
         cachedSyncClient = client
         cachedSyncClientURL = serverURL
-        attemptedContinueWatchingHydrationKeys.removeAll()
-        attemptedWatchedHydrationKeys.removeAll()
+        resetMetadataHydrationAttempts()
         saveProfile()
     }
 
@@ -4410,9 +4353,7 @@ public final class AppStore {
         }
 
         if summary.progressUpdated > 0 || summary.listItemsAdded > 0 || summary.listItemsRemoved > 0 {
-            attemptedContinueWatchingHydrationKeys.removeAll()
-            attemptedWatchedHydrationKeys.removeAll()
-            attemptedWatchStatsHydrationKeys.removeAll()
+            resetMetadataHydrationAttempts()
         }
 
         return summary
@@ -4645,56 +4586,11 @@ public final class AppStore {
     }
 
     private func pushProgressRecordInBackground(_ record: SyncProgressRecord) {
-        guard isSyncSignedIn, let token = syncToken else { return }
-        let generation = syncGeneration
-        let serverURL = syncServerURL
-
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let client = try self.resolvedSyncClient(for: serverURL)
-                await client.setAuthToken(token)
-                let response = try await client.pushProgress(record)
-                guard self.syncGeneration == generation else { return }
-                if !response.applied, let remoteRecord = response.record {
-                    self.applyRemoteProgress([remoteRecord])
-                }
-                let now = Date()
-                self.lastSyncDate = now
-                self.lastSyncedAtMs = Self.epochMilliseconds(now)
-                self.syncErrorMessage = nil
-                self.scheduleSave()
-            } catch is CancellationError {
-                return
-            } catch {
-                guard self.syncGeneration == generation else { return }
-                self.syncErrorMessage = error.localizedDescription
-            }
-        }
-    }
-
-    private func pushProgressBatchInBackground(_ records: [SyncProgressRecord]) {
-        guard isSyncSignedIn, let token = syncToken, !records.isEmpty else { return }
-        let generation = syncGeneration
-        let serverURL = syncServerURL
-
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let client = try self.resolvedSyncClient(for: serverURL)
-                await client.setAuthToken(token)
-                _ = try await client.pushBatch(progress: records, library: [], lists: [], listItems: [])
-                guard self.syncGeneration == generation else { return }
-                let now = Date()
-                self.lastSyncDate = now
-                self.lastSyncedAtMs = Self.epochMilliseconds(now)
-                self.syncErrorMessage = nil
-                self.scheduleSave()
-            } catch is CancellationError {
-                return
-            } catch {
-                guard self.syncGeneration == generation else { return }
-                self.syncErrorMessage = error.localizedDescription
+        pushInBackground { client in
+            try await client.pushProgress(record)
+        } onResponse: { store, response in
+            if !response.applied, let remoteRecord = response.record {
+                store.applyRemoteProgress([remoteRecord])
             }
         }
     }
@@ -5189,9 +5085,7 @@ public final class AppStore {
         calendarLastUpdated = nil
         calendarEpisodeCache = [:]
         seriesVideosCache = [:]
-        attemptedContinueWatchingHydrationKeys.removeAll()
-        attemptedWatchedHydrationKeys.removeAll()
-        attemptedWatchStatsHydrationKeys.removeAll()
+        cancelMetadataHydration()
     }
 
     private func scheduleSave() {

@@ -474,13 +474,8 @@ final class WatchlistAndSyncTests: XCTestCase {
         let localMovie = makeMovie(id: "tt_local", name: "Local Queue")
         store.addToList(WatchlistConstants.watchLaterId, meta: localMovie, nowMs: 1_000)
 
-        let recorder = MockSyncURLProtocol.RequestRecorder()
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [MockSyncURLProtocol.self]
-        MockSyncURLProtocol.setHandler(recorder.handle)
-        defer { MockSyncURLProtocol.setHandler(nil) }
-
-        let session = URLSession(configuration: config)
+        let recorder = RequestRecorder()
+        let session = StubURLProtocol.jsonSession(handler: recorder.handle)
         let baseURL = URL(string: "http://127.0.0.1:8787")!
         let client = LumenfinSyncClient(baseURL: baseURL, authToken: "tok_test", session: session)
         store.configureSyncSessionForTesting(
@@ -622,20 +617,7 @@ final class WatchlistAndSyncTests: XCTestCase {
             }
 
             func handle(_ request: URLRequest) -> (Int, Data) {
-                var bodyData = request.httpBody ?? Data()
-                if bodyData.isEmpty, let stream = request.httpBodyStream {
-                    stream.open()
-                    defer { stream.close() }
-                    var buffer = [UInt8](repeating: 0, count: 4096)
-                    while stream.hasBytesAvailable {
-                        let read = stream.read(&buffer, maxLength: buffer.count)
-                        if read > 0 {
-                            bodyData.append(buffer, count: read)
-                        } else {
-                            break
-                        }
-                    }
-                }
+                let bodyData = request.readBody()
                 let json = (try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any]) ?? [:]
                 let progressCount = (json["progress"] as? [Any])?.count ?? 0
                 let libraryCount = (json["library"] as? [Any])?.count ?? 0
@@ -664,15 +646,12 @@ final class WatchlistAndSyncTests: XCTestCase {
         }
 
         let recorder = ChunkRecorder()
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [MockSyncURLProtocol.self]
-        MockSyncURLProtocol.setHandler(recorder.handle)
-        defer { MockSyncURLProtocol.setHandler(nil) }
+        let session = StubURLProtocol.jsonSession(handler: recorder.handle)
 
         let client = LumenfinSyncClient(
             baseURL: URL(string: "http://127.0.0.1:8787")!,
             authToken: "tok_chunk",
-            session: URLSession(configuration: config)
+            session: session
         )
         let progress = (0..<25).map { idx in
             SyncProgressRecord(
@@ -814,20 +793,7 @@ final class WatchlistAndSyncTests: XCTestCase {
             }
 
             func handle(_ request: URLRequest) -> (Int, Data) {
-                var bodyData = request.httpBody ?? Data()
-                if bodyData.isEmpty, let stream = request.httpBodyStream {
-                    stream.open()
-                    defer { stream.close() }
-                    var buffer = [UInt8](repeating: 0, count: 4096)
-                    while stream.hasBytesAvailable {
-                        let read = stream.read(&buffer, maxLength: buffer.count)
-                        if read > 0 {
-                            bodyData.append(buffer, count: read)
-                        } else {
-                            break
-                        }
-                    }
-                }
+                let bodyData = request.readBody()
                 let json = (try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any]) ?? [:]
                 let releaseCount = (json["release_notifications"] as? [Any])?.count ?? 0
                 let listItemCount = (json["list_items"] as? [Any])?.count ?? 0
@@ -853,15 +819,12 @@ final class WatchlistAndSyncTests: XCTestCase {
         }
 
         let recorder = ReleaseChunkRecorder()
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [MockSyncURLProtocol.self]
-        MockSyncURLProtocol.setHandler(recorder.handle)
-        defer { MockSyncURLProtocol.setHandler(nil) }
+        let session = StubURLProtocol.jsonSession(handler: recorder.handle)
 
         let client = LumenfinSyncClient(
             baseURL: URL(string: "http://127.0.0.1:8787")!,
             authToken: "tok_rel_chunk",
-            session: URLSession(configuration: config)
+            session: session
         )
         let releaseNotifications = (0..<24).map { idx in
             SyncReleaseNotificationRecord(
@@ -1041,20 +1004,7 @@ final class WatchlistAndSyncTests: XCTestCase {
             func handle(_ request: URLRequest) -> (Int, Data) {
                 let path = request.url?.path ?? ""
                 if path == "/v1/sync/push" {
-                    var bodyData = request.httpBody ?? Data()
-                    if bodyData.isEmpty, let stream = request.httpBodyStream {
-                        stream.open()
-                        defer { stream.close() }
-                        var buffer = [UInt8](repeating: 0, count: 4096)
-                        while stream.hasBytesAvailable {
-                            let read = stream.read(&buffer, maxLength: buffer.count)
-                            if read > 0 {
-                                bodyData.append(buffer, count: read)
-                            } else {
-                                break
-                            }
-                        }
-                    }
+                    let bodyData = request.readBody()
                     let json = (try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any]) ?? [:]
                     lock.lock()
                     pushes.append(json)
@@ -1080,16 +1030,13 @@ final class WatchlistAndSyncTests: XCTestCase {
         let store = AppStore(profileURL: profileURL)
 
         let recorder = ToggleSyncRecorder()
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [MockSyncURLProtocol.self]
-        MockSyncURLProtocol.setHandler(recorder.handle)
-        defer { MockSyncURLProtocol.setHandler(nil) }
+        let session = StubURLProtocol.jsonSession(handler: recorder.handle)
 
         let baseURL = URL(string: "http://127.0.0.1:8787")!
         let client = LumenfinSyncClient(
             baseURL: baseURL,
             authToken: "tok_toggle",
-            session: URLSession(configuration: config)
+            session: session
         )
         store.configureSyncSessionForTesting(
             serverURL: baseURL.absoluteString,
@@ -1267,107 +1214,57 @@ final class WatchlistAndSyncTests: XCTestCase {
     }
 }
 
-private final class MockSyncURLProtocol: URLProtocol, @unchecked Sendable {
-    final class RequestRecorder: @unchecked Sendable {
-        private let lock = NSLock()
-        private var endpoints: [String] = []
+private final class RequestRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var endpoints: [String] = []
 
-        func recordedEndpoints() -> [String] {
-            lock.lock()
-            defer { lock.unlock() }
-            return endpoints
-        }
+    func recordedEndpoints() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return endpoints
+    }
 
-        func handle(_ request: URLRequest) -> (Int, Data) {
-            let method = request.httpMethod ?? "GET"
-            let path = request.url?.path ?? ""
-            let query = request.url?.query.map { "?\($0)" } ?? ""
-            let key = "\(method) \(path)\(query)"
-            lock.lock()
-            endpoints.append(key)
-            lock.unlock()
+    func handle(_ request: URLRequest) -> (Int, Data) {
+        let method = request.httpMethod ?? "GET"
+        let path = request.url?.path ?? ""
+        let query = request.url?.query.map { "?\($0)" } ?? ""
+        let key = "\(method) \(path)\(query)"
+        lock.lock()
+        endpoints.append(key)
+        lock.unlock()
 
-            if path == "/v1/sync/pull" {
-                let body = """
-                {
-                  "cursor": 4,
-                  "progress": [],
-                  "library": [
-                    { "kind": "movie", "meta_id": "tt_legacy_cloud", "title": "Legacy Cloud", "poster": null, "removed": false, "updated_at_ms": 900 }
-                  ],
-                  "lists": [],
-                  "list_items": []
-                }
-                """
-                return (200, Data(body.utf8))
+        if path == "/v1/sync/pull" {
+            let body = """
+            {
+              "cursor": 4,
+              "progress": [],
+              "library": [
+                { "kind": "movie", "meta_id": "tt_legacy_cloud", "title": "Legacy Cloud", "poster": null, "removed": false, "updated_at_ms": 900 }
+              ],
+              "lists": [],
+              "list_items": []
             }
-            if path == "/v1/sync/push" {
-                let body = """
-                {
-                  "cursor": 9,
-                  "applied_progress": 0,
-                  "applied_library": 0,
-                  "applied_lists": 0,
-                  "applied_list_items": 2
-                }
-                """
-                return (200, Data(body.utf8))
+            """
+            return (200, Data(body.utf8))
+        }
+        if path == "/v1/sync/push" {
+            let body = """
+            {
+              "cursor": 9,
+              "applied_progress": 0,
+              "applied_library": 0,
+              "applied_lists": 0,
+              "applied_list_items": 2
             }
-            if path == "/v1/sync/history/clear" {
-                let body = """
-                { "ok": true, "cleared": 1, "cursor": 10 }
-                """
-                return (200, Data(body.utf8))
-            }
-            return (404, Data("{}".utf8))
+            """
+            return (200, Data(body.utf8))
         }
-    }
-
-    private final class HandlerBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var handler: (@Sendable (URLRequest) -> (Int, Data))?
-
-        func set(_ newHandler: (@Sendable (URLRequest) -> (Int, Data))?) {
-            lock.lock()
-            handler = newHandler
-            lock.unlock()
+        if path == "/v1/sync/history/clear" {
+            let body = """
+            { "ok": true, "cleared": 1, "cursor": 10 }
+            """
+            return (200, Data(body.utf8))
         }
-
-        func get() -> (@Sendable (URLRequest) -> (Int, Data))? {
-            lock.lock()
-            defer { lock.unlock() }
-            return handler
-        }
+        return (404, Data("{}".utf8))
     }
-
-    private static let handlerBox = HandlerBox()
-
-    static func setHandler(_ newHandler: (@Sendable (URLRequest) -> (Int, Data))?) {
-        handlerBox.set(newHandler)
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool {
-        true
-    }
-
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
-        request
-    }
-
-    override func startLoading() {
-        let activeHandler = Self.handlerBox.get()
-
-        let (status, data) = activeHandler?(request) ?? (500, Data())
-        let response = HTTPURLResponse(
-            url: request.url!,
-            statusCode: status,
-            httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json"]
-        )!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: data)
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
 }

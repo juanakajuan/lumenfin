@@ -162,77 +162,28 @@ public final class EpisodeNotificationScheduler: Sendable {
 
     public init() {}
 
-    private static var canUseNotificationCenter: Bool {
-        Bundle.main.bundleURL.pathExtension == "app"
-    }
-
     public func requestAuthorizationIfNeeded() async -> Bool {
-        guard Self.canUseNotificationCenter else { return false }
-        let center = UNUserNotificationCenter.current()
-        let settings = await center.notificationSettings()
-        switch settings.authorizationStatus {
-        case .authorized, .provisional:
-            return true
-        case .notDetermined:
-            return (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
-        default:
-            return false
-        }
+        await LocalNotificationCenter.requestAuthorizationIfNeeded()
     }
 
     public func deliverNewAlerts(_ alerts: [CalendarEpisode]) async -> [String] {
-        guard Self.canUseNotificationCenter, !alerts.isEmpty else {
-            return []
-        }
-
-        let center = UNUserNotificationCenter.current()
-        let status = await center.notificationSettings().authorizationStatus
-        guard status == .authorized || status == .provisional else {
+        guard !alerts.isEmpty, await LocalNotificationCenter.isAuthorized() else {
             return []
         }
 
         var deliveredVideoIds: [String] = []
         for episode in alerts.prefix(EpisodeNotificationEngine.maxImmediateDeliveryCount) {
-            let text = EpisodeNotificationEngine.notificationContent(for: episode)
-            let content = UNMutableNotificationContent()
-            content.title = text.title
-            content.body = text.body
-            content.sound = .default
-            content.userInfo = [
-                "metaId": episode.meta.id,
-                "metaKind": episode.meta.kind,
-                "videoId": episode.videoId,
-            ]
-
             let identifier = EpisodeNotificationEngine.notificationIdentifier(for: episode)
-            let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
-            do {
-                try await center.add(request)
+            if await LocalNotificationCenter.add(Self.notification(for: episode, identifier: identifier)) {
                 deliveredVideoIds.append(episode.videoId)
-            } catch {
-                continue
             }
         }
         return deliveredVideoIds
     }
 
     public func syncUpcomingNotifications(for upcoming: [CalendarEpisode]) async {
-        guard Self.canUseNotificationCenter else { return }
-        let center = UNUserNotificationCenter.current()
-        let pending = await center.pendingNotificationRequests()
-        let staleIdentifiers = pending
-            .map(\.identifier)
-            .filter { $0.hasPrefix(EpisodeNotificationEngine.upcomingIdentifierPrefix) }
-        if !staleIdentifiers.isEmpty {
-            center.removePendingNotificationRequests(withIdentifiers: staleIdentifiers)
-        }
-
-        guard !upcoming.isEmpty else {
-            return
-        }
-
-        let status = await center.notificationSettings().authorizationStatus
-        guard status == .authorized || status == .provisional else {
+        await LocalNotificationCenter.removePending(withPrefix: EpisodeNotificationEngine.upcomingIdentifierPrefix)
+        guard !upcoming.isEmpty, await LocalNotificationCenter.isAuthorized() else {
             return
         }
 
@@ -246,34 +197,27 @@ public final class EpisodeNotificationScheduler: Sendable {
             dateComponents.hour = 9
             dateComponents.minute = 0
 
-            let trigger = UNCalendarNotificationTrigger(dateMatching: dateComponents, repeats: false)
-            let text = EpisodeNotificationEngine.notificationContent(for: episode)
-            let content = UNMutableNotificationContent()
-            content.title = text.title
-            content.body = text.body
-            content.sound = .default
-            content.userInfo = [
-                "metaId": episode.meta.id,
-                "metaKind": episode.meta.kind,
-                "videoId": episode.videoId,
-            ]
-
             let identifier = EpisodeNotificationEngine.upcomingNotificationIdentifier(for: episode)
-            let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
-            try? await center.add(request)
+            _ = await LocalNotificationCenter.add(
+                Self.notification(for: episode, identifier: identifier),
+                trigger: UNCalendarNotificationTrigger(dateMatching: dateComponents, repeats: false)
+            )
         }
     }
 
     public func removeAllPendingEpisodeNotifications() async {
-        guard Self.canUseNotificationCenter else { return }
-        let center = UNUserNotificationCenter.current()
-        let pending = await center.pendingNotificationRequests()
-        let identifiers = pending
-            .map(\.identifier)
-            .filter { $0.hasPrefix(EpisodeNotificationEngine.identifierPrefix) }
-        if !identifiers.isEmpty {
-            center.removePendingNotificationRequests(withIdentifiers: identifiers)
-        }
+        await LocalNotificationCenter.removePending(withPrefix: EpisodeNotificationEngine.identifierPrefix)
+    }
+
+    private static func notification(for episode: CalendarEpisode, identifier: String) -> MediaNotification {
+        let text = EpisodeNotificationEngine.notificationContent(for: episode)
+        return MediaNotification(
+            identifier: identifier,
+            title: text.title,
+            body: text.body,
+            meta: episode.meta,
+            videoId: episode.videoId
+        )
     }
 }
 #endif

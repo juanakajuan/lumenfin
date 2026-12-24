@@ -3,11 +3,6 @@ import Foundation
 public struct EpisodeKey: Hashable, Codable, Sendable {
     public let season: Int
     public let episode: Int
-
-    public init(season: Int, episode: Int) {
-        self.season = season
-        self.episode = episode
-    }
 }
 
 public struct DetailsEnrichment: Equatable, Sendable {
@@ -274,13 +269,6 @@ public actor DetailsEnrichmentService {
         self.imdbSuggestionBaseURL = imdbSuggestionBaseURL
         self.tvmazeBaseURL = tvmazeBaseURL
         self.justWatchGraphQLURL = justWatchGraphQLURL
-    }
-
-    public func clearCache() {
-        tvmazeCache.removeAll()
-        castPhotoCache.removeAll()
-        certificationCache.removeAll()
-        enrichmentCache.removeAll()
     }
 
     public static func resolveImdbId(for meta: MediaMeta) -> String? {

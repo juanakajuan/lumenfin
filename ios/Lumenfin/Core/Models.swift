@@ -4,12 +4,6 @@ public struct AddonResource: Codable, Hashable, Sendable {
     public let name: String
     public let types: [String]
     public let prefixes: [String]
-
-    public init(name: String, types: [String], prefixes: [String]) {
-        self.name = name
-        self.types = types
-        self.prefixes = prefixes
-    }
 }
 
 public struct AddonCatalog: Codable, Hashable, Identifiable, Sendable {
@@ -575,11 +569,6 @@ public struct SubtitleTrack: Codable, Hashable, Identifiable, Sendable {
     public var id: String { "\(lang)::\(url.absoluteString)" }
     public let lang: String
     public let url: URL
-
-    public init(lang: String, url: URL) {
-        self.lang = lang
-        self.url = url
-    }
 }
 
 public struct SavedStream: Codable, Hashable, Sendable {
@@ -1324,11 +1313,9 @@ public struct SubtitleCueLine: Equatable, Hashable, Sendable {
     public var plainText: String {
         spans.map(\.text).joined()
     }
+}
 
-    public init(spans: [SubtitleCueSpan]) {
-        self.spans = spans
-    }
-
+extension SubtitleCueLine {
     public init(plainText: String) {
         self.spans = [SubtitleCueSpan(text: plainText)]
     }

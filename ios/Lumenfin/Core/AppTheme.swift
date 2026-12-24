@@ -25,56 +25,6 @@ public struct AppThemePalette: Equatable, Sendable {
     public let accentSoft: UInt32
     public let accentBorder: UInt32
     public let scrimRgb: UInt32
-
-    public init(
-        bgPrimary: UInt32,
-        bgElevated: UInt32,
-        cardBg: UInt32,
-        surface: UInt32,
-        surfaceHover: UInt32,
-        surfaceStrong: UInt32,
-        borderSubtle: UInt32,
-        borderMedium: UInt32,
-        borderGlass: UInt32,
-        borderActive: UInt32,
-        overlayPanel: UInt32,
-        overlayBadge: UInt32,
-        cellEmptyBg: UInt32,
-        progressTrack: UInt32,
-        fgPrimary: UInt32,
-        fgSecondary: UInt32,
-        fgTertiary: UInt32,
-        fgMuted: UInt32,
-        accent: UInt32,
-        accentHover: UInt32,
-        accentSoft: UInt32,
-        accentBorder: UInt32,
-        scrimRgb: UInt32
-    ) {
-        self.bgPrimary = bgPrimary
-        self.bgElevated = bgElevated
-        self.cardBg = cardBg
-        self.surface = surface
-        self.surfaceHover = surfaceHover
-        self.surfaceStrong = surfaceStrong
-        self.borderSubtle = borderSubtle
-        self.borderMedium = borderMedium
-        self.borderGlass = borderGlass
-        self.borderActive = borderActive
-        self.overlayPanel = overlayPanel
-        self.overlayBadge = overlayBadge
-        self.cellEmptyBg = cellEmptyBg
-        self.progressTrack = progressTrack
-        self.fgPrimary = fgPrimary
-        self.fgSecondary = fgSecondary
-        self.fgTertiary = fgTertiary
-        self.fgMuted = fgMuted
-        self.accent = accent
-        self.accentHover = accentHover
-        self.accentSoft = accentSoft
-        self.accentBorder = accentBorder
-        self.scrimRgb = scrimRgb
-    }
 }
 
 public enum AppThemeId: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {

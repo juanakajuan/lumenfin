@@ -1,79 +1,7 @@
 import Foundation
 import XCTest
 
-private final class MockEnrichmentURLProtocol: URLProtocol, @unchecked Sendable {
-    typealias Handler = @Sendable (URLRequest) throws -> (HTTPURLResponse, Data)
-
-    private static let lock = NSLock()
-    private nonisolated(unsafe) static var handlersByHost: [String: Handler] = [:]
-
-    static func register(host: String, handler: @escaping Handler) {
-        lock.lock()
-        handlersByHost[host.lowercased()] = handler
-        lock.unlock()
-    }
-
-    static func unregister(host: String) {
-        lock.lock()
-        handlersByHost.removeValue(forKey: host.lowercased())
-        lock.unlock()
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool {
-        true
-    }
-
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
-        request
-    }
-
-    override func startLoading() {
-        let host = request.url?.host?.lowercased() ?? ""
-        let handler: Handler? = {
-            Self.lock.lock()
-            defer { Self.lock.unlock() }
-            return Self.handlersByHost[host]
-        }()
-
-        guard let handler else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-            return
-        }
-        do {
-            let (response, data) = try handler(request)
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: data)
-            client?.urlProtocolDidFinishLoading(self)
-        } catch {
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    override func stopLoading() {}
-}
-
-private final class LockedBox<Value>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: Value
-
-    init(_ value: Value) {
-        self.storage = value
-    }
-
-    func withLock<R>(_ body: (inout Value) -> R) -> R {
-        lock.lock()
-        defer { lock.unlock() }
-        return body(&storage)
-    }
-}
-
 final class DetailsEnrichmentTests: XCTestCase {
-    private func makeMockSession() -> URLSession {
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [MockEnrichmentURLProtocol.self]
-        return URLSession(configuration: config)
-    }
-
     private static func makeHTTPResponse(url: URL, statusCode: Int) -> HTTPURLResponse {
         HTTPURLResponse(
             url: url,
@@ -81,28 +9,6 @@ final class DetailsEnrichmentTests: XCTestCase {
             httpVersion: "HTTP/1.1",
             headerFields: ["Content-Type": "application/json"]
         )!
-    }
-
-    private static func readRequestBody(_ request: URLRequest) -> Data {
-        if let body = request.httpBody {
-            return body
-        }
-        guard let stream = request.httpBodyStream else {
-            return Data()
-        }
-        stream.open()
-        defer { stream.close() }
-        var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        while stream.hasBytesAvailable {
-            let count = stream.read(&buffer, maxLength: buffer.count)
-            if count > 0 {
-                data.append(buffer, count: count)
-            } else {
-                break
-            }
-        }
-        return data
     }
 
     func testResolveImdbIdExtractsValidIdsAndStripsEpisodeSuffix() {
@@ -474,8 +380,9 @@ final class DetailsEnrichmentTests: XCTestCase {
         let host = "cast-\(UUID().uuidString.lowercased()).test"
         let requestLog = LockedBox<[String]>([])
 
-        MockEnrichmentURLProtocol.register(host: host) { request in
+        let configuration = StubURLProtocol.configuration { request in
             let url = request.url!
+            guard url.host == host else { throw URLError(.badServerResponse) }
             let pathAndQuery = url.path(percentEncoded: true) + (url.query.map { "?\($0)" } ?? "")
             requestLog.withLock { $0.append(pathAndQuery) }
 
@@ -489,10 +396,10 @@ final class DetailsEnrichmentTests: XCTestCase {
                   }]
                 }
                 """.data(using: .utf8)!
-                return (Self.makeHTTPResponse(url: url, statusCode: 200), body)
+                return .respond(Self.makeHTTPResponse(url: url, statusCode: 200), body)
             }
             if pathAndQuery == "/suggestion/m/michael%20caine.json" {
-                return (Self.makeHTTPResponse(url: url, statusCode: 404), Data("{}".utf8))
+                return .respond(Self.makeHTTPResponse(url: url, statusCode: 404), Data("{}".utf8))
             }
             if pathAndQuery.hasPrefix("/search/people"),
                let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
@@ -506,14 +413,13 @@ final class DetailsEnrichmentTests: XCTestCase {
                   }
                 }]
                 """.data(using: .utf8)!
-                return (Self.makeHTTPResponse(url: url, statusCode: 200), body)
+                return .respond(Self.makeHTTPResponse(url: url, statusCode: 200), body)
             }
-            return (Self.makeHTTPResponse(url: url, statusCode: 404), Data("[]".utf8))
+            return .respond(Self.makeHTTPResponse(url: url, statusCode: 404), Data("[]".utf8))
         }
-        defer { MockEnrichmentURLProtocol.unregister(host: host) }
 
         let service = DetailsEnrichmentService(
-            session: makeMockSession(),
+            session: URLSession(configuration: configuration),
             imdbSuggestionBaseURL: URL(string: "https://\(host)/suggestion")!,
             tvmazeBaseURL: URL(string: "https://\(host)")!
         )
@@ -541,8 +447,9 @@ final class DetailsEnrichmentTests: XCTestCase {
         let host = "series-\(UUID().uuidString.lowercased()).test"
         let requestCount = LockedBox<Int>(0)
 
-        MockEnrichmentURLProtocol.register(host: host) { request in
+        let configuration = StubURLProtocol.configuration { request in
             let url = request.url!
+            guard url.host == host else { throw URLError(.badServerResponse) }
             requestCount.withLock { $0 += 1 }
             let path = url.path(percentEncoded: true)
 
@@ -550,7 +457,7 @@ final class DetailsEnrichmentTests: XCTestCase {
                 let body = """
                 { "id": 169 }
                 """.data(using: .utf8)!
-                return (Self.makeHTTPResponse(url: url, statusCode: 200), body)
+                return .respond(Self.makeHTTPResponse(url: url, statusCode: 200), body)
             }
             if path == "/shows/169" {
                 let body = """
@@ -581,7 +488,7 @@ final class DetailsEnrichmentTests: XCTestCase {
                   }
                 }
                 """.data(using: .utf8)!
-                return (Self.makeHTTPResponse(url: url, statusCode: 200), body)
+                return .respond(Self.makeHTTPResponse(url: url, statusCode: 200), body)
             }
             if path == "/suggestion/a/aaron%20paul.json" {
                 let body = """
@@ -593,14 +500,13 @@ final class DetailsEnrichmentTests: XCTestCase {
                   }]
                 }
                 """.data(using: .utf8)!
-                return (Self.makeHTTPResponse(url: url, statusCode: 200), body)
+                return .respond(Self.makeHTTPResponse(url: url, statusCode: 200), body)
             }
-            return (Self.makeHTTPResponse(url: url, statusCode: 404), Data("{}".utf8))
+            return .respond(Self.makeHTTPResponse(url: url, statusCode: 404), Data("{}".utf8))
         }
-        defer { MockEnrichmentURLProtocol.unregister(host: host) }
 
         let service = DetailsEnrichmentService(
-            session: makeMockSession(),
+            session: URLSession(configuration: configuration),
             imdbSuggestionBaseURL: URL(string: "https://\(host)/suggestion")!,
             tvmazeBaseURL: URL(string: "https://\(host)")!
         )
@@ -831,9 +737,10 @@ final class DetailsEnrichmentTests: XCTestCase {
         let callIndex = LockedBox<Int>(0)
         let observedHasYear = LockedBox<[Bool]>([])
 
-        MockEnrichmentURLProtocol.register(host: host) { request in
+        let configuration = StubURLProtocol.configuration { request in
             let url = request.url!
-            let bodyData = Self.readRequestBody(request)
+            guard url.host == host else { throw URLError(.badServerResponse) }
+            let bodyData = request.readBody()
             let bodyJSON = try? JSONValue.parse(from: bodyData)
             let hasYear = bodyJSON?["variables"]?["filter"]?["releaseYear"] != nil
             let idx = callIndex.withLock { current -> Int in
@@ -864,12 +771,12 @@ final class DetailsEnrichmentTests: XCTestCase {
                   }
                 }
                 """.data(using: .utf8)!
-                return (Self.makeHTTPResponse(url: url, statusCode: 200), body)
+                return .respond(Self.makeHTTPResponse(url: url, statusCode: 200), body)
             case 1:
                 let body = """
                 { "data": { "popularTitles": { "edges": [] } } }
                 """.data(using: .utf8)!
-                return (Self.makeHTTPResponse(url: url, statusCode: 200), body)
+                return .respond(Self.makeHTTPResponse(url: url, statusCode: 200), body)
             case 2:
                 let body = """
                 {
@@ -890,14 +797,14 @@ final class DetailsEnrichmentTests: XCTestCase {
                   }
                 }
                 """.data(using: .utf8)!
-                return (Self.makeHTTPResponse(url: url, statusCode: 200), body)
+                return .respond(Self.makeHTTPResponse(url: url, statusCode: 200), body)
             case 3:
-                return (Self.makeHTTPResponse(url: url, statusCode: 500), Data("{}".utf8))
+                return .respond(Self.makeHTTPResponse(url: url, statusCode: 500), Data("{}".utf8))
             case 4:
                 let body = """
                 { "data": { "popularTitles": { "edges": null } }, "errors": [{ "message": "rate limited" }] }
                 """.data(using: .utf8)!
-                return (Self.makeHTTPResponse(url: url, statusCode: 200), body)
+                return .respond(Self.makeHTTPResponse(url: url, statusCode: 200), body)
             default:
                 let body = """
                 {
@@ -918,13 +825,12 @@ final class DetailsEnrichmentTests: XCTestCase {
                   }
                 }
                 """.data(using: .utf8)!
-                return (Self.makeHTTPResponse(url: url, statusCode: 200), body)
+                return .respond(Self.makeHTTPResponse(url: url, statusCode: 200), body)
             }
         }
-        defer { MockEnrichmentURLProtocol.unregister(host: host) }
 
         let service = DetailsEnrichmentService(
-            session: makeMockSession(),
+            session: URLSession(configuration: configuration),
             imdbSuggestionBaseURL: URL(string: "https://\(host)/suggestion")!,
             tvmazeBaseURL: URL(string: "https://\(host)")!,
             justWatchGraphQLURL: URL(string: "https://\(host)/graphql")!
@@ -973,8 +879,9 @@ final class DetailsEnrichmentTests: XCTestCase {
         let host = "movie-cert-\(UUID().uuidString.lowercased()).test"
         let graphqlRequests = LockedBox<Int>(0)
 
-        MockEnrichmentURLProtocol.register(host: host) { request in
+        let configuration = StubURLProtocol.configuration { request in
             let url = request.url!
+            guard url.host == host else { throw URLError(.badServerResponse) }
             if url.path(percentEncoded: true) == "/graphql" {
                 graphqlRequests.withLock { $0 += 1 }
                 let body = """
@@ -996,14 +903,13 @@ final class DetailsEnrichmentTests: XCTestCase {
                   }
                 }
                 """.data(using: .utf8)!
-                return (Self.makeHTTPResponse(url: url, statusCode: 200), body)
+                return .respond(Self.makeHTTPResponse(url: url, statusCode: 200), body)
             }
-            return (Self.makeHTTPResponse(url: url, statusCode: 404), Data("{}".utf8))
+            return .respond(Self.makeHTTPResponse(url: url, statusCode: 404), Data("{}".utf8))
         }
-        defer { MockEnrichmentURLProtocol.unregister(host: host) }
 
         let service = DetailsEnrichmentService(
-            session: makeMockSession(),
+            session: URLSession(configuration: configuration),
             imdbSuggestionBaseURL: URL(string: "https://\(host)/suggestion")!,
             tvmazeBaseURL: URL(string: "https://\(host)")!,
             justWatchGraphQLURL: URL(string: "https://\(host)/graphql")!

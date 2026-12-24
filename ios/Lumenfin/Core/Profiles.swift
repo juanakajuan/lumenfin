@@ -405,12 +405,6 @@ public struct ProfileCounts: Sendable, Equatable {
     public let libraryCount: Int
     public let historyCount: Int
     public let addonCount: Int
-
-    public init(libraryCount: Int, historyCount: Int, addonCount: Int) {
-        self.libraryCount = libraryCount
-        self.historyCount = historyCount
-        self.addonCount = addonCount
-    }
 }
 
 public enum AddonCloneMode: String, CaseIterable, Sendable, Identifiable {
@@ -433,20 +427,6 @@ public struct ExportSyncSummary: Codable, Sendable, Equatable {
     public let email: String
     public let cursor: Int64
     public let lastSyncedAtMs: Int64
-
-    public init(
-        serverURL: String,
-        accountId: String,
-        email: String,
-        cursor: Int64,
-        lastSyncedAtMs: Int64
-    ) {
-        self.serverURL = serverURL
-        self.accountId = accountId
-        self.email = email
-        self.cursor = cursor
-        self.lastSyncedAtMs = lastSyncedAtMs
-    }
 }
 
 public struct ExportProfileSummary: Codable, Sendable, Equatable {

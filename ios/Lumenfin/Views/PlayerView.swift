@@ -3,11 +3,10 @@ import UIKit
 
 public struct PlayerView: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
     private let session: PlaybackSession
-    private let onClose: (@MainActor () -> Void)?
+    private let onClose: @MainActor () -> Void
 
     private enum ActiveSheet: Identifiable, Hashable {
         case tracks(PlayerTracksTab)
@@ -62,7 +61,7 @@ public struct PlayerView: View {
 
     private let quickSpeedPresets: [Float] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
 
-    public init(session: PlaybackSession, onClose: (@MainActor () -> Void)? = nil) {
+    public init(session: PlaybackSession, onClose: @escaping @MainActor () -> Void) {
         self.session = session
         self.onClose = onClose
     }
@@ -1344,27 +1343,14 @@ public struct PlayerView: View {
         if controller.isPipActive {
             controller.stopPictureInPicture()
         }
-        if let onClose {
-            if !didStopController {
-                controller.pause()
-                if !controller.didEndPlayback && !didPersistOnClose {
-                    didPersistOnClose = true
-                    persistProgress()
-                }
+        if !didStopController {
+            controller.pause()
+            if !controller.didEndPlayback && !didPersistOnClose {
+                didPersistOnClose = true
+                persistProgress()
             }
-            onClose()
-        } else {
-            if !didStopController {
-                if !controller.didEndPlayback && !didPersistOnClose {
-                    didPersistOnClose = true
-                    persistProgress()
-                }
-                controller.stop()
-                didStopController = true
-            }
-            OrientationManager.shared.lock(.portrait)
-            dismiss()
         }
+        onClose()
     }
 
     private func toggleControls() {

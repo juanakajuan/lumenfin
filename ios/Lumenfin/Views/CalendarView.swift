@@ -885,7 +885,7 @@ public struct CalendarView: View {
                 Button {
                     router.openWatchlist(.following)
                 } label: {
-                    Text("Open Watchlist")
+                    Text(L10n.tr(.downloadsOpenLibrary))
                         .frame(maxWidth: .infinity)
                 }
                 .lumenfinButton(.secondary)

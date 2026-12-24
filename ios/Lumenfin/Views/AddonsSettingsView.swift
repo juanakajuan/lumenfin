@@ -1681,7 +1681,7 @@ public struct AddonsSettingsView: View {
             summaryStatCell(title: "Profiles", value: "\(store.profiles.count)")
             summaryStatCell(title: "Saved", value: "\(store.totalSavedTitlesCount)")
             summaryStatCell(title: "History", value: "\(store.history.count)")
-            summaryStatCell(title: "Add-ons", value: "\(store.addons.count)")
+            summaryStatCell(title: L10n.tr(.settingsAddons), value: "\(store.addons.count)")
         }
     }
 

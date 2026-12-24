@@ -279,3 +279,43 @@ public struct ContinueWatchingCard: View {
             .tint(.white)
     }
 }
+
+struct PosterMenuActions: View {
+    @Environment(AppStore.self) private var store
+    let meta: MediaMeta
+
+    var body: some View {
+        let inWatchLater = store.isInWatchLater(meta)
+        let isFollowing = store.isFollowing(meta)
+        let inFavorites = store.isInFavorites(meta)
+
+        Button {
+            store.toggleWatchLater(meta)
+        } label: {
+            Label(
+                inWatchLater ? "Remove from Watch Later" : "Add to Watch Later",
+                systemImage: inWatchLater ? "bookmark.slash" : "bookmark.fill"
+            )
+        }
+
+        if meta.isCalendarSeries {
+            Button {
+                store.toggleFollowing(meta)
+            } label: {
+                Label(
+                    isFollowing ? "Unfollow" : "Follow",
+                    systemImage: isFollowing ? "calendar.badge.minus" : "calendar.badge.plus"
+                )
+            }
+        }
+
+        Button {
+            store.toggleFavorites(meta)
+        } label: {
+            Label(
+                inFavorites ? "Remove from Favorites" : "Add to Favorites",
+                systemImage: inFavorites ? "heart.slash" : "heart"
+            )
+        }
+    }
+}

@@ -451,7 +451,7 @@ final class WatchedWatchlistTests: XCTestCase {
         }
 
         let recorder = FetchRecorder()
-        WatchedHydrationMockURLProtocol.setHandler { request in
+        let session = StubURLProtocol.jsonSession { request in
             let path = request.url?.path ?? ""
             recorder.record(path)
             if path.contains("/meta/movie/tt_hyd_movie.json") {
@@ -496,11 +496,7 @@ final class WatchedWatchlistTests: XCTestCase {
             }
             return (404, Data("{}".utf8))
         }
-        defer { WatchedHydrationMockURLProtocol.setHandler(nil) }
-
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [WatchedHydrationMockURLProtocol.self]
-        let mockClient = AddonClient(session: URLSession(configuration: config))
+        let mockClient = AddonClient(session: session)
 
         let mockAddon = Addon(
             manifestId: "org.test.meta",
@@ -591,53 +587,4 @@ final class WatchedWatchlistTests: XCTestCase {
         await store.hydrateWatchedMetadataIfNeeded()
         XCTAssertTrue(recorder.snapshot().contains(where: { $0.contains("/meta/movie/tt_hyd_movie_2.json") }))
     }
-}
-
-private final class WatchedHydrationMockURLProtocol: URLProtocol {
-    private final class HandlerBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var handler: (@Sendable (URLRequest) -> (Int, Data))?
-
-        func set(_ newHandler: (@Sendable (URLRequest) -> (Int, Data))?) {
-            lock.lock()
-            handler = newHandler
-            lock.unlock()
-        }
-
-        func get() -> (@Sendable (URLRequest) -> (Int, Data))? {
-            lock.lock()
-            defer { lock.unlock() }
-            return handler
-        }
-    }
-
-    private static let handlerBox = HandlerBox()
-
-    static func setHandler(_ newHandler: (@Sendable (URLRequest) -> (Int, Data))?) {
-        handlerBox.set(newHandler)
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool {
-        true
-    }
-
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
-        request
-    }
-
-    override func startLoading() {
-        let activeHandler = Self.handlerBox.get()
-        let (status, data) = activeHandler?(request) ?? (500, Data())
-        let response = HTTPURLResponse(
-            url: request.url!,
-            statusCode: status,
-            httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json"]
-        )!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: data)
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
 }

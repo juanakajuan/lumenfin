@@ -55,15 +55,14 @@ private enum SubtitlePanelSection: String, CaseIterable, Identifiable {
 
 public struct PlayerTracksSheet: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
 
     private let controller: KSPlayerController
     private let session: PlaybackSession
     private let initialTab: PlayerTracksTab
-    private let onClose: (@MainActor () -> Void)?
+    private let onClose: @MainActor () -> Void
     private let activeExternalSubtitle: SubtitleTrack?
     private let onSelectExternalSubtitle: (@MainActor (SubtitleTrack) -> Void)?
-    private let onDownloadSubtitle: (@MainActor (SubtitleTrack) -> Void)?
+    private let onDownloadSubtitle: @MainActor (SubtitleTrack) -> Void
 
     @State private var selectedTab: PlayerTracksTab
     @State private var subtitleSection: SubtitlePanelSection = .tracks
@@ -73,17 +72,15 @@ public struct PlayerTracksSheet: View {
     @State private var hasLoadedOnlineSubtitles = false
     @State private var loadedExternalURLs: Set<URL> = []
     @State private var selectedExternalSubtitle: SubtitleTrack?
-    @State private var localFeedbackMessage: String?
-    @State private var localFeedbackTask: Task<Void, Never>?
 
     public init(
         controller: KSPlayerController,
         session: PlaybackSession,
         initialTab: PlayerTracksTab = .audio,
-        onClose: (@MainActor () -> Void)? = nil,
+        onClose: @escaping @MainActor () -> Void,
         activeExternalSubtitle: SubtitleTrack? = nil,
         onSelectExternalSubtitle: (@MainActor (SubtitleTrack) -> Void)? = nil,
-        onDownloadSubtitle: (@MainActor (SubtitleTrack) -> Void)? = nil
+        onDownloadSubtitle: @escaping @MainActor (SubtitleTrack) -> Void
     ) {
         self.controller = controller
         self.session = session
@@ -102,14 +99,6 @@ public struct PlayerTracksSheet: View {
             }
         }
         self._onlineSubtitles = State(initialValue: initialSubtitles)
-    }
-
-    private func closeSheet() {
-        if let onClose {
-            onClose()
-        } else {
-            dismiss()
-        }
     }
 
     private var onlineLanguages: [String] {
@@ -184,7 +173,7 @@ public struct PlayerTracksSheet: View {
                 .padding(.bottom, 18)
             }
         }
-        .modifier(PlayerSheetNavigation(title: "Audio & Subtitles", onClose: closeSheet))
+        .modifier(PlayerSheetNavigation(title: "Audio & Subtitles", onClose: onClose))
         .onChange(of: initialTab) { _, newTab in
             selectedTab = newTab
         }
@@ -192,9 +181,6 @@ public struct PlayerTracksSheet: View {
             if let newTrack {
                 selectedExternalSubtitle = newTrack
             }
-        }
-        .onDisappear {
-            localFeedbackTask?.cancel()
         }
         .task(id: "\(session.videoId)::\(selectedTab == .subtitles)") {
             guard selectedTab == .subtitles, !hasLoadedOnlineSubtitles else { return }
@@ -374,28 +360,12 @@ public struct PlayerTracksSheet: View {
                 }
             }
 
-            if let localFeedbackMessage {
-                HStack(spacing: 6) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(LumenfinTheme.action)
-                    Text(localFeedbackMessage)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 8)
-                .drawerCardSurface()
-            }
-
             if let target = downloadableSubtitleTarget {
                 let targetState = subtitleDownloadState(for: target.url)
                 let targetLang = PlayerTrack.formatLanguage(target.lang)
                 let targetTitle = targetLang.isEmpty ? subtitleFormatExtension(target.url) : "\(targetLang) · \(subtitleFormatExtension(target.url))"
                 Button {
-                    triggerSubtitleDownload(target)
+                    onDownloadSubtitle(target)
                 } label: {
                     HStack(spacing: 9) {
                         Image(systemName: targetState == .none ? "arrow.down.circle" : "checkmark.circle.fill")
@@ -607,7 +577,7 @@ public struct PlayerTracksSheet: View {
 
             if canDownload {
                 Button {
-                    triggerSubtitleDownload(sub)
+                    onDownloadSubtitle(sub)
                 } label: {
                     Image(systemName: dlState == .none ? "arrow.down.circle" : "checkmark.circle.fill")
                         .font(.system(size: 16, weight: .semibold))
@@ -625,40 +595,6 @@ public struct PlayerTracksSheet: View {
 
     private func subtitleDownloadState(for url: URL) -> PlayerSheetDownloadState {
         sheetDownloadState(for: url, kind: .subtitle, in: store.downloadManager)
-    }
-
-    private func triggerSubtitleDownload(_ track: SubtitleTrack) {
-        if let onDownloadSubtitle {
-            onDownloadSubtitle(track)
-            return
-        }
-        guard track.url.isHTTPOrHTTPS else { return }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        if subtitleDownloadState(for: track.url) == .completed {
-            showLocalFeedback("Subtitles already downloaded")
-            return
-        }
-        if store.downloadManager.startSubtitleDownload(
-            meta: session.meta,
-            episode: session.episode,
-            subtitle: track
-        ) != nil {
-            showLocalFeedback("Downloading subtitles…")
-        }
-    }
-
-    private func showLocalFeedback(_ message: String) {
-        localFeedbackTask?.cancel()
-        withAnimation(.easeInOut(duration: 0.2)) {
-            localFeedbackMessage = message
-        }
-        localFeedbackTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2.4))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeInOut(duration: 0.2)) {
-                localFeedbackMessage = nil
-            }
-        }
     }
 
     private func drawerTrackRow(
@@ -772,7 +708,6 @@ public struct PlayerTracksSheet: View {
 
 public struct PlayerSettingsSheet: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
 
     private let controller: KSPlayerController
     private let session: PlaybackSession
@@ -780,13 +715,10 @@ public struct PlayerSettingsSheet: View {
     private let copiedURL: Bool
     private let onOpenExternalPlayer: @MainActor (PreferredPlayer) -> Void
     private let onCopyStreamURL: @MainActor () -> Void
-    private let onClose: (@MainActor () -> Void)?
+    private let onClose: @MainActor () -> Void
     private let activeExternalSubtitle: SubtitleTrack?
-    private let onDownloadVideo: (@MainActor () -> Void)?
-    private let onDownloadSubtitle: (@MainActor (SubtitleTrack) -> Void)?
-
-    @State private var localFeedbackMessage: String?
-    @State private var localFeedbackTask: Task<Void, Never>?
+    private let onDownloadVideo: @MainActor () -> Void
+    private let onDownloadSubtitle: @MainActor (SubtitleTrack) -> Void
 
     private let seekSteps: [Int] = [5, 10, 15, 30]
     private let speedPresets: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
@@ -798,10 +730,10 @@ public struct PlayerSettingsSheet: View {
         copiedURL: Bool,
         onOpenExternalPlayer: @escaping @MainActor (PreferredPlayer) -> Void,
         onCopyStreamURL: @escaping @MainActor () -> Void,
-        onClose: (@MainActor () -> Void)? = nil,
+        onClose: @escaping @MainActor () -> Void,
         activeExternalSubtitle: SubtitleTrack? = nil,
-        onDownloadVideo: (@MainActor () -> Void)? = nil,
-        onDownloadSubtitle: (@MainActor (SubtitleTrack) -> Void)? = nil
+        onDownloadVideo: @escaping @MainActor () -> Void,
+        onDownloadSubtitle: @escaping @MainActor (SubtitleTrack) -> Void
     ) {
         self.controller = controller
         self.session = session
@@ -826,14 +758,6 @@ public struct PlayerSettingsSheet: View {
         return session.stream.subtitles.first(where: { $0.url.isHTTPOrHTTPS })
     }
 
-    private func closeSheet() {
-        if let onClose {
-            onClose()
-        } else {
-            dismiss()
-        }
-    }
-
     public var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
@@ -849,10 +773,7 @@ public struct PlayerSettingsSheet: View {
             .padding(.top, 10)
             .padding(.bottom, 18)
         }
-        .modifier(PlayerSheetNavigation(title: "Playback Settings", onClose: closeSheet))
-        .onDisappear {
-            localFeedbackTask?.cancel()
-        }
+        .modifier(PlayerSheetNavigation(title: "Playback Settings", onClose: onClose))
     }
 
     private var playbackSpeedSection: some View {
@@ -1056,7 +977,7 @@ public struct PlayerSettingsSheet: View {
             VStack(spacing: 8) {
                 if isVideoDownloadable {
                     Button {
-                        triggerVideoDownload()
+                        onDownloadVideo()
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: videoState == .none ? "arrow.down.circle" : "checkmark.circle.fill")
@@ -1089,7 +1010,7 @@ public struct PlayerSettingsSheet: View {
                     }
 
                     Button {
-                        triggerSubtitleDownload(subTarget)
+                        onDownloadSubtitle(subTarget)
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: subState == .none ? "arrow.down.circle" : "checkmark.circle.fill")
@@ -1121,23 +1042,6 @@ public struct PlayerSettingsSheet: View {
                     }
                     .buttonStyle(.plain)
                 }
-
-                if let localFeedbackMessage {
-                    Divider().overlay(LumenfinTheme.borderSubtle)
-
-                    HStack(spacing: 6) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(LumenfinTheme.action)
-                        Text(localFeedbackMessage)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(LumenfinTheme.fgSecondary)
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                }
             }
             .padding(10)
             .drawerCardSurface()
@@ -1162,60 +1066,6 @@ public struct PlayerSettingsSheet: View {
         }
     }
 
-    private func triggerVideoDownload() {
-        if let onDownloadVideo {
-            onDownloadVideo()
-            return
-        }
-        guard isVideoDownloadable else { return }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        if sheetDownloadState(for: session.stream.url, kind: .video, in: store.downloadManager) == .completed {
-            showLocalFeedback("Already downloaded")
-            return
-        }
-        if store.downloadManager.startVideoDownload(
-            meta: session.meta,
-            episode: session.episode,
-            stream: session.stream
-        ) != nil {
-            showLocalFeedback("Downloading video…")
-        }
-    }
-
-    private func triggerSubtitleDownload(_ track: SubtitleTrack) {
-        if let onDownloadSubtitle {
-            onDownloadSubtitle(track)
-            return
-        }
-        guard track.url.isHTTPOrHTTPS else { return }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        if sheetDownloadState(for: track.url, kind: .subtitle, in: store.downloadManager) == .completed {
-            showLocalFeedback("Subtitles already downloaded")
-            return
-        }
-        if store.downloadManager.startSubtitleDownload(
-            meta: session.meta,
-            episode: session.episode,
-            subtitle: track
-        ) != nil {
-            showLocalFeedback("Downloading subtitles…")
-        }
-    }
-
-    private func showLocalFeedback(_ message: String) {
-        localFeedbackTask?.cancel()
-        withAnimation(.easeInOut(duration: 0.2)) {
-            localFeedbackMessage = message
-        }
-        localFeedbackTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2.4))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeInOut(duration: 0.2)) {
-                localFeedbackMessage = nil
-            }
-        }
-    }
-
     private var externalPlayersSection: some View {
         VStack(alignment: .leading, spacing: 7) {
             sectionTitle("OPEN IN EXTERNAL PLAYER")
@@ -1226,19 +1076,19 @@ public struct PlayerSettingsSheet: View {
                     spacing: 6
                 ) {
                     externalPlayerTile(title: "Infuse", icon: "play.rectangle.fill") {
-                        closeSheet()
+                        onClose()
                         onOpenExternalPlayer(.infuse)
                     }
                     externalPlayerTile(title: "VLC", icon: "film.fill") {
-                        closeSheet()
+                        onClose()
                         onOpenExternalPlayer(.vlc)
                     }
                     externalPlayerTile(title: "Outplayer", icon: "play.circle.fill") {
-                        closeSheet()
+                        onClose()
                         onOpenExternalPlayer(.outplayer)
                     }
                     externalPlayerTile(title: "VidHub", icon: "tv.fill") {
-                        closeSheet()
+                        onClose()
                         onOpenExternalPlayer(.vidhub)
                     }
                 }
@@ -1322,7 +1172,6 @@ public struct PlayerSettingsSheet: View {
 
 public struct PlayerEpisodesSheet: View {
     @Environment(AppStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
 
     private enum StreamFilter: Hashable {
         case all
@@ -1338,7 +1187,7 @@ public struct PlayerEpisodesSheet: View {
 
     private let session: PlaybackSession
     private let initialTab: PlayerEpisodesTab
-    private let onClose: (@MainActor () -> Void)?
+    private let onClose: @MainActor () -> Void
     private let onSelectEpisode: @MainActor (VideoEpisode) async -> String?
     private let onSelectStream: @MainActor (StreamSource) -> Void
 
@@ -1356,7 +1205,7 @@ public struct PlayerEpisodesSheet: View {
     public init(
         session: PlaybackSession,
         initialTab: PlayerEpisodesTab = .episodes,
-        onClose: (@MainActor () -> Void)? = nil,
+        onClose: @escaping @MainActor () -> Void,
         onSelectEpisode: @escaping @MainActor (VideoEpisode) async -> String?,
         onSelectStream: @escaping @MainActor (StreamSource) -> Void
     ) {
@@ -1408,14 +1257,6 @@ public struct PlayerEpisodesSheet: View {
 
     private var streamsTaskKey: String {
         "\(session.videoId)::\(effectiveTab.rawValue)::\(streamReloadToken.uuidString)"
-    }
-
-    private func closeSheet() {
-        if let onClose {
-            onClose()
-        } else {
-            dismiss()
-        }
     }
 
     public var body: some View {
@@ -1485,7 +1326,7 @@ public struct PlayerEpisodesSheet: View {
                 streamsTabContent
             }
         }
-        .modifier(PlayerSheetNavigation(title: effectiveTab.title, onClose: closeSheet))
+        .modifier(PlayerSheetNavigation(title: effectiveTab.title, onClose: onClose))
         .onChange(of: initialTab) { _, newTab in
             selectedTab = isSeries ? newTab : .streams
         }
@@ -1646,11 +1487,11 @@ public struct PlayerEpisodesSheet: View {
 
         return Button {
             guard !isCurrent else {
-                closeSheet()
+                onClose()
                 return
             }
             onSelectStream(stream)
-            closeSheet()
+            onClose()
         } label: {
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 5) {
@@ -1844,7 +1685,7 @@ public struct PlayerEpisodesSheet: View {
                     if let failure {
                         errorMessage = failure
                     } else {
-                        closeSheet()
+                        onClose()
                     }
                 }
             } label: {

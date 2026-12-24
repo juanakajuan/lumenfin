@@ -2,71 +2,7 @@ import Foundation
 import UIKit
 import XCTest
 
-private final class MockImageURLProtocol: URLProtocol, @unchecked Sendable {
-    typealias Handler = @Sendable (URLRequest) throws -> (HTTPURLResponse, Data)
-
-    nonisolated(unsafe) static var handler: Handler?
-
-    override class func canInit(with request: URLRequest) -> Bool {
-        true
-    }
-
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
-        request
-    }
-
-    override func startLoading() {
-        guard let handler = Self.handler else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-            return
-        }
-        do {
-            let (response, data) = try handler(request)
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .allowed)
-            client?.urlProtocol(self, didLoad: data)
-            client?.urlProtocolDidFinishLoading(self)
-        } catch {
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    override func stopLoading() {}
-}
-
-private final class MutableBox<Value>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: Value
-
-    init(_ value: Value) {
-        self.storage = value
-    }
-
-    var value: Value {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return storage
-        }
-        set {
-            lock.lock()
-            defer { lock.unlock() }
-            storage = newValue
-        }
-    }
-
-    func withLock<R>(_ body: (inout Value) -> R) -> R {
-        lock.lock()
-        defer { lock.unlock() }
-        return body(&storage)
-    }
-}
-
 final class ArtworkPipelineTests: XCTestCase {
-    override func tearDown() {
-        MockImageURLProtocol.handler = nil
-        super.tearDown()
-    }
-
     private func makeTestPNGData() -> Data {
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4))
         let image = renderer.image { context in
@@ -78,10 +14,10 @@ final class ArtworkPipelineTests: XCTestCase {
 
     private func makePipeline(
         urlCache: URLCache,
-        clock: @escaping @Sendable () -> Date
+        clock: @escaping @Sendable () -> Date,
+        handler: @escaping StubURLProtocol.Handler
     ) -> ImagePipeline {
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [MockImageURLProtocol.self]
+        let config = StubURLProtocol.configuration(cachePolicy: .allowed, handler: handler)
         config.requestCachePolicy = .returnCacheDataElseLoad
         return ImagePipeline(configuration: config, urlCache: urlCache, clock: clock)
     }
@@ -223,9 +159,9 @@ final class ArtworkPipelineTests: XCTestCase {
         let fixedNow = Date(timeIntervalSince1970: TimeInterval(bucket * 25 + 100))
         let expectedRetryURL = URL(string: "\(epURL.absoluteString)?r=25")!
         let pngData = makeTestPNGData()
-        let requests = MutableBox<[URLRequest]>([])
+        let requests = LockedBox<[URLRequest]>([])
 
-        MockImageURLProtocol.handler = { request in
+        let handler: StubURLProtocol.Handler = { request in
             requests.withLock { $0.append(request) }
             if request.url == epURL {
                 let response = HTTPURLResponse(
@@ -238,7 +174,7 @@ final class ArtworkPipelineTests: XCTestCase {
                         "Age": "169701",
                     ]
                 )!
-                return (response, Data())
+                return .respond(response, Data())
             }
             if request.url == expectedRetryURL {
                 let response = HTTPURLResponse(
@@ -247,13 +183,13 @@ final class ArtworkPipelineTests: XCTestCase {
                     httpVersion: "HTTP/1.1",
                     headerFields: ["Content-Type": "image/png"]
                 )!
-                return (response, pngData)
+                return .respond(response, pngData)
             }
             throw URLError(.badURL)
         }
 
         let urlCache = URLCache(memoryCapacity: 4 * 1024 * 1024, diskCapacity: 0)
-        let pipeline = makePipeline(urlCache: urlCache, clock: { fixedNow })
+        let pipeline = makePipeline(urlCache: urlCache, clock: { fixedNow }, handler: handler)
 
         let loaded = await pipeline.image(for: epURL, maxPixelSize: 340)
         XCTAssertNotNil(loaded)
@@ -289,8 +225,8 @@ final class ArtworkPipelineTests: XCTestCase {
         )
         XCTAssertNotNil(urlCache.cachedResponse(for: staleLocalRequest))
 
-        let requests = MutableBox<[URLRequest]>([])
-        MockImageURLProtocol.handler = { request in
+        let requests = LockedBox<[URLRequest]>([])
+        let handler: StubURLProtocol.Handler = { request in
             requests.withLock { $0.append(request) }
             let response = HTTPURLResponse(
                 url: epURL,
@@ -298,10 +234,10 @@ final class ArtworkPipelineTests: XCTestCase {
                 httpVersion: "HTTP/1.1",
                 headerFields: ["Content-Type": "image/png"]
             )!
-            return (response, pngData)
+            return .respond(response, pngData)
         }
 
-        let pipeline = makePipeline(urlCache: urlCache, clock: { fixedNow })
+        let pipeline = makePipeline(urlCache: urlCache, clock: { fixedNow }, handler: handler)
         let loaded = await pipeline.image(for: epURL, maxPixelSize: 340)
         XCTAssertNotNil(loaded)
 
@@ -314,15 +250,15 @@ final class ArtworkPipelineTests: XCTestCase {
     func testPipelineApplies404AndTransientCooldownsThenUpgrades() async {
         let tbaURL = URL(string: "https://episodes.metahub.space/tt7441658/2/13/w780.jpg")!
         let transientURL = URL(string: "https://images.metahub.space/background/medium/tt7441658/img")!
-        let clockBox = MutableBox(Date(timeIntervalSince1970: 1_800_000_000))
-        let statusByURL = MutableBox<[URL: Int]>([
+        let clockBox = LockedBox(Date(timeIntervalSince1970: 1_800_000_000))
+        let statusByURL = LockedBox<[URL: Int]>([
             tbaURL: 404,
             transientURL: 503,
         ])
-        let hitCounts = MutableBox<[URL: Int]>([:])
+        let hitCounts = LockedBox<[URL: Int]>([:])
         let pngData = makeTestPNGData()
 
-        MockImageURLProtocol.handler = { request in
+        let handler: StubURLProtocol.Handler = { request in
             let url = request.url!
             hitCounts.withLock { $0[url, default: 0] += 1 }
             let status = statusByURL.value[url] ?? 404
@@ -335,11 +271,11 @@ final class ArtworkPipelineTests: XCTestCase {
                     "Age": "0",
                 ]
             )!
-            return (response, status == 200 ? pngData : Data())
+            return .respond(response, status == 200 ? pngData : Data())
         }
 
         let urlCache = URLCache(memoryCapacity: 4 * 1024 * 1024, diskCapacity: 0)
-        let pipeline = makePipeline(urlCache: urlCache, clock: { clockBox.value })
+        let pipeline = makePipeline(urlCache: urlCache, clock: { clockBox.value }, handler: handler)
 
         let first404 = await pipeline.image(for: tbaURL, maxPixelSize: 340)
         XCTAssertNil(first404)

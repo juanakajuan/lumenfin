@@ -556,8 +556,6 @@ private struct DiscoverPosterGrid: View {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
                 ForEach(items) { meta in
                     let inWatchLater = store.isInWatchLater(meta)
-                    let isFollowing = store.isFollowing(meta)
-                    let inFavorites = store.isInFavorites(meta)
                     let isWatched = store.isMediaWatched(meta)
 
                     ZStack(alignment: .topTrailing) {
@@ -588,34 +586,7 @@ private struct DiscoverPosterGrid: View {
                         )
                     }
                     .contextMenu {
-                        Button {
-                            store.toggleWatchLater(meta)
-                        } label: {
-                            Label(
-                                inWatchLater ? "Remove from Watch Later" : "Add to Watch Later",
-                                systemImage: inWatchLater ? "bookmark.slash" : "bookmark.fill"
-                            )
-                        }
-
-                        if meta.isCalendarSeries {
-                            Button {
-                                store.toggleFollowing(meta)
-                            } label: {
-                                Label(
-                                    isFollowing ? "Unfollow" : "Follow",
-                                    systemImage: isFollowing ? "calendar.badge.minus" : "calendar.badge.plus"
-                                )
-                            }
-                        }
-
-                        Button {
-                            store.toggleFavorites(meta)
-                        } label: {
-                            Label(
-                                inFavorites ? "Remove from Favorites" : "Add to Favorites",
-                                systemImage: inFavorites ? "heart.slash" : "heart"
-                            )
-                        }
+                        PosterMenuActions(meta: meta)
 
                         Button {
                             if meta.isSeries {

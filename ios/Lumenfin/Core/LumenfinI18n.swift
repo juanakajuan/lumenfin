@@ -41,49 +41,35 @@ public enum InterfaceLanguage: String, CaseIterable, Codable, Hashable, Identifi
 }
 
 public enum L10nKey: CaseIterable, Hashable, Sendable {
-    case navHome
     case navBoard
     case navDiscover
     case navLibrary
     case navCalendar
-    case navAddons
     case navDownloads
     case navSettings
     case navSearch
-    case navGoBack
-    case navFullscreenEnter
-    case navFullscreenExit
     case settingsAccount
     case settingsInterface
     case settingsPlayer
     case settingsSubtitles
     case settingsAddons
     case settingsProfiles
-    case settingsDevice
-    case settingsStreaming
-    case settingsManageProfiles
-    case settingsShortcuts
     case settingsHelp
-    case settingsLanguageAndDisplay
     case settingsInterfaceLanguage
     case settingsInterfaceLanguageSubtitle
     case settingsTheme
     case settingsThemeSubtitle
-    case settingsUiScale
     case settingsWatchHistory
     case downloadsAll
     case downloadsInProgress
     case downloadsCompleted
     case downloadsSearchPlaceholder
-    case downloadsAddLocal
     case downloadsOpenLibrary
     case downloadsEmpty
     case downloadsPlayOffline
     case downloadsRetry
     case downloadsCancel
     case downloadsDelete
-    case detailsLike
-    case detailsLove
     case detailsEpisodeNotifications
     case detailsEpisodeNotificationsOn
     case detailsEpisodeNotificationsOff
@@ -109,9 +95,6 @@ public enum L10nKey: CaseIterable, Hashable, Sendable {
     case librarySaved
     case libraryContinueWatching
     case libraryDownloads
-    case authLogIn
-    case authSignUp
-    case authContinueGuest
 }
 
 @MainActor
@@ -138,12 +121,6 @@ public enum L10n {
 
     public static func tr(_ key: L10nKey, language: InterfaceLanguage) -> String {
         switch (language, key) {
-        case (.en, .navHome): return "Home"
-        case (.es, .navHome): return "Inicio"
-        case (.fr, .navHome): return "Accueil"
-        case (.de, .navHome): return "Start"
-        case (.pt, .navHome): return "Início"
-        case (.ja, .navHome): return "ホーム"
 
         case (.en, .navBoard): return "Board"
         case (.es, .navBoard): return "Inicio"
@@ -173,13 +150,6 @@ public enum L10n {
         case (.pt, .navCalendar): return "Calendário"
         case (.ja, .navCalendar): return "カレンダー"
 
-        case (.en, .navAddons): return "Add-ons"
-        case (.es, .navAddons): return "Complementos"
-        case (.fr, .navAddons): return "Extensions"
-        case (.de, .navAddons): return "Add-ons"
-        case (.pt, .navAddons): return "Add-ons"
-        case (.ja, .navAddons): return "アドオン"
-
         case (.en, .navDownloads): return "Downloads"
         case (.es, .navDownloads): return "Descargas"
         case (.fr, .navDownloads): return "Téléchargements"
@@ -200,27 +170,6 @@ public enum L10n {
         case (.de, .navSearch): return "Suchen"
         case (.pt, .navSearch): return "Buscar"
         case (.ja, .navSearch): return "検索"
-
-        case (.en, .navGoBack): return "Go Back"
-        case (.es, .navGoBack): return "Volver"
-        case (.fr, .navGoBack): return "Retour"
-        case (.de, .navGoBack): return "Zurück"
-        case (.pt, .navGoBack): return "Voltar"
-        case (.ja, .navGoBack): return "戻る"
-
-        case (.en, .navFullscreenEnter): return "Enter Fullscreen"
-        case (.es, .navFullscreenEnter): return "Pantalla completa"
-        case (.fr, .navFullscreenEnter): return "Plein écran"
-        case (.de, .navFullscreenEnter): return "Vollbild"
-        case (.pt, .navFullscreenEnter): return "Tela cheia"
-        case (.ja, .navFullscreenEnter): return "全画面表示"
-
-        case (.en, .navFullscreenExit): return "Exit Fullscreen"
-        case (.es, .navFullscreenExit): return "Salir de pantalla completa"
-        case (.fr, .navFullscreenExit): return "Quitter le plein écran"
-        case (.de, .navFullscreenExit): return "Vollbild beenden"
-        case (.pt, .navFullscreenExit): return "Sair da tela cheia"
-        case (.ja, .navFullscreenExit): return "全画面を終了"
 
         case (.en, .settingsAccount): return "Account"
         case (.es, .settingsAccount): return "Cuenta"
@@ -264,47 +213,12 @@ public enum L10n {
         case (.pt, .settingsProfiles): return "Perfis"
         case (.ja, .settingsProfiles): return "プロフィール"
 
-        case (.en, .settingsDevice): return "Playback & App"
-        case (.es, .settingsDevice): return "Reproducción y app"
-        case (.fr, .settingsDevice): return "Lecture et app"
-        case (.de, .settingsDevice): return "Wiedergabe & App"
-        case (.pt, .settingsDevice): return "Reprodução e app"
-        case (.ja, .settingsDevice): return "再生とアプリ"
-
-        case (.en, .settingsStreaming): return "Streaming"
-        case (.es, .settingsStreaming): return "Transmisión"
-        case (.fr, .settingsStreaming): return "Streaming"
-        case (.de, .settingsStreaming): return "Streaming"
-        case (.pt, .settingsStreaming): return "Streaming"
-        case (.ja, .settingsStreaming): return "ストリーミング"
-
-        case (.en, .settingsManageProfiles): return "Manage Profiles"
-        case (.es, .settingsManageProfiles): return "Gestionar perfiles"
-        case (.fr, .settingsManageProfiles): return "Gérer les profils"
-        case (.de, .settingsManageProfiles): return "Profile verwalten"
-        case (.pt, .settingsManageProfiles): return "Gerenciar perfis"
-        case (.ja, .settingsManageProfiles): return "プロフィール管理"
-
-        case (.en, .settingsShortcuts): return "Shortcuts"
-        case (.es, .settingsShortcuts): return "Atajos"
-        case (.fr, .settingsShortcuts): return "Raccourcis"
-        case (.de, .settingsShortcuts): return "Tastenkürzel"
-        case (.pt, .settingsShortcuts): return "Atalhos"
-        case (.ja, .settingsShortcuts): return "ショートカット"
-
         case (.en, .settingsHelp): return "Help & About"
         case (.es, .settingsHelp): return "Ayuda y acerca de"
         case (.fr, .settingsHelp): return "Aide et à propos"
         case (.de, .settingsHelp): return "Hilfe & Info"
         case (.pt, .settingsHelp): return "Ajuda e sobre"
         case (.ja, .settingsHelp): return "ヘルプと情報"
-
-        case (.en, .settingsLanguageAndDisplay): return "Language & Display"
-        case (.es, .settingsLanguageAndDisplay): return "Idioma y pantalla"
-        case (.fr, .settingsLanguageAndDisplay): return "Langue et affichage"
-        case (.de, .settingsLanguageAndDisplay): return "Sprache & Anzeige"
-        case (.pt, .settingsLanguageAndDisplay): return "Idioma e exibição"
-        case (.ja, .settingsLanguageAndDisplay): return "言語と表示"
 
         case (.en, .settingsInterfaceLanguage): return "Interface Language"
         case (.es, .settingsInterfaceLanguage): return "Idioma de la interfaz"
@@ -346,13 +260,6 @@ public enum L10n {
         case (.ja, .settingsThemeSubtitle):
             return "サーフェスやアクセントのカラーパレットを選択"
 
-        case (.en, .settingsUiScale): return "UI Scale"
-        case (.es, .settingsUiScale): return "Escala de interfaz"
-        case (.fr, .settingsUiScale): return "Échelle de l'interface"
-        case (.de, .settingsUiScale): return "UI-Skalierung"
-        case (.pt, .settingsUiScale): return "Escala da interface"
-        case (.ja, .settingsUiScale): return "UIスケール"
-
         case (.en, .settingsWatchHistory): return "Watch History"
         case (.es, .settingsWatchHistory): return "Historial de reproducción"
         case (.fr, .settingsWatchHistory): return "Historique de lecture"
@@ -387,13 +294,6 @@ public enum L10n {
         case (.de, .downloadsSearchPlaceholder): return "Downloads durchsuchen"
         case (.pt, .downloadsSearchPlaceholder): return "Buscar downloads"
         case (.ja, .downloadsSearchPlaceholder): return "ダウンロードを検索"
-
-        case (.en, .downloadsAddLocal): return "Add local files"
-        case (.es, .downloadsAddLocal): return "Añadir archivos locales"
-        case (.fr, .downloadsAddLocal): return "Ajouter des fichiers locaux"
-        case (.de, .downloadsAddLocal): return "Lokale Dateien hinzufügen"
-        case (.pt, .downloadsAddLocal): return "Adicionar arquivos locais"
-        case (.ja, .downloadsAddLocal): return "ローカルファイルを追加"
 
         case (.en, .downloadsOpenLibrary): return "Open Watchlist"
         case (.es, .downloadsOpenLibrary): return "Abrir Por ver"
@@ -436,20 +336,6 @@ public enum L10n {
         case (.de, .downloadsDelete): return "Löschen"
         case (.pt, .downloadsDelete): return "Excluir"
         case (.ja, .downloadsDelete): return "削除"
-
-        case (.en, .detailsLike): return "Like this title"
-        case (.es, .detailsLike): return "Me gusta este título"
-        case (.fr, .detailsLike): return "J'aime ce titre"
-        case (.de, .detailsLike): return "Gefällt mir"
-        case (.pt, .detailsLike): return "Curtir este título"
-        case (.ja, .detailsLike): return "いいね"
-
-        case (.en, .detailsLove): return "Love this title"
-        case (.es, .detailsLove): return "Me encanta este título"
-        case (.fr, .detailsLove): return "J'adore ce titre"
-        case (.de, .detailsLove): return "Favorit"
-        case (.pt, .detailsLove): return "Amei este título"
-        case (.ja, .detailsLove): return "お気に入り"
 
         case (.en, .detailsEpisodeNotifications): return "Episode Notifications"
         case (.es, .detailsEpisodeNotifications): return "Avisos de episodios"
@@ -626,26 +512,6 @@ public enum L10n {
         case (.pt, .libraryDownloads): return "Downloads"
         case (.ja, .libraryDownloads): return "ダウンロード"
 
-        case (.en, .authLogIn): return "Log in"
-        case (.es, .authLogIn): return "Iniciar sesión"
-        case (.fr, .authLogIn): return "Se connecter"
-        case (.de, .authLogIn): return "Anmelden"
-        case (.pt, .authLogIn): return "Entrar"
-        case (.ja, .authLogIn): return "ログイン"
-
-        case (.en, .authSignUp): return "Sign up"
-        case (.es, .authSignUp): return "Registrarse"
-        case (.fr, .authSignUp): return "Créer un compte"
-        case (.de, .authSignUp): return "Registrieren"
-        case (.pt, .authSignUp): return "Criar conta"
-        case (.ja, .authSignUp): return "新規登録"
-
-        case (.en, .authContinueGuest): return "Continue as Guest"
-        case (.es, .authContinueGuest): return "Continuar como invitado"
-        case (.fr, .authContinueGuest): return "Continuer en invité"
-        case (.de, .authContinueGuest): return "Als Gast fortfahren"
-        case (.pt, .authContinueGuest): return "Continuar como visitante"
-        case (.ja, .authContinueGuest): return "ゲストとして続行"
         }
     }
 }

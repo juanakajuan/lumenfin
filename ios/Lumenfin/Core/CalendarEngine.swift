@@ -5,12 +5,6 @@ public struct CalendarYMD: Hashable, Comparable, Codable, Sendable {
     public let month: Int
     public let day: Int
 
-    public init(year: Int, month: Int, day: Int) {
-        self.year = year
-        self.month = month
-        self.day = day
-    }
-
     public static func < (lhs: CalendarYMD, rhs: CalendarYMD) -> Bool {
         if lhs.year != rhs.year { return lhs.year < rhs.year }
         if lhs.month != rhs.month { return lhs.month < rhs.month }

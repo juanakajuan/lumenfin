@@ -40,18 +40,6 @@ public struct SkipSegment: Identifiable, Hashable, Sendable {
         "\(kind.rawValue)-\(Int((startTime * 10).rounded()))-\(Int((endTime * 10).rounded()))"
     }
 
-    public init(
-        kind: SkipSegmentKind,
-        startTime: Double,
-        endTime: Double,
-        source: SkipSegmentSource
-    ) {
-        self.kind = kind
-        self.startTime = startTime
-        self.endTime = endTime
-        self.source = source
-    }
-
     public func contains(_ time: Double, edgeMargin: Double = 0.35) -> Bool {
         guard time.isFinite, startTime.isFinite, endTime.isFinite, endTime > startTime else {
             return false
@@ -65,12 +53,6 @@ public struct MediaChapter: Hashable, Sendable {
     public let start: Double
     public let end: Double
     public let title: String
-
-    public init(start: Double, end: Double, title: String) {
-        self.start = start
-        self.end = end
-        self.title = title
-    }
 }
 
 public struct SkipLookupQuery: Hashable, Sendable {

@@ -304,8 +304,6 @@ public struct HomeView: View {
                     LazyHStack(alignment: .top, spacing: Self.boardPosterSpacing) {
                         ForEach(items) { meta in
                             let inWatchLater = store.isInWatchLater(meta)
-                            let isFollowing = store.isFollowing(meta)
-                            let inFavorites = store.isInFavorites(meta)
                             let isWatched = store.isMediaWatched(meta)
 
                             ZStack(alignment: .topTrailing) {
@@ -341,34 +339,7 @@ public struct HomeView: View {
                                 )
                             }
                             .contextMenu {
-                                Button {
-                                    store.toggleWatchLater(meta)
-                                } label: {
-                                    Label(
-                                        inWatchLater ? "Remove from Watch Later" : "Add to Watch Later",
-                                        systemImage: inWatchLater ? "bookmark.slash" : "bookmark.fill"
-                                    )
-                                }
-
-                                if meta.isCalendarSeries {
-                                    Button {
-                                        store.toggleFollowing(meta)
-                                    } label: {
-                                        Label(
-                                            isFollowing ? "Unfollow" : "Follow",
-                                            systemImage: isFollowing ? "calendar.badge.minus" : "calendar.badge.plus"
-                                        )
-                                    }
-                                }
-
-                                Button {
-                                    store.toggleFavorites(meta)
-                                } label: {
-                                    Label(
-                                        inFavorites ? "Remove from Favorites" : "Add to Favorites",
-                                        systemImage: inFavorites ? "heart.slash" : "heart"
-                                    )
-                                }
+                                PosterMenuActions(meta: meta)
                             }
                         }
                     }
@@ -546,15 +517,14 @@ public struct HomeView: View {
 public struct ContinueWatchingListView: View {
     @Environment(AppStore.self) private var store
 
-    private let onOpenDetails: ((MediaMeta, String?) -> Void)?
-    @State private var fallbackDetailTarget: DetailRouteTarget?
+    private let onOpenDetails: (MediaMeta, String?) -> Void
     @State private var streamPickerTarget: StreamPickerTarget?
 
     private let columns: [GridItem] = [
         GridItem(.adaptive(minimum: 280), spacing: 14)
     ]
 
-    public init(onOpenDetails: ((MediaMeta, String?) -> Void)? = nil) {
+    public init(onOpenDetails: @escaping (MediaMeta, String?) -> Void) {
         self.onOpenDetails = onOpenDetails
     }
 
@@ -572,14 +542,6 @@ public struct ContinueWatchingListView: View {
     private func resumeContinueWatching(_ entry: WatchHistoryEntry) {
         if !store.resumeContinueWatching(entry) {
             streamPickerTarget = StreamPickerTarget(meta: entry.meta, episode: entry.resolvedEpisode)
-        }
-    }
-
-    private func openDetails(for entry: WatchHistoryEntry) {
-        if let onOpenDetails {
-            onOpenDetails(entry.meta, entry.videoId)
-        } else {
-            fallbackDetailTarget = DetailRouteTarget(meta: entry.meta, initialEpisodeId: entry.videoId)
         }
     }
 
@@ -615,7 +577,7 @@ public struct ContinueWatchingListView: View {
                             .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .contextMenu {
                                 Button {
-                                    openDetails(for: entry)
+                                    onOpenDetails(entry.meta, entry.videoId)
                                 } label: {
                                     Label("Details", systemImage: "info.circle")
                                 }
@@ -641,9 +603,6 @@ public struct ContinueWatchingListView: View {
         .task(id: hydrationKey) {
             guard !hydrationKey.isEmpty else { return }
             await store.hydrateContinueWatchingMetadataIfNeeded()
-        }
-        .navigationDestination(item: $fallbackDetailTarget) { target in
-            DetailView(meta: target.meta, initialEpisodeId: target.initialEpisodeId)
         }
         .sheet(item: $streamPickerTarget) { target in
             StreamPickerSheet(meta: target.meta, episode: target.episode)

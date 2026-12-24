@@ -42,12 +42,6 @@ public struct SyncAccount: Codable, Hashable, Identifiable, Sendable {
         case email
         case createdAtMs = "created_at_ms"
     }
-
-    public init(id: String, email: String, createdAtMs: Int64) {
-        self.id = id
-        self.email = email
-        self.createdAtMs = createdAtMs
-    }
 }
 
 public struct SyncAccountSession: Codable, Hashable, Sendable {
@@ -60,12 +54,6 @@ public struct SyncAccountSession: Codable, Hashable, Sendable {
         case token
         case expiresAtMs = "expires_at_ms"
     }
-
-    public init(account: SyncAccount, token: String, expiresAtMs: Int64) {
-        self.account = account
-        self.token = token
-        self.expiresAtMs = expiresAtMs
-    }
 }
 
 public struct SyncMeResponse: Codable, Hashable, Sendable {
@@ -75,17 +63,6 @@ public struct SyncMeResponse: Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case account
         case expiresAtMs = "expires_at_ms"
-    }
-
-    public init(account: SyncAccount, expiresAtMs: Int64? = nil) {
-        self.account = account
-        self.expiresAtMs = expiresAtMs
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.account = try container.decode(SyncAccount.self, forKey: .account)
-        self.expiresAtMs = try container.decodeIfPresent(Int64.self, forKey: .expiresAtMs)
     }
 }
 
@@ -401,12 +378,6 @@ public struct SyncProgressPutResponse: Codable, Hashable, Sendable {
         case record
     }
 
-    public init(applied: Bool = false, cursor: Int64 = 0, record: SyncProgressRecord? = nil) {
-        self.applied = applied
-        self.cursor = cursor
-        self.record = record
-    }
-
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.applied = try container.decodeIfPresent(Bool.self, forKey: .applied) ?? false
@@ -428,18 +399,6 @@ public struct SessionInfo: Codable, Hashable, Identifiable, Sendable {
         case current
     }
 
-    public init(
-        id: String,
-        createdAtMs: Int64,
-        expiresAtMs: Int64,
-        current: Bool = false
-    ) {
-        self.id = id
-        self.createdAtMs = createdAtMs
-        self.expiresAtMs = expiresAtMs
-        self.current = current
-    }
-
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.id = try container.decode(String.self, forKey: .id)
@@ -456,36 +415,13 @@ public struct SessionsListResponse: Codable, Hashable, Sendable {
         case sessions
     }
 
-    public init(sessions: [SessionInfo] = []) {
-        self.sessions = sessions
-    }
-
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.sessions = try container.decodeIfPresent([SessionInfo].self, forKey: .sessions) ?? []
     }
 }
 
-public struct ChangePasswordResponse: Codable, Hashable, Sendable {
-    public let ok: Bool
-    public let revokedSessions: Int
-
-    enum CodingKeys: String, CodingKey {
-        case ok
-        case revokedSessions = "revoked_sessions"
-    }
-
-    public init(ok: Bool = false, revokedSessions: Int = 0) {
-        self.ok = ok
-        self.revokedSessions = revokedSessions
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.ok = try container.decodeIfPresent(Bool.self, forKey: .ok) ?? false
-        self.revokedSessions = try container.decodeIfPresent(Int.self, forKey: .revokedSessions) ?? 0
-    }
-}
+public typealias ChangePasswordResponse = RevokeSessionsResponse
 
 public struct RevokeSessionsResponse: Codable, Hashable, Sendable {
     public let ok: Bool
@@ -494,11 +430,6 @@ public struct RevokeSessionsResponse: Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case ok
         case revokedSessions = "revoked_sessions"
-    }
-
-    public init(ok: Bool = false, revokedSessions: Int = 0) {
-        self.ok = ok
-        self.revokedSessions = revokedSessions
     }
 
     public init(from decoder: any Decoder) throws {
@@ -517,11 +448,6 @@ public struct RevokeSessionResponse: Codable, Hashable, Sendable {
         case revokedCurrent = "revoked_current"
     }
 
-    public init(ok: Bool = false, revokedCurrent: Bool = false) {
-        self.ok = ok
-        self.revokedCurrent = revokedCurrent
-    }
-
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.ok = try container.decodeIfPresent(Bool.self, forKey: .ok) ?? false
@@ -538,12 +464,6 @@ public struct ClearHistoryResponse: Codable, Hashable, Sendable {
         case ok
         case cleared
         case cursor
-    }
-
-    public init(ok: Bool = false, cleared: Int = 0, cursor: Int64 = 0) {
-        self.ok = ok
-        self.cleared = cleared
-        self.cursor = cursor
     }
 
     public init(from decoder: any Decoder) throws {
@@ -575,28 +495,6 @@ public struct CloudAccountExport: Codable, Hashable, Sendable {
         case lists
         case listItems = "list_items"
         case releaseNotifications = "release_notifications"
-    }
-
-    public init(
-        exportedAtMs: Int64,
-        account: SyncAccount,
-        cursor: Int64 = 0,
-        activeSessions: Int = 0,
-        progress: [SyncProgressRecord] = [],
-        library: [SyncLibraryRecord] = [],
-        lists: [SyncListRecord] = [],
-        listItems: [SyncListItemRecord] = [],
-        releaseNotifications: [SyncReleaseNotificationRecord] = []
-    ) {
-        self.exportedAtMs = exportedAtMs
-        self.account = account
-        self.cursor = cursor
-        self.activeSessions = activeSessions
-        self.progress = progress
-        self.library = library
-        self.lists = lists
-        self.listItems = listItems
-        self.releaseNotifications = releaseNotifications
     }
 
     public init(from decoder: any Decoder) throws {

@@ -1,98 +1,6 @@
 import Foundation
 import XCTest
 
-private final class MockDownloadRegistry: @unchecked Sendable {
-    enum StubBehavior: Sendable {
-        case respond(statusCode: Int, data: Data)
-        case fail(Error)
-        case hang
-    }
-
-    private let lock = NSLock()
-    private var handlers: [String: @Sendable (URLRequest) -> StubBehavior] = [:]
-    private var recordedHeaders: [String: [String: String]] = [:]
-
-    func register(
-        url: URL,
-        handler: @escaping @Sendable (URLRequest) -> StubBehavior
-    ) {
-        lock.lock()
-        handlers[url.absoluteString] = handler
-        lock.unlock()
-    }
-
-    func unregister(url: URL) {
-        lock.lock()
-        handlers.removeValue(forKey: url.absoluteString)
-        recordedHeaders.removeValue(forKey: url.absoluteString)
-        lock.unlock()
-    }
-
-    func hasHandler(for url: URL) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return handlers[url.absoluteString] != nil
-    }
-
-    func recordAndResolve(request: URLRequest, url: URL) -> (@Sendable (URLRequest) -> StubBehavior)? {
-        lock.lock()
-        defer { lock.unlock() }
-        recordedHeaders[url.absoluteString] = request.allHTTPHeaderFields ?? [:]
-        return handlers[url.absoluteString]
-    }
-
-    func headers(for url: URL) -> [String: String]? {
-        lock.lock()
-        defer { lock.unlock() }
-        return recordedHeaders[url.absoluteString]
-    }
-}
-
-private final class MockDownloadURLProtocol: URLProtocol, @unchecked Sendable {
-    static let registry = MockDownloadRegistry()
-
-    override class func canInit(with request: URLRequest) -> Bool {
-        guard let url = request.url else {
-            return false
-        }
-        return registry.hasHandler(for: url)
-    }
-
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
-        request
-    }
-
-    override func startLoading() {
-        guard let url = request.url else {
-            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
-            return
-        }
-        guard let handler = Self.registry.recordAndResolve(request: request, url: url) else {
-            client?.urlProtocol(self, didFailWithError: URLError(.resourceUnavailable))
-            return
-        }
-
-        switch handler(request) {
-        case .respond(let statusCode, let data):
-            let response = HTTPURLResponse(
-                url: url,
-                statusCode: statusCode,
-                httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Length": "\(data.count)"]
-            )!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: data)
-            client?.urlProtocolDidFinishLoading(self)
-        case .fail(let error):
-            client?.urlProtocol(self, didFailWithError: error)
-        case .hang:
-            break
-        }
-    }
-
-    override func stopLoading() {}
-}
-
 final class DownloadManagerTests: XCTestCase {
     private func makeTempRoot() -> URL {
         FileManager.default.temporaryDirectory
@@ -104,12 +12,6 @@ final class DownloadManagerTests: XCTestCase {
         let downloadsDir = root.appendingPathComponent("Downloads", isDirectory: true)
         let persistenceURL = root.appendingPathComponent("downloads.json", isDirectory: false)
         return (root, downloadsDir, persistenceURL)
-    }
-
-    private func makeStubSessionConfiguration() -> URLSessionConfiguration {
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [MockDownloadURLProtocol.self]
-        return config
     }
 
     private func makeSampleMovie() -> MediaMeta {
@@ -500,7 +402,7 @@ final class DownloadManagerTests: XCTestCase {
         let manager = DownloadManager(
             directory: downloadsDir,
             persistenceURL: persistenceURL,
-            sessionConfiguration: makeStubSessionConfiguration()
+            sessionConfiguration: StubURLProtocol.configuration { _ in .hang }
         )
         let movie = makeSampleMovie()
 
@@ -527,8 +429,6 @@ final class DownloadManagerTests: XCTestCase {
         XCTAssertTrue(manager.items.isEmpty)
 
         let videoURL = URL(string: "https://dedupe.example.com/\(UUID().uuidString)/movie.mp4")!
-        MockDownloadURLProtocol.registry.register(url: videoURL) { _ in .hang }
-        defer { MockDownloadURLProtocol.registry.unregister(url: videoURL) }
         let stream = StreamSource(
             addonName: "CDN",
             name: "1080p",
@@ -561,21 +461,26 @@ final class DownloadManagerTests: XCTestCase {
         let videoPayload = Data(repeating: 0x42, count: 65_536)
         let subtitlePayload = Data("WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHello\n".utf8)
 
-        MockDownloadURLProtocol.registry.register(url: videoURL) { _ in
-            .respond(statusCode: 200, data: videoPayload)
-        }
-        MockDownloadURLProtocol.registry.register(url: subtitleURL) { _ in
-            .respond(statusCode: 200, data: subtitlePayload)
-        }
-        defer {
-            MockDownloadURLProtocol.registry.unregister(url: videoURL)
-            MockDownloadURLProtocol.registry.unregister(url: subtitleURL)
+        let requests = LockedBox<[URL: URLRequest]>([:])
+        let configuration = StubURLProtocol.configuration { request in
+            guard let url = request.url,
+                  let payload = [videoURL: videoPayload, subtitleURL: subtitlePayload][url]
+            else {
+                throw URLError(.resourceUnavailable)
+            }
+            requests.withLock { $0[url] = request }
+            return try .respond(
+                status: 200,
+                data: payload,
+                headers: ["Content-Length": "\(payload.count)"],
+                to: request
+            )
         }
 
         let manager = DownloadManager(
             directory: downloadsDir,
             persistenceURL: persistenceURL,
-            sessionConfiguration: makeStubSessionConfiguration()
+            sessionConfiguration: configuration
         )
         let (series, episode) = makeSampleSeries()
         let stream = StreamSource(
@@ -605,7 +510,7 @@ final class DownloadManagerTests: XCTestCase {
         XCTAssertEqual(manager.completedCount, 2)
         XCTAssertEqual(manager.activeCount, 0)
         XCTAssertEqual(
-            MockDownloadURLProtocol.registry.headers(for: videoURL)?["X-Lumenfin-Token"],
+            requests.value[videoURL]?.value(forHTTPHeaderField: "X-Lumenfin-Token"),
             "abc123"
         )
 
@@ -689,15 +594,22 @@ final class DownloadManagerTests: XCTestCase {
 
         let videoURL = URL(string: "https://stub.lumenfin.test/\(UUID().uuidString)/retry.mp4")!
         let payload = Data(repeating: 0x33, count: 4096)
-        MockDownloadURLProtocol.registry.register(url: videoURL) { _ in
-            .respond(statusCode: 503, data: Data("unavailable".utf8))
+        let isAvailable = LockedBox(false)
+        let configuration = StubURLProtocol.configuration { request in
+            let available = isAvailable.value
+            let data = available ? payload : Data("unavailable".utf8)
+            return try .respond(
+                status: available ? 200 : 503,
+                data: data,
+                headers: ["Content-Length": "\(data.count)"],
+                to: request
+            )
         }
-        defer { MockDownloadURLProtocol.registry.unregister(url: videoURL) }
 
         let manager = DownloadManager(
             directory: downloadsDir,
             persistenceURL: persistenceURL,
-            sessionConfiguration: makeStubSessionConfiguration()
+            sessionConfiguration: configuration
         )
         let movie = makeSampleMovie()
         let stream = StreamSource(
@@ -720,9 +632,7 @@ final class DownloadManagerTests: XCTestCase {
         XCTAssertEqual(failed?.status, .failed("Server returned HTTP 503."))
         XCTAssertFalse(manager.fileExists(for: item))
 
-        MockDownloadURLProtocol.registry.register(url: videoURL) { _ in
-            .respond(statusCode: 200, data: payload)
-        }
+        isAvailable.value = true
         manager.retryDownload(id: item.id)
 
         for _ in 0..<100 {
