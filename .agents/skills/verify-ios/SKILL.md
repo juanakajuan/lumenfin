@@ -76,7 +76,7 @@ Use the bound `$AD` command returned by `device_open`. Prefer accessibility refs
   --launch-args --verify-show-stats
 ```
 
-Supported `--verify-tab` values: `home` (`board`), `discover`, `watchlist` (`library`), `calendar`, `search`, `addons` (`add-ons`, `settings`).
+Supported `--verify-tab` values: `home` (`board`), `discover`, `watchlist` (`library`), `calendar`, `addons` (`add-ons`, `settings`). (`search` is also accepted by the parser, but currently maps to the `Board` tab without focusing the inline search bar.)
 
 ### Core `agent-device` interactions
 
