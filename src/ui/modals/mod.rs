@@ -2,6 +2,7 @@ mod account;
 mod addons;
 mod lists;
 mod profiles;
+mod ratings;
 
 use crate::{
     Modal, Session,
@@ -92,6 +93,9 @@ impl Session {
             }
             Modal::RenameList { list_id } => Some(self.render_rename_list_modal(list_id, cx)),
             Modal::DeleteList { list_id } => Some(self.render_delete_list_modal(list_id, cx)),
+            Modal::RateTitle { meta, finished } => {
+                Some(self.render_rate_title_modal(&meta, finished, cx))
+            }
         }
     }
 

@@ -234,6 +234,24 @@ impl Session {
         if let Some(rating) = meta.rating.as_deref() {
             facts_row = facts_row.child(nuvio_imdb_badge(rating, false));
         }
+        if let Some(stars) = self.data.rating(&meta.kind, &meta.id) {
+            facts_row = facts_row.child(
+                div()
+                    .id("details-user-rating")
+                    .flex()
+                    .items_center()
+                    .gap(sp(5.))
+                    .child(icons::icon(icons::STAR, 14., ch(IMDB_GOLD)))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(IMDB_GOLD))
+                            .child(format!("{}/5", stars.get())),
+                    )
+                    .tip("Your rating"),
+            );
+        }
         facts_row
     }
 
@@ -381,6 +399,30 @@ impl Session {
             )
         });
 
+        let rate_btn = ctx.meta.local.is_none().then(|| {
+            let current = self.data.rating(&ctx.meta.kind, &ctx.meta.id);
+            let rate_meta = ctx.meta.clone();
+            hero_circle_icon_btn(
+                "details-rate-btn",
+                if current.is_some() {
+                    icons::STAR
+                } else {
+                    icons::STAR_OUTLINE
+                },
+                if current.is_some() {
+                    HeroButtonTone::Active
+                } else {
+                    HeroButtonTone::Default
+                },
+                current.map_or_else(
+                    || "Rate this title".to_owned(),
+                    |stars| format!("Your rating: {}/5 · Click to change", stars.get()),
+                ),
+                cx,
+                move |s| s.open_rating_modal((*rate_meta).clone(), false),
+            )
+        });
+
         let save_to_list_btn = ctx
             .meta
             .local
@@ -396,6 +438,7 @@ impl Session {
             .children(watch_later_btn)
             .children(follow_btn)
             .children(save_to_list_btn)
+            .children(rate_btn)
             .child(more_btn)
             .children(release_notify_btn)
     }

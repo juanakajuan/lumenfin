@@ -3,7 +3,7 @@ use crate::{
     CardContextMenuTarget, ContinueWatchingDismissScope, Dropdown, LibrarySort, Page, Session,
     SettingsSection, WatchlistView,
     addon::Meta,
-    store::{Data, LIST_FAVORITES, LIST_FOLLOWING, LIST_WATCH_LATER},
+    store::{Data, LIST_FAVORITES, LIST_FOLLOWING, LIST_WATCH_LATER, StarRating},
     ui::{GridLayout, components::*, icons, theme::*},
 };
 use gpui::{prelude::*, *};
@@ -13,6 +13,7 @@ struct LibraryRow {
     last_hist: Option<usize>,
     watched: bool,
     progress: Option<f32>,
+    rating: Option<StarRating>,
 }
 
 enum WatchlistToolbarAction {
@@ -75,6 +76,15 @@ impl WatchlistViewSpec {
                 removed_toast: String::new(),
                 invalidates_calendar: false,
                 toolbar_action: WatchlistToolbarAction::WatchStats,
+            },
+            WatchlistView::Rated => Self {
+                list_id: None,
+                icon: icons::STAR_OUTLINE,
+                empty_title: "Nothing rated yet".to_owned(),
+                empty_subtitle: "Rate a movie or series from its title page, or when you finish watching it.".to_owned(),
+                removed_toast: String::new(),
+                invalidates_calendar: false,
+                toolbar_action: WatchlistToolbarAction::None,
             },
             WatchlistView::Custom(list_id) => {
                 let list_name = data.custom_list_by_id(list_id).map(|l| l.name.as_str());
@@ -349,6 +359,12 @@ impl Session {
 
         let view_metas: Vec<Meta> = match &active_view {
             WatchlistView::Watched => watched_metas,
+            WatchlistView::Rated => self
+                .data
+                .rated_metas()
+                .into_iter()
+                .map(|(m, _)| m)
+                .collect(),
             WatchlistView::LocalFiles => self.data.local_files.clone(),
             _ => spec
                 .list_id
@@ -404,6 +420,7 @@ impl Session {
                     last_hist: agg.last_hist,
                     watched,
                     progress: agg.progress,
+                    rating: self.data.rating(&m.kind, &m.id),
                 }
             })
             .collect();
@@ -447,7 +464,10 @@ impl Session {
                     )
                 });
             }
-            LibrarySort::LastAdded => {}
+            LibrarySort::HighestRated => {
+                items.sort_by_key(|it| (std::cmp::Reverse(it.rating), it.orig_idx));
+            }
+            LibrarySort::LastAdded | LibrarySort::LastRated => {}
         }
 
         let mut grid_scroll = div()
@@ -513,12 +533,13 @@ impl Session {
             for (idx, item) in items.into_iter().enumerate() {
                 let meta = &view_metas[item.orig_idx];
                 let click_meta = meta.clone();
-                let context_menu = (active_view != WatchlistView::Watched).then(|| {
-                    CardContextMenuTarget::Watchlist {
-                        meta: Box::new(meta.clone()),
-                        view: active_view.clone(),
-                    }
-                });
+                let context_menu =
+                    (!matches!(active_view, WatchlistView::Watched | WatchlistView::Rated)).then(
+                        || CardContextMenuTarget::Watchlist {
+                            meta: Box::new(meta.clone()),
+                            view: active_view.clone(),
+                        },
+                    );
                 grid = grid.child(self.poster_card(
                     ("lib-card", idx),
                     meta,
@@ -526,6 +547,7 @@ impl Session {
                         width: layout.card_width,
                         progress: item.progress,
                         watched: item.watched,
+                        rating: item.rating,
                         ..Default::default()
                     },
                     cx,
@@ -595,6 +617,24 @@ impl Session {
                 |s, _| select_watchlist_view(s, WatchlistView::Watched),
             )
             .tip("Movies and series you have finished watching"),
+        );
+
+        let rated_active = *active_view == WatchlistView::Rated;
+        switcher = switcher.child(
+            Self::watchlist_switcher_pill(
+                "wl-tab-rated",
+                Some(if rated_active {
+                    icons::STAR
+                } else {
+                    icons::STAR_OUTLINE
+                }),
+                "Rated",
+                self.data.ratings.len(),
+                rated_active,
+                cx,
+                |s, _| select_watchlist_view(s, WatchlistView::Rated),
+            )
+            .tip("Movies and series you have rated"),
         );
 
         for (idx, (list_id, list_name, count)) in custom_tabs.into_iter().enumerate() {
@@ -802,7 +842,7 @@ impl Session {
 
     pub fn remove_from_watchlist_view(&mut self, view: &WatchlistView, kind: &str, id: &str) {
         self.card_context_menu = None;
-        if *view == WatchlistView::Watched {
+        if matches!(view, WatchlistView::Watched | WatchlistView::Rated) {
             return;
         }
         let spec = WatchlistViewSpec::for_view(view, &self.data);
@@ -895,6 +935,7 @@ impl Session {
                 WatchlistView::WatchLater
                 | WatchlistView::Favorites
                 | WatchlistView::Watched
+                | WatchlistView::Rated
                 | WatchlistView::Custom(_) => {
                     actions = actions.child(
                         accent_pill_btn(

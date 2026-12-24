@@ -1,6 +1,6 @@
 use crate::{
     addon::{Addon, Meta},
-    store::{CustomList, Data, Entry, ListMembership, PlayerPrefs, ProfilePayload},
+    store::{CustomList, Data, Entry, ListMembership, PlayerPrefs, ProfilePayload, TitleRating},
     sync::{CloudAccountExport, SyncAccount},
 };
 use pbkdf2::pbkdf2_hmac;
@@ -457,6 +457,8 @@ pub struct ExportProfileSummary {
     pub list_items: BTreeMap<String, ListMembership>,
     #[serde(default)]
     pub local_files: Vec<Meta>,
+    #[serde(default)]
+    pub ratings: BTreeMap<String, TitleRating>,
     pub history: Vec<Entry>,
     pub search_history: Vec<String>,
     pub language: String,
@@ -493,6 +495,7 @@ fn export_profile(meta: &ProfileMeta, payload: &ProfilePayload) -> ExportProfile
         custom_lists: payload.custom_lists.clone(),
         list_items: payload.list_items.clone(),
         local_files: payload.local_files.clone(),
+        ratings: payload.ratings.clone(),
         history: payload.history.clone(),
         search_history: payload.search_history.clone(),
         language: payload.language.clone(),

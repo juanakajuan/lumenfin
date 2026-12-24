@@ -4,6 +4,7 @@ use super::{
         NavStyle, PlayerPrefs, TorrentProfile, WindowState, default_cache_size_gb, default_seek,
         default_theme, default_true, default_ui_scale,
     },
+    ratings::TitleRating,
 };
 use crate::{
     addon::{Addon, Meta},
@@ -100,6 +101,8 @@ pub struct ProfilePayload {
     #[serde(default)]
     pub local_files: Vec<Meta>,
     #[serde(default)]
+    pub ratings: BTreeMap<String, TitleRating>,
+    #[serde(default)]
     pub library_migrated_v2: bool,
     #[serde(default)]
     pub history: Vec<Entry>,
@@ -147,6 +150,7 @@ impl Default for ProfilePayload {
             list_items: BTreeMap::new(),
             saved_metas: BTreeMap::new(),
             local_files: vec![],
+            ratings: BTreeMap::new(),
             library_migrated_v2: true,
             history: vec![],
             language: String::new(),
@@ -177,6 +181,7 @@ impl ProfilePayload {
             && self.custom_lists.is_empty()
             && self.local_files.is_empty()
             && self.history.is_empty()
+            && self.ratings.is_empty()
     }
 
     pub fn sanitize(&mut self) {
@@ -352,8 +357,12 @@ pub(crate) fn merge_meta_preserve_richer(existing: &mut Meta, incoming: Meta) ->
     *existing != before
 }
 
+pub(super) fn stores_meta(meta: &Meta) -> bool {
+    !meta.kind.is_empty() && !meta.id.is_empty() && meta.kind != "local" && meta.local.is_none()
+}
+
 pub(super) fn upsert_meta_into_map(saved_metas: &mut BTreeMap<String, Meta>, meta: Meta) {
-    if meta.kind.is_empty() || meta.id.is_empty() || meta.kind == "local" || meta.local.is_some() {
+    if !stores_meta(&meta) {
         return;
     }
     let key = library_key(&meta.kind, &meta.id);

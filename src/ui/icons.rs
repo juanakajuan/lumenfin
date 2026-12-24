@@ -50,7 +50,7 @@ const ICON_ENTRIES: [(&str, &[u8]); 43] = [
     ("icons/person.svg", PERSON),
 ];
 
-const EXTRA_ICON_ENTRIES: [(&str, &[u8]); 17] = [
+const EXTRA_ICON_ENTRIES: [(&str, &[u8]); 19] = [
     ("icons/grid.svg", GRID),
     ("icons/lock.svg", LOCK),
     ("icons/refresh.svg", REFRESH),
@@ -68,6 +68,8 @@ const EXTRA_ICON_ENTRIES: [(&str, &[u8]); 17] = [
     ("icons/edit.svg", EDIT),
     ("icons/trash.svg", TRASH),
     ("icons/folder.svg", FOLDER),
+    ("icons/star.svg", STAR),
+    ("icons/star_outline.svg", STAR_OUTLINE),
 ];
 
 const COPY_ICON_ENTRY: (&str, &[u8]) = ("icons/copy.svg", COPY);
@@ -198,6 +200,8 @@ pub const LIST_PLUS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox
 pub const EDIT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>"#;
 pub const TRASH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>"#;
 pub const FOLDER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4.2l2 2.5H19a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>"#;
+pub const STAR: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.8l2.83 5.74 6.33.92-4.58 4.46 1.08 6.3L12 17.25l-5.66 2.97 1.08-6.3-4.58-4.46 6.33-.92z"/></svg>"#;
+pub const STAR_OUTLINE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8l2.83 5.74 6.33.92-4.58 4.46 1.08 6.3L12 17.25l-5.66 2.97 1.08-6.3-4.58-4.46 6.33-.92z"/></svg>"#;
 
 #[cfg(test)]
 mod tests {
@@ -214,6 +218,8 @@ mod tests {
             EDIT,
             TRASH,
             FOLDER,
+            STAR,
+            STAR_OUTLINE,
         ] {
             let path = lookup_icon_path(bytes).expect("icon path must be registered");
             let loaded = IconAssets

@@ -3,7 +3,7 @@ use super::{
     PendingEpisodeTransition, PlaybackStopReason, PlayerMenu, Session, apply_playback_state,
     apply_playback_watch_completion, fetch_meta_from_addons, is_advancing_to_next_episode,
     pick_fallback_stream, resolve_continue_watching_resume, should_hydrate_playing_meta,
-    should_pause_for_window_visibility,
+    should_pause_for_window_visibility, should_prompt_rating,
 };
 use crate::{
     addon::{self, Meta, Stream},
@@ -696,6 +696,7 @@ impl Session {
             return;
         };
         let became_watched;
+        let mut completion = AutoWatchState::Armed;
         match event {
             Progress(pos, dur) => {
                 if dur <= 0.0 {
@@ -738,7 +739,7 @@ impl Session {
                     true,
                 );
                 e.position = if e.watched { e.duration } else { 0.0 };
-                self.playing_auto_watch = AutoWatchState::Armed;
+                completion = std::mem::take(&mut self.playing_auto_watch);
                 self.sync_discord_presence();
                 self.sync_mpris();
             }
@@ -749,7 +750,7 @@ impl Session {
                     false,
                     false,
                 );
-                self.playing_auto_watch = AutoWatchState::Armed;
+                completion = std::mem::take(&mut self.playing_auto_watch);
                 self.sync_discord_presence();
                 self.sync_mpris();
                 if e.duration == 0. {
@@ -777,6 +778,9 @@ impl Session {
             self.switch_to_episode(Arc::new(e.meta.clone()), id, season);
         }
         let is_terminal = matches!(event, Ended | Stopped);
+        let finished = should_prompt_rating(&self.data, &e.meta, &e.video_id, completion)
+            .then(|| e.meta.clone());
         self.record_and_sync_playback(e, is_terminal, became_watched);
+        self.prompt_finished_rating(finished);
     }
 }

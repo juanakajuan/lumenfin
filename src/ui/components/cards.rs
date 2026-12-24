@@ -3,7 +3,7 @@ use crate::{
     CardContextMenuTarget, ContinueWatchingDismissScope, ContinueWatchingTarget, Session,
     WatchlistView,
     addon::Meta,
-    store::Entry,
+    store::{Entry, StarRating},
     ui::{icons, theme::*},
 };
 use gpui::{prelude::*, *};
@@ -13,6 +13,7 @@ pub struct CardOptions {
     pub selected: bool,
     pub progress: Option<f32>,
     pub watched: bool,
+    pub rating: Option<StarRating>,
 }
 
 impl Default for CardOptions {
@@ -22,6 +23,7 @@ impl Default for CardOptions {
             selected: false,
             progress: None,
             watched: false,
+            rating: None,
         }
     }
 }
@@ -170,6 +172,27 @@ impl Session {
                     .items_center()
                     .justify_center()
                     .child(icons::icon(icons::CHECK, 13., ch(NOTICE_FG))),
+            );
+        }
+
+        if let Some(stars) = opts.rating {
+            poster = poster.child(
+                div()
+                    .absolute()
+                    .top(sp(8.))
+                    .right(sp(8.))
+                    .h(sp(24.))
+                    .px(sp(7.))
+                    .rounded_full()
+                    .bg(ca(ON_MEDIA_BADGE_BG))
+                    .flex()
+                    .items_center()
+                    .gap(sp(4.))
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(c(ON_MEDIA_FG))
+                    .child(icons::icon(icons::STAR, 12., ch(IMDB_GOLD)))
+                    .child(stars.get().to_string()),
             );
         }
 
@@ -512,7 +535,9 @@ impl Session {
                 WatchlistView::Following => "Unfollow",
                 WatchlistView::Favorites => "Remove from Favorites",
                 WatchlistView::LocalFiles => "Remove from Local Files",
-                WatchlistView::Custom(_) | WatchlistView::Watched => "Remove from List",
+                WatchlistView::Custom(_) | WatchlistView::Watched | WatchlistView::Rated => {
+                    "Remove from List"
+                }
             },
         };
 

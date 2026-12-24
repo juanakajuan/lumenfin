@@ -357,6 +357,16 @@ impl Meta {
             .map(|w| &w[1])
     }
 
+    pub fn is_finished_by(&self, video_id: &str) -> bool {
+        if self.local.is_some() {
+            false
+        } else if self.is_episodic() {
+            self.videos.last().is_some_and(|video| video.id == video_id)
+        } else {
+            self.kind == "movie"
+        }
+    }
+
     pub fn prev_video(&self, video_id: &str) -> Option<&Video> {
         self.videos
             .windows(2)

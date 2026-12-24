@@ -441,3 +441,34 @@ fn create_list_modal_action_validates_and_attaches_meta() {
 
     assert!(submit_create_list_action(&mut data, "weekend movies", None, 3_000).is_err());
 }
+
+#[test]
+fn rating_sorts_apply_only_to_the_rated_view() {
+    let rated = WatchlistView::Rated;
+    assert_eq!(
+        LibrarySort::LastAdded.resolve_for(&rated),
+        LibrarySort::HighestRated
+    );
+    assert_eq!(
+        LibrarySort::LastRated.resolve_for(&rated),
+        LibrarySort::LastRated
+    );
+    assert_eq!(LibrarySort::Name.resolve_for(&rated), LibrarySort::Name);
+
+    for sort in [LibrarySort::HighestRated, LibrarySort::LastRated] {
+        assert_eq!(
+            sort.resolve_for(&WatchlistView::Watched),
+            LibrarySort::LastWatched
+        );
+        for view in [
+            WatchlistView::WatchLater,
+            WatchlistView::Following,
+            WatchlistView::Favorites,
+            WatchlistView::Custom("list".into()),
+            WatchlistView::LocalFiles,
+        ] {
+            assert_eq!(sort.resolve_for(&view), LibrarySort::LastAdded);
+            assert!(!LibrarySort::available_for(&view).contains(&sort));
+        }
+    }
+}

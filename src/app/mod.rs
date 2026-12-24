@@ -6,6 +6,7 @@ mod playback;
 mod playback_types;
 mod player_controls;
 mod profiles;
+mod ratings;
 mod receive;
 mod state;
 mod sync;
@@ -26,6 +27,7 @@ pub use art_cache::*;
 pub use integrations::*;
 pub(crate) use navigation::*;
 pub use playback_types::*;
+use ratings::should_prompt_rating;
 pub use state::*;
 use sync::*;
 
@@ -140,6 +142,7 @@ pub struct Session {
     pub addon_url_input: String,
     pub list_name_input: String,
     pub list_modal_error: Option<String>,
+    pub rating_hover: Option<store::StarRating>,
     pub active_input: ActiveInput,
     pub dropdown: Dropdown,
     pub card_context_menu: Option<CardContextMenu>,
@@ -325,6 +328,7 @@ impl Session {
             addon_url_input: String::new(),
             list_name_input: String::new(),
             list_modal_error: None,
+            rating_hover: None,
             active_input: ActiveInput::None,
             dropdown: Dropdown::None,
             card_context_menu: None,

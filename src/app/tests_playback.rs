@@ -523,3 +523,25 @@ fn active_playback_teardown_resets_pip_headers_subtitles_and_pending_episode() {
     assert!(next_episode_dismissed_for.is_none());
     assert!(skip_state.effective_segments(true, &[], 1200.0).is_empty());
 }
+
+#[test]
+fn finished_titles_prompt_for_a_rating_only_after_an_unrated_completed_playback() {
+    let mut data = crate::store::Data::default();
+    let meta = crate::addon::Meta {
+        id: "tt_prompt".into(),
+        kind: "movie".into(),
+        name: "Prompt".into(),
+        ..Default::default()
+    };
+    let prompts = |data: &crate::store::Data, state| {
+        super::should_prompt_rating(data, &meta, "tt_prompt", state)
+    };
+
+    assert!(prompts(&data, super::AutoWatchState::Marked));
+    assert!(!prompts(&data, super::AutoWatchState::Armed));
+    assert!(!prompts(&data, super::AutoWatchState::Suppressed));
+
+    let stars = crate::store::StarRating::try_from(4).unwrap();
+    assert!(data.rate_title(meta.clone(), stars, 1_000));
+    assert!(!prompts(&data, super::AutoWatchState::Marked));
+}

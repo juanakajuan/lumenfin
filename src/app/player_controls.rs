@@ -2,9 +2,11 @@ use super::{
     ActivePlaybackTeardown, AutoWatchState, Dropdown, Message, PLAYER_OVERLAY_IDLE_TIMEOUT,
     PlaybackStopReason, PlayerMenu, Session, VOLUME_SAVE_DEBOUNCE, apply_playback_watch_completion,
     compute_pip_video_geometry_from_dims, compute_video_geometry, is_in_player_view,
+    should_prompt_rating,
 };
 use crate::{
-    addon, player, skip_segments,
+    addon::{self, Meta},
+    player, skip_segments,
     store::{self, Entry},
 };
 use gpui::{Context, Decorations, Pixels, Point, Window, WindowBackgroundAppearance};
@@ -52,10 +54,12 @@ impl Session {
     }
 
     pub fn stop_playback(&mut self) {
-        self.stop_playback_with_reason(PlaybackStopReason::UserStop);
+        let finished = self.stop_playback_with_reason(PlaybackStopReason::UserStop);
+        self.prompt_finished_rating(finished);
     }
 
-    pub(super) fn stop_playback_with_reason(&mut self, reason: PlaybackStopReason) {
+    pub(super) fn stop_playback_with_reason(&mut self, reason: PlaybackStopReason) -> Option<Meta> {
+        let mut finished = None;
         let mut needs_save = self.volume_save_dirty;
         let mut stop_transition = store::WatchLaterTransition::None;
         if let Some(mut entry) = self.playing.take()
@@ -67,6 +71,13 @@ impl Session {
                 reason == PlaybackStopReason::AdvanceNextEpisode,
                 false,
             );
+            finished = should_prompt_rating(
+                &self.data,
+                &entry.meta,
+                &entry.video_id,
+                self.playing_auto_watch,
+            )
+            .then(|| entry.meta.clone());
             let now = chrono::Utc::now().timestamp_millis();
             let started_or_watched = entry.watched || entry.position > 0.0;
             let transition = self.data.apply_watch_later_auto_transition(
@@ -109,6 +120,7 @@ impl Session {
         self.card_context_menu = None;
         self.sync_discord_presence();
         self.sync_mpris();
+        finished
     }
 
     pub(super) fn clear_active_playback_state(&mut self) -> Option<String> {

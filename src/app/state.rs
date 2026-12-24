@@ -33,6 +33,7 @@ pub enum WatchlistView {
     Following,
     Favorites,
     Watched,
+    Rated,
     Custom(String),
     LocalFiles,
 }
@@ -67,6 +68,8 @@ pub enum LibrarySort {
     NameReverse,
     NotWatched,
     Watched,
+    HighestRated,
+    LastRated,
 }
 
 impl LibrarySort {
@@ -83,10 +86,18 @@ impl LibrarySort {
 
     pub const WATCHED: [Self; 3] = [Self::LastWatched, Self::Name, Self::NameReverse];
 
+    pub const RATED: [Self; 4] = [
+        Self::HighestRated,
+        Self::LastRated,
+        Self::Name,
+        Self::NameReverse,
+    ];
+
     pub fn available_for(view: &WatchlistView) -> &'static [Self] {
         match view {
             WatchlistView::WatchLater => &Self::WATCH_LATER,
             WatchlistView::Watched => &Self::WATCHED,
+            WatchlistView::Rated => &Self::RATED,
             WatchlistView::Following
             | WatchlistView::Favorites
             | WatchlistView::Custom(_)
@@ -102,10 +113,17 @@ impl LibrarySort {
         matches!(self, Self::NotWatched | Self::Watched)
     }
 
+    pub fn is_rating_sort(self) -> bool {
+        matches!(self, Self::HighestRated | Self::LastRated)
+    }
+
     pub fn resolve_for(self, view: &WatchlistView) -> Self {
         match view {
-            WatchlistView::WatchLater if self.requires_watch_history() => Self::LastAdded,
+            WatchlistView::Rated if !Self::RATED.contains(&self) => Self::HighestRated,
+            WatchlistView::Rated => self,
             WatchlistView::Watched if !Self::WATCHED.contains(&self) => Self::LastWatched,
+            _ if self.is_rating_sort() => Self::LastAdded,
+            WatchlistView::WatchLater if self.requires_watch_history() => Self::LastAdded,
             _ => self,
         }
     }
@@ -118,6 +136,8 @@ impl LibrarySort {
             Self::NotWatched => "Not Watched",
             Self::Watched => "Watched",
             Self::LastAdded => "Last Added",
+            Self::HighestRated => "Highest Rated",
+            Self::LastRated => "Last Rated",
         }
     }
 }
@@ -401,6 +421,10 @@ pub enum Modal {
     },
     DeleteList {
         list_id: String,
+    },
+    RateTitle {
+        meta: Box<addon::Meta>,
+        finished: bool,
     },
 }
 

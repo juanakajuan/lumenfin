@@ -195,6 +195,7 @@ impl Session {
         self.clone_addons_form.error = None;
         self.account_security_form.error = None;
         self.list_modal_error = None;
+        self.rating_hover = None;
         self.active_input = match &modal {
             Modal::AddAddon => ActiveInput::AddAddonUrl,
             Modal::CreateProfile | Modal::EditProfile { .. } => ActiveInput::ProfileName,
@@ -230,6 +231,7 @@ impl Session {
         self.account_security_form.clear_secrets();
         self.list_name_input.clear();
         self.list_modal_error = None;
+        self.rating_hover = None;
         if matches!(
             self.active_input,
             ActiveInput::AddAddonUrl

@@ -3,7 +3,7 @@ use crate::{
     classify_search_input,
     player::Control,
     profiles::PROFILE_NAME_MAX_CHARS,
-    store::{PLAYBACK_SPEED_MAX, PLAYBACK_SPEED_MIN, SUB_SIZE_STEP},
+    store::{PLAYBACK_SPEED_MAX, PLAYBACK_SPEED_MIN, SUB_SIZE_STEP, StarRating},
     ui::theme::BASE_REM_PX,
 };
 use gpui::{Context, KeyDownEvent, Keystroke, NavigationDirection, Window, px};
@@ -613,6 +613,16 @@ impl Session {
             return;
         }
         match k.key.as_str() {
+            digit @ ("1" | "2" | "3" | "4" | "5")
+                if matches!(self.modal, Modal::RateTitle { .. }) =>
+            {
+                if let Ok(value) = digit.parse::<u8>()
+                    && let Ok(stars) = StarRating::try_from(value)
+                {
+                    self.submit_rating(stars);
+                    cx.notify();
+                }
+            }
             "tab" => {
                 let next = match &self.modal {
                     Modal::PinSetup { mode, .. } => match (mode, self.active_input) {

@@ -43,6 +43,8 @@ target/release/lumenfin --import-addon --check < private-link.txt
 
 Use **Library** to save a title or add local video files. Use **History** to resume a title. For online media, select a new source after you select Resume. Signed links can expire.
 
+Rate a movie or series from 1 to 5 stars with the star button on its title page, or when Lumenfin asks after you finish it. Your rated titles are in **Library** under **Rated**; ratings belong to the current profile and do not sync to the cloud.
+
 Select **Settings** to choose an audio and subtitle language. Enable autoplay to use a matching stream group from the same add-on for the next episode. If there is no match, choose a source.
 
 Press **D** during embedded playback to open the debug panel. **UI draw FPS** counts different frames that Lumenfin draws. The display can show fewer frames. The status uses the last second of playback and the selected speed. Each drop counter shows drops in the last second and the total. Only recent drops change the counter color. The copied report separates frames skipped during transfer from frames replaced before the UI drew them.

@@ -3,8 +3,8 @@ use super::{
     model::{
         CustomList, Data, LIST_FAVORITES, LIST_FOLLOWING, LIST_WATCH_LATER, ListMembership,
         ProfilePayload, ReleaseNotificationState, WatchLaterTransition, is_active_list_id,
-        is_builtin_list_id, library_key, list_item_key, resolved_timestamp, upsert_meta_into_map,
-        validate_custom_list_name,
+        is_builtin_list_id, library_key, list_item_key, resolved_timestamp, stores_meta,
+        upsert_meta_into_map, validate_custom_list_name,
     },
 };
 use crate::{addon::Meta, profiles::generate_random_hex_id};
@@ -177,21 +177,10 @@ impl Data {
             .values()
             .filter(|item| !item.removed && item.list_id == list_id)
             .map(|item| {
-                let meta = self
-                    .saved_meta(&item.kind, &item.meta_id)
-                    .cloned()
-                    .or_else(|| {
-                        self.history
-                            .iter()
-                            .find(|e| e.meta.kind == item.kind && e.meta.id == item.meta_id)
-                            .map(|e| e.meta.clone())
-                    })
-                    .unwrap_or_else(|| Meta {
-                        id: item.meta_id.clone(),
-                        kind: item.kind.clone(),
-                        ..Default::default()
-                    });
-                (meta, item.added_at_ms)
+                (
+                    self.stored_or_stub_meta(&item.kind, &item.meta_id),
+                    item.added_at_ms,
+                )
             })
             .collect();
         items.sort_by(|(meta_a, added_a), (meta_b, added_b)| {
@@ -201,6 +190,22 @@ impl Data {
                 .then_with(|| meta_a.kind.cmp(&meta_b.kind))
         });
         items
+    }
+
+    pub(super) fn stored_or_stub_meta(&self, kind: &str, id: &str) -> Meta {
+        self.saved_meta(kind, id)
+            .cloned()
+            .or_else(|| {
+                self.history
+                    .iter()
+                    .find(|e| e.meta.kind == kind && e.meta.id == id)
+                    .map(|e| e.meta.clone())
+            })
+            .unwrap_or_else(|| Meta {
+                id: id.to_owned(),
+                kind: kind.to_owned(),
+                ..Default::default()
+            })
     }
 
     pub fn list_item_count(&self, list_id: &str) -> usize {
@@ -236,7 +241,10 @@ impl Data {
             return;
         }
         let key = library_key(kind, id);
-        if self.release_notifications.contains(&key) || self.episode_notifications.contains(&key) {
+        if self.release_notifications.contains(&key)
+            || self.episode_notifications.contains(&key)
+            || self.ratings.contains_key(&key)
+        {
             return;
         }
         self.saved_metas.remove(&key);
@@ -246,11 +254,7 @@ impl Data {
         if !is_active_list_id(&self.custom_lists, list_id) {
             return false;
         }
-        if meta.kind.is_empty()
-            || meta.id.is_empty()
-            || meta.kind == "local"
-            || meta.local.is_some()
-        {
+        if !stores_meta(&meta) {
             return false;
         }
         let ts = resolved_timestamp(now_ms);
