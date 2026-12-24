@@ -519,7 +519,7 @@ mod tests {
         let mut record: sync::ProgressRecord = serde_json::from_str(&json).unwrap();
         let mut data = Data::default();
         let apply = |data: &mut Data, record| {
-            sync::merge_remote(data, vec![record], vec![], vec![], vec![], vec![])
+            sync::merge_remote(data, vec![record], vec![], vec![], vec![], vec![], vec![])
         };
         apply(&mut data, record.clone());
         let main = data.active_profile_id.clone();

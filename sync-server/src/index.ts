@@ -425,6 +425,7 @@ export function createRouter(
             body.lists,
             body.list_items,
             body.release_notifications,
+            body.ratings,
           );
           return jsonResponse(result, 200);
         }),

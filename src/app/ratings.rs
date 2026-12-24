@@ -41,6 +41,7 @@ impl Session {
         self.close_modal();
         if rated {
             self.save();
+            self.sync_ratings_now();
             self.show_toast(format!("Rated {name} {}/5.", stars.get()));
         }
     }
@@ -49,10 +50,13 @@ impl Session {
         let Modal::RateTitle { meta, .. } = self.modal.clone() else {
             return;
         };
-        let cleared = self.data.clear_rating(&meta.kind, &meta.id);
+        let cleared =
+            self.data
+                .clear_rating(&meta.kind, &meta.id, chrono::Utc::now().timestamp_millis());
         self.close_modal();
         if cleared {
             self.save();
+            self.sync_ratings_now();
             self.show_toast("Rating removed.");
         }
     }

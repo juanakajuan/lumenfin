@@ -73,9 +73,15 @@ fn ratings_can_be_set_changed_cleared_and_survive_reload_and_profile_switch() {
     assert_eq!(reloaded.rating("movie", "tt1"), Some(stars(4)));
     assert_eq!(reloaded.rating("movie", "tt2"), Some(stars(5)));
 
-    assert!(reloaded.clear_rating("movie", "tt1"));
-    assert!(!reloaded.clear_rating("movie", "tt1"));
+    assert!(reloaded.clear_rating("movie", "tt1", 4_000));
+    assert!(!reloaded.clear_rating("movie", "tt1", 4_000));
     assert_eq!(reloaded.rating("movie", "tt1"), None);
+    assert_eq!(reloaded.rated_count(), 1);
+    assert_eq!(reloaded.rated_metas().len(), 1);
+
+    assert!(reloaded.rate_title(movie("tt1"), stars(2), 1_000));
+    assert_eq!(reloaded.rating("movie", "tt1"), Some(stars(2)));
+    assert_eq!(reloaded.ratings["movie:tt1"].rated_at_ms, 4_001);
 }
 
 #[test]
@@ -123,7 +129,7 @@ fn a_rating_keeps_the_title_details_after_list_removal_until_cleared() {
     data.remove_from_list(LIST_FAVORITES, "movie", "tt1", 3_000);
     assert_eq!(data.rated_metas()[0].0.name, "Movie tt1");
 
-    data.clear_rating("movie", "tt1");
+    data.clear_rating("movie", "tt1", 4_000);
     assert!(data.saved_meta("movie", "tt1").is_none());
 }
 
@@ -132,7 +138,10 @@ fn account_export_includes_ratings() {
     let mut data = Data::default();
     data.rate_title(movie("tt1"), stars(5), 1_000);
     let export = build_account_export(&data, None, 2_000);
-    assert_eq!(export.profiles[0].ratings["movie:tt1"].stars, stars(5));
+    assert_eq!(
+        export.profiles[0].ratings["movie:tt1"].stars,
+        Some(stars(5))
+    );
 }
 
 #[test]

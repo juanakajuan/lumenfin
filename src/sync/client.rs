@@ -1,9 +1,9 @@
 use super::types::{
     AuthResponse, ChangePasswordResponse, ClearHistoryResponse, CloudAccountExport, LibraryRecord,
-    ListItemRecord, ListRecord, ProgressPutResponse, ProgressRecord, ReleaseNotificationRecord,
-    RevokeSessionResponse, RevokeSessionsResponse, SessionInfo, SessionsListResponse, SyncAccount,
-    SyncPullResponse, SyncPushResponse, normalize_email, normalize_server_url,
-    validate_password_change, validate_registration,
+    ListItemRecord, ListRecord, ProgressPutResponse, ProgressRecord, RatingRecord,
+    ReleaseNotificationRecord, RevokeSessionResponse, RevokeSessionsResponse, SessionInfo,
+    SessionsListResponse, SyncAccount, SyncPullResponse, SyncPushResponse, normalize_email,
+    normalize_server_url, validate_password_change, validate_registration,
 };
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::{Serialize, de::DeserializeOwned};
@@ -235,6 +235,7 @@ pub fn register(
         token: auth.token,
         cursor: 0,
         last_synced_at_ms: 0,
+        ratings_backfilled: false,
     })
 }
 
@@ -261,6 +262,7 @@ pub fn login(server_url: &str, email: &str, password: &str) -> Result<SyncAccoun
         token: auth.token,
         cursor: 0,
         last_synced_at_ms: 0,
+        ratings_backfilled: false,
     })
 }
 
@@ -284,13 +286,15 @@ pub fn push_batch(
     lists: &[ListRecord],
     list_items: &[ListItemRecord],
     release_notifications: &[ReleaseNotificationRecord],
+    ratings: &[RatingRecord],
 ) -> Result<SyncPushResponse, String> {
     let api = SyncClient::from_account(account)?;
     let total = progress.len()
         + library.len()
         + lists.len()
         + list_items.len()
-        + release_notifications.len();
+        + release_notifications.len()
+        + ratings.len();
 
     if total <= PUSH_BATCH_CHUNK_SIZE {
         return api.post_json(
@@ -301,6 +305,7 @@ pub fn push_batch(
                 "lists": lists,
                 "list_items": list_items,
                 "release_notifications": release_notifications,
+                "ratings": ratings,
             }),
         );
     }
@@ -308,6 +313,7 @@ pub fn push_batch(
     let mut list_offset = 0usize;
     let mut list_item_offset = 0usize;
     let mut release_notification_offset = 0usize;
+    let mut rating_offset = 0usize;
     let mut library_offset = 0usize;
     let mut progress_offset = 0usize;
     let mut combined = SyncPushResponse::default();
@@ -315,6 +321,7 @@ pub fn push_batch(
     while list_offset < lists.len()
         || list_item_offset < list_items.len()
         || release_notification_offset < release_notifications.len()
+        || rating_offset < ratings.len()
         || library_offset < library.len()
         || progress_offset < progress.len()
     {
@@ -336,6 +343,11 @@ pub fn push_batch(
         release_notification_offset += release_take;
         remaining -= release_take;
 
+        let rating_take = remaining.min(ratings.len() - rating_offset);
+        let rating_slice = &ratings[rating_offset..rating_offset + rating_take];
+        rating_offset += rating_take;
+        remaining -= rating_take;
+
         let library_take = remaining.min(library.len() - library_offset);
         let library_slice = &library[library_offset..library_offset + library_take];
         library_offset += library_take;
@@ -353,6 +365,7 @@ pub fn push_batch(
                 "lists": list_slice,
                 "list_items": list_item_slice,
                 "release_notifications": release_slice,
+                "ratings": rating_slice,
             }),
         )?;
         combined.cursor = combined.cursor.max(resp.cursor);
@@ -361,6 +374,7 @@ pub fn push_batch(
         combined.applied_lists += resp.applied_lists;
         combined.applied_list_items += resp.applied_list_items;
         combined.applied_release_notifications += resp.applied_release_notifications;
+        combined.applied_ratings += resp.applied_ratings;
     }
 
     Ok(combined)

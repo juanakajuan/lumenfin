@@ -88,6 +88,7 @@ export interface AccountExportResponse {
   readonly lists: readonly ListRecord[];
   readonly list_items: readonly ListItemRecord[];
   readonly release_notifications: readonly ReleaseNotificationRecord[];
+  readonly ratings: readonly RatingRecord[];
 }
 
 export interface ProgressRecord {
@@ -144,12 +145,30 @@ export interface ReleaseNotificationRecord {
   readonly updated_at_ms: number;
 }
 
+export type StarRating = 1 | 2 | 3 | 4 | 5;
+
+export function isStarRating(value: unknown): value is StarRating {
+  return (
+    value === 1 || value === 2 || value === 3 || value === 4 || value === 5
+  );
+}
+
+export interface RatingRecord {
+  readonly kind: string;
+  readonly meta_id: string;
+  readonly title: string;
+  readonly poster: string | null;
+  readonly stars: StarRating | null;
+  readonly updated_at_ms: number;
+}
+
 export interface PushRequest {
   readonly progress: readonly ProgressRecord[];
   readonly library: readonly LibraryRecord[];
   readonly lists: readonly ListRecord[];
   readonly list_items: readonly ListItemRecord[];
   readonly release_notifications: readonly ReleaseNotificationRecord[];
+  readonly ratings: readonly RatingRecord[];
 }
 
 export interface ProgressUpsertResponse {
@@ -165,6 +184,7 @@ export interface PushResponse {
   readonly applied_lists: number;
   readonly applied_list_items: number;
   readonly applied_release_notifications: number;
+  readonly applied_ratings: number;
 }
 
 export interface PullResponse {
@@ -174,6 +194,7 @@ export interface PullResponse {
   readonly lists: readonly ListRecord[];
   readonly list_items: readonly ListItemRecord[];
   readonly release_notifications: readonly ReleaseNotificationRecord[];
+  readonly ratings: readonly RatingRecord[];
 }
 
 export type D1BindValue = string | number | null;
@@ -658,6 +679,35 @@ export function parseReleaseNotificationRecord(
   });
 }
 
+function parseRatingRecord(input: unknown): ParseResult<RatingRecord> {
+  if (!isRecord(input)) {
+    return fail("rating record must be a JSON object");
+  }
+  const kind = parseNonEmptyString(input, "kind");
+  if (!kind.ok) return kind;
+  const metaId = parseNonEmptyString(input, "meta_id");
+  if (!metaId.ok) return metaId;
+  const title = parseString(input, "title");
+  if (!title.ok) return title;
+  const poster = parseNullableString(input, "poster");
+  if (!poster.ok) return poster;
+  const stars = input["stars"];
+  if (stars !== null && !isStarRating(stars)) {
+    return fail("stars must be null or an integer from 1 to 5");
+  }
+  const updatedAtMs = parseNonNegativeInt(input, "updated_at_ms");
+  if (!updatedAtMs.ok) return updatedAtMs;
+
+  return ok({
+    kind: kind.value,
+    meta_id: metaId.value,
+    title: title.value,
+    poster: poster.value,
+    stars,
+    updated_at_ms: updatedAtMs.value,
+  });
+}
+
 export function parsePushRequest(input: unknown): ParseResult<PushRequest> {
   if (!isRecord(input)) {
     return fail("request body must be a JSON object");
@@ -687,6 +737,8 @@ export function parsePushRequest(input: unknown): ParseResult<PushRequest> {
     false,
   );
   if (!releaseNotifications.ok) return releaseNotifications;
+  const ratings = parseArrayField(input, "ratings", parseRatingRecord, false);
+  if (!ratings.ok) return ratings;
 
   return ok({
     progress: progress.value,
@@ -694,6 +746,7 @@ export function parsePushRequest(input: unknown): ParseResult<PushRequest> {
     lists: lists.value,
     list_items: listItems.value,
     release_notifications: releaseNotifications.value,
+    ratings: ratings.value,
   });
 }
 

@@ -176,6 +176,7 @@ fn multi_profile_lifecycle_isolates_per_profile_data_and_preserves_device_settin
         token: "tok_main".into(),
         cursor: 5,
         last_synced_at_ms: 1000,
+        ratings_backfilled: true,
     });
     data.ui_scale = 120;
     data.nav_style = NavStyle::Standard;

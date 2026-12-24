@@ -22,6 +22,7 @@ fn local_push_does_not_skip_another_devices_progress() {
                     token: "test".into(),
                     cursor: 10,
                     last_synced_at_ms: 0,
+                    ratings_backfilled: true,
                 }),
                 ..Default::default()
             },
@@ -71,6 +72,7 @@ fn local_push_does_not_skip_another_devices_progress() {
             lists: vec![],
             list_items: vec![],
             release_notifications: vec![],
+            ratings: vec![],
         };
         apply_sync_pull(&mut data, next);
         assert_eq!(data.history.len(), 1);
@@ -92,6 +94,7 @@ fn apply_sync_pull_never_regresses_cursor() {
                 token: "test".into(),
                 cursor: 5,
                 last_synced_at_ms: 0,
+                ratings_backfilled: true,
             }),
             ..Default::default()
         },
@@ -119,6 +122,7 @@ fn apply_sync_pull_merges_lists_and_list_items_and_advances_cursor() {
                 token: "test".into(),
                 cursor: 3,
                 last_synced_at_ms: 0,
+                ratings_backfilled: true,
             }),
             ..Default::default()
         },
@@ -148,6 +152,7 @@ fn apply_sync_pull_merges_lists_and_list_items_and_advances_cursor() {
                 updated_at_ms: 5_100,
             }],
             release_notifications: vec![],
+            ratings: vec![],
         },
     );
     assert_eq!(summary.lists_updated, 1);
@@ -167,6 +172,7 @@ fn apply_sync_pull_merges_release_notifications_and_advances_cursor() {
                 token: "test".into(),
                 cursor: 4,
                 last_synced_at_ms: 0,
+                ratings_backfilled: true,
             }),
             ..Default::default()
         },
@@ -189,6 +195,7 @@ fn apply_sync_pull_merges_release_notifications_and_advances_cursor() {
                 removed: false,
                 updated_at_ms: 8_000,
             }],
+            ratings: vec![],
         },
     );
     assert_eq!(enable.release_notifications_added, 1);
@@ -212,6 +219,7 @@ fn apply_sync_pull_merges_release_notifications_and_advances_cursor() {
                 removed: true,
                 updated_at_ms: 9_000,
             }],
+            ratings: vec![],
         },
     );
     assert_eq!(disable.release_notifications_removed, 1);
@@ -550,4 +558,39 @@ fn update_watch_state_detects_replacement_respects_dismiss_and_retriggers_on_new
 
     assert!(watch.observe(Some(id3)));
     assert!(watch.banner_visible());
+}
+
+#[test]
+fn an_upgraded_device_repulls_everything_once_to_collect_ratings_it_skipped() {
+    let mut data = Data::default();
+    let mut account: sync::SyncAccount = serde_json::from_value(serde_json::json!({
+        "server_url": "https://sync.example",
+        "account_id": "test",
+        "email": "test@example.org",
+        "token": "test",
+        "cursor": 40,
+    }))
+    .unwrap();
+    assert_eq!(account.pull_cursor(), 0);
+
+    data.sync_account = Some(account);
+    let summary = apply_sync_pull(
+        &mut data,
+        sync::SyncPullResponse {
+            cursor: 40,
+            ratings: vec![sync::RatingRecord {
+                kind: "movie".into(),
+                meta_id: "tt900".into(),
+                title: "Rated Elsewhere".into(),
+                poster: None,
+                stars: store::StarRating::try_from(4).ok(),
+                updated_at_ms: 8_000,
+            }],
+            ..Default::default()
+        },
+    );
+    assert_eq!(summary.ratings_updated, 1);
+    assert_eq!(data.rated_metas()[0].0.name, "Rated Elsewhere");
+    account = data.sync_account.clone().unwrap();
+    assert_eq!(account.pull_cursor(), 40);
 }

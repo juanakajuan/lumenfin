@@ -620,7 +620,15 @@ fn dismiss_continue_watching_history_emits_sync_tombstones() {
         last_stream: None,
         updated_at: 5_000,
     });
-    let summary = sync::merge_remote(&mut peer, tombstones, vec![], vec![], vec![], vec![]);
+    let summary = sync::merge_remote(
+        &mut peer,
+        tombstones,
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+    );
     assert_eq!(summary.progress_removed, 1);
     assert!(peer.history.is_empty());
 

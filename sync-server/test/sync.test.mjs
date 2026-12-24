@@ -1399,6 +1399,7 @@ test("account deletion verifies password, purges sessions and data, and allows c
     lists: [],
     list_items: [],
     release_notifications: [],
+    ratings: [],
   });
 });
 
@@ -1759,6 +1760,7 @@ test("lists and list_items sync: built-in & custom lists, delta pulls, LWW, and 
     applied_lists: 2,
     applied_list_items: 4,
     applied_release_notifications: 0,
+    applied_ratings: 0,
   });
 
   const iphonePull1 = await harness.request("GET", "/v1/sync/pull?since=0", {
@@ -1845,6 +1847,7 @@ test("lists and list_items sync: built-in & custom lists, delta pulls, LWW, and 
     applied_lists: 2,
     applied_list_items: 1,
     applied_release_notifications: 0,
+    applied_ratings: 0,
   });
 
   const desktopDelta1 = await harness.request("GET", "/v1/sync/pull?since=6", {
@@ -1922,6 +1925,7 @@ test("lists and list_items sync: built-in & custom lists, delta pulls, LWW, and 
     applied_lists: 2,
     applied_list_items: 1,
     applied_release_notifications: 0,
+    applied_ratings: 0,
   });
 
   const iphoneDelta2 = await harness.request("GET", "/v1/sync/pull?since=9", {
@@ -1959,6 +1963,7 @@ test("lists and list_items sync: built-in & custom lists, delta pulls, LWW, and 
     lists: [],
     list_items: [],
     release_notifications: [],
+    ratings: [],
   });
 });
 
@@ -2014,6 +2019,7 @@ test("lists backward compatibility, validation, export, clear-history preservati
     applied_lists: 0,
     applied_list_items: 0,
     applied_release_notifications: 0,
+    applied_ratings: 0,
   });
 
   const invalidPayloads = [
@@ -2191,6 +2197,7 @@ test("lists backward compatibility, validation, export, clear-history preservati
     lists: [],
     list_items: [],
     release_notifications: [],
+    ratings: [],
   });
 });
 
@@ -2697,6 +2704,7 @@ test("pushBatch, exportAccountData, deleteOtherSessions, and deleteAccount execu
     applied_lists: 1,
     applied_list_items: 1,
     applied_release_notifications: 1,
+    applied_ratings: 0,
   });
 
   const manyProgress = Array.from({ length: 45 }, (_, index) => ({
@@ -2874,6 +2882,7 @@ test("release_notifications sync: enable, update, tombstone disable, re-enable, 
     applied_lists: 0,
     applied_list_items: 0,
     applied_release_notifications: 2,
+    applied_ratings: 0,
   });
 
   const iphonePull1 = await harness.request("GET", "/v1/sync/pull?since=0", {
@@ -2908,6 +2917,7 @@ test("release_notifications sync: enable, update, tombstone disable, re-enable, 
     applied_lists: 0,
     applied_list_items: 0,
     applied_release_notifications: 0,
+    applied_ratings: 0,
   });
 
   const disabledMovie = {
@@ -2945,6 +2955,7 @@ test("release_notifications sync: enable, update, tombstone disable, re-enable, 
     applied_lists: 0,
     applied_list_items: 0,
     applied_release_notifications: 2,
+    applied_ratings: 0,
   });
 
   const desktopDelta1 = await harness.request("GET", "/v1/sync/pull?since=2", {
@@ -3274,4 +3285,75 @@ test("atomic batch transactions protect release_notifications LWW, concurrent pu
   assert.equal(noopRes.applied_release_notifications, 0);
   assert.equal(noopRes.cursor, 1);
   assert.equal(totalStatements, 2);
+});
+
+test("ratings sync: change, clear, LWW, delta pulls, validation, clear-history preservation, export, and account deletion", async (t) => {
+  const harness = createTestHarness(1_700_000_000_000);
+  t.after(() => harness.close());
+  const credentials = { email: "ratings@example.com", password: "password123" };
+  const reg = await harness.request("POST", "/v1/auth/register", {
+    body: { ...credentials, confirm_password: "password123" },
+  });
+  const desktop = reg.json.token;
+  const phone = (
+    await harness.request("POST", "/v1/auth/login", { body: credentials })
+  ).json.token;
+  const push = (token, ratings) =>
+    harness.request("POST", "/v1/sync/push", {
+      token,
+      body: { progress: [], library: [], ratings },
+    });
+  const pull = async (token, since) =>
+    (await harness.request("GET", `/v1/sync/pull?since=${since}`, { token }))
+      .json;
+
+  const rated = {
+    kind: "movie",
+    meta_id: "tt1",
+    title: "Movie",
+    poster: null,
+    stars: 4,
+    updated_at_ms: 10_000,
+  };
+  const first = await push(desktop, [rated]);
+  assert.equal(first.json.applied_ratings, 1);
+  assert.deepEqual((await pull(phone, 0)).ratings, [rated]);
+  assert.equal((await push(phone, [rated])).json.applied_ratings, 0);
+
+  const changed = { ...rated, stars: 2, updated_at_ms: 20_000 };
+  assert.equal((await push(phone, [changed])).json.applied_ratings, 1);
+  assert.equal((await push(desktop, [rated])).json.applied_ratings, 0);
+  assert.deepEqual((await pull(desktop, first.json.cursor)).ratings, [changed]);
+
+  const cleared = { ...rated, title: "", stars: null, updated_at_ms: 30_000 };
+  assert.equal((await push(desktop, [cleared])).json.applied_ratings, 1);
+  await harness.request("POST", "/v1/sync/history/clear", { token: desktop });
+  assert.deepEqual((await pull(phone, 0)).ratings, [cleared]);
+
+  const { stars: _stars, ...missingStars } = rated;
+  for (const bad of [
+    missingStars,
+    { ...rated, stars: 0 },
+    { ...rated, stars: 6 },
+    { ...rated, stars: 2.5 },
+    { ...rated, stars: "4" },
+    { ...rated, kind: "" },
+    null,
+  ]) {
+    assert.equal((await push(desktop, [bad])).status, 400);
+  }
+
+  const exported = await harness.request("GET", "/v1/account/export", {
+    token: desktop,
+  });
+  assert.deepEqual(exported.json.ratings, [cleared]);
+  const removed = await harness.request("DELETE", "/v1/account", {
+    token: desktop,
+    body: { password: "password123" },
+  });
+  assert.equal(removed.status, 200);
+  const again = await harness.request("POST", "/v1/auth/register", {
+    body: { ...credentials, confirm_password: "password123" },
+  });
+  assert.deepEqual((await pull(again.json.token, 0)).ratings, []);
 });

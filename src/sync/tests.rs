@@ -1,7 +1,7 @@
 use super::{client::FAILURE, *};
 use crate::{
     addon::{Meta, Video},
-    store::{Data, Entry, LIST_FOLLOWING, LIST_WATCH_LATER, SavedStream, library_key},
+    store::{Data, Entry, LIST_FOLLOWING, LIST_WATCH_LATER, SavedStream, StarRating, library_key},
 };
 use serde_json::{Value, json};
 use std::{
@@ -113,7 +113,15 @@ fn exact_position_roundtrip_preserves_29m30s_and_unwatched_flag() {
     assert_eq!(record.updated_at_ms, 1_700_000_000_000);
 
     let mut data = Data::default();
-    let summary = merge_remote(&mut data, vec![record], vec![], vec![], vec![], vec![]);
+    let summary = merge_remote(
+        &mut data,
+        vec![record],
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+    );
     assert_eq!(summary.progress_updated, 1);
     assert_eq!(data.history.len(), 1);
     let merged = &data.history[0];
@@ -185,6 +193,7 @@ fn lww_merge_preserves_last_stream_and_rich_meta_and_blocks_older_remote() {
         vec![],
         vec![],
         vec![],
+        vec![],
     );
     assert_eq!(summary.progress_updated, 0);
     assert_eq!(data.history[0].position, 600.0);
@@ -207,6 +216,7 @@ fn lww_merge_preserves_last_stream_and_rich_meta_and_blocks_older_remote() {
     let summary = merge_remote(
         &mut data,
         vec![newer_remote],
+        vec![],
         vec![],
         vec![],
         vec![],
@@ -268,7 +278,15 @@ fn merge_sorts_history_descending_and_handles_tombstones() {
         removed: false,
         updated_at_ms: 1_000,
     }];
-    let first = merge_remote(&mut data, records, vec![], vec![], list_items, vec![]);
+    let first = merge_remote(
+        &mut data,
+        records,
+        vec![],
+        vec![],
+        list_items,
+        vec![],
+        vec![],
+    );
     assert_eq!(first.progress_updated, 2);
     assert_eq!(first.list_items_added, 1);
     assert_eq!(data.history[0].video_id, "tt2");
@@ -298,7 +316,15 @@ fn merge_sorts_history_descending_and_handles_tombstones() {
         removed: true,
         updated_at_ms: 6_000,
     }];
-    let second = merge_remote(&mut data, remove_prog, vec![], vec![], remove_item, vec![]);
+    let second = merge_remote(
+        &mut data,
+        remove_prog,
+        vec![],
+        vec![],
+        remove_item,
+        vec![],
+        vec![],
+    );
     assert_eq!(second.progress_removed, 1);
     assert_eq!(second.list_items_removed, 1);
     assert_eq!(data.history.len(), 1);
@@ -438,6 +464,7 @@ fn http_register_login_push_progress_pull_and_errors() {
         &[list_rec],
         &[item_rec],
         &[release_rec],
+        &[],
     )
     .unwrap();
     let (_, auth, body) = handle.join().unwrap();
@@ -493,6 +520,7 @@ fn http_account_management_endpoints_and_validation() {
         token: "tok_active".into(),
         cursor: 10,
         last_synced_at_ms: 1_000,
+        ratings_backfilled: true,
     };
 
     let offline = base_account("http://127.0.0.1:9".into());
@@ -715,6 +743,7 @@ fn lists_and_list_items_lww_roundtrip_and_legacy_library_fallback() {
         payload_a.lists,
         payload_a.list_items,
         payload_a.release_notifications,
+        vec![],
     );
     assert_eq!(pull_summary.lists_updated, 1);
     assert_eq!(pull_summary.list_items_added, 2);
@@ -754,6 +783,7 @@ fn lists_and_list_items_lww_roundtrip_and_legacy_library_fallback() {
             updated_at_ms: 1_000,
         }],
         vec![],
+        vec![],
     );
     assert_eq!(stale.lists_updated, 0);
     assert_eq!(stale.list_items_removed, 0);
@@ -771,6 +801,7 @@ fn lists_and_list_items_lww_roundtrip_and_legacy_library_fallback() {
         vec![],
         payload_delete.lists,
         payload_delete.list_items,
+        vec![],
         vec![],
     );
     assert_eq!(delete_summary.lists_updated, 1);
@@ -821,6 +852,7 @@ fn lists_and_list_items_lww_roundtrip_and_legacy_library_fallback() {
                 updated_at_ms: 1_700,
             },
         ],
+        vec![],
         vec![],
         vec![],
         vec![],
@@ -881,6 +913,7 @@ fn lists_and_list_items_lww_roundtrip_and_legacy_library_fallback() {
                 updated_at_ms: 2_300,
             },
         ],
+        vec![],
         vec![],
         vec![],
         vec![],
@@ -958,6 +991,7 @@ fn push_batch_chunks_large_payloads_lists_first() {
         token: "tok_chunk".into(),
         cursor: 1,
         last_synced_at_ms: 0,
+        ratings_backfilled: true,
     };
     let progress: Vec<ProgressRecord> = (0..25)
         .map(|i| ProgressRecord {
@@ -1011,6 +1045,7 @@ fn push_batch_chunks_large_payloads_lists_first() {
         &lists,
         &list_items,
         &release_notifications,
+        &[],
     )
     .unwrap();
     let seen = handle.join().unwrap();
@@ -1120,6 +1155,7 @@ fn release_notifications_payload_and_lww_merge_roundtrip() {
         vec![],
         vec![],
         payload.release_notifications.clone(),
+        vec![],
     );
     assert_eq!(summary.release_notifications_added, 1);
     assert_eq!(summary.release_notifications_removed, 0);
@@ -1150,6 +1186,7 @@ fn release_notifications_payload_and_lww_merge_roundtrip() {
             removed: true,
             updated_at_ms: 2_000,
         }],
+        vec![],
     );
     assert_eq!(stale_disable.release_notifications_removed, 0);
     assert!(device_b.release_notifications_enabled("movie", "tt_active"));
@@ -1171,6 +1208,7 @@ fn release_notifications_payload_and_lww_merge_roundtrip() {
             removed: false,
             updated_at_ms: 3_000,
         }],
+        vec![],
     );
     assert_eq!(re_enable.release_notifications_added, 0);
     assert_eq!(re_enable.release_notifications_rearmed, 1);
@@ -1198,8 +1236,54 @@ fn release_notifications_payload_and_lww_merge_roundtrip() {
             removed: true,
             updated_at_ms: 4_000,
         }],
+        vec![],
     );
     assert_eq!(disable.release_notifications_removed, 1);
     assert!(!device_b.release_notifications_enabled("movie", "tt_active"));
     assert!(device_b.saved_meta("movie", "tt_active").is_none());
+}
+
+#[test]
+fn ratings_sync_between_devices_with_the_newest_change_winning() {
+    let stars = |value: u8| StarRating::try_from(value).unwrap();
+    let send = |from: &Data, to: &mut Data| {
+        let json = serde_json::to_string(&build_push_payload(from).ratings).unwrap();
+        merge_remote(
+            to,
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            serde_json::from_str(&json).unwrap(),
+        )
+        .ratings_updated
+    };
+    let movie = Meta {
+        id: "tt1".into(),
+        kind: "movie".into(),
+        name: "Shared Movie".into(),
+        poster: Some("https://img.example/tt1.jpg".into()),
+        ..Default::default()
+    };
+    let mut a = Data::default();
+    let mut b = Data::default();
+
+    assert!(a.rate_title(movie.clone(), stars(3), 1_000));
+    assert_eq!(send(&a, &mut b), 1);
+    assert_eq!(b.rating("movie", "tt1"), Some(stars(3)));
+    assert_eq!(b.rated_metas()[0].0.name, "Shared Movie");
+    assert_eq!(b.rated_metas()[0].0.poster, movie.poster);
+    assert_eq!(send(&a, &mut b), 0);
+
+    assert!(b.rate_title(movie, stars(5), 2_000));
+    assert_eq!(send(&a, &mut b), 0);
+    assert_eq!(b.rating("movie", "tt1"), Some(stars(5)));
+    assert_eq!(send(&b, &mut a), 1);
+    assert_eq!(a.rating("movie", "tt1"), Some(stars(5)));
+
+    assert!(a.clear_rating("movie", "tt1", 3_000));
+    assert_eq!(send(&a, &mut b), 1);
+    assert_eq!(b.rating("movie", "tt1"), None);
+    assert!(b.saved_meta("movie", "tt1").is_none());
 }

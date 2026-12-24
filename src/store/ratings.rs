@@ -45,7 +45,7 @@ impl From<StarRating> for u8 {
 pub struct TitleRating {
     pub kind: String,
     pub meta_id: String,
-    pub stars: StarRating,
+    pub stars: Option<StarRating>,
     #[serde(default)]
     pub rated_at_ms: i64,
 }
@@ -54,29 +54,41 @@ impl Data {
     pub fn rating(&self, kind: &str, id: &str) -> Option<StarRating> {
         self.ratings
             .get(&library_key(kind, id))
-            .map(|rating| rating.stars)
+            .and_then(|rating| rating.stars)
     }
 
     pub fn rate_title(&mut self, meta: Meta, stars: StarRating, now_ms: i64) -> bool {
         if !stores_meta(&meta) {
             return false;
         }
-        let rating = TitleRating {
-            kind: meta.kind.clone(),
-            meta_id: meta.id.clone(),
-            stars,
-            rated_at_ms: resolved_timestamp(now_ms),
-        };
+        self.set_rating(&meta.kind, &meta.id, Some(stars), now_ms);
         self.upsert_saved_meta(meta);
-        self.ratings
-            .insert(library_key(&rating.kind, &rating.meta_id), rating);
         true
     }
 
-    pub fn clear_rating(&mut self, kind: &str, id: &str) -> bool {
-        if self.ratings.remove(&library_key(kind, id)).is_none() {
+    fn set_rating(&mut self, kind: &str, id: &str, stars: Option<StarRating>, now_ms: i64) {
+        let key = library_key(kind, id);
+        let previous = self.ratings.get(&key).map_or(0, |r| r.rated_at_ms);
+        self.ratings.insert(
+            key,
+            TitleRating {
+                kind: kind.to_owned(),
+                meta_id: id.to_owned(),
+                stars,
+                rated_at_ms: resolved_timestamp(now_ms).max(previous.saturating_add(1)),
+            },
+        );
+    }
+
+    pub fn rated_count(&self) -> usize {
+        self.ratings.values().filter(|r| r.stars.is_some()).count()
+    }
+
+    pub fn clear_rating(&mut self, kind: &str, id: &str, now_ms: i64) -> bool {
+        if self.rating(kind, id).is_none() {
             return false;
         }
+        self.set_rating(kind, id, None, now_ms);
         self.prune_saved_meta_if_orphaned(kind, id);
         true
     }
@@ -85,6 +97,7 @@ impl Data {
         let mut rated: Vec<(Meta, TitleRating)> = self
             .ratings
             .values()
+            .filter(|rating| rating.stars.is_some())
             .map(|rating| {
                 (
                     self.stored_or_stub_meta(&rating.kind, &rating.meta_id),

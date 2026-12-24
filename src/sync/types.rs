@@ -1,3 +1,4 @@
+use crate::store::StarRating;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -13,6 +14,18 @@ pub struct SyncAccount {
     pub cursor: i64,
     #[serde(default)]
     pub last_synced_at_ms: i64,
+    #[serde(default)]
+    pub ratings_backfilled: bool,
+}
+
+impl SyncAccount {
+    pub fn pull_cursor(&self) -> i64 {
+        if self.ratings_backfilled {
+            self.cursor
+        } else {
+            0
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +98,18 @@ pub struct ReleaseNotificationRecord {
     pub updated_at_ms: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RatingRecord {
+    pub kind: String,
+    pub meta_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub poster: Option<String>,
+    pub stars: Option<StarRating>,
+    pub updated_at_ms: i64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PushPayload {
     pub progress: Vec<ProgressRecord>,
@@ -92,6 +117,7 @@ pub struct PushPayload {
     pub lists: Vec<ListRecord>,
     pub list_items: Vec<ListItemRecord>,
     pub release_notifications: Vec<ReleaseNotificationRecord>,
+    pub ratings: Vec<RatingRecord>,
 }
 
 impl PushPayload {
@@ -101,6 +127,7 @@ impl PushPayload {
             && self.lists.is_empty()
             && self.list_items.is_empty()
             && self.release_notifications.is_empty()
+            && self.ratings.is_empty()
     }
 }
 
@@ -144,6 +171,8 @@ pub struct SyncPushResponse {
     pub applied_list_items: usize,
     #[serde(default)]
     pub applied_release_notifications: usize,
+    #[serde(default)]
+    pub applied_ratings: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +189,8 @@ pub struct SyncPullResponse {
     pub list_items: Vec<ListItemRecord>,
     #[serde(default)]
     pub release_notifications: Vec<ReleaseNotificationRecord>,
+    #[serde(default)]
+    pub ratings: Vec<RatingRecord>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,6 +260,8 @@ pub struct CloudAccountExport {
     pub list_items: Vec<ListItemRecord>,
     #[serde(default)]
     pub release_notifications: Vec<ReleaseNotificationRecord>,
+    #[serde(default)]
+    pub ratings: Vec<RatingRecord>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -243,6 +276,7 @@ pub struct MergeSummary {
     pub release_notifications_added: usize,
     pub release_notifications_rearmed: usize,
     pub release_notifications_removed: usize,
+    pub ratings_updated: usize,
 }
 
 pub fn normalize_server_url(raw: &str) -> Result<String, String> {

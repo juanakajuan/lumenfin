@@ -752,6 +752,7 @@ mod tests {
             token: sync_token_main.into(),
             cursor: 17,
             last_synced_at_ms: 1_700_000_000_000,
+            ratings_backfilled: true,
         });
         data.addons.push(Addon {
             name: "Cinemeta".into(),
@@ -815,6 +816,7 @@ mod tests {
             token: sync_token_kids.into(),
             cursor: 3,
             last_synced_at_ms: 1_700_000_000_100,
+            ratings_backfilled: true,
         });
         data.language = "spa".into();
         data.switch_profile(&main_id).unwrap();
@@ -833,6 +835,7 @@ mod tests {
             lists: vec![],
             list_items: vec![],
             release_notifications: vec![],
+            ratings: vec![],
         };
 
         let export = build_account_export(&data, Some(cloud), 1_700_000_002_000);

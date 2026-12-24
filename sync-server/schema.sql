@@ -93,3 +93,17 @@ CREATE TABLE IF NOT EXISTS release_notifications (
 );
 
 CREATE INDEX IF NOT EXISTS idx_release_notifications_account_seq ON release_notifications(account_id, server_seq);
+
+CREATE TABLE IF NOT EXISTS ratings (
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  meta_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  poster TEXT,
+  stars INTEGER CHECK (stars IS NULL OR stars BETWEEN 1 AND 5),
+  updated_at_ms INTEGER NOT NULL,
+  server_seq INTEGER NOT NULL,
+  PRIMARY KEY (account_id, kind, meta_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ratings_account_seq ON ratings(account_id, server_seq);

@@ -1,11 +1,11 @@
 use super::types::{
     LibraryRecord, ListItemRecord, ListRecord, MergeSummary, ProgressRecord, PushPayload,
-    ReleaseNotificationRecord,
+    RatingRecord, ReleaseNotificationRecord,
 };
 use crate::{
     addon::Meta,
     store::{
-        CustomList, Data, Entry, ListMembership, ReleaseNotificationState,
+        CustomList, Data, Entry, ListMembership, ReleaseNotificationState, TitleRating,
         classify_legacy_library_target, is_builtin_list_id, library_key, list_item_key,
     },
 };
@@ -154,6 +154,30 @@ pub fn build_release_notifications_push_payload(data: &Data) -> Vec<ReleaseNotif
     records
 }
 
+pub fn build_ratings_push_payload(data: &Data) -> Vec<RatingRecord> {
+    data.ratings
+        .values()
+        .filter(|rating| {
+            !rating.kind.is_empty() && rating.kind != "local" && !rating.meta_id.is_empty()
+        })
+        .map(|rating| {
+            let (title, poster) = if rating.stars.is_some() {
+                resolve_title_and_poster(data, &rating.kind, &rating.meta_id)
+            } else {
+                (String::new(), None)
+            };
+            RatingRecord {
+                kind: rating.kind.clone(),
+                meta_id: rating.meta_id.clone(),
+                title,
+                poster,
+                stars: rating.stars,
+                updated_at_ms: rating.rated_at_ms,
+            }
+        })
+        .collect()
+}
+
 pub fn build_push_payload(data: &Data) -> PushPayload {
     let progress = data
         .history
@@ -224,6 +248,7 @@ pub fn build_push_payload(data: &Data) -> PushPayload {
         lists,
         list_items,
         release_notifications,
+        ratings: build_ratings_push_payload(data),
     }
 }
 
@@ -260,6 +285,7 @@ pub fn merge_remote(
     lists: Vec<ListRecord>,
     list_items: Vec<ListItemRecord>,
     release_notifications: Vec<ReleaseNotificationRecord>,
+    ratings: Vec<RatingRecord>,
 ) -> MergeSummary {
     let mut summary = MergeSummary::default();
     let had_remote_lists_or_items = !lists.is_empty() || !list_items.is_empty();
@@ -422,6 +448,35 @@ pub fn merge_remote(
             } else if was_notified {
                 summary.release_notifications_rearmed += 1;
             }
+        }
+    }
+
+    for rec in ratings {
+        if rec.kind.is_empty() || rec.kind == "local" || rec.meta_id.is_empty() {
+            continue;
+        }
+        let key = library_key(&rec.kind, &rec.meta_id);
+        let previous = data.ratings.get(&key);
+        if previous.is_some_and(|local| rec.updated_at_ms <= local.rated_at_ms) {
+            continue;
+        }
+        if previous.and_then(|local| local.stars) != rec.stars {
+            summary.ratings_updated += 1;
+        }
+        if rec.stars.is_some() {
+            ensure_remote_saved_meta(data, &rec.kind, &rec.meta_id, rec.title, rec.poster);
+        }
+        data.ratings.insert(
+            key,
+            TitleRating {
+                kind: rec.kind.clone(),
+                meta_id: rec.meta_id.clone(),
+                stars: rec.stars,
+                rated_at_ms: rec.updated_at_ms,
+            },
+        );
+        if rec.stars.is_none() {
+            data.prune_saved_meta_if_orphaned(&rec.kind, &rec.meta_id);
         }
     }
 

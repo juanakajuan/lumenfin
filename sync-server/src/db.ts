@@ -14,6 +14,8 @@ import {
   type ProgressUpsertResponse,
   type PullResponse,
   type PushResponse,
+  isStarRating,
+  type RatingRecord,
   type ReleaseNotificationRecord,
   type SessionAccount,
   type StoredSession,
@@ -68,6 +70,7 @@ export interface SyncDatabase {
     lists?: readonly ListRecord[],
     listItems?: readonly ListItemRecord[],
     releaseNotifications?: readonly ReleaseNotificationRecord[],
+    ratings?: readonly RatingRecord[],
   ): Promise<PushResponse>;
   pullSince(accountId: string, since: number): Promise<PullResponse>;
   clearProgressHistory(
@@ -88,7 +91,8 @@ type SyncTableName =
   | "library"
   | "lists"
   | "list_items"
-  | "release_notifications";
+  | "release_notifications"
+  | "ratings";
 
 interface TimestampedRecord {
   readonly updated_at_ms: number;
@@ -333,6 +337,24 @@ function decodeReleaseNotificationRow(raw: unknown): ReleaseNotificationRecord {
   };
 }
 
+function decodeRatingRow(raw: unknown): RatingRecord {
+  if (!isRecord(raw)) {
+    throw new Error("Expected rating row object");
+  }
+  const stars = raw["stars"];
+  if (stars !== null && !isStarRating(stars)) {
+    throw new Error("Expected stars to be null or an integer from 1 to 5");
+  }
+  return {
+    kind: readString(raw, "kind"),
+    meta_id: readString(raw, "meta_id"),
+    title: readString(raw, "title"),
+    poster: readNullableString(raw, "poster"),
+    stars,
+    updated_at_ms: readNumber(raw, "updated_at_ms"),
+  };
+}
+
 function decodeStoredSession(raw: unknown): StoredSession {
   if (!isRecord(raw)) {
     throw new Error("Expected session row object");
@@ -457,6 +479,22 @@ const RELEASE_NOTIFICATIONS_SPEC: CompiledSyncTableSpec<ReleaseNotificationRecor
     ],
     decode: decodeReleaseNotificationRow,
   });
+
+const RATINGS_SPEC: CompiledSyncTableSpec<RatingRecord> = compileSyncTableSpec({
+  table: "ratings",
+  keyColumns: ["kind", "meta_id"],
+  columns: ["kind", "meta_id", "title", "poster", "stars", "updated_at_ms"],
+  keyValues: (record) => [record.kind, record.meta_id],
+  columnValues: (record) => [
+    record.kind,
+    record.meta_id,
+    record.title,
+    record.poster,
+    record.stars,
+    record.updated_at_ms,
+  ],
+  decode: decodeRatingRow,
+});
 
 function recordKey<TRecord extends TimestampedRecord>(
   spec: CompiledSyncTableSpec<TRecord>,
@@ -599,6 +637,7 @@ async function runBatchPush(
     lists: 0,
     list_items: 0,
     release_notifications: 0,
+    ratings: 0,
   };
 
   if (items.length === 0) {
@@ -609,6 +648,7 @@ async function runBatchPush(
       applied_lists: 0,
       applied_list_items: 0,
       applied_release_notifications: 0,
+      applied_ratings: 0,
     };
   }
 
@@ -661,6 +701,7 @@ async function runBatchPush(
     applied_lists: applied.lists,
     applied_list_items: applied.list_items,
     applied_release_notifications: applied.release_notifications,
+    applied_ratings: applied.ratings,
   };
 }
 
@@ -891,6 +932,7 @@ export class D1SyncDatabase implements SyncDatabase {
     lists: readonly ListRecord[] = [],
     listItems: readonly ListItemRecord[] = [],
     releaseNotifications: readonly ReleaseNotificationRecord[] = [],
+    ratings: readonly RatingRecord[] = [],
   ): Promise<PushResponse> {
     const readStmts: D1PreparedStatementLike[] = [
       this.#db
@@ -918,6 +960,7 @@ export class D1SyncDatabase implements SyncDatabase {
       RELEASE_NOTIFICATIONS_SPEC,
       releaseNotifications,
     );
+    const ratingsIdx = queueRead(RATINGS_SPEC, ratings);
 
     const readResults = await this.#db.batch(readStmts);
     const cursorRow = readResults[0]?.results[0];
@@ -965,6 +1008,13 @@ export class D1SyncDatabase implements SyncDatabase {
         releaseNotifications,
         rowsAt(releaseNotificationsIdx),
       ),
+      ...filterAndPrepareTablePushItems(
+        this.#db,
+        RATINGS_SPEC,
+        accountId,
+        ratings,
+        rowsAt(ratingsIdx),
+      ),
     ];
 
     return runBatchPush(this.#db, accountId, items, initialCursor);
@@ -978,6 +1028,7 @@ export class D1SyncDatabase implements SyncDatabase {
       listsResult,
       listItemsResult,
       releaseNotificationsResult,
+      ratingsResult,
     ] = await this.#db.batch([
       this.#db
         .prepare(`SELECT sync_cursor FROM accounts WHERE id = ?`)
@@ -992,6 +1043,7 @@ export class D1SyncDatabase implements SyncDatabase {
         accountId,
         since,
       ),
+      buildSelectStatement(this.#db, RATINGS_SPEC, accountId, since),
     ]);
 
     const cursorRow = cursorResult?.results[0];
@@ -1008,6 +1060,7 @@ export class D1SyncDatabase implements SyncDatabase {
       release_notifications: (
         releaseNotificationsResult?.results ?? []
       ).map(RELEASE_NOTIFICATIONS_SPEC.decode),
+      ratings: (ratingsResult?.results ?? []).map(RATINGS_SPEC.decode),
     };
   }
 
@@ -1088,6 +1141,7 @@ export class D1SyncDatabase implements SyncDatabase {
       listsResult,
       listItemsResult,
       releaseNotificationsResult,
+      ratingsResult,
     ] = await this.#db.batch([
       this.#db
         .prepare(
@@ -1108,6 +1162,7 @@ export class D1SyncDatabase implements SyncDatabase {
       buildSelectStatement(this.#db, LISTS_SPEC, accountId),
       buildSelectStatement(this.#db, LIST_ITEMS_SPEC, accountId),
       buildSelectStatement(this.#db, RELEASE_NOTIFICATIONS_SPEC, accountId),
+      buildSelectStatement(this.#db, RATINGS_SPEC, accountId),
     ]);
 
     const accountRow = accountResult?.results[0];
@@ -1131,6 +1186,7 @@ export class D1SyncDatabase implements SyncDatabase {
       release_notifications: (
         releaseNotificationsResult?.results ?? []
       ).map(RELEASE_NOTIFICATIONS_SPEC.decode),
+      ratings: (ratingsResult?.results ?? []).map(RATINGS_SPEC.decode),
     };
   }
 
@@ -1153,6 +1209,9 @@ export class D1SyncDatabase implements SyncDatabase {
         .bind(accountId),
       this.#db
         .prepare(`DELETE FROM release_notifications WHERE account_id = ?`)
+        .bind(accountId),
+      this.#db
+        .prepare(`DELETE FROM ratings WHERE account_id = ?`)
         .bind(accountId),
       this.#db.prepare(`DELETE FROM accounts WHERE id = ?`).bind(accountId),
     ]);

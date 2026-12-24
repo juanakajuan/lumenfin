@@ -243,7 +243,7 @@ impl Data {
         let key = library_key(kind, id);
         if self.release_notifications.contains(&key)
             || self.episode_notifications.contains(&key)
-            || self.ratings.contains_key(&key)
+            || self.rating(kind, id).is_some()
         {
             return;
         }

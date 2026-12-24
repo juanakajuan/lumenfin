@@ -629,7 +629,7 @@ impl Session {
                     icons::STAR_OUTLINE
                 }),
                 "Rated",
-                self.data.ratings.len(),
+                self.data.rated_count(),
                 rated_active,
                 cx,
                 |s, _| select_watchlist_view(s, WatchlistView::Rated),

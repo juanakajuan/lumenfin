@@ -43,7 +43,7 @@ target/release/lumenfin --import-addon --check < private-link.txt
 
 Use **Library** to save a title or add local video files. Use **History** to resume a title. For online media, select a new source after you select Resume. Signed links can expire.
 
-Rate a movie or series from 1 to 5 stars with the star button on its title page, or when Lumenfin asks after you finish it. Your rated titles are in **Library** under **Rated**; ratings belong to the current profile and do not sync to the cloud.
+Rate a movie or series from 1 to 5 stars with the star button on its title page, or when Lumenfin asks after you finish it. Your rated titles are in **Library** under **Rated**; ratings belong to the current profile and sync across devices with Cloud Sync.
 
 Select **Settings** to choose an audio and subtitle language. Enable autoplay to use a matching stream group from the same add-on for the next episode. If there is no match, choose a source.
 

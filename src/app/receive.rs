@@ -311,7 +311,8 @@ impl Session {
                         }
                         let updated = summary.progress_updated
                             + list_items_pulled
-                            + summary.release_notifications_added;
+                            + summary.release_notifications_added
+                            + summary.ratings_updated;
                         self.sync_status_text = Some(format!(
                             "Synced ({} pulled, {} pushed)",
                             updated,
@@ -350,7 +351,8 @@ impl Session {
                         || !pulled.library.is_empty()
                         || !pulled.lists.is_empty()
                         || !pulled.list_items.is_empty()
-                        || !pulled.release_notifications.is_empty();
+                        || !pulled.release_notifications.is_empty()
+                        || !pulled.ratings.is_empty();
                     let summary = apply_sync_pull(&mut self.data, pulled);
                     if changed {
                         if summary.lists_updated > 0
