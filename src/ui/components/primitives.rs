@@ -543,7 +543,7 @@ pub fn dropdown_trigger(
         .on_click(cx.listener(move |s, _, _, cx| {
             cx.stop_propagation();
             s.active_input = ActiveInput::None;
-            s.cw_context_menu = None;
+            s.card_context_menu = None;
             if s.dropdown == target {
                 s.dropdown = Dropdown::None;
             } else {

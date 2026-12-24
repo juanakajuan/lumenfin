@@ -189,7 +189,7 @@ impl Session {
 
     pub fn open_modal(&mut self, modal: Modal) {
         self.dropdown = Dropdown::None;
-        self.cw_context_menu = None;
+        self.card_context_menu = None;
         self.profile_form.error = None;
         self.pin_form.error = None;
         self.clone_addons_form.error = None;

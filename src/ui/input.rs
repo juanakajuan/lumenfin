@@ -481,8 +481,8 @@ impl Session {
         }
 
         if k.key.as_str() == "escape" {
-            if self.cw_context_menu.is_some() {
-                self.cw_context_menu = None;
+            if self.card_context_menu.is_some() {
+                self.card_context_menu = None;
             } else if self.dropdown != Dropdown::None {
                 self.dropdown = Dropdown::None;
             } else if self.active_input != ActiveInput::None && self.screen.page != Page::Search {

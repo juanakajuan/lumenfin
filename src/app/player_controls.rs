@@ -106,7 +106,7 @@ impl Session {
             }
             store::WatchLaterTransition::None => {}
         }
-        self.cw_context_menu = None;
+        self.card_context_menu = None;
         self.sync_discord_presence();
         self.sync_mpris();
     }
