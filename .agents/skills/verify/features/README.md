@@ -44,6 +44,6 @@ Keep implementation details out of the map. Name only user paths, stable handles
 
 - [Board, search, discover, and details](./board-search-and-details.md) covers spotlight hero, catalog shelves, search history and URL paste, discover filters, and movie or series details with streams.
 - [Playback and resume](./playback-and-resume.md) covers embedded libmpv video, proxy-header and subtitle isolation, player controls, debug HUD, skip segments, autoplay, and watch progress persistence.
-- [Library, calendar, watch stats, and downloads](./library-calendar-and-stats.md) covers watchlist built-in and custom lists, derived Watched tab, Continue Watching, Watch Stats, Downloads, Calendar, and release alerts.
+- [Library, calendar, watch stats, and downloads](./library-calendar-and-stats.md) covers watchlist built-in and custom lists, derived Watched and Rated tabs (1–5 star ratings), Continue Watching, Watch Stats, Downloads, Calendar, and release alerts.
 - [Add-ons and CLI import](./addons.md) covers the Add-ons screen, URL modal, search-bar manifest install, uninstall, and `--import-addon --check`.
 - [Settings, profiles, and zoom](./settings-profiles-and-zoom.md) covers Settings sections, navigation styles, themes, UI zoom, user profiles with PIN lock, Cloud Sync prerequisites, and `profile.json` persistence.
