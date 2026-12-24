@@ -10,7 +10,7 @@ git config user.name Test
 git config user.email test@example.invalid
 git init --bare -q ../origin
 git remote add origin ../origin
-printf '%s\n' '#!/bin/sh' 'echo "$1" >> ../deployments' >scripts/deploy.sh
+printf '%s\n' '#!/bin/sh' 'echo "$*" >> ../deployments' >scripts/deploy.sh
 chmod +x scripts/deploy.sh
 git add .
 git commit -qm initial
@@ -27,7 +27,7 @@ touch src/b
 scripts/ship.sh 'feat: test'
 git mv src/b ios/b
 scripts/ship.sh 'feat: move'
-diff -u <(printf 'ios\nlinux\nall\n') ../deployments
+diff -u <(printf 'ios\nlinux\nlinux ios\n') ../deployments
 test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
 echo main >../main/docs
 git -C ../main commit -qam change
