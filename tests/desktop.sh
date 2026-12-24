@@ -6,7 +6,7 @@ export LD_LIBRARY_PATH="$PWD/.audit/usr/lib:${LD_LIBRARY_PATH:-}"
 export XDG_DATA_HOME="$work/data" XDG_CONFIG_HOME="$work/config" XDG_SESSION_TYPE=x11 QT_QPA_PLATFORM=xcb
 unset WAYLAND_DISPLAY DISPLAY
 echo "Test data in $work"
-ffmpeg -loglevel error -f lavfi -i testsrc2=size=1920x1080:rate=24 -t 8 -preset ultrafast -movflags faststart "$work/clip.mp4"
+ffmpeg -loglevel error -f lavfi -i testsrc2=size=1920x1080:rate=24 -t 8 -g 24 -preset ultrafast -movflags faststart "$work/clip.mp4"
 Xvfb -displayfd 1 -screen 0 1280x820x24 -nolisten tcp >"$work/display" &
 server=$!
 trap 'kill "$server" 2>/dev/null || true' EXIT
@@ -44,8 +44,6 @@ search_matrix_and_open_details() {
   capture details
 }
 play_first_stream_and_pause() {
-  click 200 430
-  sleep 1.2
   click 1020 200
   sleep 0.7
   xdotool key space
@@ -67,7 +65,7 @@ toggle_debug_overlay_and_stop_playback() {
   sleep 1.0
 }
 resume_first_stream() {
-  click 1020 200
+  click 200 467
   sleep 0.7
   capture resume
 }

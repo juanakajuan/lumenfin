@@ -17,9 +17,15 @@ To build only the Linux package, run `./scripts/package.sh`. This updates `dist/
 
 ## Run from source
 
+For development, use `cargo run --locked`. For an optimized build, run
+
 ```sh
 cargo run --release --locked
 ```
+
+Both profiles reuse incremental builds. Release builds use Cargo's default parallel code generation. On Linux, the font backend loads `libfontconfig.so.1` at runtime so Cargo can skip scanning the system library directory on every build.
+
+In a new Git worktree, run `./scripts/seed-target.sh` before the first build to reuse debug and release dependencies from the main checkout. The script requires filesystem reflink support and skips each profile that already exists or is busy. Cargo rebuilds the workspace locally, including the video helper.
 
 On first use, Lumenfin installs Cinemeta. Press Ctrl K, type a title and press Enter. Select a poster to see details. Press Esc to return.
 

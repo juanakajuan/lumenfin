@@ -1,6 +1,7 @@
 """Serve a private add-on and synthetic video on a test display."""
 
 import json
+import re
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,7 +29,24 @@ class Fixture(BaseHTTPRequestHandler):
             self.end_headers()
             return
         elif self.path == "/clip.mp4":
-            self.reply(Path(sys.argv[1]).read_bytes(),"video/mp4")
+            data = Path(sys.argv[1]).read_bytes()
+            match = re.fullmatch(r"bytes=([0-9]{1,18})-", self.headers.get("Range", ""))
+            if match is None:
+                self.reply(data, "video/mp4")
+                return
+            start = int(match[1])
+            if start >= len(data):
+                self.send_error(416)
+                return
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{len(data)-1}/{len(data)}")
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(len(data) - start))
+            self.end_headers()
+            try:
+                self.wfile.write(data[start:])
+            except (BrokenPipeError, ConnectionResetError):
+                return
             return
         else:
             self.send_error(404)
