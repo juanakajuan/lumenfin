@@ -321,7 +321,7 @@ impl Session {
     pub fn list_addons(&mut self, community: bool) {
         self.screen.listings.clear();
         self.screen.pending = 1;
-        self.generation += 1;
+        self.bump_generation();
         let g = self.generation;
         self.task(move || Message::Directory(g, addon::directory(community)))
     }
@@ -346,7 +346,7 @@ impl Session {
         if self.data.addons.len() == before {
             return;
         }
-        self.generation = self.generation.wrapping_add(1);
+        self.bump_generation();
         self.streams_generation = self.streams_generation.wrapping_add(1);
         self.calendar_fetched = false;
         self.nav_history.clear();
@@ -357,6 +357,7 @@ impl Session {
     pub fn reset(&mut self, page: Page) {
         self.generation = self.generation.wrapping_add(1);
         self.streams_generation = self.streams_generation.wrapping_add(1);
+        self.sync_art_generation();
         self.screen = Screen::new(page);
         let cleared_pending = self.pending_episode.take().is_some();
         if cleared_pending {

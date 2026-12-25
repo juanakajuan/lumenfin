@@ -210,13 +210,14 @@ impl Session {
         let is_current = video.id == entry.video_id;
         let watched = watch_state.is_watched();
         let progress = watch_state.progress();
-        let thumb = crate::ui::components::art_cover_rounded_chain_loaded(
+        let thumb = crate::ui::components::art_cover_rounded_chain_loaded_in(
             self,
             &[
                 video.thumbnail.as_ref(),
                 entry.meta.background.as_ref(),
                 entry.meta.poster.as_ref(),
             ],
+            crate::ArtBucket::LandscapeThumb,
             8.,
             Some((icons::TV, 18.)),
         );

@@ -193,11 +193,16 @@ impl Session {
         let mut missing_art = Vec::new();
         for (idx, (meta, title)) in stats.titles.iter().take(self.screen.limit).enumerate() {
             let candidates = [meta.poster.as_ref(), meta.background.as_ref()];
-            if let Some(url) = self.next_art_to_request(&candidates) {
+            if let Some(url) = self.next_art_to_request_in(&candidates, crate::ArtBucket::Poster) {
                 missing_art.push(url.to_owned());
             }
-            let art =
-                art_cover_rounded_chain_loaded(self, &candidates, 6., Some((icons::PLAY, 16.)));
+            let art = art_cover_rounded_chain_loaded_in(
+                self,
+                &candidates,
+                crate::ArtBucket::Poster,
+                6.,
+                Some((icons::PLAY, 16.)),
+            );
             let target = (*meta).clone();
             let name = if meta.name.trim().is_empty() {
                 &meta.id
@@ -259,7 +264,7 @@ impl Session {
             ));
         }
         for url in missing_art {
-            self.request_art(&url);
+            self.request_art_in(&url, crate::ArtBucket::Poster);
         }
         div().size_full().px(sp(28.)).child(
             div()

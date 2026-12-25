@@ -1,4 +1,4 @@
-use super::{ArtFetchResult, MAX_NAV_HISTORY};
+use super::{ArtFetchResult, ArtKey, MAX_NAV_HISTORY};
 use crate::{
     addon::{self, Addon, Catalog, Meta, Stream, Subtitle},
     calendar, details_enrichment, discord, downloads, engine, mpris, player, profiles,
@@ -507,6 +507,7 @@ pub struct Screen {
     pub calendar_year: i32,
     pub calendar_month: u32,
     pub calendar_selected_day: u32,
+    pub calendar_side_scroll: ScrollHandle,
     pub addons_catalog: AddonsCatalog,
     pub addons_type: Option<String>,
     pub addons_filter: String,
@@ -567,6 +568,7 @@ impl Screen {
             calendar_year: today.year(),
             calendar_month: today.month(),
             calendar_selected_day: today.day(),
+            calendar_side_scroll: ScrollHandle::new(),
             addons_catalog: AddonsCatalog::Installed,
             addons_type: None,
             addons_filter: String::new(),
@@ -711,7 +713,7 @@ pub enum Message {
     SkipSegments(u64, Vec<skip_segments::SkipSegment>),
     DiscordStatus(discord::Status),
     Mpris(mpris::MprisCommand),
-    Art(String, ArtFetchResult),
+    Art(ArtKey, u64, ArtFetchResult),
     SpotlightBackdrop(String, u32, Option<Arc<ui::spotlight::PreparedBackdrop>>),
     SaveError(String),
 }

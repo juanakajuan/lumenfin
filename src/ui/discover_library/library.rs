@@ -1,10 +1,10 @@
 use super::{kind_label, open_discover_series};
 use crate::{
-    CardContextMenuTarget, ContinueWatchingDismissScope, Dropdown, LibrarySort, Page, Session,
-    SettingsSection, WatchlistView,
+    ArtBucket, CardContextMenuTarget, ContinueWatchingDismissScope, Dropdown, LibrarySort, Page,
+    Session, SettingsSection, WatchlistView,
     addon::Meta,
     store::{Data, LIST_FAVORITES, LIST_FOLLOWING, LIST_WATCH_LATER, StarRating},
-    ui::{GridLayout, components::*, icons, theme::*},
+    ui::{GridLayout, VirtualGridSlice, components::*, icons, scroll_viewport_y, theme::*},
 };
 use gpui::{prelude::*, *};
 
@@ -247,16 +247,22 @@ impl Session {
         &mut self,
         continue_only: bool,
         layout: GridLayout,
+        content_height: f32,
         cx: &Context<Self>,
     ) -> Div {
         if continue_only {
-            self.render_continue_watching(layout, cx)
+            self.render_continue_watching(layout, content_height, cx)
         } else {
-            self.render_watchlist_library(layout, cx)
+            self.render_watchlist_library(layout, content_height, cx)
         }
     }
 
-    fn render_continue_watching(&mut self, layout: GridLayout, cx: &Context<Self>) -> Div {
+    fn render_continue_watching(
+        &mut self,
+        layout: GridLayout,
+        content_height: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let header_left = row()
             .flex_wrap()
             .gap(sp(16.))
@@ -308,14 +314,31 @@ impl Session {
                 cx,
             ));
         } else {
-            self.request_continue_watching_art(&entry_indices);
+            let (scroll_y, viewport_h) = scroll_viewport_y(
+                &self.screen.page_scroll,
+                self.ui_scale_factor(),
+                content_height,
+            );
+            let card_h = layout.card_width * 0.5625;
+            let slice = VirtualGridSlice::compute(
+                entry_indices.len(),
+                layout.cols,
+                card_h,
+                14.0,
+                scroll_y,
+                viewport_h,
+                2,
+            );
+            let visible_indices = &entry_indices[slice.start_index..slice.end_index];
+            self.request_continue_watching_art(visible_indices);
 
             let mut grid = div()
                 .w_full()
                 .grid()
                 .grid_cols(layout.cols as u16)
                 .gap(sp(14.));
-            for (idx, hist_idx) in entry_indices.into_iter().enumerate() {
+            for (offset, &hist_idx) in visible_indices.iter().enumerate() {
+                let idx = slice.start_index + offset;
                 let entry = &self.data.history[hist_idx];
                 grid = grid.child(self.continue_watching_card(
                     ("cw-card", idx),
@@ -325,13 +348,26 @@ impl Session {
                     cx,
                 ));
             }
-            grid_scroll = grid_scroll.child(grid);
+            let mut virtual_col = div().w_full().flex().flex_col();
+            if slice.top_spacer > 0.0 {
+                virtual_col = virtual_col.child(div().w_full().h(sp(slice.top_spacer)));
+            }
+            virtual_col = virtual_col.child(grid);
+            if slice.bottom_spacer > 0.0 {
+                virtual_col = virtual_col.child(div().w_full().h(sp(slice.bottom_spacer)));
+            }
+            grid_scroll = grid_scroll.child(virtual_col);
         }
 
         library_page_shell(header, grid_scroll)
     }
 
-    fn render_watchlist_library(&mut self, layout: GridLayout, cx: &Context<Self>) -> Div {
+    fn render_watchlist_library(
+        &mut self,
+        layout: GridLayout,
+        content_height: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let active_view = self.active_watchlist_view();
         self.screen.watchlist_view = active_view.clone();
         if active_view == WatchlistView::Watched {
@@ -386,16 +422,6 @@ impl Session {
             self.render_watchlist_header(&active_view, &spec, &kinds, watched_count, sort, cx);
         let type_filter = self.screen.library_type.clone();
 
-        let mut missing_art = Vec::new();
-        for m in &view_metas {
-            if type_filter.as_deref().is_none_or(|wanted| m.kind == wanted)
-                && let Some(url) =
-                    self.next_art_to_request(&[m.poster.as_ref(), m.background.as_ref()])
-            {
-                missing_art.push(url.to_owned());
-            }
-        }
-
         let mut items: Vec<LibraryRow> = view_metas
             .iter()
             .enumerate()
@@ -414,9 +440,6 @@ impl Session {
             })
             .collect();
         drop(history_index);
-        for url in missing_art {
-            self.request_art(&url);
-        }
 
         match sort {
             LibrarySort::LastWatched if active_view == WatchlistView::Watched => {}
@@ -504,12 +527,43 @@ impl Session {
                 cx,
             ));
         } else {
+            let (scroll_y, viewport_h) = scroll_viewport_y(
+                &self.screen.page_scroll,
+                self.ui_scale_factor(),
+                content_height,
+            );
+            let card_h = layout.card_width * 1.464 + 8.0 + 38.0;
+            let slice = VirtualGridSlice::compute(
+                items.len(),
+                layout.cols,
+                card_h,
+                16.0,
+                scroll_y,
+                viewport_h,
+                2,
+            );
+            let visible_items = &items[slice.start_index..slice.end_index];
+            let mut missing_art = Vec::new();
+            for item in visible_items {
+                let m = &view_metas[item.orig_idx];
+                if let Some(url) = self.next_art_to_request_in(
+                    &[m.poster.as_ref(), m.background.as_ref()],
+                    ArtBucket::Poster,
+                ) {
+                    missing_art.push(url.to_owned());
+                }
+            }
+            for url in missing_art {
+                self.request_art_in(&url, ArtBucket::Poster);
+            }
+
             let mut grid = div()
                 .w_full()
                 .grid()
                 .grid_cols(layout.cols as u16)
                 .gap(sp(16.));
-            for (idx, item) in items.into_iter().enumerate() {
+            for (offset, item) in visible_items.iter().enumerate() {
+                let idx = slice.start_index + offset;
                 let meta = &view_metas[item.orig_idx];
                 let click_meta = meta.clone();
                 let context_menu =
@@ -534,7 +588,15 @@ impl Session {
                     context_menu,
                 ));
             }
-            grid_scroll = grid_scroll.child(grid);
+            let mut virtual_col = div().w_full().flex().flex_col();
+            if slice.top_spacer > 0.0 {
+                virtual_col = virtual_col.child(div().w_full().h(sp(slice.top_spacer)));
+            }
+            virtual_col = virtual_col.child(grid);
+            if slice.bottom_spacer > 0.0 {
+                virtual_col = virtual_col.child(div().w_full().h(sp(slice.bottom_spacer)));
+            }
+            grid_scroll = grid_scroll.child(virtual_col);
         }
 
         library_page_shell(header, grid_scroll)

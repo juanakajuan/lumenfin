@@ -1,7 +1,10 @@
 use crate::{
-    CINEMA, ContinueWatchingDismissScope, Page, Session, SettingsSection,
+    ArtBucket, CINEMA, ContinueWatchingDismissScope, Page, Session, SettingsSection,
     addon::Meta,
-    ui::{GridLayout, components::*, icons, spotlight::SPOTLIGHT_MAX_ITEMS, theme::*},
+    ui::{
+        GridLayout, VirtualGridSlice, components::*, icons, scroll_viewport_y,
+        spotlight::SPOTLIGHT_MAX_ITEMS, theme::*,
+    },
 };
 use gpui::{prelude::*, *};
 use std::collections::HashSet;
@@ -165,15 +168,16 @@ impl Session {
         let mut missing_art = Vec::new();
         for shelf in &self.screen.shelves {
             for item in shelf.items.iter().take(cols) {
-                if let Some(url) =
-                    self.next_art_to_request(&[item.poster.as_ref(), item.background.as_ref()])
-                {
+                if let Some(url) = self.next_art_to_request_in(
+                    &[item.poster.as_ref(), item.background.as_ref()],
+                    ArtBucket::Poster,
+                ) {
                     missing_art.push(url.to_owned());
                 }
             }
         }
         for url in missing_art {
-            self.request_art(&url);
+            self.request_art_in(&url, ArtBucket::Poster);
         }
 
         let shelf_count = self.screen.shelves.len();
@@ -332,16 +336,19 @@ impl Session {
         for &hist_idx in entry_indices {
             let entry = &self.data.history[hist_idx];
             let (_, _, ep_thumb) = continue_watching_episode_info(&entry.meta, &entry.video_id);
-            if let Some(url) = self.next_art_to_request(&[
-                ep_thumb,
-                entry.meta.background.as_ref(),
-                entry.meta.poster.as_ref(),
-            ]) {
+            if let Some(url) = self.next_art_to_request_in(
+                &[
+                    ep_thumb,
+                    entry.meta.background.as_ref(),
+                    entry.meta.poster.as_ref(),
+                ],
+                ArtBucket::LandscapeThumb,
+            ) {
                 missing_art.push(url.to_owned());
             }
         }
         for url in missing_art {
-            self.request_art(&url);
+            self.request_art_in(&url, ArtBucket::LandscapeThumb);
         }
     }
 
@@ -618,7 +625,12 @@ impl Session {
         column().w_full().gap(sp(14.)).child(header).child(body)
     }
 
-    pub fn render_search(&mut self, layout: GridLayout, cx: &Context<Self>) -> Div {
+    pub fn render_search(
+        &mut self,
+        layout: GridLayout,
+        content_height: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let mut scroll = div()
             .id(("search-scroll", self.generation))
             .size_full()
@@ -630,7 +642,7 @@ impl Session {
         if self.screen.query.is_empty() {
             scroll = scroll.child(self.render_search_empty());
         } else {
-            scroll = scroll.child(self.render_search_results(layout, cx));
+            scroll = scroll.child(self.render_search_results(layout, content_height, cx));
         }
 
         div().size_full().child(scroll)
@@ -707,7 +719,12 @@ impl Session {
             .child(grid)
     }
 
-    fn render_search_results(&mut self, layout: GridLayout, cx: &Context<Self>) -> Div {
+    fn render_search_results(
+        &mut self,
+        layout: GridLayout,
+        content_height: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let mut results = div()
             .w_full()
             .pt(sp(16.))
@@ -740,18 +757,45 @@ impl Session {
                     ),
             );
 
+        let (scroll_y, viewport_h) = scroll_viewport_y(
+            &self.screen.page_scroll,
+            self.ui_scale_factor(),
+            content_height,
+        );
+        let card_h = layout.card_width * 1.464 + 8.0 + 38.0;
+        let row_stride = card_h + 16.0;
+        let mut shelf_y = 72.0f32;
         let mut missing_art = Vec::new();
         for shelf in &self.screen.shelves {
-            for item in &shelf.items {
-                if let Some(url) =
-                    self.next_art_to_request(&[item.poster.as_ref(), item.background.as_ref()])
-                {
-                    missing_art.push(url.to_owned());
+            let rows = shelf.items.len().div_ceil(layout.cols.max(1));
+            let shelf_h = 48.0 + (rows as f32) * row_stride;
+            let shelf_end_y = shelf_y + shelf_h;
+            if shelf_end_y >= scroll_y - row_stride * 2.0
+                && shelf_y <= scroll_y + viewport_h + row_stride * 2.0
+            {
+                let local_scroll = (scroll_y - (shelf_y + 48.0)).max(0.0);
+                let slice = VirtualGridSlice::compute(
+                    shelf.items.len(),
+                    layout.cols,
+                    card_h,
+                    16.0,
+                    local_scroll,
+                    viewport_h,
+                    2,
+                );
+                for item in &shelf.items[slice.start_index..slice.end_index] {
+                    if let Some(url) = self.next_art_to_request_in(
+                        &[item.poster.as_ref(), item.background.as_ref()],
+                        ArtBucket::Poster,
+                    ) {
+                        missing_art.push(url.to_owned());
+                    }
                 }
             }
+            shelf_y = shelf_end_y + 28.0;
         }
         for url in missing_art {
-            self.request_art(&url);
+            self.request_art_in(&url, ArtBucket::Poster);
         }
 
         let shelf_count = self.screen.shelves.len();
