@@ -21,6 +21,10 @@ touch docs
 if scripts/ship.sh invalid; then exit 1; fi
 scripts/ship.sh 'docs: test'
 test ! -e ../deployments
+mkdir -p src/app
+touch src/app/tests_nav.rs
+scripts/ship.sh 'test: unit test only'
+test ! -e ../deployments
 touch ios/a
 scripts/ship.sh 'feat(ios): test'
 touch src/b

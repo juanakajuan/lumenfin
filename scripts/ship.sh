@@ -31,6 +31,7 @@ while IFS= read -r -d '' path; do
     case "$path" in
         ios/*) ios=1 ;;
         sync-server/*) sync=1 ;;
+        src/*/tests.rs|src/*/tests_*.rs|src/*/*/tests.rs|src/*/*/tests_*.rs) ;;
         src/*|crates/*|assets/*|Cargo.*|build.rs) linux=1 ;;
     esac
 done < <(git diff --no-renames --name-only -z "$base" HEAD)

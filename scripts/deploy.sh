@@ -213,14 +213,26 @@ deploy_ios() {
         exit 1
     fi
 
+    local ssh_ctl_dir ssh_ctl_path cleanup_cmd
+    ssh_ctl_dir=$(mktemp -d "${TMPDIR:-/tmp}/lumenfin-ssh-ios.XXXXXXXX")
+    ssh_ctl_path="$ssh_ctl_dir/ctl"
+    printf -v cleanup_cmd 'ssh -o ControlPath=%q -O exit %q >/dev/null 2>&1 || true; rm -rf -- %q' \
+        "$ssh_ctl_path" "$ios_host" "$ssh_ctl_dir"
+    trap "$cleanup_cmd" RETURN
+
+    local ssh_mux_opts=(-o ControlMaster=auto -o "ControlPath=$ssh_ctl_path" -o ControlPersist=60)
+    local rsync_rsh
+    printf -v rsync_rsh 'ssh %q %q %q %q %q %q' "${ssh_mux_opts[@]}"
+
     echo "Syncing ios/ to ${ios_host}:${ios_dir}/..."
     rsync -az --delete \
+        -e "$rsync_rsh" \
         --exclude DerivedData \
         --exclude Lumenfin.xcodeproj \
         --exclude .DS_Store \
         ios/ "${ios_host}:${ios_dir}/"
 
-    local ssh_flags=()
+    local ssh_flags=("${ssh_mux_opts[@]}")
     if [[ -t 0 && -t 1 ]]; then
         ssh_flags+=(-t)
     fi
@@ -256,14 +268,30 @@ deploy_sync() {
     ssh "$sync_host" "bash -lc 'set -euo pipefail; cd ${sync_dir} && bash apply-schema.sh ${d1_id} && ./node_modules/.bin/cf deploy'"
 }
 
-if (( deploy_sync_flag == 1 )); then
-    deploy_sync
-fi
+run_targets=()
+(( deploy_sync_flag == 1 )) && run_targets+=(sync)
+(( deploy_linux_flag == 1 )) && run_targets+=(linux)
+(( deploy_ios_flag == 1 )) && run_targets+=(ios)
 
-if (( deploy_linux_flag == 1 )); then
-    deploy_linux
-fi
-
-if (( deploy_ios_flag == 1 )); then
-    deploy_ios
+if (( ${#run_targets[@]} == 1 )); then
+    "deploy_${run_targets[0]}"
+else
+    log_dir=$(mktemp -d "${TMPDIR:-/tmp}/lumenfin-deploy-logs.XXXXXXXX")
+    trap 'rm -rf -- "$log_dir"' EXIT
+    pids=()
+    for target in "${run_targets[@]}"; do
+        ( "deploy_${target}" ) >"$log_dir/$target.log" 2>&1 &
+        pids+=("$!")
+    done
+    status=0
+    for i in "${!run_targets[@]}"; do
+        target="${run_targets[$i]}"
+        target_rc=0
+        wait "${pids[$i]}" || target_rc=$?
+        cat "$log_dir/$target.log"
+        if (( target_rc != 0 && status == 0 )); then
+            status=$target_rc
+        fi
+    done
+    exit "$status"
 fi
