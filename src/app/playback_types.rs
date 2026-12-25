@@ -502,6 +502,64 @@ pub(super) fn is_advancing_to_next_episode(
                 .is_some_and(|v| v.id == target_video_id))
 }
 
+pub(crate) const PLAYBACK_CHECKPOINT_INTERVAL_SECS: f64 = 60.0;
+const PLAYBACK_SEEK_BACKWARD_THRESHOLD_SECS: f64 = 1.5;
+const PLAYBACK_SEEK_FORWARD_SLACK_SECS: f64 = 2.5;
+const PLAYBACK_SEEK_MIN_SAVED_DELTA_SECS: f64 = 1.0;
+
+pub(crate) struct PlaybackProgressSaveCheck<'a> {
+    pub(crate) existing: Option<&'a Entry>,
+    pub(crate) prev_pos: f64,
+    pub(crate) new_pos: f64,
+    pub(crate) new_dur: f64,
+    pub(crate) watched: bool,
+    pub(crate) became_watched: bool,
+    pub(crate) last_stream: &'a Option<crate::store::SavedStream>,
+    pub(crate) elapsed_wall_secs: Option<f64>,
+    pub(crate) speed: f64,
+    pub(crate) paused: bool,
+}
+
+pub(crate) fn should_save_playback_progress(check: PlaybackProgressSaveCheck<'_>) -> bool {
+    if check.became_watched {
+        return true;
+    }
+    let Some(saved) = check.existing else {
+        return true;
+    };
+    if saved.watched != check.watched
+        || saved.last_stream != *check.last_stream
+        || (saved.duration == 0.0 && check.new_dur > 0.0)
+    {
+        return true;
+    }
+    let delta_from_saved = (saved.position - check.new_pos).abs();
+    if delta_from_saved >= PLAYBACK_CHECKPOINT_INTERVAL_SECS {
+        return true;
+    }
+    if let Some(elapsed) = check.elapsed_wall_secs
+        && delta_from_saved >= PLAYBACK_SEEK_MIN_SAVED_DELTA_SECS
+    {
+        let step = check.new_pos - check.prev_pos;
+        let expected = if check.paused {
+            0.0
+        } else {
+            let speed = if check.speed.is_finite() {
+                check.speed.clamp(0.25, 4.0)
+            } else {
+                1.0
+            };
+            elapsed.max(0.0) * speed
+        };
+        if step < -PLAYBACK_SEEK_BACKWARD_THRESHOLD_SECS
+            || step > expected + PLAYBACK_SEEK_FORWARD_SLACK_SECS
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub(super) struct ActivePlaybackTeardown<'a> {
     pub(super) controls: &'a mut Option<std::sync::mpsc::Sender<player::Control>>,
     pub(super) playing_stream_url: &'a mut Option<String>,
@@ -509,6 +567,7 @@ pub(super) struct ActivePlaybackTeardown<'a> {
     pub(super) playing_stream_headers: &'a mut BTreeMap<String, String>,
     pub(super) playing_subtitles: &'a mut Vec<Subtitle>,
     pub(super) pending_episode: &'a mut Option<PendingEpisodeTransition>,
+    pub(super) last_playback_progress_at: &'a mut Option<Instant>,
     pub(super) player_pip: &'a mut bool,
     pub(super) native_video_ready: &'a mut bool,
     pub(super) player_menu: &'a mut PlayerMenu,
@@ -528,6 +587,7 @@ impl ActivePlaybackTeardown<'_> {
         self.playing_stream_headers.clear();
         self.playing_subtitles.clear();
         *self.pending_episode = None;
+        *self.last_playback_progress_at = None;
         *self.player_pip = false;
         *self.native_video_ready = false;
         *self.player_menu = PlayerMenu::None;

@@ -233,8 +233,9 @@ pub(crate) fn import_addon(check: bool) -> Result<(), String> {
     let saved = Data::load()?
         .active
         .addons
-        .into_iter()
+        .iter()
         .find(|a| a.url == addon.url)
+        .cloned()
         .ok_or("Add-on was not saved.")?;
     println!(
         "Saved and verified the configured add-on. Movie streams supported: {}. Series streams supported: {}.",

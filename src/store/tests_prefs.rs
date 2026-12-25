@@ -487,17 +487,17 @@ fn profile_saver_coalesces_writes_and_reports_errors() {
     );
 
     let first = Data {
-        active: ProfilePayload {
+        active: std::sync::Arc::new(ProfilePayload {
             language: "fra".into(),
             ..Default::default()
-        },
+        }),
         ..Default::default()
     };
     let second = Data {
-        active: ProfilePayload {
+        active: std::sync::Arc::new(ProfilePayload {
             language: "jpn".into(),
             ..Default::default()
-        },
+        }),
         ..Default::default()
     };
     saver.enqueue(first);
@@ -656,4 +656,61 @@ fn flattened_data_preserves_top_level_profile_json_schema() {
     );
     assert_eq!(obj.get("ui_scale"), Some(&serde_json::json!(110)));
     assert_eq!(obj.get("nav_style"), Some(&serde_json::json!("Standard")));
+}
+
+#[test]
+fn season_posters_round_trip_on_active_and_inactive_profiles() {
+    use crate::addon::Meta;
+    use std::collections::BTreeMap;
+
+    let mut data = Data::default();
+    let series = Meta {
+        id: "tt0903747".into(),
+        kind: "series".into(),
+        name: "Breaking Bad".into(),
+        season_posters: BTreeMap::from([
+            (1, "https://img.example/s1.jpg".into()),
+            (2, "https://img.example/s2.jpg".into()),
+        ]),
+        ..Default::default()
+    };
+    data.add_to_list(LIST_FOLLOWING, series.clone(), 1_000);
+
+    let guest = data
+        .create_profile("Guest", ProfileAvatarColor::Ocean, false)
+        .unwrap();
+    data.switch_profile(&guest.id).unwrap();
+    let guest_series = Meta {
+        id: "tt0944947".into(),
+        kind: "series".into(),
+        name: "Game of Thrones".into(),
+        season_posters: BTreeMap::from([(8, "https://img.example/got-s8.jpg".into())]),
+        ..Default::default()
+    };
+    data.add_to_list(LIST_FOLLOWING, guest_series, 2_000);
+    data.switch_profile(&ProfileId::main()).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    data.write(dir.path()).unwrap();
+
+    let mut reloaded = Data::read(dir.path()).unwrap();
+    assert_eq!(
+        reloaded
+            .saved_meta("series", "tt0903747")
+            .unwrap()
+            .season_posters,
+        BTreeMap::from([
+            (1, "https://img.example/s1.jpg".into()),
+            (2, "https://img.example/s2.jpg".into()),
+        ])
+    );
+
+    reloaded.switch_profile(&guest.id).unwrap();
+    assert_eq!(
+        reloaded
+            .saved_meta("series", "tt0944947")
+            .unwrap()
+            .season_posters,
+        BTreeMap::from([(8, "https://img.example/got-s8.jpg".into())])
+    );
 }

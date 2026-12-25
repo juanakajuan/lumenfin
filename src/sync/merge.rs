@@ -28,6 +28,10 @@ fn sanitize_poster(poster: Option<String>) -> Option<String> {
 }
 
 pub fn entry_to_record(entry: &Entry) -> ProgressRecord {
+    entry_to_record_with_meta(entry, None)
+}
+
+pub fn entry_to_record_with_meta(entry: &Entry, canonical: Option<&Meta>) -> ProgressRecord {
     let meta_id = if entry.meta.id.is_empty() {
         entry.video_id.clone()
     } else {
@@ -41,7 +45,7 @@ pub fn entry_to_record(entry: &Entry) -> ProgressRecord {
         poster: entry.meta.poster.clone(),
         position_ms: secs_to_ms(entry.position),
         duration_ms: if entry.watched && entry.duration == 0.0 {
-            entry.runtime_ms()
+            entry.runtime_ms_with_meta(canonical)
         } else {
             secs_to_ms(entry.duration)
         },
@@ -188,7 +192,10 @@ pub fn build_push_payload(data: &Data) -> PushPayload {
                 && entry.meta.kind != "local"
                 && !entry.video_id.is_empty()
         })
-        .map(entry_to_record)
+        .map(|entry| {
+            let canonical = data.saved_meta(&entry.meta.kind, &entry.meta.id);
+            entry_to_record_with_meta(entry, canonical)
+        })
         .collect();
 
     let library = Vec::new();
@@ -447,7 +454,8 @@ pub fn merge_remote(
             if let Some(idx) = existing_idx
                 && rec.updated_at_ms > data.history[idx].updated_at
             {
-                data.history.remove(idx);
+                let removed = data.history.remove(idx);
+                data.prune_saved_meta_if_orphaned(&removed.meta.kind, &removed.meta.id);
                 summary.progress_removed += 1;
             }
             continue;
@@ -487,7 +495,7 @@ pub fn merge_remote(
         } else {
             let meta = data
                 .saved_meta(&rec.kind, &rec.meta_id)
-                .cloned()
+                .map(Meta::slim_for_history)
                 .unwrap_or_else(|| Meta {
                     id: rec.meta_id,
                     kind: rec.kind,

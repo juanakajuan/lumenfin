@@ -240,10 +240,25 @@ impl Data {
         if self.release_notifications.contains(&key)
             || self.episode_notifications.contains(&key)
             || self.rating(kind, id).is_some()
+            || self
+                .history
+                .iter()
+                .any(|entry| entry.meta.kind == kind && entry.meta.id == id)
         {
             return;
         }
         self.saved_metas.remove(&key);
+    }
+
+    pub(crate) fn prune_orphaned_saved_metas(&mut self) {
+        let keys: Vec<(String, String)> = self
+            .saved_metas
+            .values()
+            .map(|m| (m.kind.clone(), m.id.clone()))
+            .collect();
+        for (kind, id) in keys {
+            self.prune_saved_meta_if_orphaned(&kind, &id);
+        }
     }
 
     pub fn add_to_list(&mut self, list_id: &str, meta: Meta, now_ms: i64) -> bool {
@@ -416,7 +431,10 @@ impl Data {
         if !self.is_in_watch_later(&meta.kind, &meta.id) {
             return WatchLaterTransition::None;
         }
-        let is_series = meta.is_episodic();
+        let is_series = meta.is_episodic()
+            || self
+                .saved_meta(&meta.kind, &meta.id)
+                .is_some_and(Meta::is_episodic);
         if is_series && started_or_watched {
             self.add_to_list(LIST_FOLLOWING, meta.clone(), now_ms);
             self.remove_from_list(LIST_WATCH_LATER, &meta.kind, &meta.id, now_ms);
@@ -460,11 +478,15 @@ impl Data {
             consider(meta, true);
         }
         for entry in &self.history {
-            if entry.watched || !entry.meta.is_episodic() {
+            if entry.watched {
+                continue;
+            }
+            let saved = self.saved_meta(&entry.meta.kind, &entry.meta.id);
+            if !entry.meta.is_episodic() && !saved.is_some_and(Meta::is_episodic) {
                 continue;
             }
             consider(entry.meta.clone(), false);
-            if let Some(saved) = self.saved_meta(&entry.meta.kind, &entry.meta.id) {
+            if let Some(saved) = saved {
                 consider(saved.clone(), true);
             }
         }

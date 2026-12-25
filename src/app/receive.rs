@@ -223,14 +223,18 @@ impl Session {
                     }
                     let mut updated_any = false;
                     if let Some(old) = self.data.saved_meta_mut(&kind, &id) {
-                        old.videos = videos.clone();
+                        old.videos = videos;
                         updated_any = true;
-                    }
-                    for entry in &mut self.data.history {
-                        if entry.meta.kind == kind && entry.meta.id == id {
-                            entry.meta.videos = videos.clone();
-                            updated_any = true;
-                        }
+                    } else if let Some(mut canonical) = self
+                        .data
+                        .history
+                        .iter()
+                        .find(|entry| entry.meta.kind == kind && entry.meta.id == id)
+                        .map(|entry| entry.meta.clone())
+                    {
+                        canonical.videos = videos;
+                        self.data.upsert_saved_meta(canonical);
+                        updated_any = true;
                     }
                     if updated_any {
                         count += 1;
@@ -432,6 +436,7 @@ impl Session {
                 match result {
                     Ok(resp) => {
                         self.data.history.clear();
+                        self.data.prune_orphaned_saved_metas();
                         if let Some(acc) = &mut self.data.sync_account {
                             acc.last_synced_at_ms = chrono::Utc::now().timestamp_millis();
                         }

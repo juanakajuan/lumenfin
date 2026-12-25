@@ -1,9 +1,10 @@
 use super::{
     AutoWatchState, ContinueWatchingResumePlan, ContinueWatchingTarget, Message, Page,
-    PendingEpisodeTransition, PlaybackStopReason, PlayerMenu, Session, apply_playback_state,
-    apply_playback_watch_completion, fetch_meta_from_addons, is_advancing_to_next_episode,
-    pick_fallback_stream, resolve_continue_watching_resume, should_hydrate_playing_meta,
-    should_pause_for_window_visibility, should_prompt_rating,
+    PendingEpisodeTransition, PlaybackProgressSaveCheck, PlaybackStopReason, PlayerMenu, Session,
+    apply_playback_state, apply_playback_watch_completion, fetch_meta_from_addons,
+    is_advancing_to_next_episode, pick_fallback_stream, resolve_continue_watching_resume,
+    should_hydrate_playing_meta, should_pause_for_window_visibility, should_prompt_rating,
+    should_save_playback_progress,
 };
 use crate::{
     addon::{self, Meta, Stream},
@@ -11,7 +12,11 @@ use crate::{
     store::{self, Entry},
 };
 use gpui::{Context, PathPromptOptions};
-use std::{sync::Arc, thread, time::Duration};
+use std::{
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
 
 impl Session {
     pub fn open_files(&mut self, cx: &mut Context<Self>) {
@@ -207,6 +212,16 @@ impl Session {
                 provider_url,
                 autoplay_group,
             } => {
+                let meta = self
+                    .data
+                    .saved_meta(&meta.kind, &meta.id)
+                    .filter(|saved| {
+                        saved.videos.len() > meta.videos.len()
+                            || (saved.videos.len() == meta.videos.len()
+                                && saved.has_heavy_history_fields())
+                    })
+                    .cloned()
+                    .unwrap_or(meta);
                 if self.screen.video != video_id {
                     self.screen.subtitles.clear();
                 }
@@ -228,6 +243,16 @@ impl Session {
                 self.show_toast("The local file is no longer available.");
             }
             ContinueWatchingResumePlan::FallbackToDetails { meta, video_id } => {
+                let meta = self
+                    .data
+                    .saved_meta(&meta.kind, &meta.id)
+                    .filter(|saved| {
+                        saved.videos.len() > meta.videos.len()
+                            || (saved.videos.len() == meta.videos.len()
+                                && saved.has_heavy_history_fields())
+                    })
+                    .cloned()
+                    .unwrap_or(meta);
                 self.details_with_episode(meta, video_id);
             }
             ContinueWatchingResumePlan::MissingEntry => {}
@@ -354,6 +379,7 @@ impl Session {
         }
         self.playing = Some(entry);
         self.playing_auto_watch = AutoWatchState::Armed;
+        self.last_playback_progress_at = None;
         self.player_pip = false;
         self.playing_stream_url = Some(playback_url.to_string());
         self.playing_stream_label = Some(stream.label.clone());
@@ -457,6 +483,16 @@ impl Session {
         }
         self.card_context_menu = None;
         self.pending_episode = None;
+        let meta = if meta.videos.is_empty()
+            && let Some(saved) = self
+                .data
+                .saved_meta(&meta.kind, &meta.id)
+                .filter(|saved| !saved.videos.is_empty())
+        {
+            Arc::new(saved.clone())
+        } else {
+            meta
+        };
         let hydrate_meta = should_hydrate_playing_meta(&meta, &id);
         let saved_stream = store::SavedStream::from_stream(&stream, provider_url);
         let playback_url = match self.resolve_playback_url(&stream) {
@@ -589,6 +625,60 @@ impl Session {
         self.switch_to_episode(prev_meta, prev_id, prev_season);
     }
 
+    fn save_playing_progress_if_dirty(&mut self) {
+        let Some(e) = self.playing.as_ref() else {
+            return;
+        };
+        if e.duration <= 0.0 {
+            return;
+        }
+        let dirty = self
+            .data
+            .history_entry(&e.meta.kind, &e.video_id)
+            .is_none_or(|h| {
+                h.watched != e.watched
+                    || h.last_stream != e.last_stream
+                    || (h.position - e.position).abs() >= 0.5
+                    || (h.duration == 0.0 && e.duration > 0.0)
+            });
+        if !dirty {
+            return;
+        }
+        let snapshot = Self::slim_playing_snapshot(e);
+        self.ensure_playing_meta_saved();
+        self.record_and_sync_playback(snapshot, false, false);
+    }
+
+    fn slim_playing_snapshot(entry: &Entry) -> Entry {
+        Entry {
+            meta: entry.meta.slim_for_history(),
+            video_id: entry.video_id.clone(),
+            position: entry.position,
+            duration: entry.duration,
+            watched: entry.watched,
+            times_watched: entry.times_watched,
+            watch_periods: entry.watch_periods,
+            last_stream: entry.last_stream.clone(),
+            updated_at: entry.updated_at,
+        }
+    }
+
+    fn ensure_playing_meta_saved(&mut self) {
+        let Some(e) = self.playing.as_ref() else {
+            return;
+        };
+        if !e.meta.has_heavy_history_fields() || !store::stores_meta(&e.meta) {
+            return;
+        }
+        let needs_upsert = self
+            .data
+            .saved_meta(&e.meta.kind, &e.meta.id)
+            .is_none_or(|saved| e.meta.videos.len() > saved.videos.len());
+        if needs_upsert {
+            self.data.upsert_saved_meta(e.meta.clone());
+        }
+    }
+
     fn handle_playback_state(&mut self, state: player::PlaybackState) {
         let prev_paused = self.playback_state.paused;
         let now_paused = state.paused;
@@ -598,8 +688,11 @@ impl Session {
         }
         if prev_paused != now_paused {
             self.frame_metrics.clear_gap();
-            if now_paused && self.player_overlay.is_hidden() {
-                self.player_overlay.wake();
+            if now_paused {
+                if self.player_overlay.is_hidden() {
+                    self.player_overlay.wake();
+                }
+                self.save_playing_progress_if_dirty();
             }
             self.sync_discord_presence();
         }
@@ -683,54 +776,63 @@ impl Session {
                 self.native_video_ready = true;
                 return;
             }
-            _ => {}
-        }
-        let dismissed_for = if !matches!(event, Progress(..)) {
-            let dismissed = self.clear_active_playback_state();
-            self.flush_volume_save();
-            dismissed
-        } else {
-            None
-        };
-        let Some(mut e) = self.playing.take() else {
-            return;
-        };
-        let became_watched;
-        let mut completion = AutoWatchState::Armed;
-        match event {
             Progress(pos, dur) => {
+                let Some(e) = self.playing.as_mut() else {
+                    return;
+                };
                 if dur <= 0.0 {
                     e.position = pos;
-                    self.playing = Some(e);
                     self.sync_discord_presence();
                     self.sync_mpris();
                     return;
                 }
+                let prev_pos = e.position;
+                let elapsed_wall_secs = self
+                    .last_playback_progress_at
+                    .replace(Instant::now())
+                    .map(|prev| prev.elapsed().as_secs_f64());
                 e.position = pos;
                 e.duration = dur;
-                became_watched = apply_playback_watch_completion(
-                    &mut e,
-                    &mut self.playing_auto_watch,
-                    false,
-                    false,
-                );
-                let save = became_watched
-                    || self
-                        .data
-                        .history_entry(&e.meta.kind, &e.video_id)
-                        .is_none_or(|h| {
-                            h.watched != e.watched
-                                || h.last_stream != e.last_stream
-                                || (h.position - pos).abs() >= 5.
-                                || (h.duration == 0. && dur > 0.)
-                        });
-                self.playing = Some(e.clone());
-                self.sync_discord_presence();
-                self.sync_mpris();
+                let became_watched =
+                    apply_playback_watch_completion(e, &mut self.playing_auto_watch, false, false);
+                let save = should_save_playback_progress(PlaybackProgressSaveCheck {
+                    existing: self.data.history_entry(&e.meta.kind, &e.video_id),
+                    prev_pos,
+                    new_pos: pos,
+                    new_dur: dur,
+                    watched: e.watched,
+                    became_watched,
+                    last_stream: &e.last_stream,
+                    elapsed_wall_secs,
+                    speed: self.playback_state.speed,
+                    paused: self.playback_state.paused,
+                });
                 if !save {
+                    self.sync_discord_presence();
+                    self.sync_mpris();
                     return;
                 }
+                let snapshot = Self::slim_playing_snapshot(e);
+                let finished =
+                    should_prompt_rating(&self.data, &e.meta, &e.video_id, self.playing_auto_watch)
+                        .then(|| e.meta.clone());
+                self.ensure_playing_meta_saved();
+                self.sync_discord_presence();
+                self.sync_mpris();
+                self.record_and_sync_playback(snapshot, false, became_watched);
+                self.prompt_finished_rating(finished);
+                return;
             }
+            _ => {}
+        }
+        let dismissed_for = self.clear_active_playback_state();
+        self.flush_volume_save();
+        let Some(mut e) = self.playing.take() else {
+            return;
+        };
+        let became_watched;
+        let completion;
+        match event {
             Ended => {
                 became_watched = apply_playback_watch_completion(
                     &mut e,
@@ -764,7 +866,7 @@ impl Session {
                 self.show_toast(err);
                 return;
             }
-            State(_) | Stats(_) | VideoReady => unreachable!(),
+            State(_) | Stats(_) | VideoReady | Progress(..) => unreachable!(),
         }
         if matches!(event, Ended)
             && e.watched
