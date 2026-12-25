@@ -555,3 +555,94 @@ fn dual_imdb_and_mal_query_uses_known_mal_id_without_arm_lookup() {
     assert_eq!(hits.load(Ordering::SeqCst), 3);
     handle.join().unwrap();
 }
+
+#[test]
+fn fetch_segments_incremental_emits_fast_provider_while_peer_stalls() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let release = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    let release_srv = Arc::clone(&release);
+
+    let server_handle = thread::spawn(move || {
+        let mut workers = Vec::new();
+        for _ in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let rel = Arc::clone(&release_srv);
+            workers.push(thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let target = req
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                if target.starts_with("/segments?") {
+                    let body = r#"{"intro":{"start_sec":10,"end_sec":95}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else {
+                    let (lock, cvar) = &*rel;
+                    let guard = lock.lock().unwrap();
+                    let _ = cvar.wait_timeout_while(guard, Duration::from_secs(5), |done| !*done);
+                    let body = r#"{"recap":[{"start_ms":0,"end_ms":30000}]}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }));
+        }
+        for w in workers {
+            let _ = w.join();
+        }
+    });
+
+    let base = format!("http://{addr}");
+    let client = crate::http::external(Duration::from_secs(6)).unwrap();
+    let bases = SkipApiBases {
+        intro_db: base.clone(),
+        the_intro_db: base.clone(),
+        ani_skip: base.clone(),
+        arm: base,
+    };
+    let query = SkipLookupQuery::parse(
+        "tt9991234",
+        "series",
+        Some("tt9991234:1:1"),
+        Some(1),
+        Some(1),
+    );
+
+    let started = Instant::now();
+    let mut updates: Vec<(Duration, Vec<SkipSegment>)> = Vec::new();
+    let release_cb = Arc::clone(&release);
+    let final_segments =
+        fetch_segments_incremental_with_bases(&client, &bases, &query, 2800.0, |segs| {
+            let elapsed = started.elapsed();
+            if updates.is_empty() {
+                *release_cb.0.lock().unwrap() = true;
+                release_cb.1.notify_all();
+            }
+            updates.push((elapsed, segs));
+        });
+    server_handle.join().unwrap();
+
+    assert_eq!(updates.len(), 2, "expected 2 incremental updates: {updates:?}");
+    assert!(
+        updates[0].0 < Duration::from_secs(1),
+        "first update blocked on stalled peer: {:?}",
+        updates[0].0
+    );
+    assert_eq!(updates[0].1.len(), 1);
+    assert_eq!(updates[0].1[0].kind, SkipSegmentKind::Intro);
+    assert_eq!(updates[0].1[0].source, SkipSegmentSource::IntroDb);
+    assert_eq!(updates[1].1.len(), 2);
+    assert_eq!(final_segments.len(), 2);
+}

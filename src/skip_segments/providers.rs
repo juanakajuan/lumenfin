@@ -246,19 +246,34 @@ fn cache_lookup_key(bases: &SkipApiBases, query: &SkipLookupQuery) -> String {
     )
 }
 
-pub fn fetch_segments(query: &SkipLookupQuery, episode_length: f64) -> Vec<SkipSegment> {
+pub fn fetch_segments_incremental(
+    query: &SkipLookupQuery,
+    episode_length: f64,
+    on_update: impl FnMut(Vec<SkipSegment>),
+) -> Vec<SkipSegment> {
     let Some(client) = shared_http_client() else {
         return Vec::new();
     };
     let bases = SkipApiBases::default();
-    fetch_segments_with_bases(client, &bases, query, episode_length)
+    fetch_segments_incremental_with_bases(client, &bases, query, episode_length, on_update)
 }
 
+#[cfg(test)]
 pub fn fetch_segments_with_bases(
     client: &reqwest::blocking::Client,
     bases: &SkipApiBases,
     query: &SkipLookupQuery,
     episode_length: f64,
+) -> Vec<SkipSegment> {
+    fetch_segments_incremental_with_bases(client, bases, query, episode_length, |_| {})
+}
+
+pub fn fetch_segments_incremental_with_bases(
+    client: &reqwest::blocking::Client,
+    bases: &SkipApiBases,
+    query: &SkipLookupQuery,
+    episode_length: f64,
+    mut on_update: impl FnMut(Vec<SkipSegment>),
 ) -> Vec<SkipSegment> {
     if !query.has_remote_lookup_key() {
         return Vec::new();
@@ -271,6 +286,9 @@ pub fn fetch_segments_with_bases(
         .get(&key)
         .cloned()
     {
+        if !cached.is_empty() {
+            on_update(cached.clone());
+        }
         return cached;
     }
 
@@ -279,34 +297,44 @@ pub fn fetch_segments_with_bases(
     };
 
     let mut acc = FetchAccumulator::default();
+    let mut last_emitted: Vec<SkipSegment> = Vec::new();
+    let mut emit_if_changed = |collected: &[SkipSegment]| {
+        let snapshot = merge(&[], collected, episode_length);
+        if !snapshot.is_empty() && snapshot != last_emitted {
+            last_emitted = snapshot.clone();
+            on_update(snapshot);
+        }
+    };
     let mut queried_intro_db = false;
 
     if let (Some(imdb_id), Some(season)) =
         (query.imdb_id.as_deref(), query.season.filter(|&s| s > 0))
     {
         queried_intro_db = true;
-        let (idb_fetch, tidb_fetch) = std::thread::scope(|scope| {
-            let idb =
-                scope.spawn(|| fetch_intro_db(client, &bases.intro_db, imdb_id, season, episode));
-            let tidb = scope.spawn(|| {
-                fetch_the_intro_db(
+        std::thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let tx_idb = tx.clone();
+            scope.spawn(move || {
+                let res = fetch_intro_db(client, &bases.intro_db, imdb_id, season, episode);
+                let _ = tx_idb.send(res);
+            });
+            let tx_tidb = tx;
+            scope.spawn(move || {
+                let res = fetch_the_intro_db(
                     client,
                     &bases.the_intro_db,
                     Some(imdb_id),
                     query.tmdb_id,
                     season,
                     episode,
-                )
+                );
+                let _ = tx_tidb.send(res);
             });
-            (
-                idb.join()
-                    .unwrap_or_else(|_| ProviderFetch::transient_failure()),
-                tidb.join()
-                    .unwrap_or_else(|_| ProviderFetch::transient_failure()),
-            )
+            for fetch in rx {
+                acc.record(fetch);
+                emit_if_changed(&acc.collected);
+            }
         });
-        acc.record(idb_fetch);
-        acc.record(tidb_fetch);
     } else if let (Some(tmdb_id), Some(season)) = (query.tmdb_id, query.season.filter(|&s| s > 0)) {
         acc.record(fetch_the_intro_db(
             client,
@@ -316,6 +344,7 @@ pub fn fetch_segments_with_bases(
             season,
             episode,
         ));
+        emit_if_changed(&acc.collected);
     }
 
     if !acc.has_intro() {
@@ -327,6 +356,7 @@ pub fn fetch_segments_with_bases(
                 episode,
                 episode_length,
             ));
+            emit_if_changed(&acc.collected);
         } else if let Some((source, source_id)) = anime_source_pair(query) {
             let arm_lookup = resolve_arm_single(client, &bases.arm, source, source_id);
             acc.record_status(arm_lookup.confirmed);
@@ -344,30 +374,40 @@ pub fn fetch_segments_with_bases(
                         .as_deref()
                         .filter(|id| SkipLookupQuery::is_valid_imdb_id(id) && resolved_season > 0)
                 };
-                let (ani_fetch, idb_fetch) = std::thread::scope(|scope| {
-                    let ani = scope.spawn(move || {
-                        mal_id.map(|id| {
-                            fetch_ani_skip(client, &bases.ani_skip, id, episode, episode_length)
-                        })
-                    });
-                    let idb = scope.spawn(move || {
-                        imdb_for_fallback.map(|id| {
-                            fetch_intro_db(client, &bases.intro_db, id, resolved_season, episode)
-                        })
-                    });
-                    (
-                        ani.join()
-                            .unwrap_or_else(|_| Some(ProviderFetch::transient_failure())),
-                        idb.join()
-                            .unwrap_or_else(|_| Some(ProviderFetch::transient_failure())),
-                    )
+                std::thread::scope(|scope| {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    if let Some(id) = mal_id {
+                        let tx_ani = tx.clone();
+                        scope.spawn(move || {
+                            let res = fetch_ani_skip(
+                                client,
+                                &bases.ani_skip,
+                                id,
+                                episode,
+                                episode_length,
+                            );
+                            let _ = tx_ani.send(res);
+                        });
+                    }
+                    if let Some(id) = imdb_for_fallback {
+                        let tx_idb = tx.clone();
+                        scope.spawn(move || {
+                            let res = fetch_intro_db(
+                                client,
+                                &bases.intro_db,
+                                id,
+                                resolved_season,
+                                episode,
+                            );
+                            let _ = tx_idb.send(res);
+                        });
+                    }
+                    drop(tx);
+                    for fetch in rx {
+                        acc.record(fetch);
+                        emit_if_changed(&acc.collected);
+                    }
                 });
-                if let Some(idb) = idb_fetch {
-                    acc.record(idb);
-                }
-                if let Some(ani) = ani_fetch {
-                    acc.record(ani);
-                }
             }
         } else if let (Some(imdb_id), Some(season)) =
             (query.imdb_id.as_deref(), query.season.filter(|&s| s > 0))
@@ -382,6 +422,7 @@ pub fn fetch_segments_with_bases(
                     episode,
                     episode_length,
                 ));
+                emit_if_changed(&acc.collected);
             }
         }
     }

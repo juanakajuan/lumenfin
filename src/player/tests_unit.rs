@@ -877,3 +877,65 @@ fn ipc_data_parses_tracks_and_chapters_including_empty_lists() {
         Some(vec![])
     );
 }
+
+#[test]
+fn subtitle_coordinator_plans_late_batches_respecting_priority_and_user_choice() {
+    use super::subtitles::SubtitleCoordinator;
+    use crate::addon::Subtitle;
+    use std::sync::atomic::AtomicBool;
+
+    let sub = |lang: &str, path: &str| Subtitle {
+        lang: lang.into(),
+        url: Url::parse(&format!("https://subs.example/{path}")).unwrap(),
+    };
+
+    let user_flag = Arc::new(AtomicBool::new(false));
+    let mut coord = SubtitleCoordinator::new("eng", "spa", Arc::clone(&user_flag));
+
+    assert!(coord.on_add_subtitles(vec![sub("fra", "1.srt")]).is_none());
+    let initial = coord
+        .on_file_loaded(&[sub("spa", "2.srt")])
+        .expect("initial batch");
+    assert_eq!(initial.items.len(), 2);
+    assert_eq!(initial.items[0].lang, "spa");
+    assert_eq!(initial.items[0].mode, "select");
+    assert_eq!(initial.items[1].lang, "fra");
+    assert_eq!(initial.items[1].mode, "auto");
+
+    let late_primary = coord
+        .on_add_subtitles(vec![sub("spa", "2.srt"), sub("eng", "3.srt")])
+        .expect("late primary batch");
+    assert_eq!(late_primary.items.len(), 1);
+    assert_eq!(late_primary.items[0].lang, "eng");
+    assert_eq!(late_primary.items[0].mode, "select");
+
+    let duplicate_primary = coord
+        .on_add_subtitles(vec![sub("eng", "4.srt")])
+        .expect("second primary batch");
+    assert_eq!(duplicate_primary.items.len(), 1);
+    assert_eq!(duplicate_primary.items[0].mode, "auto");
+
+    let user_flag2 = Arc::new(AtomicBool::new(false));
+    let mut coord2 = SubtitleCoordinator::new("eng", "spa", Arc::clone(&user_flag2));
+    assert!(coord2.on_file_loaded(&[]).is_none());
+    coord2.mark_user_selected();
+    let after_manual = coord2
+        .on_add_subtitles(vec![sub("eng", "5.srt")])
+        .expect("after manual batch");
+    assert_eq!(after_manual.items[0].mode, "auto");
+
+    let user_flag3 = Arc::new(AtomicBool::new(false));
+    let mut coord3 = SubtitleCoordinator::new("eng", "spa", Arc::clone(&user_flag3));
+    assert!(coord3.on_file_loaded(&[]).is_none());
+    coord3.observe_tracks(&[Track {
+        id: 1,
+        kind: "sub".into(),
+        title: "English".into(),
+        lang: "eng".into(),
+        selected: true,
+    }]);
+    let after_embedded = coord3
+        .on_add_subtitles(vec![sub("eng", "6.srt")])
+        .expect("after embedded batch");
+    assert_eq!(after_embedded.items[0].mode, "auto");
+}

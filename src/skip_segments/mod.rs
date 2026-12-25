@@ -12,10 +12,11 @@ use std::{
 #[cfg(test)]
 pub use chapters::classify_chapter_title;
 pub use chapters::segments_from_chapters;
-pub use providers::fetch_segments;
+pub use providers::fetch_segments_incremental;
 #[cfg(test)]
 pub use providers::{
-    SkipApiBases, fetch_segments_with_bases, parse_ani_skip, parse_intro_db, parse_the_intro_db,
+    SkipApiBases, fetch_segments_incremental_with_bases, fetch_segments_with_bases,
+    parse_ani_skip, parse_intro_db, parse_the_intro_db,
 };
 
 pub const MIN_SEGMENT_DURATION: f64 = 2.0;

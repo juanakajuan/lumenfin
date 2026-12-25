@@ -73,18 +73,21 @@ pub enum Control {
     SetAudioLeveler(AudioLeveler),
     SetAudioChannels(AudioChannels),
     SetStatsTelemetry(bool),
+    AddSubtitles(Vec<crate::addon::Subtitle>),
     Stop,
 }
 
 pub(super) enum ControlAction {
     Ipc(serde_json::Value),
     Telemetry(bool),
+    AddSubtitles(Vec<crate::addon::Subtitle>),
 }
 
 impl Control {
     pub(super) fn into_action(self) -> ControlAction {
         let payload = match self {
             Self::SetStatsTelemetry(enabled) => return ControlAction::Telemetry(enabled),
+            Self::AddSubtitles(subs) => return ControlAction::AddSubtitles(subs),
             Self::VideoViewport(width, height) => json!([
                 "script-message",
                 "lumenfin-viewport",
@@ -178,8 +181,8 @@ impl Control {
     pub(super) fn command(self) -> serde_json::Value {
         match self.into_action() {
             ControlAction::Ipc(value) => value,
-            ControlAction::Telemetry(_) => {
-                panic!("SetStatsTelemetry does not map to a single IPC command")
+            ControlAction::Telemetry(_) | ControlAction::AddSubtitles(_) => {
+                panic!("control does not map to a single IPC command")
             }
         }
     }

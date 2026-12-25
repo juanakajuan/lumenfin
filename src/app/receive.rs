@@ -4,7 +4,7 @@ use super::{
     Session, apply_sync_pull, enrich_stored_meta, handle_sync_push, pull_requires_save,
     should_notify_for_receive,
 };
-use crate::{calendar, details_enrichment, downloads, engine, release_notifications, sync};
+use crate::{calendar, details_enrichment, downloads, engine, player, release_notifications, sync};
 use std::{sync::Arc, thread, time::Instant};
 
 impl Session {
@@ -758,20 +758,35 @@ impl Session {
                 self.maybe_finish_pending_episode();
                 self.start_selected();
             }
-            Message::Subs(g, res) if g == self.streams_generation => {
-                self.screen.waiting_subs = self.screen.waiting_subs.saturating_sub(1);
-                match res {
-                    Ok(v) => {
-                        for sub in v {
+            Message::Subs(g, kind, video_id, res) => match res {
+                Ok(v) => {
+                    if g == self.streams_generation {
+                        for sub in &v {
                             if !self.screen.subtitles.iter().any(|s| s.url == sub.url) {
-                                self.screen.subtitles.push(sub);
+                                self.screen.subtitles.push(sub.clone());
                             }
                         }
                     }
-                    Err(e) => self.screen.errors.push(e),
+                    if self
+                        .playing
+                        .as_ref()
+                        .is_some_and(|e| e.meta.kind == kind && e.video_id == video_id)
+                    {
+                        let mut newly_added = Vec::new();
+                        for sub in v {
+                            if !self.playing_subtitles.iter().any(|s| s.url == sub.url) {
+                                self.playing_subtitles.push(sub.clone());
+                                newly_added.push(sub);
+                            }
+                        }
+                        if !newly_added.is_empty() {
+                            self.send_control(player::Control::AddSubtitles(newly_added));
+                        }
+                    }
                 }
-                self.start_selected();
-            }
+                Err(e) if g == self.streams_generation => self.screen.errors.push(e),
+                Err(_) => {}
+            },
             _ => {}
         }
     }

@@ -44,7 +44,6 @@ impl Session {
         self.screen.subtitles.clear();
         self.screen.errors.clear();
         self.screen.streams_pending = 0;
-        self.screen.waiting_subs = 0;
         self.screen.selected = None;
         self.screen.autoplay_group = None;
         self.screen.details_addon_filter = None;
@@ -525,9 +524,11 @@ impl Session {
         if !query.has_remote_lookup_key() {
             return;
         }
-        self.task(move || {
-            let segments = skip_segments::fetch_segments(&query, 0.0);
-            Message::SkipSegments(playback_gen, segments)
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            skip_segments::fetch_segments_incremental(&query, 0.0, |segments| {
+                let _ = tx.send_blocking(Message::SkipSegments(playback_gen, segments));
+            });
         });
     }
 

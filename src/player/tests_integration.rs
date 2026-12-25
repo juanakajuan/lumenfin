@@ -1452,6 +1452,191 @@ fn mpv_observes_embedded_mkv_chapters() {
     assert!((segments[0].end_time - 3.0).abs() < 0.05);
 }
 
+#[test]
+fn late_add_subtitles_attaches_live_respects_manual_off_and_streams_past_stalled_url() {
+    use crate::addon::Subtitle;
+
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = server.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    let stop_server = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop_server);
+    let release_stall = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let release_srv = Arc::clone(&release_stall);
+
+    let server_thread = thread::spawn(move || {
+        let mut workers = Vec::new();
+        while !stop_flag.load(Ordering::Acquire) {
+            let Ok((mut socket, _)) = server.accept() else {
+                break;
+            };
+            if stop_flag.load(Ordering::Acquire) {
+                break;
+            }
+            let stop_w = Arc::clone(&stop_flag);
+            let rel_w = Arc::clone(&release_srv);
+            workers.push(thread::spawn(move || {
+                let _ = socket.set_read_timeout(Some(Duration::from_secs(2)));
+                let req_lines: Vec<String> = BufReader::new(&socket)
+                    .lines()
+                    .map_while(Result::ok)
+                    .take_while(|line| !line.is_empty())
+                    .collect();
+                let path = req_lines
+                    .first()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or_default();
+                if path == "/stall.vtt" {
+                    let (lock, cvar) = &*rel_w;
+                    let guard = lock.lock().unwrap();
+                    let _ = cvar.wait_timeout_while(guard, Duration::from_secs(10), |done| {
+                        !*done && !stop_w.load(Ordering::Acquire)
+                    });
+                    return;
+                }
+                let body = "WEBVTT\r\n\r\n00:00:00.000 --> 00:00:10.000\r\nHello\r\n";
+                let _ = write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/vtt\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+            }));
+        }
+        for w in workers {
+            let _ = w.join();
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let wav_path = dir.path().join("late_subs.wav");
+    std::fs::write(&wav_path, make_wav_bytes(6)).unwrap();
+    let stream = Stream {
+        binge_group: None,
+        name: "clip".into(),
+        description: String::new(),
+        label: "clip".into(),
+        source: crate::addon::StreamSource::Direct(Url::from_file_path(&wav_path).unwrap()),
+        informational: false,
+        headers: Default::default(),
+        subtitles: vec![],
+    };
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut sent_late = false;
+    let mut saw_selected_eng = false;
+    let mut saw_fast_auto_past_stall = false;
+    let mut sent_at = None;
+    let mut fast_attached_elapsed = None;
+    play(
+        stream.clone(),
+        0.0,
+        PlaybackConfig {
+            language: "eng".into(),
+            ..Default::default()
+        },
+        None,
+        rx,
+        |e| {
+            if let Event::State(state) = &e {
+                if !sent_late {
+                    sent_late = true;
+                    sent_at = Some(Instant::now());
+                    let _ = tx.send(Control::AddSubtitles(vec![
+                        Subtitle {
+                            lang: "eng".into(),
+                            url: Url::parse(&format!("{base_url}/eng.vtt")).unwrap(),
+                        },
+                        Subtitle {
+                            lang: "fra".into(),
+                            url: Url::parse(&format!("{base_url}/stall.vtt")).unwrap(),
+                        },
+                        Subtitle {
+                            lang: "spa".into(),
+                            url: Url::parse(&format!("{base_url}/spa.vtt")).unwrap(),
+                        },
+                    ]));
+                }
+                let has_selected_eng = state
+                    .tracks
+                    .iter()
+                    .any(|t| t.kind == "sub" && t.lang == "eng" && t.selected);
+                let has_spa = state
+                    .tracks
+                    .iter()
+                    .any(|t| t.kind == "sub" && t.lang == "spa");
+                if has_selected_eng {
+                    saw_selected_eng = true;
+                }
+                if has_spa && !saw_fast_auto_past_stall {
+                    saw_fast_auto_past_stall = true;
+                    fast_attached_elapsed = sent_at.map(|t| t.elapsed());
+                }
+                if saw_selected_eng && saw_fast_auto_past_stall {
+                    let _ = tx.send(Control::Stop);
+                }
+            }
+        },
+    );
+    assert!(saw_selected_eng, "late preferred subtitle was not auto-selected");
+    assert!(
+        saw_fast_auto_past_stall,
+        "fast auto subtitle did not attach while sibling URL stalled"
+    );
+    assert!(
+        fast_attached_elapsed.is_some_and(|d| d < Duration::from_secs(3)),
+        "fast auto subtitle waited on stalled sibling: {fast_attached_elapsed:?}"
+    );
+
+    let (tx2, rx2) = std::sync::mpsc::channel();
+    let mut sent_manual_off = false;
+    let mut saw_late_unselected = false;
+    play(
+        stream,
+        0.0,
+        PlaybackConfig {
+            language: "eng".into(),
+            ..Default::default()
+        },
+        None,
+        rx2,
+        |e| {
+            if let Event::State(state) = &e {
+                if !sent_manual_off {
+                    sent_manual_off = true;
+                    let _ = tx2.send(Control::SelectSub(None));
+                    let _ = tx2.send(Control::AddSubtitles(vec![Subtitle {
+                        lang: "eng".into(),
+                        url: Url::parse(&format!("{base_url}/eng2.vtt")).unwrap(),
+                    }]));
+                }
+                if let Some(sub) = state
+                    .tracks
+                    .iter()
+                    .find(|t| t.kind == "sub" && t.lang == "eng")
+                {
+                    assert!(
+                        !sub.selected,
+                        "late subtitle overrode manual SelectSub(None): {state:?}"
+                    );
+                    saw_late_unselected = true;
+                    let _ = tx2.send(Control::Stop);
+                }
+            }
+        },
+    );
+    assert!(
+        saw_late_unselected,
+        "late subtitle was not added to track list after manual off"
+    );
+
+    stop_server.store(true, Ordering::Release);
+    *release_stall.0.lock().unwrap() = true;
+    release_stall.1.notify_all();
+    let _ = std::net::TcpStream::connect(addr);
+    server_thread.join().unwrap();
+}
+
 #[cfg(feature = "live-torbox")]
 mod live {
     use super::*;

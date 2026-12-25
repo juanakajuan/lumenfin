@@ -1,7 +1,7 @@
 use super::{
     Control, ControlAction, Event, PlaybackConfig, PlaybackState, PlayerStats, Track,
     shm::{PipeCounters, embedded_render_mode, native_render_mode},
-    subtitles::{plan_external_subtitles, spawn_headerless_subtitle_loader},
+    subtitles::{SubtitleCoordinator, spawn_subtitle_loader},
 };
 use crate::addon::Stream;
 use serde::Deserialize;
@@ -560,15 +560,38 @@ fn spawn_control_forwarder(
     controls: Receiver<Control>,
     ipc_writer: Arc<Mutex<UnixStream>>,
     session_done: Arc<AtomicBool>,
+    sub_coordinator: Arc<Mutex<SubtitleCoordinator>>,
+    user_selected_sub: Arc<AtomicBool>,
 ) {
     std::thread::spawn(move || {
         while let Ok(command) = controls.recv() {
             if session_done.load(Ordering::Acquire) {
                 break;
             }
+            if matches!(command, Control::SelectSub(_) | Control::Subtitle) {
+                sub_coordinator
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .mark_user_selected();
+            }
             let write_res = match command.into_action() {
                 ControlAction::Telemetry(enabled) => send_stats_telemetry(&ipc_writer, enabled),
                 ControlAction::Ipc(payload) => send(&ipc_writer, payload, None),
+                ControlAction::AddSubtitles(subs) => {
+                    let batch = sub_coordinator
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .on_add_subtitles(subs);
+                    if let Some(batch) = batch {
+                        spawn_subtitle_loader(
+                            batch,
+                            Arc::clone(&ipc_writer),
+                            Arc::clone(&session_done),
+                            Arc::clone(&user_selected_sub),
+                        );
+                    }
+                    Ok(())
+                }
             };
             if write_res.is_err() {
                 break;
@@ -601,18 +624,36 @@ pub(super) fn session(
     let startup_max_request_id =
         send_startup_batch(&ipc_writer, stream_url.as_str(), start, config, &headers)?;
 
-    spawn_control_forwarder(controls, Arc::clone(&ipc_writer), Arc::clone(&session_done));
+    let user_selected_sub = Arc::new(AtomicBool::new(false));
+    let sub_coordinator = Arc::new(Mutex::new(SubtitleCoordinator::new(
+        &config.language,
+        &config.prefs.secondary_sub_language,
+        Arc::clone(&user_selected_sub),
+    )));
 
-    let prefs = &config.prefs;
+    spawn_control_forwarder(
+        controls,
+        Arc::clone(&ipc_writer),
+        Arc::clone(&session_done),
+        Arc::clone(&sub_coordinator),
+        Arc::clone(&user_selected_sub),
+    );
+
     let mut tracker = SessionTracker::new(config, embedded, counters, native_handle);
     let mut reader = BufReader::new(ipc_reader);
     let mut line = String::with_capacity(512);
-    loop {
+    let outcome = loop {
         line.clear();
-        if reader.read_line(&mut line)? == 0 {
-            break;
+        if let Err(err) = reader.read_line(&mut line) {
+            break Err(err);
         }
-        let msg: IpcMessage<'_> = serde_json::from_str(&line)?;
+        if line.is_empty() {
+            break Ok(Event::Error("The player closed unexpectedly.".into()));
+        }
+        let msg: IpcMessage<'_> = match serde_json::from_str(&line) {
+            Ok(msg) => msg,
+            Err(err) => break Err(err.into()),
+        };
         let is_startup_reply = msg
             .request_id
             .is_some_and(|id| (1..=startup_max_request_id).contains(&id));
@@ -620,36 +661,23 @@ pub(super) fn session(
             && is_startup_reply
             && msg.error.as_deref().is_some_and(|e| e != "success")
         {
-            return Ok(Event::Error("mpv rejected the stream settings.".into()));
+            break Ok(Event::Error("mpv rejected the stream settings.".into()));
         }
         match msg.event.as_deref() {
             Some("file-loaded") => {
                 if !tracker.loaded {
                     tracker.loaded = true;
-                    let planned = plan_external_subtitles(
-                        stream,
-                        &config.language,
-                        &prefs.secondary_sub_language,
-                    );
-                    if !planned.is_empty() {
-                        if headers.is_empty() {
-                            let mut guard = ipc_writer.lock().unwrap_or_else(|e| e.into_inner());
-                            let mut writer = BufWriter::new(&mut *guard);
-                            for (url, mode, lang) in planned {
-                                write_command(
-                                    &mut writer,
-                                    json!(["sub-add", url.as_str(), mode, lang, lang]),
-                                    None,
-                                )?;
-                            }
-                            writer.flush()?;
-                        } else {
-                            *sub_temp_dir = spawn_headerless_subtitle_loader(
-                                planned,
-                                Arc::clone(&ipc_writer),
-                                Arc::clone(&session_done),
-                            );
-                        }
+                    let batch = sub_coordinator
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .on_file_loaded(&stream.subtitles);
+                    if let Some(batch) = batch {
+                        spawn_subtitle_loader(
+                            batch,
+                            Arc::clone(&ipc_writer),
+                            Arc::clone(&session_done),
+                            Arc::clone(&user_selected_sub),
+                        );
                     }
                 }
                 emit(Event::State(tracker.state.clone()));
@@ -658,21 +686,31 @@ pub(super) fn session(
             Some("property-change") => {
                 if let Some(prop) = msg.name.as_deref().and_then(ObservedProp::from_mpv_name) {
                     tracker.apply_property_change(prop, msg.data, emit);
+                    if prop == ObservedProp::TrackList {
+                        sub_coordinator
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .observe_tracks(&tracker.state.tracks);
+                    }
                 }
             }
             Some("end-file") => match msg.reason.as_deref() {
-                Some("eof") if tracker.loaded => return Ok(Event::Ended),
+                Some("eof") if tracker.loaded => break Ok(Event::Ended),
                 Some("redirect") => continue,
-                Some("stop" | "quit") => return Ok(Event::Stopped),
+                Some("stop" | "quit") => break Ok(Event::Stopped),
                 _ => {
-                    return Ok(Event::Error(
+                    break Ok(Event::Error(
                         "Playback failed. Try a different stream.".into(),
                     ));
                 }
             },
-            Some("shutdown") => return Ok(Event::Stopped),
+            Some("shutdown") => break Ok(Event::Stopped),
             _ => {}
         }
-    }
-    Ok(Event::Error("The player closed unexpectedly.".into()))
+    };
+    *sub_temp_dir = sub_coordinator
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .temp_dir();
+    outcome
 }

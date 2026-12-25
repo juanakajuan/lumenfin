@@ -389,7 +389,6 @@ impl Session {
         self.screen = screen;
         self.screen.pending = 0;
         self.screen.streams_pending = 0;
-        self.screen.waiting_subs = 0;
         self.screen.selected = None;
         self.input = self.screen.query.clone();
         self.search_state.reset(self.input.len());
@@ -773,7 +772,6 @@ impl Session {
         self.screen.details_addon_filter = None;
         self.screen.torbox_only = false;
         self.screen.streams_pending = 0;
-        self.screen.waiting_subs = 0;
         self.screen.selected = None;
 
         if let Some(path) = &m.local {
@@ -803,9 +801,11 @@ impl Session {
                 self.task(move || Message::Sources(g, provider, a.streams(&kind, &id)));
             }
             if a.supports("subtitles", &m.kind, &video) {
-                self.screen.waiting_subs += 1;
                 let (a, kind, id) = (a.clone(), m.kind.clone(), video.clone());
-                self.task(move || Message::Subs(g, a.subtitles(&kind, &id)));
+                self.task(move || {
+                    let res = a.subtitles(&kind, &id);
+                    Message::Subs(g, kind, id, res)
+                });
             }
         }
     }

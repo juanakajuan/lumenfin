@@ -8,15 +8,10 @@ use serde_json::Value;
 use std::{sync::OnceLock, time::Duration};
 use url::Url;
 
-pub(super) fn fetch(url: &Url) -> Result<Value, String> {
-    static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
-    let client = CLIENT
-        .get_or_init(|| {
-            crate::http::external(Duration::from_secs(90))
-                .map_err(|_| "Cannot start HTTP client".to_owned())
-        })
-        .as_ref()
-        .map_err(Clone::clone)?;
+const ADDON_TIMEOUT: Duration = Duration::from_secs(90);
+const SUBTITLE_ADDON_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn fetch_with_client(client: &Client, url: &Url) -> Result<Value, String> {
     let response = client.get(url.clone()).send().map_err(|e| {
         if e.is_timeout() {
             "Add-on timed out"
@@ -36,6 +31,30 @@ pub(super) fn fetch(url: &Url) -> Result<Value, String> {
         ReadBoundedError::TooLarge => "Add-on response too large".to_owned(),
     })?;
     serde_json::from_slice(&buf).map_err(|_| "Invalid add-on response".into())
+}
+
+pub(super) fn fetch(url: &Url) -> Result<Value, String> {
+    static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+    let client = CLIENT
+        .get_or_init(|| {
+            crate::http::external(ADDON_TIMEOUT)
+                .map_err(|_| "Cannot start HTTP client".to_owned())
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
+    fetch_with_client(client, url)
+}
+
+fn fetch_subtitles(url: &Url) -> Result<Value, String> {
+    static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+    let client = CLIENT
+        .get_or_init(|| {
+            crate::http::external(SUBTITLE_ADDON_TIMEOUT)
+                .map_err(|_| "Cannot start HTTP client".to_owned())
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
+    fetch_with_client(client, url)
 }
 
 pub(super) fn manifest(input: &str) -> Result<Url, String> {
@@ -231,7 +250,7 @@ impl Addon {
     }
 
     pub fn subtitles(&self, kind: &str, id: &str) -> Result<Vec<Subtitle>, String> {
-        let result = fetch(&self.endpoint("subtitles", kind, id, &[])?)?;
+        let result = fetch_subtitles(&self.endpoint("subtitles", kind, id, &[])?)?;
         Ok(result["subtitles"]
             .as_array()
             .ok_or("Missing subtitle list")?
