@@ -4,13 +4,13 @@ Settings, Profiles, and Zoom let a user configure interface language, theme, nav
 
 ## Sub-features
 
-- `settings-sections-and-search` navigates the 8 Settings sections (**Account**, **Interface**, **Player**, **Playback & App**, **Streaming**, **Manage Profiles**, **Shortcuts**, **Help & About**) and filters settings via the inline search box.
-- `settings-nav-style-and-theme` switches **Navigation Style** (**Minimalistic** floating pill bar versus **Standard** top bar and left rail), changes **Theme** (`Monochrome`, `Blueberry`, `Night`, `Ocean`, `Lime`, `Vulcano`, `Paper`), and toggles **Show Spotlight** or **Blur unwatched episode images**.
-- `settings-zoom-and-persistence` adjusts UI scale via `Ctrl+=`, `Ctrl+-`, `Ctrl+0`, or Settings presets (`50%` to `200%` in `10%` steps), and persists both `ui_scale` and `nav_style` across app relaunch.
-- `settings-player-and-streaming` configures subtitle styling, audio leveling, seek seconds, playback speed, **Skip Intro & Recap**, **Auto-Play Next Episode**, **External mpv**, hardware decoding, **Pause on Minimize**, and built-in torrent cache or profile options.
-- `profiles-crud-and-pin` opens **Switch profile** (`Who's watching?`) or **Manage Profiles**, creates/edits/deletes profiles, clones add-ons (`Merge` or `Replace`), and sets or verifies 4-digit PBKDF2 PIN locks including the lock gate.
+- `settings-sections-and-search` navigates the 8 Settings sections (**Account**, **Interface**, **Player**, **Playback & App**, **Streaming**, **Manage Profiles**, **Shortcuts**, **Help & About** including **Copy Details** diagnostics) and filters settings via the inline search box.
+- `settings-nav-style-and-theme` switches **Interface Language** (6 locales: `English`, `Español`, `Français`, `Deutsch`, `Português`, `日本語`), **Navigation Style** (**Minimalistic** floating pill bar versus **Standard** top bar and `84px` left rail), **Theme** (`Monochrome`, `Blueberry`, `Night`, `Ocean`, `Lime`, `Vulcano`, `Paper`), and toggles **Show Spotlight** or **Blur unwatched episode images**.
+- `settings-zoom-and-persistence` adjusts UI scale across `50%`–`200%` in `10%` steps via `Ctrl+=`, `Ctrl+-`, `Ctrl+0`, and the Settings `-`/`+` stepper, or jumps via Settings preset pills (`75%`, `100%`, `125%`, `150%`, `175%`), persisting `ui_scale` and `nav_style` in mode `0600` `profile.json` inside a mode `0700` data directory.
+- `settings-player-and-streaming` configures subtitle styling, audio leveling and channels, seek seconds, playback speed, player clock and debug overlay defaults, **Skip Intro & Recap**, **Auto-Play Next Episode** + Next Video Popup Duration, **External mpv**, hardware decoding, **Pause on Minimize**, **Custom MPV Config**, **Discord Rich Presence** + Application ID, and built-in torrent cache or profile options.
+- `profiles-crud-and-pin` opens **Switch profile** (`Who's watching?`) or **Manage Profiles**, creates/edits/deletes profiles, clones add-ons (`Merge` or `Replace`), configures **Profile Lock Timeout** (`Never`, `5 min`, `15 min`, `30 min`, `1 hour`), and sets or verifies 4-digit PBKDF2 PIN locks including **Lock Now** and the startup lock gate.
 - `shortcuts-modal` opens and closes the Keyboard Shortcuts reference modal via `Ctrl+/`.
-- `account-cloud-sync` signs in or registers against a Cloud Sync worker (supports `https://` or loopback `http://127.0.0.1:<port>`), syncs on demand, manages sessions, exports JSON, clears cloud history, or deletes the account.
+- `account-cloud-sync` configures per-profile Cloud Sync against an `https://` or loopback `http://127.0.0.1:<port>` worker (syncing watch history, custom lists and list items, digital release alerts, and 1–5 star ratings with one-time `ratings_backfilled` backfill), supports sign-in/register, sync on demand, **Change Password**, session management, sanitized `0600` **Export JSON** (works even when signed out), **Clear Cloud History**, and **Delete Account**.
 
 ## How to get to it (user POV)
 
@@ -31,7 +31,7 @@ Preconditions:
 - **Relaunch and confirm settings survive restart.** Run `control-lumenfin relaunch --run-id <run-id>` followed by `control-lumenfin doctor --run-id <run-id>`. Confirm both `zoom-120` and `standard-nav` still match via `wait-profile` and `profile_mode` remains `0o600`.
 - **Reset zoom.** Press `control-lumenfin key --run-id <run-id> --wait 0.4 ctrl+0` and confirm with `control-lumenfin wait-profile --run-id <run-id> --check zoom-reset`.
 - **Shortcuts modal.** Press `control-lumenfin key --run-id <run-id> --wait 0.4 ctrl+slash`, capture `shortcuts-modal.png`, and close with `control-lumenfin key --run-id <run-id> --wait 0.3 Escape`.
-- **Create a secondary profile.** Open Settings (`6`), click **Manage Profiles** in the left sidebar (inspect `settings-interface.png` for the sidebar row), click **Add Profile**, type `"Guest"` and submit (`Return`). Confirm `len(data.get("profiles", [])) >= 2` via `control-lumenfin wait-profile --run-id <run-id> --expr 'any(p.get("name") == "Guest" for p in data.get("profiles", []))'` and capture `profiles-created.png`.
+- **Create a secondary profile.** Open Settings (`6`), click **Manage Profiles** in the left sidebar (inspect `settings-standard-nav.png` — not `settings-interface.png` — because **Standard** nav shifts the sidebar right by `84px`, to around `194 550`), click **+ Add Profile** (around `1078 104`), type `"Guest"` and submit (`Return`). Confirm `Guest` appears via `control-lumenfin wait-profile --run-id <run-id> --expr 'any(p.get("name") == "Guest" for p in data.get("profiles", []))'` and capture `profiles-created.png`.
 
 ## Gotchas
 

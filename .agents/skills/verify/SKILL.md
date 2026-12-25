@@ -164,7 +164,7 @@ Both scripts in `.agents/skills/verify/scripts/` are executable directly:
   - `cleanup [--run-id <id>]`
 - `.agents/skills/verify/scripts/fixture-server.py` — local HTTP/1.1 Stremio add-on, byte-range MP4, WebVTT subtitle, artwork PNG, and skip-segment fixture server. Launched automatically by `control-lumenfin launch`, or standalone via:
   - `python3 .agents/skills/verify/scripts/fixture-server.py --clip <clip.mp4> --log <requests.jsonl> --state <state.json>`
-  - Serves `Lumenfin Fixture` (`/stremio/fixture/manifest.json`: movies `The Matrix` `tt0133093` and `Interstellar` `tt0816692`; series `Breaking Bad` `tt0903747` with `S01E01` airing today and `S01E02` airing tomorrow), `Fixture Nightly` (`/stremio/extra/manifest.json`), `/resolve` (requires `X-Fixture: ok`, redirects `302` to `/clip.mp4`), `/clip.mp4` (supports `Range` `206`), `/demo.vtt` (returns `403` if `X-Fixture` leaks), `/segments` (returns `0.5s` to `5.5s` intro for `tt0903747` S01E01), and `/health`.
+  - Serves `Lumenfin Fixture` (`/stremio/fixture/manifest.json`, `idPrefixes: ["tt", "lf-"]`: movies `The Matrix` `tt0133093` and `Interstellar` `tt0816692`; series `Breaking Bad` `tt0903747` and `Fixture Chronicles` `lf-cal-01`, each with `S01E01` airing today and `S01E02` airing tomorrow — `lf-cal-01` bypasses live Cinemeta `/meta/` interception for deterministic Calendar checks), `Fixture Nightly` (`/stremio/extra/manifest.json`), `/resolve` (requires `X-Fixture: ok`, redirects `302` to `/clip.mp4`), `/clip.mp4` (supports `Range` `206`), `/demo.vtt` (returns `403` if `X-Fixture` leaks), `/segments` (returns `0.5s` to `5.5s` intro for `tt0903747` S01E01), and `/health`.
 
 ## Feature map
 

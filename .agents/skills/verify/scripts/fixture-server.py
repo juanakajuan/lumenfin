@@ -209,7 +209,44 @@ class FixtureContext:
                         "thumbnail": f"{base}/art/breakingbad-bg.png",
                     },
                 ],
-            }
+            },
+            {
+                "id": "lf-cal-01",
+                "type": "series",
+                "name": "Fixture Chronicles",
+                "poster": f"{base}/art/breakingbad-poster.png",
+                "background": f"{base}/art/breakingbad-bg.png",
+                "description": (
+                    "Deterministic calendar verification series using the lf- prefix so "
+                    "live Cinemeta never intercepts its air dates."
+                ),
+                "releaseInfo": str(today.year),
+                "imdbRating": "8.8",
+                "runtime": "45 min",
+                "genres": ["Drama", "Crime"],
+                "cast": ["Fixture Lead"],
+                "director": ["Fixture Director"],
+                "videos": [
+                    {
+                        "id": "lf-cal-01:1:1",
+                        "title": "Day One",
+                        "season": 1,
+                        "episode": 1,
+                        "released": f"{today.isoformat()}T20:00:00.000Z",
+                        "description": "Episode airing today for Calendar verification.",
+                        "thumbnail": f"{base}/art/breakingbad-bg.png",
+                    },
+                    {
+                        "id": "lf-cal-01:1:2",
+                        "title": "Day Two",
+                        "season": 1,
+                        "episode": 2,
+                        "released": f"{tomorrow.isoformat()}T20:00:00.000Z",
+                        "description": "Episode airing tomorrow for Upcoming verification.",
+                        "thumbnail": f"{base}/art/breakingbad-bg.png",
+                    },
+                ],
+            },
         ]
 
     def filter_catalog(
@@ -314,7 +351,7 @@ def make_handler(ctx: FixtureContext) -> type[BaseHTTPRequestHandler]:
 
         def _dispatch(self, head_only: bool) -> None:
             parsed_url = urllib.parse.urlsplit(self.path)
-            path = parsed_url.path
+            path = urllib.parse.unquote(parsed_url.path)
             query = urllib.parse.parse_qs(parsed_url.query)
             base = ctx.base_url
 
@@ -382,7 +419,7 @@ def make_handler(ctx: FixtureContext) -> type[BaseHTTPRequestHandler]:
                         "name": "Lumenfin Fixture",
                         "description": "Local deterministic catalog, metadata, stream, and subtitle add-on",
                         "types": ["movie", "series"],
-                        "idPrefixes": ["tt"],
+                        "idPrefixes": ["tt", "lf-"],
                         "resources": ["catalog", "meta", "stream", "subtitles"],
                         "catalogs": [
                             {
@@ -517,6 +554,8 @@ def make_handler(ctx: FixtureContext) -> type[BaseHTTPRequestHandler]:
             if path in (
                 "/stremio/fixture/stream/series/tt0903747:1:1.json",
                 "/stremio/fixture/stream/series/tt0903747:1:2.json",
+                "/stremio/fixture/stream/series/lf-cal-01:1:1.json",
+                "/stremio/fixture/stream/series/lf-cal-01:1:2.json",
             ):
                 ep = path.rsplit(":", 1)[1].removesuffix(".json")
                 self._send_json(

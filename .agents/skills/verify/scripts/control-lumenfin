@@ -962,11 +962,22 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 else []
             )
             history = data.get("history", [])
+            ratings_raw = data.get("ratings", {})
+            active_ratings_count = (
+                sum(
+                    1
+                    for v in ratings_raw.values()
+                    if isinstance(v, dict) and v.get("stars") is not None
+                )
+                if isinstance(ratings_raw, dict)
+                else 0
+            )
             checks["profile_summary"] = {
                 "addons": [a.get("name") for a in addons] if isinstance(addons, list) else [],
                 "library_count": len(library) if isinstance(library, list) else 0,
                 "list_item_count": len(active_list_items),
                 "history_count": len(history) if isinstance(history, list) else 0,
+                "ratings_count": active_ratings_count,
                 "ui_scale": data.get("ui_scale"),
                 "nav_style": data.get("nav_style"),
             }
@@ -1126,6 +1137,19 @@ def cmd_profile(args: argparse.Namespace) -> int:
         for item in data.get("custom_lists", [])
         if isinstance(item, dict) and not item.get("removed", False)
     ]
+    ratings_raw = data.get("ratings", {})
+    ratings_summary = (
+        {
+            key: {
+                "stars": val.get("stars"),
+                "rated_at_ms": val.get("rated_at_ms"),
+            }
+            for key, val in sorted(ratings_raw.items())
+            if isinstance(val, dict)
+        }
+        if isinstance(ratings_raw, dict)
+        else {}
+    )
     summary = {
         "path": str(profile_path),
         "mode": mode,
@@ -1136,6 +1160,7 @@ def cmd_profile(args: argparse.Namespace) -> int:
         ],
         "list_items": active_list_items,
         "custom_lists": custom_lists,
+        "ratings": ratings_summary,
         "saved_metas_count": len(data.get("saved_metas", {}))
         if isinstance(data.get("saved_metas"), dict)
         else 0,
