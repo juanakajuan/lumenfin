@@ -620,35 +620,26 @@ impl Session {
                         .child(icons::icon(icons::CAST, 13., cha(FG_PRIMARY)))
                         .child(device.name.clone())
                         .on_click(cx.listener(move |s, _, _, cx| {
-                            let resolved = match &source_owned {
-                                StreamSource::Direct(url) => url.clone(),
+                            match &source_owned {
+                                StreamSource::Direct(url) => {
+                                    s.cast_to_device(dev_owned.clone(), url.clone());
+                                }
                                 StreamSource::Torrent {
                                     info_hash,
                                     file_idx,
                                     trackers,
                                     file_filters,
                                 } => {
-                                    if let Some(eng) = s.engine.as_ref() {
-                                        eng.url_for_torrent(
-                                            info_hash,
-                                            *file_idx,
-                                            trackers,
-                                            file_filters,
-                                        )
-                                    } else {
-                                        let reason =
-                                            s.engine_stats.error.clone().unwrap_or_else(|| {
-                                                "Built-in streaming engine is still starting."
-                                                    .into()
-                                            });
-                                        s.show_toast(reason);
-                                        cx.notify();
-                                        return;
-                                    }
+                                    s.cast_torrent_stream(
+                                        dev_owned.clone(),
+                                        info_hash.clone(),
+                                        *file_idx,
+                                        trackers.clone(),
+                                        file_filters.clone(),
+                                    );
                                 }
                                 StreamSource::External(_) => return,
                             };
-                            s.cast_to_device(dev_owned.clone(), resolved);
                             cx.notify();
                         }))
                         .tip(format!("Cast top stream to {}", device.name)),

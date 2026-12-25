@@ -118,6 +118,7 @@ impl Session {
             store::WatchLaterTransition::None => {}
         }
         self.card_context_menu = None;
+        self.pending_engine_action = None;
         self.sync_discord_presence();
         self.sync_mpris();
         finished
