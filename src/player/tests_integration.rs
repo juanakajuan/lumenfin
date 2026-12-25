@@ -848,18 +848,18 @@ fn shm_file_is_unlinked_during_and_after_embedded_playback() {
     let ipc_reader = ipc.try_clone().unwrap();
     let ipc_writer = Arc::new(Mutex::new(ipc));
     let session_done = Arc::new(AtomicBool::new(false));
-    let mut sub_temp_dir = None;
+    let sub_temp_dirs = Arc::new(Mutex::new(Vec::new()));
     let outcome = session(
         SessionRuntime {
             ipc_reader,
             ipc_writer: Arc::clone(&ipc_writer),
             session_done: Arc::clone(&session_done),
+            sub_temp_dirs: Arc::clone(&sub_temp_dirs),
             controls: std::sync::mpsc::channel().1,
             embedded: true,
             counters,
             native_handle: None,
         },
-        &mut sub_temp_dir,
         &stream,
         0.0,
         &PlaybackConfig::default(),
@@ -869,7 +869,7 @@ fn shm_file_is_unlinked_during_and_after_embedded_playback() {
     .unwrap();
     session_done.store(true, Ordering::Release);
     let exit_status = shutdown_child(&mut child, &ipc_writer);
-    drop(sub_temp_dir);
+    drop(sub_temp_dirs);
     reader_thread.join().unwrap();
 
     assert_eq!(outcome, Event::Ended);

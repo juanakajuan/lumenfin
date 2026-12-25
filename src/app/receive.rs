@@ -4,7 +4,7 @@ use super::{
     Session, apply_sync_pull, enrich_stored_meta, handle_sync_push, pull_requires_save,
     should_notify_for_receive,
 };
-use crate::{calendar, details_enrichment, downloads, engine, release_notifications, sync};
+use crate::{addon, calendar, details_enrichment, downloads, engine, player, release_notifications, sync};
 use std::{sync::Arc, thread, time::Instant};
 
 impl Session {
@@ -537,6 +537,7 @@ impl Session {
                     Ok(addon) => {
                         let was_installed = self.data.addons.iter().any(|a| a.url == addon.url);
                         let name = addon.name.clone();
+                        addon::reset_addon_state(addon.url.as_str());
                         self.data.install(addon);
                         self.calendar_fetched = false;
                         self.hydrated_cw_meta.clear();
@@ -758,19 +759,38 @@ impl Session {
                 self.maybe_finish_pending_episode();
                 self.start_selected();
             }
-            Message::Subs(g, res) if g == self.streams_generation => {
-                self.screen.waiting_subs = self.screen.waiting_subs.saturating_sub(1);
-                match res {
-                    Ok(v) => {
-                        for sub in v {
-                            if !self.screen.subtitles.iter().any(|s| s.url == sub.url) {
-                                self.screen.subtitles.push(sub);
+            Message::Subs(g, video_id, res) => {
+                if g == self.streams_generation {
+                    self.screen.waiting_subs = self.screen.waiting_subs.saturating_sub(1);
+                    match &res {
+                        Ok(v) => {
+                            for sub in v {
+                                if !self.screen.subtitles.iter().any(|s| s.url == sub.url) {
+                                    self.screen.subtitles.push(sub.clone());
+                                }
                             }
                         }
+                        Err(e) => self.screen.errors.push(e.clone()),
                     }
-                    Err(e) => self.screen.errors.push(e),
+                    self.start_selected();
                 }
-                self.start_selected();
+                if let Ok(incoming) = res
+                    && self
+                        .playing
+                        .as_ref()
+                        .is_some_and(|entry| entry.video_id == video_id)
+                {
+                    let mut newly_added = Vec::new();
+                    for sub in incoming {
+                        if !self.playing_subtitles.iter().any(|s| s.url == sub.url) {
+                            self.playing_subtitles.push(sub.clone());
+                            newly_added.push(sub);
+                        }
+                    }
+                    if !newly_added.is_empty() {
+                        self.send_control(player::Control::AddSubtitles(newly_added));
+                    }
+                }
             }
             _ => {}
         }

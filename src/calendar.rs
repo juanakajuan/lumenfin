@@ -12,7 +12,7 @@ use std::{
 };
 
 const MAX_SERIES_FETCH: usize = 40;
-const FETCH_WORKERS: usize = 4;
+const FETCH_WORKERS: usize = 20;
 
 #[derive(Clone, Default)]
 pub struct CalendarFetchReport {
@@ -241,17 +241,34 @@ pub fn send_desktop_notification(summary: &str, body: &str) {
         .spawn();
 }
 
-fn fetch_series_meta(addons: &[Addon], kind: &str, id: &str) -> Option<Meta> {
-    addons
-        .iter()
-        .filter(|addon| addon.supports("meta", kind, id))
-        .find_map(|addon| addon.meta(kind, id).ok())
+fn fetch_series_meta(
+    addons: &[Addon],
+    kind: &str,
+    id: &str,
+    force_refresh: bool,
+) -> Option<Meta> {
+    let result = if force_refresh {
+        crate::addon::fetch_meta_from_addons_fresh(addons, kind, id)
+    } else {
+        crate::addon::fetch_meta_from_addons(addons, kind, id)
+    };
+    result
+        .ok()
         .filter(|meta| meta.kind == kind && meta.id == id)
 }
 
+#[cfg(test)]
 pub fn fetch_library_series_metas_report(
     library: &[Meta],
     addons: &[Addon],
+) -> CalendarFetchReport {
+    fetch_library_series_metas_report_with_options(library, addons, false)
+}
+
+pub fn fetch_library_series_metas_report_with_options(
+    library: &[Meta],
+    addons: &[Addon],
+    force_refresh: bool,
 ) -> CalendarFetchReport {
     let mut seen = HashSet::new();
     let targets: Vec<(String, String)> = library
@@ -275,7 +292,8 @@ pub fn fetch_library_series_metas_report(
     }
 
     let outcomes = parallel_map_bounded(&targets, FETCH_WORKERS, |(kind, id)| {
-        fetch_series_meta(addons, kind, id).map(|meta| (meta.kind, meta.id, meta.videos))
+        fetch_series_meta(addons, kind, id, force_refresh)
+            .map(|meta| (meta.kind, meta.id, meta.videos))
     });
     let mut updated = Vec::new();
     let mut failed = 0usize;

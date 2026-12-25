@@ -555,3 +555,166 @@ fn dual_imdb_and_mal_query_uses_known_mal_id_without_arm_lookup() {
     assert_eq!(hits.load(Ordering::SeqCst), 3);
     handle.join().unwrap();
 }
+
+fn spawn_delayed_mock_server(
+    expected_requests: usize,
+    handler: impl Fn(&str) -> (Duration, u16, String) + Send + Sync + 'static,
+) -> (String, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handler = Arc::new(handler);
+
+    let handle = thread::spawn(move || {
+        let mut workers = Vec::new();
+        for _ in 0..expected_requests {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let handler = Arc::clone(&handler);
+            workers.push(thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let target = req
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let (delay, status, body) = handler(target);
+                if !delay.is_zero() {
+                    thread::sleep(delay);
+                }
+                let reason = if status == 200 { "OK" } else { "Not Found" };
+                let resp = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }));
+        }
+        for w in workers {
+            let _ = w.join();
+        }
+    });
+    (format!("http://{addr}"), handle)
+}
+
+#[test]
+fn streaming_skip_segments_emits_fast_provider_without_waiting_for_straggler() {
+    let (base, handle) = spawn_delayed_mock_server(2, |target| {
+        if target.starts_with("/segments?") {
+            (
+                Duration::from_millis(10),
+                200,
+                r#"{"intro":{"start_sec":10,"end_sec":95}}"#.to_owned(),
+            )
+        } else if target.starts_with("/v2/media?") {
+            (
+                Duration::from_millis(700),
+                200,
+                r#"{"recap":[{"start_ms":0,"end_ms":9000}]}"#.to_owned(),
+            )
+        } else {
+            (Duration::ZERO, 404, "{}".to_owned())
+        }
+    });
+
+    let client = crate::http::external(Duration::from_secs(3)).unwrap();
+    let bases = SkipApiBases {
+        intro_db: base.clone(),
+        the_intro_db: base.clone(),
+        ani_skip: base.clone(),
+        arm: base,
+    };
+    let query = SkipLookupQuery::parse(
+        "tt7770001",
+        "series",
+        Some("tt7770001:1:1"),
+        Some(1),
+        Some(1),
+    );
+
+    let started = Instant::now();
+    let mut updates: Vec<(Duration, Vec<SkipSegment>)> = Vec::new();
+    let final_segments =
+        fetch_segments_streaming_with_bases(&client, &bases, &query, 1440.0, |segments| {
+            updates.push((started.elapsed(), segments));
+        });
+
+    assert_eq!(updates.len(), 2);
+    assert!(
+        updates[0].0 < Duration::from_millis(300),
+        "first skip update waited for straggler: {:?}",
+        updates[0].0
+    );
+    assert_eq!(updates[0].1.len(), 1);
+    assert_eq!(updates[0].1[0].kind, SkipSegmentKind::Intro);
+    assert_eq!(updates[0].1[0].source, SkipSegmentSource::IntroDb);
+
+    assert_eq!(final_segments.len(), 2);
+    assert_eq!(final_segments[0].kind, SkipSegmentKind::Recap);
+    assert_eq!(final_segments[0].source, SkipSegmentSource::TheIntroDb);
+    assert_eq!(final_segments[1].kind, SkipSegmentKind::Intro);
+    assert_eq!(final_segments[1].source, SkipSegmentSource::IntroDb);
+    handle.join().unwrap();
+}
+
+#[test]
+fn streaming_skip_segments_starts_arm_aniskip_when_sibling_stalls() {
+    let (base, handle) = spawn_delayed_mock_server(4, |target| {
+        if target.starts_with("/segments?") {
+            (Duration::from_millis(10), 404, "{}".to_owned())
+        } else if target.starts_with("/v2/media?") {
+            (Duration::from_millis(800), 404, "{}".to_owned())
+        } else if target.starts_with("/api/v2/imdb?id=tt7770002") {
+            (
+                Duration::from_millis(10),
+                200,
+                r#"[{"media":"TV","myanimelist":42424,"thetvdb-season":1}]"#.to_owned(),
+            )
+        } else if target.starts_with("/v2/skip-times/42424/1?") {
+            (
+                Duration::from_millis(10),
+                200,
+                r#"{"found":true,"results":[{"interval":{"startTime":25.0,"endTime":115.0},"skipType":"op"}]}"#
+                    .to_owned(),
+            )
+        } else {
+            (Duration::ZERO, 404, "{}".to_owned())
+        }
+    });
+
+    let client = crate::http::external(Duration::from_secs(3)).unwrap();
+    let bases = SkipApiBases {
+        intro_db: base.clone(),
+        the_intro_db: base.clone(),
+        ani_skip: base.clone(),
+        arm: base,
+    };
+    let query = SkipLookupQuery::parse(
+        "tt7770002",
+        "series",
+        Some("tt7770002:1:1"),
+        Some(1),
+        Some(1),
+    );
+
+    let started = Instant::now();
+    let mut first_delivery: Option<(Duration, Vec<SkipSegment>)> = None;
+    let final_segments =
+        fetch_segments_streaming_with_bases(&client, &bases, &query, 1440.0, |segments| {
+            if first_delivery.is_none() {
+                first_delivery = Some((started.elapsed(), segments));
+            }
+        });
+
+    let (elapsed, segments) = first_delivery.expect("expected AniSkip fallback update");
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "fallback waited for stalled sibling: {elapsed:?}"
+    );
+    assert_eq!(segments.len(), 1);
+    assert_eq!(segments[0].source, SkipSegmentSource::AniSkip);
+    assert_eq!(final_segments, segments);
+    handle.join().unwrap();
+}

@@ -1,7 +1,7 @@
 use super::{
     Control, ControlAction, Event, PlaybackConfig, PlaybackState, PlayerStats, Track,
     shm::{PipeCounters, embedded_render_mode, native_render_mode},
-    subtitles::{plan_external_subtitles, spawn_headerless_subtitle_loader},
+    subtitles::SubtitleAttachmentManager,
 };
 use crate::addon::Stream;
 use serde::Deserialize;
@@ -295,6 +295,7 @@ pub(super) struct SessionRuntime {
     pub(super) ipc_reader: UnixStream,
     pub(super) ipc_writer: Arc<Mutex<UnixStream>>,
     pub(super) session_done: Arc<AtomicBool>,
+    pub(super) sub_temp_dirs: Arc<Mutex<Vec<Arc<tempfile::TempDir>>>>,
     pub(super) controls: Receiver<Control>,
     pub(super) embedded: bool,
     pub(super) counters: Arc<PipeCounters>,
@@ -560,14 +561,26 @@ fn spawn_control_forwarder(
     controls: Receiver<Control>,
     ipc_writer: Arc<Mutex<UnixStream>>,
     session_done: Arc<AtomicBool>,
+    subtitles: Arc<Mutex<SubtitleAttachmentManager>>,
+    sub_temp_dirs: Arc<Mutex<Vec<Arc<tempfile::TempDir>>>>,
 ) {
     std::thread::spawn(move || {
         while let Ok(command) = controls.recv() {
             if session_done.load(Ordering::Acquire) {
                 break;
             }
+            if matches!(command, Control::SelectSub(_) | Control::Subtitle) {
+                subtitles
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .mark_user_selected_sub();
+            }
             let write_res = match command.into_action() {
                 ControlAction::Telemetry(enabled) => send_stats_telemetry(&ipc_writer, enabled),
+                ControlAction::AddSubtitles(incoming) => subtitles
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .on_late_subtitles(incoming, &ipc_writer, &session_done, &sub_temp_dirs),
                 ControlAction::Ipc(payload) => send(&ipc_writer, payload, None),
             };
             if write_res.is_err() {
@@ -579,7 +592,6 @@ fn spawn_control_forwarder(
 
 pub(super) fn session(
     runtime: SessionRuntime,
-    sub_temp_dir: &mut Option<Arc<tempfile::TempDir>>,
     stream: &Stream,
     start: f64,
     config: &PlaybackConfig,
@@ -590,6 +602,7 @@ pub(super) fn session(
         ipc_reader,
         ipc_writer,
         session_done,
+        sub_temp_dirs,
         controls,
         embedded,
         counters,
@@ -601,9 +614,20 @@ pub(super) fn session(
     let startup_max_request_id =
         send_startup_batch(&ipc_writer, stream_url.as_str(), start, config, &headers)?;
 
-    spawn_control_forwarder(controls, Arc::clone(&ipc_writer), Arc::clone(&session_done));
-
     let prefs = &config.prefs;
+    let subtitles = Arc::new(Mutex::new(SubtitleAttachmentManager::new(
+        !headers.is_empty(),
+        &config.language,
+        &prefs.secondary_sub_language,
+    )));
+    spawn_control_forwarder(
+        controls,
+        Arc::clone(&ipc_writer),
+        Arc::clone(&session_done),
+        Arc::clone(&subtitles),
+        Arc::clone(&sub_temp_dirs),
+    );
+
     let mut tracker = SessionTracker::new(config, embedded, counters, native_handle);
     let mut reader = BufReader::new(ipc_reader);
     let mut line = String::with_capacity(512);
@@ -626,31 +650,15 @@ pub(super) fn session(
             Some("file-loaded") => {
                 if !tracker.loaded {
                     tracker.loaded = true;
-                    let planned = plan_external_subtitles(
-                        stream,
-                        &config.language,
-                        &prefs.secondary_sub_language,
-                    );
-                    if !planned.is_empty() {
-                        if headers.is_empty() {
-                            let mut guard = ipc_writer.lock().unwrap_or_else(|e| e.into_inner());
-                            let mut writer = BufWriter::new(&mut *guard);
-                            for (url, mode, lang) in planned {
-                                write_command(
-                                    &mut writer,
-                                    json!(["sub-add", url.as_str(), mode, lang, lang]),
-                                    None,
-                                )?;
-                            }
-                            writer.flush()?;
-                        } else {
-                            *sub_temp_dir = spawn_headerless_subtitle_loader(
-                                planned,
-                                Arc::clone(&ipc_writer),
-                                Arc::clone(&session_done),
-                            );
-                        }
-                    }
+                    subtitles
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .on_file_loaded(
+                            &stream.subtitles,
+                            &ipc_writer,
+                            &session_done,
+                            &sub_temp_dirs,
+                        )?;
                 }
                 emit(Event::State(tracker.state.clone()));
             }

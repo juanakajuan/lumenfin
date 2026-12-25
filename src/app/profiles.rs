@@ -3,7 +3,7 @@ use super::{
     PinSetupMode, ProfileFormState, Session, SettingsSection, WatchlistView,
     resolve_watchlist_view, submit_create_list_action,
 };
-use crate::{addon::Meta, profiles, sync};
+use crate::{addon::{self, Meta}, profiles, sync};
 use std::time::Instant;
 
 impl Session {
@@ -143,6 +143,7 @@ impl Session {
     }
 
     fn sync_runtime_from_active_profile(&mut self) {
+        addon::invalidate_cache();
         self.sync_generation = self.sync_generation.wrapping_add(1);
         self.calendar_generation = self.calendar_generation.wrapping_add(1);
         self.release_check_generation = self.release_check_generation.wrapping_add(1);
@@ -629,6 +630,7 @@ impl Session {
             .unwrap_or_else(|| "profile".into());
         match self.data.clone_addons(&active_id, &target_id, mode) {
             Ok(result) => {
+                addon::invalidate_cache();
                 self.save();
                 self.close_modal();
                 let msg = match mode {
