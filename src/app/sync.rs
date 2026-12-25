@@ -39,15 +39,57 @@ pub(super) fn apply_sync_pull(
     summary
 }
 
-pub(super) fn handle_sync_push(data: &mut Data, result: Result<(), String>) -> String {
+fn ack_for_progress_records(
+    dirty: &sync::SyncDirtyState,
+    records: &[sync::ProgressRecord],
+) -> sync::PushAck {
+    let mut ack = sync::PushAck::default();
+    for record in records {
+        let key = sync::progress_dirty_key(&record.kind, &record.video_id);
+        if let Some(&seq) = dirty.progress.get(&key) {
+            ack.progress.push((key.clone(), seq));
+        }
+        if let Some(pending) = dirty.progress_overrides.get(&key) {
+            ack.progress_overrides.push((key, pending.seq));
+        }
+    }
+    ack
+}
+
+pub(super) fn apply_sync_push_ack(
+    data: &mut Data,
+    ack: &sync::PushAck,
+    followup_full_push: bool,
+) -> bool {
+    let Some(account) = &mut data.sync_account else {
+        return false;
+    };
+    let mut changed = account.dirty.ack(ack);
+    if ack.mark_initialized && !account.dirty_initialized {
+        account.dirty_initialized = true;
+        changed = true;
+    }
+    if followup_full_push && !account.dirty.full_push {
+        account.dirty.mark_full_push();
+        changed = true;
+    }
+    changed
+}
+
+pub(super) fn handle_sync_push(
+    data: &mut Data,
+    result: Result<(), String>,
+    ack: &sync::PushAck,
+) -> (String, bool) {
     match result {
         Ok(_) => {
+            let dirty_changed = apply_sync_push_ack(data, ack, false);
             if let Some(account) = &mut data.sync_account {
                 account.last_synced_at_ms = chrono::Utc::now().timestamp_millis();
             }
-            "Synced".into()
+            ("Synced".into(), dirty_changed)
         }
-        Err(err) => err,
+        Err(err) => (err, false),
     }
 }
 
@@ -267,8 +309,9 @@ impl Session {
         let Some(account) = self.data.sync_account.clone() else {
             return;
         };
-        let payload = sync::build_push_payload(&self.data);
+        let (payload, ack) = sync::build_sync_push_payload(&self.data, &account);
         let cursor = account.pull_cursor();
+        let account_cursor = account.cursor;
         self.sync_generation = self.sync_generation.wrapping_add(1);
         let g = self.sync_generation;
         self.sync_busy = true;
@@ -280,11 +323,18 @@ impl Session {
                 if cursor == 0 {
                     let initial = sync::pull_since(&account, 0)?;
                     if initial.cursor != 0 || payload.is_empty() {
-                        let followup = !payload.is_empty()
-                            || (initial.lists.is_empty()
-                                && initial.list_items.is_empty()
-                                && !initial.library.is_empty());
-                        return Ok((initial, 0, followup));
+                        let legacy_migrated = initial.lists.is_empty()
+                            && initial.list_items.is_empty()
+                            && !initial.library.is_empty();
+                        let followup = !payload.is_empty() || legacy_migrated;
+                        let followup_full_push =
+                            legacy_migrated || (account_cursor == 0 && !payload.is_empty());
+                        let result_ack = if followup {
+                            sync::PushAck::default()
+                        } else {
+                            ack
+                        };
+                        return Ok((initial, 0, followup, followup_full_push, result_ack));
                     }
                 }
                 let pushed = if payload.is_empty() {
@@ -298,60 +348,53 @@ impl Session {
                         + result.applied_release_notifications
                         + result.applied_ratings
                 };
-                Ok((sync::pull_since(&account, cursor)?, pushed, false))
+                Ok((sync::pull_since(&account, cursor)?, pushed, false, false, ack))
             })();
             Message::SyncFull(g, silent, result)
         });
     }
 
-    fn push_changes(&mut self, build: impl FnOnce(&Data) -> sync::PushPayload) {
+    fn push_changes(
+        &mut self,
+        build: impl FnOnce(&Data, &sync::SyncDirtyState) -> (sync::PushPayload, sync::PushAck),
+    ) {
         let Some(account) = self.data.sync_account.clone() else {
             return;
         };
-        if account.cursor == 0 {
+        if account.cursor == 0 || account.dirty.full_push {
             self.sync_now(true);
             return;
         }
-        let payload = build(&self.data);
+        let (payload, ack) = build(&self.data, &account.dirty);
         if !payload.is_empty() {
-            self.send_batch(account, payload);
+            self.send_batch(account, payload, ack);
         }
     }
 
-    fn send_batch(&self, account: sync::SyncAccount, payload: sync::PushPayload) {
+    fn send_batch(
+        &self,
+        account: sync::SyncAccount,
+        payload: sync::PushPayload,
+        ack: sync::PushAck,
+    ) {
         let g = self.sync_generation;
-        self.task(move || Message::SyncPushed(g, sync::push_batch(&account, &payload).map(drop)));
-    }
-
-    pub fn sync_lists_now(&mut self) {
-        self.push_changes(|data| {
-            let (lists, list_items) = sync::build_lists_push_payload(data);
-            sync::PushPayload {
-                lists,
-                list_items,
-                ..Default::default()
-            }
+        self.task(move || {
+            Message::SyncPushed(g, sync::push_batch(&account, &payload).map(drop), ack)
         });
     }
 
+    pub fn sync_lists_now(&mut self) {
+        self.push_changes(sync::build_dirty_lists_push_payload);
+    }
+
     pub fn sync_release_notifications_now(&mut self, include_lists: bool) {
-        self.push_changes(|data| {
-            let mut payload = sync::PushPayload {
-                release_notifications: sync::build_release_notifications_push_payload(data),
-                ..Default::default()
-            };
-            if include_lists {
-                (payload.lists, payload.list_items) = sync::build_lists_push_payload(data);
-            }
-            payload
+        self.push_changes(|data, dirty| {
+            sync::build_dirty_release_notifications_push_payload(data, dirty, include_lists)
         });
     }
 
     pub fn sync_ratings_now(&mut self) {
-        self.push_changes(|data| sync::PushPayload {
-            ratings: sync::build_ratings_push_payload(data),
-            ..Default::default()
-        });
+        self.push_changes(sync::build_dirty_ratings_push_payload);
     }
 
     pub fn sync_pull_background(&mut self) {
@@ -379,9 +422,12 @@ impl Session {
         let Some(account) = self.data.sync_account.clone() else {
             return;
         };
+        let ack = ack_for_progress_records(&account.dirty, std::slice::from_ref(&record));
         let g = self.sync_generation;
         self.last_sync_push_at = Some(Instant::now());
-        self.task(move || Message::SyncPushed(g, sync::push_progress(&account, &record).map(drop)));
+        self.task(move || {
+            Message::SyncPushed(g, sync::push_progress(&account, &record).map(drop), ack)
+        });
     }
 
     pub fn push_records_to_sync(&mut self, records: Vec<sync::ProgressRecord>) {
@@ -397,6 +443,7 @@ impl Session {
         let Some(account) = self.data.sync_account.clone() else {
             return;
         };
+        let ack = ack_for_progress_records(&account.dirty, &records);
         self.last_sync_push_at = Some(Instant::now());
         self.send_batch(
             account,
@@ -404,6 +451,7 @@ impl Session {
                 progress: records,
                 ..Default::default()
             },
+            ack,
         );
     }
 

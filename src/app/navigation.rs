@@ -844,6 +844,9 @@ impl Session {
         let now_ms = chrono::Utc::now().timestamp_millis();
         let tombstones =
             dismiss_continue_watching_history(&mut self.data.history, target, scope, now_ms);
+        for record in &tombstones {
+            self.data.mark_sync_progress_override_dirty(record.clone());
+        }
         self.push_records_to_sync(tombstones);
         self.save();
         self.show_toast("Removed from Continue Watching.");

@@ -2,8 +2,8 @@ use super::types::{
     AuthResponse, ChangePasswordResponse, ClearHistoryResponse, CloudAccountExport, LibraryRecord,
     ListItemRecord, ListRecord, ProgressPutResponse, ProgressRecord, PushPayload, RatingRecord,
     ReleaseNotificationRecord, RevokeSessionResponse, RevokeSessionsResponse, SessionInfo,
-    SessionsListResponse, SyncAccount, SyncPullResponse, SyncPushResponse, normalize_email,
-    normalize_server_url, validate_password_change, validate_registration,
+    SessionsListResponse, SyncAccount, SyncDirtyState, SyncPullResponse, SyncPushResponse,
+    normalize_email, normalize_server_url, validate_password_change, validate_registration,
 };
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::{Serialize, de::DeserializeOwned};
@@ -232,6 +232,8 @@ fn authenticated_account(server_url: String, auth: AuthResponse) -> Result<SyncA
     if auth.token.trim().is_empty() || auth.account.id.trim().is_empty() {
         return Err(FAILURE.to_owned());
     }
+    let mut dirty = SyncDirtyState::default();
+    dirty.mark_full_push();
     Ok(SyncAccount {
         server_url,
         account_id: auth.account.id,
@@ -240,6 +242,8 @@ fn authenticated_account(server_url: String, auth: AuthResponse) -> Result<SyncA
         cursor: 0,
         last_synced_at_ms: 0,
         ratings_backfilled: false,
+        dirty_initialized: true,
+        dirty,
     })
 }
 
@@ -270,7 +274,7 @@ pub fn push_progress(
     SyncClient::from_account(account)?.put_json("/v1/sync/progress", record)
 }
 
-const PUSH_BATCH_CHUNK_SIZE: usize = 20;
+pub(super) const PUSH_BATCH_CHUNK_SIZE: usize = 400;
 
 #[derive(Serialize)]
 struct PushChunk<'a> {

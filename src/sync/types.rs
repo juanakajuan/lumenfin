@@ -1,8 +1,170 @@
 use crate::store::StarRating;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use url::Url;
 
 pub const DEFAULT_SYNC_URL: &str = "https://lumenfin-sync.juanix.workers.dev";
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
+pub fn progress_dirty_key(kind: &str, video_id: &str) -> String {
+    format!("{kind}:{video_id}")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingProgressRecord {
+    pub seq: u64,
+    pub record: ProgressRecord,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PushAck {
+    pub full_push_seq: Option<u64>,
+    pub mark_initialized: bool,
+    pub progress: Vec<(String, u64)>,
+    pub progress_overrides: Vec<(String, u64)>,
+    pub lists: Vec<(String, u64)>,
+    pub list_items: Vec<(String, u64)>,
+    pub release_notifications: Vec<(String, u64)>,
+    pub ratings: Vec<(String, u64)>,
+}
+
+impl PushAck {
+    pub fn is_empty(&self) -> bool {
+        self.full_push_seq.is_none()
+            && !self.mark_initialized
+            && self.progress.is_empty()
+            && self.progress_overrides.is_empty()
+            && self.lists.is_empty()
+            && self.list_items.is_empty()
+            && self.release_notifications.is_empty()
+            && self.ratings.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncDirtyState {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full_push: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub full_push_seq: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub next_seq: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub progress: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub progress_overrides: BTreeMap<String, PendingProgressRecord>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lists: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub list_items: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub release_notifications: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ratings: BTreeMap<String, u64>,
+}
+
+impl SyncDirtyState {
+    pub fn is_empty(&self) -> bool {
+        !self.full_push
+            && self.progress.is_empty()
+            && self.progress_overrides.is_empty()
+            && self.lists.is_empty()
+            && self.list_items.is_empty()
+            && self.release_notifications.is_empty()
+            && self.ratings.is_empty()
+    }
+
+    fn alloc_seq(&mut self) -> u64 {
+        self.next_seq = self.next_seq.saturating_add(1);
+        self.next_seq
+    }
+
+    pub fn mark_full_push(&mut self) {
+        self.full_push = true;
+        self.full_push_seq = self.alloc_seq();
+    }
+
+    pub fn mark_progress(&mut self, kind: &str, video_id: &str) {
+        let key = progress_dirty_key(kind, video_id);
+        let seq = self.alloc_seq();
+        self.progress_overrides.remove(&key);
+        self.progress.insert(key, seq);
+    }
+
+    pub fn mark_progress_override(&mut self, record: ProgressRecord) {
+        let key = progress_dirty_key(&record.kind, &record.video_id);
+        let seq = self.alloc_seq();
+        self.progress.remove(&key);
+        self.progress_overrides
+            .insert(key, PendingProgressRecord { seq, record });
+    }
+
+    pub fn mark_list(&mut self, list_id: &str) {
+        let seq = self.alloc_seq();
+        self.lists.insert(list_id.to_owned(), seq);
+    }
+
+    pub fn mark_list_item(&mut self, key: &str) {
+        let seq = self.alloc_seq();
+        self.list_items.insert(key.to_owned(), seq);
+    }
+
+    pub fn mark_release_notification(&mut self, key: &str) {
+        let seq = self.alloc_seq();
+        self.release_notifications.insert(key.to_owned(), seq);
+    }
+
+    pub fn mark_rating(&mut self, key: &str) {
+        let seq = self.alloc_seq();
+        self.ratings.insert(key.to_owned(), seq);
+    }
+
+    pub fn clear_progress(&mut self) {
+        self.progress.clear();
+        self.progress_overrides.clear();
+    }
+
+    pub fn ack(&mut self, ack: &PushAck) -> bool {
+        let mut changed = false;
+        if let Some(seq) = ack.full_push_seq
+            && self.full_push
+            && self.full_push_seq <= seq
+        {
+            self.full_push = false;
+            changed = true;
+        }
+        changed |= ack_seq_map(&mut self.progress, &ack.progress);
+        for (key, seq) in &ack.progress_overrides {
+            if self
+                .progress_overrides
+                .get(key)
+                .is_some_and(|pending| pending.seq <= *seq)
+            {
+                self.progress_overrides.remove(key);
+                changed = true;
+            }
+        }
+        changed |= ack_seq_map(&mut self.lists, &ack.lists);
+        changed |= ack_seq_map(&mut self.list_items, &ack.list_items);
+        changed |= ack_seq_map(&mut self.release_notifications, &ack.release_notifications);
+        changed |= ack_seq_map(&mut self.ratings, &ack.ratings);
+        changed
+    }
+}
+
+fn ack_seq_map(map: &mut BTreeMap<String, u64>, acked: &[(String, u64)]) -> bool {
+    let mut changed = false;
+    for (key, seq) in acked {
+        if map.get(key).is_some_and(|cur| *cur <= *seq) {
+            map.remove(key);
+            changed = true;
+        }
+    }
+    changed
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncAccount {
@@ -16,6 +178,10 @@ pub struct SyncAccount {
     pub last_synced_at_ms: i64,
     #[serde(default)]
     pub ratings_backfilled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dirty_initialized: bool,
+    #[serde(default, skip_serializing_if = "SyncDirtyState::is_empty")]
+    pub dirty: SyncDirtyState,
 }
 
 impl SyncAccount {

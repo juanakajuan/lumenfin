@@ -19,7 +19,6 @@ mod tests_profiles;
 mod tests_ratings;
 
 pub use history::*;
-pub use lists::*;
 pub(crate) use model::merge_meta_preserve_richer;
 pub use model::*;
 pub use persistence::*;

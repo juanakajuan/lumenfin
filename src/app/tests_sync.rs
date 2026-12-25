@@ -1,7 +1,7 @@
 use super::{
     BinaryIdentity, Message, MprisAction, PlaybackMsgNotifyKind, ReceiveNotifyCheck,
-    UpdateWatchState, apply_sync_pull, classify_message_for_notify, handle_sync_push,
-    pull_requires_save, resolve_mpris_command, should_notify_for_receive,
+    UpdateWatchState, apply_sync_pull, apply_sync_push_ack, classify_message_for_notify,
+    handle_sync_push, pull_requires_save, resolve_mpris_command, should_notify_for_receive,
 };
 use crate::{
     addon::Meta,
@@ -21,6 +21,8 @@ fn signed_in(cursor: i64) -> Data {
                 cursor,
                 last_synced_at_ms: 0,
                 ratings_backfilled: true,
+                dirty_initialized: true,
+                dirty: sync::SyncDirtyState::default(),
             }),
             ..Default::default()
         },
@@ -66,12 +68,12 @@ fn local_push_does_not_skip_another_devices_progress() {
             ..Default::default()
         };
         if push_first {
-            handle_sync_push(&mut data, Ok(()));
+            handle_sync_push(&mut data, Ok(()), &sync::PushAck::default());
             assert_eq!(data.sync_account.as_ref().unwrap().cursor, 10);
             apply_sync_pull(&mut data, pull);
         } else {
             apply_sync_pull(&mut data, pull);
-            handle_sync_push(&mut data, Ok(()));
+            handle_sync_push(&mut data, Ok(()), &sync::PushAck::default());
         }
 
         let since = data.sync_account.as_ref().unwrap().cursor;
@@ -578,4 +580,46 @@ fn an_upgraded_device_repulls_everything_once_to_collect_ratings_it_skipped() {
     assert_eq!(data.rated_metas()[0].0.name, "Rated Elsewhere");
     account = data.sync_account.clone().unwrap();
     assert_eq!(account.pull_cursor(), 40);
+}
+
+#[test]
+fn failed_push_keeps_dirty_state_and_noop_sync_skips_save() {
+    let mut data = signed_in(25);
+    let movie = Meta {
+        id: "tt777".into(),
+        kind: "movie".into(),
+        name: "Offline Film".into(),
+        ..Default::default()
+    };
+    assert!(data.add_to_list(store::LIST_WATCH_LATER, movie, 5_000));
+    let account = data.sync_account.clone().unwrap();
+    let (payload, ack) = sync::build_dirty_lists_push_payload(&data, &account.dirty);
+    assert_eq!(payload.list_items.len(), 1);
+    assert_eq!(payload.list_items[0].meta_id, "tt777");
+
+    let (err_status, err_changed) =
+        handle_sync_push(&mut data, Err("503 Unavailable".into()), &ack);
+    assert_eq!(err_status, "503 Unavailable");
+    assert!(!err_changed);
+    assert!(!data.sync_account.as_ref().unwrap().dirty.is_empty());
+
+    let reloaded: Data = serde_json::from_slice(&serde_json::to_vec(&data).unwrap()).unwrap();
+    let (retry_payload, retry_ack) =
+        sync::build_sync_push_payload(&reloaded, reloaded.sync_account.as_ref().unwrap());
+    assert_eq!(retry_payload.list_items.len(), 1);
+    assert_eq!(retry_payload.list_items[0].meta_id, "tt777");
+
+    let mut data = reloaded;
+    let (ok_status, ok_changed) = handle_sync_push(&mut data, Ok(()), &retry_ack);
+    assert_eq!(ok_status, "Synced");
+    assert!(ok_changed);
+    assert!(data.sync_account.as_ref().unwrap().dirty.is_empty());
+
+    let noop_pull = sync::SyncPullResponse {
+        cursor: 25,
+        ..Default::default()
+    };
+    let dirty_changed = apply_sync_push_ack(&mut data, &sync::PushAck::default(), false);
+    assert!(!dirty_changed);
+    assert!(!pull_requires_save(&data, &noop_pull));
 }

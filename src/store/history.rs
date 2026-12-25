@@ -533,6 +533,7 @@ impl Data {
                     entry.position = 0.0;
                     entry.updated_at = now_ms;
                     records.push(crate::sync::entry_to_record(entry));
+                    self.mark_sync_progress_dirty(&meta.kind, vid);
                 } else {
                     self.history
                         .retain(|e| e.meta.kind != meta.kind || e.video_id != *vid);
@@ -541,7 +542,7 @@ impl Data {
                     } else {
                         meta.id.clone()
                     };
-                    records.push(crate::sync::ProgressRecord {
+                    let record = crate::sync::ProgressRecord {
                         kind: meta.kind.clone(),
                         meta_id,
                         video_id: vid.clone(),
@@ -554,7 +555,9 @@ impl Data {
                         watch_periods: None,
                         updated_at_ms: now_ms,
                         removed: false,
-                    });
+                    };
+                    self.mark_sync_progress_override_dirty(record.clone());
+                    records.push(record);
                 }
             }
         }
@@ -587,8 +590,14 @@ impl Data {
             prev_times.max(entry.times_watched)
         };
         entry.update_watch_periods(previous);
+        let mark_dirty = entry.meta.local.is_none();
+        let kind = entry.meta.kind.clone();
+        let video_id = entry.video_id.clone();
         self.history
             .retain(|old| old.meta.kind != entry.meta.kind || old.video_id != entry.video_id);
         self.history.insert(0, entry);
+        if mark_dirty {
+            self.mark_sync_progress_dirty(&kind, &video_id);
+        }
     }
 }
