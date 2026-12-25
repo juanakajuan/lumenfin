@@ -1042,19 +1042,13 @@ export class D1SyncDatabase implements SyncDatabase {
                times_watched = 0,
                watch_month_ms = NULL,
                watch_year_ms = NULL,
-               updated_at_ms = MAX(updated_at_ms + 1, ?),
-               server_seq = (
-                 SELECT t.next_seq
-                 FROM targets t
-                 WHERE t.kind = progress.kind AND t.video_id = progress.video_id
-               )
-           WHERE account_id = ?
-             AND removed = 0
-             AND EXISTS (
-               SELECT 1
-               FROM targets t
-               WHERE t.kind = progress.kind AND t.video_id = progress.video_id
-             )
+               updated_at_ms = MAX(progress.updated_at_ms + 1, ?),
+               server_seq = targets.next_seq
+           FROM targets
+           WHERE progress.account_id = ?
+             AND progress.removed = 0
+             AND progress.kind = targets.kind
+             AND progress.video_id = targets.video_id
            RETURNING server_seq`,
         )
         .bind(accountId, accountId, nowMs, accountId),

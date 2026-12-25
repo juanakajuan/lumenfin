@@ -3284,3 +3284,222 @@ test("ratings sync: change, clear, LWW, delta pulls, validation, clear-history p
   });
   assert.deepEqual((await pull(again.json.token, 0)).ratings, []);
 });
+
+test("clearProgressHistory preserves exact server_seq order, multi-account isolation, idempotency, and uses indexed UPDATE FROM plan", async (t) => {
+  const { d1, close } = createSqliteD1(":memory:");
+  t.after(() => close());
+
+  const capturedQueries = [];
+  const instrumentedD1 = {
+    prepare(query) {
+      capturedQueries.push(query);
+      return d1.prepare(query);
+    },
+    batch(statements) {
+      return d1.batch(statements);
+    },
+  };
+  const db = new D1SyncDatabase(instrumentedD1);
+
+  const startMs = 1_700_000_000_000;
+  await db.createAccount({
+    id: "acc-a",
+    email: "a@example.com",
+    passwordHash: "hash-a",
+    createdAtMs: startMs,
+  });
+  await db.createAccount({
+    id: "acc-b",
+    email: "b@example.com",
+    passwordHash: "hash-b",
+    createdAtMs: startMs,
+  });
+  await db.createAccount({
+    id: "acc-empty",
+    email: "empty@example.com",
+    passwordHash: "hash-e",
+    createdAtMs: startMs,
+  });
+
+  const activeCount = 600;
+  const skewedIndex = 123;
+  const skewedUpdatedAt = startMs + 500_000;
+  const accountAProgress = [];
+  for (let i = 0; i < activeCount; i++) {
+    const kind = i % 2 === 0 ? "movie" : "series";
+    const id = String(activeCount - i).padStart(4, "0");
+    accountAProgress.push({
+      kind,
+      meta_id: `tt${id}`,
+      video_id: kind === "movie" ? `tt${id}` : `tt${id}:1:${(i % 12) + 1}`,
+      title: `Title ${i}`,
+      poster: null,
+      position_ms: 120_000 + i * 100,
+      duration_ms: 1_800_000,
+      watched: i % 3 === 0,
+      times_watched: i % 3 === 0 ? 1 : 0,
+      watch_periods: { month_ms: 60_000, year_ms: 120_000 },
+      updated_at_ms: i === skewedIndex ? skewedUpdatedAt : startMs + i,
+      removed: false,
+    });
+  }
+  accountAProgress.push({
+    kind: "movie",
+    meta_id: "tt-already-removed",
+    video_id: "tt-already-removed",
+    title: "Already Removed",
+    poster: null,
+    position_ms: 0,
+    duration_ms: 0,
+    watched: false,
+    times_watched: 0,
+    updated_at_ms: startMs + 50,
+    removed: true,
+  });
+
+  const pushA = await db.pushBatch("acc-a", accountAProgress, [], [], [], [], []);
+  assert.equal(pushA.applied_progress, activeCount + 1);
+  const prevCursor = pushA.cursor;
+  assert.equal(prevCursor, activeCount + 1);
+
+  const accountBProgress = accountAProgress.slice(0, 50).map((row, idx) => ({
+    ...row,
+    position_ms: 555_000 + idx,
+    updated_at_ms: startMs + 10_000 + idx,
+    removed: false,
+  }));
+  const pushB = await db.pushBatch("acc-b", accountBProgress, [], [], [], [], []);
+  assert.equal(pushB.applied_progress, 50);
+
+  const beforeActiveRows = (
+    await d1
+      .prepare(
+        `SELECT kind, video_id, server_seq, updated_at_ms
+         FROM progress
+         WHERE account_id = ? AND removed = 0
+         ORDER BY server_seq ASC, kind ASC, video_id ASC`,
+      )
+      .bind("acc-a")
+      .all()
+  ).results;
+  assert.equal(beforeActiveRows.length, activeCount);
+
+  const beforeRemovedRow = await d1
+    .prepare(
+      `SELECT server_seq, updated_at_ms
+       FROM progress
+       WHERE account_id = ? AND video_id = ?`,
+    )
+    .bind("acc-a", "tt-already-removed")
+    .first();
+  assert.ok(beforeRemovedRow !== null);
+
+  capturedQueries.length = 0;
+  const clearNowMs = startMs + 100_000;
+  const clearRes = await db.clearProgressHistory("acc-a", clearNowMs);
+  assert.deepEqual(clearRes, {
+    ok: true,
+    cleared: activeCount,
+    cursor: prevCursor + activeCount,
+  });
+
+  const updateQuery = capturedQueries.find((q) =>
+    q.includes("UPDATE progress"),
+  );
+  assert.ok(updateQuery !== undefined);
+  const planRows = (
+    await d1
+      .prepare(`EXPLAIN QUERY PLAN ${updateQuery}`)
+      .bind("acc-a", "acc-a", clearNowMs, "acc-a")
+      .all()
+  ).results;
+  const planDetails = planRows.map((row) => String(row.detail ?? ""));
+  assert.equal(
+    planDetails.some((detail) => detail.includes("CORRELATED")),
+    false,
+    `expected no correlated subquery in plan: ${planDetails.join(" | ")}`,
+  );
+  assert.equal(
+    planDetails.some((detail) =>
+      detail.includes("SEARCH progress USING INDEX sqlite_autoindex_progress_1"),
+    ),
+    true,
+    `expected PK index search on progress in plan: ${planDetails.join(" | ")}`,
+  );
+
+  const afterClearedRows = (
+    await d1
+      .prepare(
+        `SELECT kind, video_id, removed, position_ms, duration_ms, watched, times_watched, watch_month_ms, watch_year_ms, updated_at_ms, server_seq
+         FROM progress
+         WHERE account_id = ? AND video_id != ?
+         ORDER BY server_seq ASC`,
+      )
+      .bind("acc-a", "tt-already-removed")
+      .all()
+  ).results;
+  assert.equal(afterClearedRows.length, activeCount);
+
+  for (let i = 0; i < activeCount; i++) {
+    const before = beforeActiveRows[i];
+    const after = afterClearedRows[i];
+    assert.equal(after.kind, before.kind);
+    assert.equal(after.video_id, before.video_id);
+    assert.equal(after.server_seq, prevCursor + i + 1);
+    assert.equal(after.removed, 1);
+    assert.equal(after.position_ms, 0);
+    assert.equal(after.duration_ms, 0);
+    assert.equal(after.watched, 0);
+    assert.equal(after.times_watched, 0);
+    assert.equal(after.watch_month_ms, null);
+    assert.equal(after.watch_year_ms, null);
+    assert.equal(
+      after.updated_at_ms,
+      Math.max(Number(before.updated_at_ms) + 1, clearNowMs),
+    );
+  }
+
+  const afterRemovedRow = await d1
+    .prepare(
+      `SELECT server_seq, updated_at_ms
+       FROM progress
+       WHERE account_id = ? AND video_id = ?`,
+    )
+    .bind("acc-a", "tt-already-removed")
+    .first();
+  assert.deepEqual(afterRemovedRow, beforeRemovedRow);
+
+  const deltaPull = await db.pullSince("acc-a", prevCursor);
+  assert.equal(deltaPull.cursor, prevCursor + activeCount);
+  assert.equal(deltaPull.progress.length, activeCount);
+  assert.equal(
+    deltaPull.progress.every(
+      (row) =>
+        row.removed === true &&
+        row.position_ms === 0 &&
+        row.duration_ms === 0 &&
+        row.watched === false &&
+        row.times_watched === 0 &&
+        row.watch_periods === undefined,
+    ),
+    true,
+  );
+
+  const secondClear = await db.clearProgressHistory("acc-a", clearNowMs + 5_000);
+  assert.deepEqual(secondClear, {
+    ok: true,
+    cleared: 0,
+    cursor: prevCursor + activeCount,
+  });
+
+  const emptyClear = await db.clearProgressHistory("acc-empty", clearNowMs);
+  assert.deepEqual(emptyClear, { ok: true, cleared: 0, cursor: 0 });
+
+  const accountBPull = await db.pullSince("acc-b", 0);
+  assert.equal(accountBPull.cursor, 50);
+  assert.equal(accountBPull.progress.length, 50);
+  assert.equal(
+    accountBPull.progress.every((row) => row.removed === false && row.position_ms >= 555_000),
+    true,
+  );
+});
