@@ -1,5 +1,6 @@
 [workspace]
-members = ["crates/wayland-video"]
+members = ["crates/wayland-video", "crates/no-comments"]
+default-members = [".", "crates/no-comments"]
 
 [package]
 name = "lumenfin"
