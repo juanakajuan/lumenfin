@@ -8,9 +8,11 @@ import datetime as dt
 import json
 import os
 import secrets
+import shlex
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -25,6 +27,7 @@ REPO_ROOT = SCRIPT_DIR.parents[3]
 FIXTURE_SCRIPT = SCRIPT_DIR / "fixture-server.py"
 CURRENT_RUN_FILE = REPO_ROOT / ".audit" / "verify-current-run"
 DEFAULT_EVIDENCE_ROOT = REPO_ROOT / ".audit" / "verify-evidence"
+CACHED_CLIP_PATH = Path("/tmp/lumenfin-verify-clip-v1.mp4")
 VIEWPORT_W = 1280
 VIEWPORT_H = 820
 
@@ -280,14 +283,14 @@ def wait_for_window_and_paint(env: dict[str, str], scratch_dir: Path, timeout: f
         wid = xdotool_window_search(env)
         if wid is not None:
             break
-        time.sleep(0.15)
+        time.sleep(0.05)
     if wid is None:
         raise RuntimeError("Lumenfin window did not appear before timeout.")
 
     probe_img = scratch_dir / "_paint_probe.png"
     while time.monotonic() < deadline:
         res = subprocess.run(
-            ["import", "-window", "root", str(probe_img)],
+            ["import", "-window", "root", "-define", "png:compression-level=0", str(probe_img)],
             env=env,
             capture_output=True,
             text=True,
@@ -309,7 +312,7 @@ def wait_for_window_and_paint(env: dict[str, str], scratch_dir: Path, timeout: f
                         return wid
                 except ValueError:
                     pass
-        time.sleep(0.2)
+        time.sleep(0.08)
     probe_img.unlink(missing_ok=True)
     return wid
 
@@ -322,7 +325,7 @@ def wait_for_http_ok(url: str, timeout: float = 5.0) -> bool:
                 if resp.status == 200:
                     return True
         except (urllib.error.URLError, OSError):
-            time.sleep(0.1)
+            time.sleep(0.04)
     return False
 
 
@@ -349,12 +352,12 @@ def type_text(wid: str, env: dict[str, str], text: str, press_enter: bool) -> No
         check=False,
     )
     subprocess.run(
-        ["xdotool", "type", "--clearmodifiers", "--delay", "12", "--", text],
+        ["xdotool", "type", "--clearmodifiers", "--delay", "2", "--", text],
         env=env,
         check=True,
     )
     if press_enter:
-        time.sleep(0.15)
+        time.sleep(0.08)
         subprocess.run(
             ["xdotool", "key", "--clearmodifiers", "Return"],
             env=env,
@@ -615,7 +618,7 @@ def wait_for_initial_profile(profile_path: Path, timeout: float = 4.0) -> None:
     while time.monotonic() < settle_deadline:
         if profile_path.is_file():
             return
-        time.sleep(0.2)
+        time.sleep(0.04)
 
 
 def wait_for_profile_condition(
@@ -629,7 +632,7 @@ def wait_for_profile_condition(
             last_data = data
             if evaluate_profile_predicate(predicate_expr, data):
                 return data
-        time.sleep(0.2)
+        time.sleep(0.04)
     raise RuntimeError(
         f"Timed out waiting for profile condition ({predicate_expr}). Last profile: "
         f"{'missing' if last_data is None else json.dumps(last_data)[:400]}"
@@ -652,11 +655,55 @@ def wait_for_request_match(
                 if path_contains in str(rec.get("path", "")):
                     if status is None or rec.get("status") == status:
                         return rec
-        time.sleep(0.15)
+        time.sleep(0.04)
     raise RuntimeError(f"Timed out waiting for fixture request containing '{path_contains}'.")
 
 
 RequestRecordLike = dict[str, object]
+
+
+def ensure_fixture_clip(clip_path: Path, env: dict[str, str]) -> None:
+    if not CACHED_CLIP_PATH.is_file() or CACHED_CLIP_PATH.stat().st_size == 0:
+        tmp_clip = Path(f"/tmp/lumenfin-verify-clip-{os.getpid()}-{secrets.token_hex(4)}.mp4")
+        try:
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=1280x720:rate=24",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "anullsrc=r=48000:cl=stereo",
+                    "-t",
+                    "8",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "aac",
+                    "-shortest",
+                    "-movflags",
+                    "faststart",
+                    str(tmp_clip),
+                ],
+                env=env,
+                check=True,
+            )
+            tmp_clip.replace(CACHED_CLIP_PATH)
+        finally:
+            tmp_clip.unlink(missing_ok=True)
+    try:
+        os.link(CACHED_CLIP_PATH, clip_path)
+    except OSError:
+        shutil.copyfile(CACHED_CLIP_PATH, clip_path)
 
 
 def cmd_launch(args: argparse.Namespace) -> int:
@@ -696,37 +743,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
     )
 
     clip_path = run_dir / "clip.mp4"
-    subprocess.run(
-        [
-            "ffmpeg",
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=size=1280x720:rate=24",
-            "-f",
-            "lavfi",
-            "-i",
-            "anullsrc=r=48000:cl=stereo",
-            "-t",
-            "8",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-shortest",
-            "-movflags",
-            "faststart",
-            str(clip_path),
-        ],
-        env=probe_env,
-        check=True,
-    )
+    ensure_fixture_clip(clip_path, probe_env)
 
     xvfb_pid: int | None = None
     fixture_pid: int | None = None
@@ -766,7 +783,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
             if txt.isdigit():
                 display_num = txt
                 break
-            time.sleep(0.1)
+            time.sleep(0.03)
         if not display_num:
             err_txt = xvfb_log.read_text(encoding="utf-8", errors="replace")[:600]
             raise RuntimeError(
@@ -835,8 +852,9 @@ def cmd_launch(args: argparse.Namespace) -> int:
 
         seeded = False
         if not args.no_seed:
+            time.sleep(0.2)
             send_keys(wid, app_env, ["0"])
-            time.sleep(0.35)
+            time.sleep(0.25)
             type_text(wid, app_env, str(fixture_info["fixture_manifest"]), press_enter=True)
             wait_for_profile_condition(
                 profile_path,
@@ -844,10 +862,10 @@ def cmd_launch(args: argparse.Namespace) -> int:
                 timeout=10.0,
             )
             send_keys(wid, app_env, ["Escape"])
-            time.sleep(0.25)
+            time.sleep(0.1)
             send_keys(wid, app_env, ["1"])
             wait_for_request_match(requests_log, "/stremio/fixture/catalog/", 200, timeout=8.0)
-            time.sleep(0.5)
+            time.sleep(0.15)
             seeded = True
 
         state: RunState = {
@@ -1061,6 +1079,17 @@ def cmd_clipboard_set(args: argparse.Namespace) -> int:
     return 0
 
 
+def read_png_info(path: Path) -> str | None:
+    try:
+        header = path.read_bytes()[:24]
+    except OSError:
+        return None
+    if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
+        return None
+    width, height = struct.unpack(">II", header[16:24])
+    return f"{width}x{height} {path.stat().st_size}B"
+
+
 def cmd_screenshot(args: argparse.Namespace) -> int:
     state = load_state(resolve_run_id(args.run_id))
     env = base_env(display=state["display"], state=state)
@@ -1069,15 +1098,22 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
         out = Path(state["evidence_dir"]) / out
     out.parent.mkdir(parents=True, exist_ok=True)
     target = state["window_id"] if args.window else "root"
-    subprocess.run(["import", "-window", target, str(out)], env=env, check=True)
-    id_res = subprocess.run(
-        ["identify", "-format", "%wx%h %b", str(out)],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    print(json.dumps({"path": str(out), "info": id_res.stdout.strip()}))
+    cmd = ["import", "-window", target]
+    if out.suffix.lower() == ".png":
+        cmd.extend(["-define", "png:compression-level=1"])
+    cmd.append(str(out))
+    subprocess.run(cmd, env=env, check=True)
+    info = read_png_info(out)
+    if info is None:
+        id_res = subprocess.run(
+            ["identify", "-format", "%wx%h %b", str(out)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        info = id_res.stdout.strip()
+    print(json.dumps({"path": str(out), "info": info}))
     return 0
 
 
@@ -1284,6 +1320,7 @@ def cmd_relaunch(args: argparse.Namespace) -> int:
             start_new_session=True,
         )
     wid = wait_for_window_and_paint(env, Path(state["run_dir"]), timeout=15.0)
+    time.sleep(0.25)
     state["app_pid"] = app_proc.pid
     state["window_id"] = wid
     state["bin_mtime_ns"] = bin_path.stat().st_mtime_ns
@@ -1320,6 +1357,31 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
             indent=2,
         )
     )
+    return 0
+
+
+def cmd_batch(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    if args.file == "-":
+        raw_lines = sys.stdin.read().splitlines()
+    else:
+        raw_lines = Path(args.file).read_text(encoding="utf-8").splitlines()
+    parser = build_parser()
+    for line_no, raw in enumerate(raw_lines, start=1):
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        tokens = shlex.split(stripped)
+        if not tokens:
+            continue
+        if tokens[0] in ("launch", "batch"):
+            raise SystemExit(f"batch line {line_no}: '{tokens[0]}' is not allowed inside batch")
+        sub_args = parser.parse_args(tokens)
+        if getattr(sub_args, "run_id", None) is None and hasattr(sub_args, "run_id"):
+            sub_args.run_id = run_id
+        rc = int(sub_args.func(sub_args))
+        if rc != 0:
+            return rc
     return 0
 
 
@@ -1419,6 +1481,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_clean = sub.add_parser("cleanup", help="Stop tracked PIDs and remove scratch dir (keeps evidence)")
     p_clean.add_argument("--run-id")
     p_clean.set_defaults(func=cmd_cleanup)
+
+    p_batch = sub.add_parser("batch", help="Execute multiple subcommands sequentially in one process")
+    p_batch.add_argument("--run-id")
+    p_batch.add_argument("file", nargs="?", default="-", help="Command list path or '-' for stdin")
+    p_batch.set_defaults(func=cmd_batch)
 
     return parser
 
