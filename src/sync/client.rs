@@ -1,14 +1,15 @@
 use super::types::{
     AuthResponse, ChangePasswordResponse, ClearHistoryResponse, CloudAccountExport, LibraryRecord,
-    ListItemRecord, ListRecord, ProgressPutResponse, ProgressRecord, PushPayload, RatingRecord,
-    ReleaseNotificationRecord, RevokeSessionResponse, RevokeSessionsResponse, SessionInfo,
-    SessionsListResponse, SyncAccount, SyncPullResponse, SyncPushResponse, normalize_email,
-    normalize_server_url, validate_password_change, validate_registration,
+    ListItemRecord, ListRecord, ProgressPutResponse, ProgressRecord, PushAck, PushBatchFailure,
+    PushPayload, RatingRecord, ReleaseNotificationRecord, RevokeSessionResponse,
+    RevokeSessionsResponse, SessionInfo, SessionsListResponse, SyncAccount, SyncPullResponse,
+    SyncPushResponse, normalize_email, normalize_server_url, validate_password_change,
+    validate_registration,
 };
 use reqwest::blocking::{Client, RequestBuilder};
-use serde::{Serialize, de::DeserializeOwned};
-use serde_json::{Value, json};
-use std::{sync::OnceLock, time::Duration};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::json;
+use std::{borrow::Cow, sync::OnceLock, time::Duration};
 use url::Url;
 
 pub(super) const FAILURE: &str =
@@ -44,12 +45,179 @@ fn sanitize_api_error(raw: &str) -> Option<String> {
     }
 }
 
-fn extract_api_error(val: &Value) -> Option<String> {
-    let err = val.get("error")?;
-    let raw = err
-        .as_str()
-        .or_else(|| err.get("message").and_then(Value::as_str))?;
-    sanitize_api_error(raw)
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ApiErrorValue {
+    Text(String),
+    Object {
+        #[serde(default)]
+        message: Option<String>,
+    },
+    Other(serde::de::IgnoredAny),
+}
+
+impl ApiErrorValue {
+    fn into_sanitized(self) -> Option<String> {
+        match self {
+            Self::Text(raw) => sanitize_api_error(&raw),
+            Self::Object { message: Some(raw) } => sanitize_api_error(&raw),
+            Self::Object { message: None } | Self::Other(_) => None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ApiErrorEnvelope {
+    #[serde(default)]
+    error: Option<ApiErrorValue>,
+}
+
+fn extract_api_error_from_bytes(buf: &[u8]) -> Option<String> {
+    if buf.is_empty() {
+        return None;
+    }
+    serde_json::from_slice::<ApiErrorEnvelope>(buf)
+        .ok()
+        .and_then(|env| env.error)
+        .and_then(ApiErrorValue::into_sanitized)
+}
+
+struct TopLevelMapAccess<'a, A> {
+    map: A,
+    api_error: &'a mut Option<String>,
+}
+
+impl<'de, A> serde::de::MapAccess<'de> for TopLevelMapAccess<'_, A>
+where
+    A: serde::de::MapAccess<'de>,
+{
+    type Error = A::Error;
+
+    fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error>
+    where
+        K: serde::de::DeserializeSeed<'de>,
+    {
+        while let Some(key) = self.map.next_key::<Cow<'de, str>>()? {
+            if key == "error" {
+                let err_val = self.map.next_value::<ApiErrorValue>()?;
+                if let Some(msg) = err_val.into_sanitized() {
+                    *self.api_error = Some(msg);
+                    return Err(serde::de::Error::custom("api error"));
+                }
+                continue;
+            }
+            return seed
+                .deserialize(serde::de::value::StrDeserializer::<Self::Error>::new(&key))
+                .map(Some);
+        }
+        Ok(None)
+    }
+
+    fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::DeserializeSeed<'de>,
+    {
+        self.map.next_value_seed(seed)
+    }
+}
+
+struct TopLevelMapVisitor<'a, V> {
+    inner: V,
+    api_error: &'a mut Option<String>,
+}
+
+impl<'de, V> serde::de::Visitor<'de> for TopLevelMapVisitor<'_, V>
+where
+    V: serde::de::Visitor<'de>,
+{
+    type Value = V::Value;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.inner.expecting(formatter)
+    }
+
+    fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        self.inner.visit_map(TopLevelMapAccess {
+            map,
+            api_error: self.api_error,
+        })
+    }
+}
+
+struct TopLevelErrorCheck<'a, D> {
+    inner: D,
+    api_error: &'a mut Option<String>,
+}
+
+impl<'de, D> serde::Deserializer<'de> for TopLevelErrorCheck<'_, D>
+where
+    D: serde::Deserializer<'de>,
+{
+    type Error = D::Error;
+
+    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::Visitor<'de>,
+    {
+        self.inner.deserialize_any(TopLevelMapVisitor {
+            inner: visitor,
+            api_error: self.api_error,
+        })
+    }
+
+    fn deserialize_map<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::Visitor<'de>,
+    {
+        self.inner.deserialize_map(TopLevelMapVisitor {
+            inner: visitor,
+            api_error: self.api_error,
+        })
+    }
+
+    fn deserialize_struct<V>(
+        self,
+        name: &'static str,
+        fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error>
+    where
+        V: serde::de::Visitor<'de>,
+    {
+        self.inner.deserialize_struct(
+            name,
+            fields,
+            TopLevelMapVisitor {
+                inner: visitor,
+                api_error: self.api_error,
+            },
+        )
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        tuple_struct enum identifier ignored_any
+    }
+}
+
+fn deserialize_checked_json<T: DeserializeOwned>(buf: &[u8]) -> Result<T, String> {
+    let mut de = serde_json::Deserializer::from_slice(buf);
+    let mut api_error = None;
+    let parsed = T::deserialize(TopLevelErrorCheck {
+        inner: &mut de,
+        api_error: &mut api_error,
+    });
+    if let Some(msg) = api_error {
+        return Err(msg);
+    }
+    match parsed {
+        Ok(value) => de.end().map(|()| value).map_err(|_| FAILURE.to_owned()),
+        Err(_) => Err(extract_api_error_from_bytes(buf).unwrap_or_else(|| FAILURE.to_owned())),
+    }
 }
 
 fn shared_client(loopback: bool) -> Result<Client, String> {
@@ -106,35 +274,27 @@ impl SyncClient {
         }
     }
 
-    fn read_checked_response(req: RequestBuilder) -> Result<Vec<u8>, String> {
+    fn read_response_bytes(req: RequestBuilder) -> Result<Vec<u8>, String> {
         let res = req.send().map_err(|_| FAILURE.to_owned())?;
         let status_ok = res.status().is_success();
         let buf =
             crate::http::read_bounded_bytes(res, MAX_SYNC_BYTES).map_err(|_| FAILURE.to_owned())?;
         if !status_ok {
-            if let Ok(val) = serde_json::from_slice::<Value>(&buf)
-                && let Some(msg) = extract_api_error(&val)
-            {
-                return Err(msg);
-            }
-            return Err(FAILURE.to_owned());
-        }
-        if !buf.is_empty()
-            && let Ok(val) = serde_json::from_slice::<Value>(&buf)
-            && let Some(msg) = extract_api_error(&val)
-        {
-            return Err(msg);
+            return Err(extract_api_error_from_bytes(&buf).unwrap_or_else(|| FAILURE.to_owned()));
         }
         Ok(buf)
     }
 
     fn send_json<T: DeserializeOwned>(&self, req: RequestBuilder) -> Result<T, String> {
-        let buf = Self::read_checked_response(self.authed(req))?;
-        serde_json::from_slice(&buf).map_err(|_| FAILURE.to_owned())
+        let buf = Self::read_response_bytes(self.authed(req))?;
+        deserialize_checked_json(&buf)
     }
 
     fn send_empty(&self, req: RequestBuilder) -> Result<(), String> {
-        Self::read_checked_response(self.authed(req))?;
+        let buf = Self::read_response_bytes(self.authed(req))?;
+        if let Some(msg) = extract_api_error_from_bytes(&buf) {
+            return Err(msg);
+        }
         Ok(())
     }
 
@@ -270,7 +430,8 @@ pub fn push_progress(
     SyncClient::from_account(account)?.put_json("/v1/sync/progress", record)
 }
 
-const PUSH_BATCH_CHUNK_SIZE: usize = 20;
+pub const PUSH_BATCH_CHUNK_SIZE: usize = 500;
+const PUSH_BATCH_MAX_BYTES: usize = 512 * 1024;
 
 #[derive(Serialize)]
 struct PushChunk<'a> {
@@ -282,18 +443,78 @@ struct PushChunk<'a> {
     progress: &'a [ProgressRecord],
 }
 
-fn take_records<'a, T>(records: &mut &'a [T], remaining: &mut usize) -> &'a [T] {
-    let (chunk, rest) = records.split_at((*remaining).min(records.len()));
+fn estimated_opt_len(opt: &Option<String>) -> usize {
+    opt.as_ref().map_or(4, |s| s.len() + 2)
+}
+
+fn estimated_list_bytes(r: &ListRecord) -> usize {
+    96 + r.id.len() + r.name.len()
+}
+
+fn estimated_list_item_bytes(r: &ListItemRecord) -> usize {
+    128 + r.list_id.len() + r.kind.len() + r.meta_id.len() + r.title.len() + estimated_opt_len(&r.poster)
+}
+
+fn estimated_release_notification_bytes(r: &ReleaseNotificationRecord) -> usize {
+    112 + r.kind.len() + r.meta_id.len() + r.title.len() + estimated_opt_len(&r.poster)
+}
+
+fn estimated_rating_bytes(r: &RatingRecord) -> usize {
+    112 + r.kind.len() + r.meta_id.len() + r.title.len() + estimated_opt_len(&r.poster)
+}
+
+fn estimated_library_bytes(r: &LibraryRecord) -> usize {
+    112 + r.kind.len() + r.meta_id.len() + r.title.len() + estimated_opt_len(&r.poster)
+}
+
+fn estimated_progress_bytes(r: &ProgressRecord) -> usize {
+    192 + r.kind.len()
+        + r.meta_id.len()
+        + r.video_id.len()
+        + r.title.len()
+        + estimated_opt_len(&r.poster)
+}
+
+fn take_records_bounded<'a, T>(
+    records: &mut &'a [T],
+    remaining_items: &mut usize,
+    chunk_items: &mut usize,
+    chunk_bytes: &mut usize,
+    estimate_bytes: fn(&T) -> usize,
+) -> &'a [T] {
+    let mut take = 0usize;
+    let limit = (*remaining_items).min(records.len());
+    while take < limit {
+        let est = estimate_bytes(&records[take]);
+        if *chunk_items > 0 && (*chunk_bytes).saturating_add(est) > PUSH_BATCH_MAX_BYTES {
+            break;
+        }
+        *chunk_items += 1;
+        *chunk_bytes = (*chunk_bytes).saturating_add(est);
+        take += 1;
+    }
+    let (chunk, rest) = records.split_at(take);
     *records = rest;
-    *remaining -= chunk.len();
+    *remaining_items -= take;
     chunk
 }
 
-pub fn push_batch(
+pub fn push_batch_resumable(
     account: &SyncAccount,
     payload: &PushPayload,
-) -> Result<SyncPushResponse, String> {
-    let api = SyncClient::from_account(account)?;
+) -> Result<(SyncPushResponse, PushAck), Box<PushBatchFailure>> {
+    let api = match SyncClient::from_account(account) {
+        Ok(api) => api,
+        Err(error) => {
+            return Err(Box::new(PushBatchFailure {
+                error,
+                partial: SyncPushResponse::default(),
+                ack: PushAck::default(),
+                remaining: payload.clone(),
+                succeeded_chunks: 0,
+            }));
+        }
+    };
     let mut lists = payload.lists.as_slice();
     let mut list_items = payload.list_items.as_slice();
     let mut release_notifications = payload.release_notifications.as_slice();
@@ -301,6 +522,9 @@ pub fn push_batch(
     let mut library = payload.library.as_slice();
     let mut progress = payload.progress.as_slice();
     let mut combined = SyncPushResponse::default();
+    let mut ack = PushAck::default();
+    let mut succeeded_chunks = 0usize;
+
     while !(lists.is_empty()
         && list_items.is_empty()
         && release_notifications.is_empty()
@@ -308,16 +532,87 @@ pub fn push_batch(
         && library.is_empty()
         && progress.is_empty())
     {
-        let mut remaining = PUSH_BATCH_CHUNK_SIZE;
+        let start_lists = lists;
+        let start_list_items = list_items;
+        let start_release_notifications = release_notifications;
+        let start_ratings = ratings;
+        let start_library = library;
+        let start_progress = progress;
+
+        let mut remaining_items = PUSH_BATCH_CHUNK_SIZE;
+        let mut chunk_items = 0usize;
+        let mut chunk_bytes = 128usize;
         let chunk = PushChunk {
-            lists: take_records(&mut lists, &mut remaining),
-            list_items: take_records(&mut list_items, &mut remaining),
-            release_notifications: take_records(&mut release_notifications, &mut remaining),
-            ratings: take_records(&mut ratings, &mut remaining),
-            library: take_records(&mut library, &mut remaining),
-            progress: take_records(&mut progress, &mut remaining),
+            lists: take_records_bounded(
+                &mut lists,
+                &mut remaining_items,
+                &mut chunk_items,
+                &mut chunk_bytes,
+                estimated_list_bytes,
+            ),
+            list_items: take_records_bounded(
+                &mut list_items,
+                &mut remaining_items,
+                &mut chunk_items,
+                &mut chunk_bytes,
+                estimated_list_item_bytes,
+            ),
+            release_notifications: take_records_bounded(
+                &mut release_notifications,
+                &mut remaining_items,
+                &mut chunk_items,
+                &mut chunk_bytes,
+                estimated_release_notification_bytes,
+            ),
+            ratings: take_records_bounded(
+                &mut ratings,
+                &mut remaining_items,
+                &mut chunk_items,
+                &mut chunk_bytes,
+                estimated_rating_bytes,
+            ),
+            library: take_records_bounded(
+                &mut library,
+                &mut remaining_items,
+                &mut chunk_items,
+                &mut chunk_bytes,
+                estimated_library_bytes,
+            ),
+            progress: take_records_bounded(
+                &mut progress,
+                &mut remaining_items,
+                &mut chunk_items,
+                &mut chunk_bytes,
+                estimated_progress_bytes,
+            ),
         };
-        let resp: SyncPushResponse = api.post_json("/v1/sync/push", &chunk)?;
+        let resp: SyncPushResponse = match api.post_json("/v1/sync/push", &chunk) {
+            Ok(resp) => resp,
+            Err(error) => {
+                return Err(Box::new(PushBatchFailure {
+                    error,
+                    partial: combined,
+                    ack,
+                    remaining: PushPayload {
+                        lists: start_lists.to_vec(),
+                        list_items: start_list_items.to_vec(),
+                        release_notifications: start_release_notifications.to_vec(),
+                        ratings: start_ratings.to_vec(),
+                        library: start_library.to_vec(),
+                        progress: start_progress.to_vec(),
+                    },
+                    succeeded_chunks,
+                }));
+            }
+        };
+        succeeded_chunks += 1;
+        ack.record_chunk(
+            chunk.lists,
+            chunk.list_items,
+            chunk.release_notifications,
+            chunk.ratings,
+            chunk.progress,
+        );
         combined.cursor = combined.cursor.max(resp.cursor);
         combined.applied_progress += resp.applied_progress;
         combined.applied_library += resp.applied_library;
@@ -326,7 +621,18 @@ pub fn push_batch(
         combined.applied_release_notifications += resp.applied_release_notifications;
         combined.applied_ratings += resp.applied_ratings;
     }
-    Ok(combined)
+    ack.complete = true;
+    Ok((combined, ack))
+}
+
+#[cfg(test)]
+pub fn push_batch(
+    account: &SyncAccount,
+    payload: &PushPayload,
+) -> Result<SyncPushResponse, String> {
+    push_batch_resumable(account, payload)
+        .map(|(resp, _)| resp)
+        .map_err(|failure| failure.error)
 }
 
 pub fn pull_since(account: &SyncAccount, since: i64) -> Result<SyncPullResponse, String> {

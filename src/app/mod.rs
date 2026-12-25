@@ -506,7 +506,11 @@ impl Session {
                 if this
                     .update(cx, |s, _| {
                         if s.data.sync_account.is_some() && !s.sync_busy && s.playing.is_none() {
-                            s.sync_pull_background();
+                            if !s.data.pending_sync.is_empty() {
+                                s.sync_now(true);
+                            } else {
+                                s.sync_pull_background();
+                            }
                         }
                     })
                     .is_err()

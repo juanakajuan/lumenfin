@@ -1,8 +1,176 @@
-use crate::store::StarRating;
+use crate::store::{StarRating, library_key, list_item_key};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use url::Url;
 
 pub const DEFAULT_SYNC_URL: &str = "https://lumenfin-sync.juanix.workers.dev";
+
+pub fn progress_sync_key(kind: &str, video_id: &str) -> String {
+    format!("{kind}:{video_id}")
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingSyncChanges {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub full_push_needed: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub lists: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub list_items: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub release_notifications: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub ratings: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub progress: BTreeMap<String, ProgressRecord>,
+}
+
+impl PendingSyncChanges {
+    pub fn is_empty(&self) -> bool {
+        !self.full_push_needed && !self.has_granular_changes()
+    }
+
+    pub fn has_granular_changes(&self) -> bool {
+        !self.lists.is_empty()
+            || !self.list_items.is_empty()
+            || !self.release_notifications.is_empty()
+            || !self.ratings.is_empty()
+            || !self.progress.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.full_push_needed = false;
+        self.lists.clear();
+        self.list_items.clear();
+        self.release_notifications.clear();
+        self.ratings.clear();
+        self.progress.clear();
+    }
+
+    pub fn mark_list(&mut self, list_id: String) {
+        if !list_id.is_empty() {
+            self.lists.insert(list_id);
+        }
+    }
+
+    pub fn mark_list_item(&mut self, key: String) {
+        if !key.is_empty() {
+            self.list_items.insert(key);
+        }
+    }
+
+    pub fn mark_release_notification(&mut self, key: String) {
+        if !key.is_empty() {
+            self.release_notifications.insert(key);
+        }
+    }
+
+    pub fn mark_rating(&mut self, key: String) {
+        if !key.is_empty() {
+            self.ratings.insert(key);
+        }
+    }
+
+    pub fn mark_progress(&mut self, record: ProgressRecord) {
+        if record.kind.is_empty() || record.kind == "local" || record.video_id.is_empty() {
+            return;
+        }
+        let key = progress_sync_key(&record.kind, &record.video_id);
+        match self.progress.get(&key) {
+            Some(existing) if existing.updated_at_ms > record.updated_at_ms => {}
+            _ => {
+                self.progress.insert(key, record);
+            }
+        }
+    }
+
+    pub fn record_remaining(&mut self, remaining: &PushPayload) {
+        self.full_push_needed = false;
+        for list in &remaining.lists {
+            self.mark_list(list.id.clone());
+        }
+        for item in &remaining.list_items {
+            self.mark_list_item(list_item_key(&item.list_id, &item.kind, &item.meta_id));
+        }
+        for notif in &remaining.release_notifications {
+            self.mark_release_notification(library_key(&notif.kind, &notif.meta_id));
+        }
+        for rating in &remaining.ratings {
+            self.mark_rating(library_key(&rating.kind, &rating.meta_id));
+        }
+        for rec in &remaining.progress {
+            self.mark_progress(rec.clone());
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PushAck {
+    pub was_full_push: bool,
+    pub complete: bool,
+    pub lists: Vec<(String, i64)>,
+    pub list_items: Vec<(String, i64)>,
+    pub release_notifications: Vec<(String, i64)>,
+    pub ratings: Vec<(String, i64)>,
+    pub progress: Vec<(String, i64)>,
+}
+
+impl PushAck {
+    pub fn from_single_progress(record: &ProgressRecord) -> Self {
+        Self {
+            was_full_push: false,
+            complete: true,
+            progress: vec![(
+                progress_sync_key(&record.kind, &record.video_id),
+                record.updated_at_ms,
+            )],
+            ..Default::default()
+        }
+    }
+
+    pub fn record_chunk(
+        &mut self,
+        lists: &[ListRecord],
+        list_items: &[ListItemRecord],
+        release_notifications: &[ReleaseNotificationRecord],
+        ratings: &[RatingRecord],
+        progress: &[ProgressRecord],
+    ) {
+        self.lists
+            .extend(lists.iter().map(|r| (r.id.clone(), r.updated_at_ms)));
+        self.list_items.extend(list_items.iter().map(|r| {
+            (
+                list_item_key(&r.list_id, &r.kind, &r.meta_id),
+                r.updated_at_ms,
+            )
+        }));
+        self.release_notifications
+            .extend(release_notifications.iter().map(|r| {
+                (library_key(&r.kind, &r.meta_id), r.updated_at_ms)
+            }));
+        self.ratings
+            .extend(ratings.iter().map(|r| (library_key(&r.kind, &r.meta_id), r.updated_at_ms)));
+        self.progress.extend(progress.iter().map(|r| {
+            (
+                progress_sync_key(&r.kind, &r.video_id),
+                r.updated_at_ms,
+            )
+        }));
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushBatchFailure {
+    pub error: String,
+    pub partial: SyncPushResponse,
+    pub ack: PushAck,
+    pub remaining: PushPayload,
+    pub succeeded_chunks: usize,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncAccount {

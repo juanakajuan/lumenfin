@@ -1,8 +1,8 @@
 use super::{
     ART_NOT_FOUND_RETRY_COOLDOWN, ART_RETRY_COOLDOWN, AccountSecurityFormState, ActiveInput,
     ArtEntry, ArtFetchResult, Message, Page, PlaybackMsgNotifyKind, PlayerMenu, ReceiveNotifyCheck,
-    Session, apply_sync_pull, enrich_stored_meta, handle_sync_push, pull_requires_save,
-    should_notify_for_receive,
+    Session, apply_sync_full_error, apply_sync_pull, enrich_stored_meta, handle_sync_push,
+    pull_requires_save, should_notify_for_receive,
 };
 use crate::{calendar, details_enrichment, downloads, engine, release_notifications, sync};
 use std::{sync::Arc, thread, time::Instant};
@@ -284,6 +284,8 @@ impl Session {
                         self.account_security_form = AccountSecurityFormState::default();
                         self.active_input = ActiveInput::None;
                         self.data.sync_account = Some(account);
+                        self.data.pending_sync.clear();
+                        self.data.pending_sync.full_push_needed = true;
                         self.sync_status_text = Some("Signed in — syncing…".into());
                         self.save();
                         self.show_toast(format!("Signed in as {email}."));
@@ -299,9 +301,16 @@ impl Session {
                 self.sync_busy = false;
                 let mut followup_needed = false;
                 match result {
-                    Ok((pulled, pushed, needs_followup_push)) => {
-                        let summary = self.merge_pull(pulled);
+                    Ok(outcome) => {
+                        if let Some(ack) = outcome.ack.as_ref() {
+                            sync::apply_push_ack(&mut self.data, ack);
+                        }
+                        if outcome.force_full_followup {
+                            self.data.pending_sync.full_push_needed = true;
+                        }
+                        let summary = self.merge_pull(outcome.pulled);
                         let updated = summary.total_changes();
+                        let pushed = outcome.pushed;
                         self.sync_status_text =
                             Some(format!("Synced ({updated} pulled, {pushed} pushed)"));
                         if !silent {
@@ -309,12 +318,15 @@ impl Session {
                                 "Sync complete: {updated} pulled, {pushed} pushed."
                             ));
                         }
-                        followup_needed = needs_followup_push;
+                        followup_needed = outcome.followup;
                     }
                     Err(err) => {
-                        self.sync_status_text = Some(err.clone());
+                        if apply_sync_full_error(&mut self.data, &err) {
+                            self.save();
+                        }
+                        self.sync_status_text = Some(err.error.clone());
                         if !silent {
-                            self.show_toast(err);
+                            self.show_toast(err.error);
                         }
                     }
                 }
@@ -346,8 +358,12 @@ impl Session {
                     self.sync_now(next_silent);
                 }
             }
-            Message::SyncPushed(g, result) if g == self.sync_generation => {
-                self.sync_status_text = Some(handle_sync_push(&mut self.data, result));
+            Message::SyncPushed(g, outcome) if g == self.sync_generation => {
+                let (status, should_save) = handle_sync_push(&mut self.data, outcome);
+                self.sync_status_text = Some(status);
+                if should_save {
+                    self.save();
+                }
             }
             Message::SyncPasswordChanged(g, result) if g == self.sync_generation => {
                 self.account_security_form.busy = false;
@@ -432,6 +448,7 @@ impl Session {
                 match result {
                     Ok(resp) => {
                         self.data.history.clear();
+                        self.data.pending_sync.progress.clear();
                         if let Some(acc) = &mut self.data.sync_account {
                             acc.last_synced_at_ms = chrono::Utc::now().timestamp_millis();
                         }
@@ -477,6 +494,7 @@ impl Session {
                     Ok(()) => {
                         self.sync_generation = self.sync_generation.wrapping_add(1);
                         self.data.sync_account = None;
+                        self.data.pending_sync.clear();
                         self.sync_busy = false;
                         self.sync_status_text = None;
                         self.sync_email_input.clear();

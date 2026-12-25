@@ -8,7 +8,7 @@ use super::{
     },
 };
 use crate::{addon::Meta, profiles::generate_random_hex_id};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub fn classify_legacy_library_target(
     kind: &str,
@@ -85,6 +85,9 @@ impl ProfilePayload {
             match self.list_items.get(&item_key) {
                 Some(existing) if existing.updated_at_ms >= ts => {}
                 _ => {
+                    if self.sync_account.is_some() {
+                        self.pending_sync.mark_list_item(item_key.clone());
+                    }
                     self.list_items.insert(
                         item_key,
                         ListMembership {
@@ -246,6 +249,42 @@ impl Data {
         self.saved_metas.remove(&key);
     }
 
+    pub(crate) fn prune_saved_metas_if_orphaned(&mut self, candidates: &[(String, String)]) {
+        let active = &mut self.active;
+        if candidates.is_empty() || active.saved_metas.is_empty() {
+            return;
+        }
+        let active_custom_lists: HashSet<&str> = active
+            .custom_lists
+            .iter()
+            .filter(|list| !list.removed)
+            .map(|list| list.id.as_str())
+            .collect();
+        let active_list_titles: HashSet<(&str, &str)> = active
+            .list_items
+            .values()
+            .filter(|item| {
+                !item.removed
+                    && (is_builtin_list_id(&item.list_id)
+                        || active_custom_lists.contains(item.list_id.as_str()))
+            })
+            .map(|item| (item.kind.as_str(), item.meta_id.as_str()))
+            .collect();
+        for (kind, id) in candidates {
+            if active_list_titles.contains(&(kind.as_str(), id.as_str())) {
+                continue;
+            }
+            let key = library_key(kind, id);
+            if active.release_notifications.contains(&key)
+                || active.episode_notifications.contains(&key)
+                || active.ratings.get(&key).and_then(|r| r.stars).is_some()
+            {
+                continue;
+            }
+            active.saved_metas.remove(&key);
+        }
+    }
+
     pub fn add_to_list(&mut self, list_id: &str, meta: Meta, now_ms: i64) -> bool {
         if !is_active_list_id(&self.custom_lists, list_id) {
             return false;
@@ -264,6 +303,9 @@ impl Data {
             None => 0,
         };
         let updated_ts = ts.max(prev_updated.saturating_add(1));
+        if self.sync_account.is_some() {
+            self.pending_sync.mark_list_item(key.clone());
+        }
         self.list_items.insert(
             key,
             ListMembership {
@@ -289,6 +331,9 @@ impl Data {
         let ts = resolved_timestamp(now_ms);
         existing.removed = true;
         existing.updated_at_ms = ts.max(existing.updated_at_ms.saturating_add(1));
+        if self.sync_account.is_some() {
+            self.pending_sync.mark_list_item(key);
+        }
         self.prune_saved_meta_if_orphaned(kind, id);
         true
     }
@@ -323,6 +368,9 @@ impl Data {
             updated_at_ms: ts,
             removed: false,
         };
+        if self.sync_account.is_some() {
+            self.pending_sync.mark_list(list.id.clone());
+        }
         self.custom_lists.push(list.clone());
         Ok(list)
     }
@@ -345,6 +393,9 @@ impl Data {
             .ok_or_else(|| "List not found.".to_owned())?;
         list.name = clean_name;
         list.updated_at_ms = ts.max(list.updated_at_ms.saturating_add(1));
+        if self.sync_account.is_some() {
+            self.pending_sync.mark_list(id.to_owned());
+        }
         Ok(())
     }
 
@@ -353,9 +404,12 @@ impl Data {
         list_id: &str,
         removed_at_ms: i64,
         max_item_ts: Option<i64>,
-    ) {
+        mark_dirty: bool,
+    ) -> Vec<(String, String)> {
+        let active = &mut self.active;
         let mut affected = Vec::new();
-        for item in self.list_items.values_mut() {
+        let track_dirty = mark_dirty && active.sync_account.is_some();
+        for (key, item) in &mut active.list_items {
             if item.list_id == list_id
                 && !item.removed
                 && max_item_ts.is_none_or(|limit| item.updated_at_ms <= limit)
@@ -366,12 +420,13 @@ impl Data {
                 } else {
                     removed_at_ms.max(item.updated_at_ms.saturating_add(1))
                 };
+                if track_dirty {
+                    active.pending_sync.mark_list_item(key.clone());
+                }
                 affected.push((item.kind.clone(), item.meta_id.clone()));
             }
         }
-        for (kind, meta_id) in affected {
-            self.prune_saved_meta_if_orphaned(&kind, &meta_id);
-        }
+        affected
     }
 
     pub fn delete_custom_list(&mut self, id: &str, now_ms: i64) -> bool {
@@ -388,8 +443,12 @@ impl Data {
         let ts = resolved_timestamp(now_ms);
         list.removed = true;
         list.updated_at_ms = ts.max(list.updated_at_ms.saturating_add(1));
+        if self.sync_account.is_some() {
+            self.pending_sync.mark_list(id.to_owned());
+        }
 
-        self.tombstone_list_items_for_deleted_list(id, ts, None);
+        let affected = self.tombstone_list_items_for_deleted_list(id, ts, None, true);
+        self.prune_saved_metas_if_orphaned(&affected);
         true
     }
 
@@ -526,6 +585,10 @@ impl Data {
         if self.release_notifications.contains(&key) {
             self.release_notifications.remove(&key);
             self.notified_releases.remove(&key);
+            if self.sync_account.is_some() && !kind.is_empty() && kind != "local" && !id.is_empty()
+            {
+                self.pending_sync.mark_release_notification(key.clone());
+            }
             self.release_notification_states.insert(
                 key,
                 ReleaseNotificationState {
@@ -540,6 +603,10 @@ impl Data {
         } else {
             self.release_notifications.insert(key.clone());
             self.notified_releases.remove(&key);
+            if self.sync_account.is_some() && !kind.is_empty() && kind != "local" && !id.is_empty()
+            {
+                self.pending_sync.mark_release_notification(key.clone());
+            }
             self.release_notification_states.insert(
                 key,
                 ReleaseNotificationState {

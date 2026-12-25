@@ -84,6 +84,11 @@ pub enum WatchLaterTransition {
 pub struct ProfilePayload {
     #[serde(default)]
     pub sync_account: Option<crate::sync::SyncAccount>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::sync::PendingSyncChanges::is_empty"
+    )]
+    pub pending_sync: crate::sync::PendingSyncChanges,
     #[serde(default)]
     pub addons: Vec<Addon>,
     #[serde(default)]
@@ -142,6 +147,7 @@ impl Default for ProfilePayload {
     fn default() -> Self {
         Self {
             sync_account: None,
+            pending_sync: crate::sync::PendingSyncChanges::default(),
             addons: vec![],
             library: vec![],
             library_updated_at: BTreeMap::new(),

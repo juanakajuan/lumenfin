@@ -938,17 +938,16 @@ fn spawn_push_server(
         let mut seen = Vec::new();
         for chunk_idx in 0..requests {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = vec![0u8; 65536];
-            let mut total = 0usize;
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 16384];
             loop {
-                let n = stream.read(&mut buf[total..]).unwrap();
+                let n = stream.read(&mut tmp).unwrap();
                 if n == 0 {
                     break;
                 }
-                total += n;
-                let text = String::from_utf8_lossy(&buf[..total]);
-                if let Some(sep) = text.find("\r\n\r\n") {
-                    let headers = &text[..sep];
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(sep) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&buf[..sep]);
                     let content_len = headers
                         .lines()
                         .find_map(|line| {
@@ -958,7 +957,7 @@ fn spawn_push_server(
                                 .flatten()
                         })
                         .unwrap_or(0);
-                    if total >= sep + 4 + content_len {
+                    if buf.len() >= sep + 4 + content_len {
                         let body_slice = &buf[sep + 4..sep + 4 + content_len];
                         let parsed: Value = serde_json::from_slice(body_slice).unwrap();
                         let p = parsed["progress"].as_array().unwrap().len();
@@ -1026,8 +1025,16 @@ fn progress_records(count: usize) -> Vec<ProgressRecord> {
 }
 
 #[test]
-fn push_batch_splits_at_twenty_records_and_stops_on_failure() {
-    for (count, chunks) in [(0, vec![]), (1, vec![1]), (20, vec![20]), (21, vec![20, 1])] {
+fn push_batch_splits_at_chunk_limit_and_stops_on_failure() {
+    for (count, chunks) in [
+        (0, vec![]),
+        (1, vec![1]),
+        (PUSH_BATCH_CHUNK_SIZE, vec![PUSH_BATCH_CHUNK_SIZE]),
+        (
+            PUSH_BATCH_CHUNK_SIZE + 1,
+            vec![PUSH_BATCH_CHUNK_SIZE, 1],
+        ),
+    ] {
         let (account, handle) = spawn_push_server(chunks.len(), false);
         let payload = PushPayload {
             progress: progress_records(count),
@@ -1041,17 +1048,41 @@ fn push_batch_splits_at_twenty_records_and_stops_on_failure() {
 
     let (account, handle) = spawn_push_server(2, true);
     let payload = PushPayload {
-        progress: progress_records(60),
+        progress: progress_records(PUSH_BATCH_CHUNK_SIZE * 2 + 5),
         ..Default::default()
     };
-    assert!(push_batch(&account, &payload).is_err());
+    let failure = push_batch_resumable(&account, &payload).unwrap_err();
+    assert_eq!(failure.succeeded_chunks, 1);
+    assert_eq!(failure.ack.progress.len(), PUSH_BATCH_CHUNK_SIZE);
+    assert_eq!(failure.remaining.progress.len(), PUSH_BATCH_CHUNK_SIZE + 5);
     assert_eq!(handle.join().unwrap().len(), 2);
+}
+
+#[test]
+fn push_batch_caps_chunk_byte_size_for_large_records() {
+    let mut progress = progress_records(12);
+    for rec in &mut progress {
+        rec.title = "X".repeat(128 * 1024);
+    }
+    let (account, handle) = spawn_push_server(4, false);
+    let resp = push_batch(
+        &account,
+        &PushPayload {
+            progress,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let seen = handle.join().unwrap();
+    assert_eq!(resp.applied_progress, 12);
+    assert_eq!(seen.len(), 4);
+    assert!(seen.iter().all(|chunk| chunk.4 == 3));
 }
 
 #[test]
 fn push_batch_chunks_large_payloads_lists_first() {
     let (account, handle) = spawn_push_server(2, false);
-    let progress = progress_records(25);
+    let progress = progress_records(PUSH_BATCH_CHUNK_SIZE + 5);
     let lists = vec![ListRecord {
         id: "list_a".into(),
         name: "Sci-Fi".into(),
@@ -1094,11 +1125,255 @@ fn push_batch_chunks_large_payloads_lists_first() {
     .unwrap();
     let seen = handle.join().unwrap();
     assert_eq!(resp.cursor, 20);
-    assert_eq!(resp.applied_progress, 25);
+    assert_eq!(resp.applied_progress, PUSH_BATCH_CHUNK_SIZE + 5);
     assert_eq!(resp.applied_lists, 1);
     assert_eq!(resp.applied_list_items, 3);
     assert_eq!(resp.applied_release_notifications, 2);
-    assert_eq!(seen, vec![(1, 3, 2, 0, 14), (0, 0, 0, 0, 11)]);
+    assert_eq!(
+        seen,
+        vec![
+            (1, 3, 2, 0, PUSH_BATCH_CHUNK_SIZE - 6),
+            (0, 0, 0, 0, 11)
+        ]
+    );
+}
+
+#[test]
+fn single_pass_response_parser_surfaces_error_json_on_200_and_4xx() {
+    let make_acc = |url: String| SyncAccount {
+        server_url: url,
+        account_id: "acc_err".into(),
+        email: "err@example.com".into(),
+        token: "tok_err".into(),
+        cursor: 1,
+        last_synced_at_ms: 0,
+        ratings_backfilled: true,
+    };
+
+    let (url, h) = spawn_mock_server(
+        "GET",
+        "/v1/sync/pull?since=1",
+        "200 OK",
+        r#"{"error":"Rate limit exceeded"}"#,
+    );
+    assert_eq!(pull_since(&make_acc(url), 1).unwrap_err(), "Rate limit exceeded");
+    h.join().unwrap();
+
+    let (url, h) = spawn_mock_server(
+        "GET",
+        "/v1/sync/pull?since=1",
+        "200 OK",
+        r#"{"cursor":9,"error":{"message":"Quota\n exceeded"}}"#,
+    );
+    assert_eq!(pull_since(&make_acc(url), 1).unwrap_err(), "Quota exceeded");
+    h.join().unwrap();
+
+    let (url, h) = spawn_mock_server(
+        "GET",
+        "/v1/sync/pull?since=1",
+        "200 OK",
+        r#"{"progress":"invalid","error":"Malformed upstream"}"#,
+    );
+    assert_eq!(pull_since(&make_acc(url), 1).unwrap_err(), "Malformed upstream");
+    h.join().unwrap();
+
+    let (url, h) = spawn_mock_server(
+        "GET",
+        "/v1/sync/pull?since=1",
+        "403 Forbidden",
+        r#"{"error":{"message":"Account suspended"}}"#,
+    );
+    assert_eq!(pull_since(&make_acc(url), 1).unwrap_err(), "Account suspended");
+    h.join().unwrap();
+
+    let (url, h) = spawn_mock_server(
+        "POST",
+        "/v1/auth/logout",
+        "200 OK",
+        r#"{"error":"Session expired"}"#,
+    );
+    assert_eq!(logout(&make_acc(url)).unwrap_err(), "Session expired");
+    h.join().unwrap();
+
+    let (url, h) = spawn_mock_server(
+        "GET",
+        "/v1/sync/pull?since=1",
+        "200 OK",
+        r#"{"cursor":5,"progress":[{"kind":"movie","meta_id":"tt1","video_id":"tt1","title":"Ok","position_ms":1000,"duration_ms":2000,"watched":false,"updated_at_ms":10}]}"#,
+    );
+    let pulled = pull_since(&make_acc(url), 1).unwrap();
+    h.join().unwrap();
+    assert_eq!(pulled.cursor, 5);
+    assert_eq!(pulled.progress.len(), 1);
+    assert_eq!(pulled.progress[0].title, "Ok");
+}
+
+#[test]
+fn merge_remote_large_pull_tombstones_and_orphan_pruning_match_reference() {
+    let mut data = Data::default();
+    let mut initial_progress: Vec<ProgressRecord> = (0..10_000)
+        .map(|i| ProgressRecord {
+            kind: "series".into(),
+            meta_id: format!("tt{:06}", i / 10),
+            video_id: format!("tt{:06}:1:{}", i / 10, (i % 10) + 1),
+            title: format!("Show {}", i / 10),
+            poster: Some(format!("https://img.example/p_{}.jpg", i / 10)),
+            position_ms: (i as u64) * 1_000,
+            duration_ms: 3_600_000,
+            watched: i % 4 == 0,
+            times_watched: u32::from(i % 4 == 0),
+            watch_periods: None,
+            updated_at_ms: 100_000 + (i as i64 % 5_000),
+            removed: false,
+        })
+        .collect();
+    initial_progress.push(ProgressRecord {
+        kind: "series".into(),
+        meta_id: "tt000000".into(),
+        video_id: "tt000000:1:1".into(),
+        title: "Show 0".into(),
+        poster: None,
+        position_ms: 999_000,
+        duration_ms: 3_600_000,
+        watched: true,
+        times_watched: 2,
+        watch_periods: None,
+        updated_at_ms: 200_000,
+        removed: false,
+    });
+    initial_progress.push(ProgressRecord {
+        kind: "series".into(),
+        meta_id: "tt000000".into(),
+        video_id: "tt000000:1:2".into(),
+        title: String::new(),
+        poster: None,
+        position_ms: 0,
+        duration_ms: 0,
+        watched: false,
+        times_watched: 0,
+        watch_periods: None,
+        updated_at_ms: 200_001,
+        removed: true,
+    });
+    initial_progress.push(ProgressRecord {
+        kind: "series".into(),
+        meta_id: "tt000000".into(),
+        video_id: "tt000000:1:2".into(),
+        title: "Resurrected".into(),
+        poster: None,
+        position_ms: 55_000,
+        duration_ms: 3_600_000,
+        watched: false,
+        times_watched: 0,
+        watch_periods: None,
+        updated_at_ms: 200_002,
+        removed: false,
+    });
+
+    let summary = merge_remote(
+        &mut data,
+        initial_progress,
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+    );
+    assert_eq!(data.history.len(), 10_000);
+    assert_eq!(summary.progress_updated, 10_002);
+    assert_eq!(summary.progress_removed, 1);
+    assert_eq!(data.history[0].video_id, "tt000000:1:2");
+    assert_eq!(data.history[0].position, 55.0);
+    assert_eq!(data.history[1].video_id, "tt000000:1:1");
+    assert_eq!(data.history[1].position, 999.0);
+    assert!(data.history.windows(2).all(|w| w[0].updated_at >= w[1].updated_at));
+
+    let tombstones: Vec<ProgressRecord> = (0..10_000)
+        .map(|i| ProgressRecord {
+            kind: "series".into(),
+            meta_id: format!("tt{:06}", i / 10),
+            video_id: format!("tt{:06}:1:{}", i / 10, (i % 10) + 1),
+            title: String::new(),
+            poster: None,
+            position_ms: 0,
+            duration_ms: 0,
+            watched: false,
+            times_watched: 0,
+            watch_periods: None,
+            updated_at_ms: 500_000 + i as i64,
+            removed: true,
+        })
+        .collect();
+    let clear_summary = merge_remote(
+        &mut data,
+        tombstones,
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+    );
+    assert_eq!(clear_summary.progress_removed, 10_000);
+    assert!(data.history.is_empty());
+
+    let mut list_data = Data::default();
+    for i in 0..1_000 {
+        list_data.add_to_list(
+            LIST_WATCH_LATER,
+            Meta {
+                id: format!("tt_m_{i:04}"),
+                kind: "movie".into(),
+                name: format!("Movie {i}"),
+                ..Default::default()
+            },
+            1_000 + i as i64,
+        );
+    }
+    list_data.add_to_list(
+        LIST_FOLLOWING,
+        Meta {
+            id: "tt_m_0000".into(),
+            kind: "movie".into(),
+            name: "Movie 0".into(),
+            ..Default::default()
+        },
+        2_000,
+    );
+    list_data.rate_title(
+        Meta {
+            id: "tt_m_0001".into(),
+            kind: "movie".into(),
+            name: "Movie 1".into(),
+            ..Default::default()
+        },
+        StarRating::try_from(5).unwrap(),
+        2_000,
+    );
+    let removals: Vec<ListItemRecord> = (0..1_000)
+        .map(|i| ListItemRecord {
+            list_id: LIST_WATCH_LATER.into(),
+            kind: "movie".into(),
+            meta_id: format!("tt_m_{i:04}"),
+            title: String::new(),
+            poster: None,
+            removed: true,
+            updated_at_ms: 10_000 + i as i64,
+        })
+        .collect();
+    let list_summary = merge_remote(
+        &mut list_data,
+        vec![],
+        vec![],
+        vec![],
+        removals,
+        vec![],
+        vec![],
+    );
+    assert_eq!(list_summary.list_items_removed, 1_000);
+    assert!(list_data.saved_meta("movie", "tt_m_0000").is_some());
+    assert!(list_data.saved_meta("movie", "tt_m_0001").is_some());
+    assert!(list_data.saved_meta("movie", "tt_m_0002").is_none());
+    assert_eq!(list_data.saved_metas.len(), 2);
 }
 
 #[test]

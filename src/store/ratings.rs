@@ -69,6 +69,9 @@ impl Data {
     fn set_rating(&mut self, kind: &str, id: &str, stars: Option<StarRating>, now_ms: i64) {
         let key = library_key(kind, id);
         let previous = self.ratings.get(&key).map_or(0, |r| r.rated_at_ms);
+        if self.sync_account.is_some() && !kind.is_empty() && kind != "local" && !id.is_empty() {
+            self.pending_sync.mark_rating(key.clone());
+        }
         self.ratings.insert(
             key,
             TitleRating {

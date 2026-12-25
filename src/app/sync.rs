@@ -6,6 +6,121 @@ use crate::{
 };
 use std::time::Instant;
 
+#[derive(Debug)]
+pub struct SyncFullOutcome {
+    pub pulled: sync::SyncPullResponse,
+    pub pushed: usize,
+    pub followup: bool,
+    pub ack: Option<sync::PushAck>,
+    pub force_full_followup: bool,
+}
+
+#[derive(Debug)]
+pub struct SyncFullError {
+    pub error: String,
+    pub failure: Option<Box<sync::PushBatchFailure>>,
+    pub ack: Option<Box<sync::PushAck>>,
+    pub was_full_push: bool,
+}
+
+#[derive(Debug)]
+pub enum SyncPushOutcome {
+    Ack(sync::PushAck),
+    Failed {
+        error: String,
+        failure: Option<Box<sync::PushBatchFailure>>,
+    },
+}
+
+pub(crate) fn build_sync_push_plan(data: &Data) -> (sync::PushPayload, bool) {
+    let Some(account) = data.sync_account.as_ref() else {
+        return (sync::PushPayload::default(), false);
+    };
+    let full_push = data.pending_sync.full_push_needed
+        || (account.cursor == 0 && !data.pending_sync.has_granular_changes());
+    if full_push {
+        (sync::build_push_payload(data), true)
+    } else {
+        (sync::build_pending_push_payload(data), false)
+    }
+}
+
+pub(crate) fn execute_sync_full(
+    account: &sync::SyncAccount,
+    cursor: i64,
+    payload: &sync::PushPayload,
+    is_full_push: bool,
+) -> Result<SyncFullOutcome, Box<SyncFullError>> {
+    if cursor == 0 {
+        let initial = sync::pull_since(account, 0).map_err(|error| {
+            Box::new(SyncFullError {
+                error,
+                failure: None,
+                ack: None,
+                was_full_push: is_full_push,
+            })
+        })?;
+        if initial.cursor != 0 || payload.is_empty() {
+            let legacy_library_only = initial.lists.is_empty()
+                && initial.list_items.is_empty()
+                && !initial.library.is_empty();
+            let followup = !payload.is_empty() || legacy_library_only;
+            return Ok(SyncFullOutcome {
+                pulled: initial,
+                pushed: 0,
+                followup,
+                ack: None,
+                force_full_followup: (is_full_push && !payload.is_empty()) || legacy_library_only,
+            });
+        }
+    }
+    let (pushed, ack) = if payload.is_empty() {
+        (0, None)
+    } else {
+        let (result, mut ack) = sync::push_batch_resumable(account, payload).map_err(|failure| {
+            Box::new(SyncFullError {
+                error: failure.error.clone(),
+                failure: Some(failure),
+                ack: None,
+                was_full_push: is_full_push,
+            })
+        })?;
+        ack.was_full_push = is_full_push;
+        let count = result.applied_progress
+            + result.applied_library
+            + result.applied_lists
+            + result.applied_list_items
+            + result.applied_release_notifications
+            + result.applied_ratings;
+        (count, Some(ack))
+    };
+    let pulled = sync::pull_since(account, cursor).map_err(|error| {
+        Box::new(SyncFullError {
+            error,
+            failure: None,
+            ack: ack.clone().map(Box::new),
+            was_full_push: is_full_push,
+        })
+    })?;
+    Ok(SyncFullOutcome {
+        pulled,
+        pushed,
+        followup: false,
+        ack,
+        force_full_followup: false,
+    })
+}
+
+pub(crate) fn apply_sync_full_error(data: &mut Data, err: &SyncFullError) -> bool {
+    if let Some(ack) = err.ack.as_deref() {
+        sync::apply_push_ack(data, ack)
+    } else if let Some(failure) = err.failure.as_deref() {
+        sync::apply_partial_push_failure(data, failure, err.was_full_push)
+    } else {
+        false
+    }
+}
+
 pub(super) fn pull_requires_save(data: &Data, pulled: &sync::SyncPullResponse) -> bool {
     data.sync_account
         .as_ref()
@@ -39,15 +154,21 @@ pub(super) fn apply_sync_pull(
     summary
 }
 
-pub(super) fn handle_sync_push(data: &mut Data, result: Result<(), String>) -> String {
-    match result {
-        Ok(_) => {
+pub(super) fn handle_sync_push(data: &mut Data, outcome: SyncPushOutcome) -> (String, bool) {
+    match outcome {
+        SyncPushOutcome::Ack(ack) => {
             if let Some(account) = &mut data.sync_account {
                 account.last_synced_at_ms = chrono::Utc::now().timestamp_millis();
             }
-            "Synced".into()
+            let cleared = sync::apply_push_ack(data, &ack);
+            ("Synced".into(), cleared)
         }
-        Err(err) => err,
+        SyncPushOutcome::Failed { error, failure } => {
+            let changed = failure
+                .as_deref()
+                .is_some_and(|f| sync::apply_partial_push_failure(data, f, false));
+            (error, changed)
+        }
     }
 }
 
@@ -267,7 +388,7 @@ impl Session {
         let Some(account) = self.data.sync_account.clone() else {
             return;
         };
-        let payload = sync::build_push_payload(&self.data);
+        let (payload, is_full_push) = build_sync_push_plan(&self.data);
         let cursor = account.pull_cursor();
         self.sync_generation = self.sync_generation.wrapping_add(1);
         let g = self.sync_generation;
@@ -276,30 +397,7 @@ impl Session {
         self.sync_pending_silent = true;
         self.sync_status_text = Some("Syncing…".into());
         self.task(move || {
-            let result = (|| {
-                if cursor == 0 {
-                    let initial = sync::pull_since(&account, 0)?;
-                    if initial.cursor != 0 || payload.is_empty() {
-                        let followup = !payload.is_empty()
-                            || (initial.lists.is_empty()
-                                && initial.list_items.is_empty()
-                                && !initial.library.is_empty());
-                        return Ok((initial, 0, followup));
-                    }
-                }
-                let pushed = if payload.is_empty() {
-                    0
-                } else {
-                    let result = sync::push_batch(&account, &payload)?;
-                    result.applied_progress
-                        + result.applied_library
-                        + result.applied_lists
-                        + result.applied_list_items
-                        + result.applied_release_notifications
-                        + result.applied_ratings
-                };
-                Ok((sync::pull_since(&account, cursor)?, pushed, false))
-            })();
+            let result = execute_sync_full(&account, cursor, &payload, is_full_push);
             Message::SyncFull(g, silent, result)
         });
     }
@@ -320,12 +418,21 @@ impl Session {
 
     fn send_batch(&self, account: sync::SyncAccount, payload: sync::PushPayload) {
         let g = self.sync_generation;
-        self.task(move || Message::SyncPushed(g, sync::push_batch(&account, &payload).map(drop)));
+        self.task(move || {
+            let outcome = match sync::push_batch_resumable(&account, &payload) {
+                Ok((_, ack)) => SyncPushOutcome::Ack(ack),
+                Err(failure) => SyncPushOutcome::Failed {
+                    error: failure.error.clone(),
+                    failure: Some(failure),
+                },
+            };
+            Message::SyncPushed(g, outcome)
+        });
     }
 
     pub fn sync_lists_now(&mut self) {
         self.push_changes(|data| {
-            let (lists, list_items) = sync::build_lists_push_payload(data);
+            let (lists, list_items) = sync::build_pending_lists_push_payload(data);
             sync::PushPayload {
                 lists,
                 list_items,
@@ -337,11 +444,11 @@ impl Session {
     pub fn sync_release_notifications_now(&mut self, include_lists: bool) {
         self.push_changes(|data| {
             let mut payload = sync::PushPayload {
-                release_notifications: sync::build_release_notifications_push_payload(data),
+                release_notifications: sync::build_pending_release_notifications_push_payload(data),
                 ..Default::default()
             };
             if include_lists {
-                (payload.lists, payload.list_items) = sync::build_lists_push_payload(data);
+                (payload.lists, payload.list_items) = sync::build_pending_lists_push_payload(data);
             }
             payload
         });
@@ -349,7 +456,7 @@ impl Session {
 
     pub fn sync_ratings_now(&mut self) {
         self.push_changes(|data| sync::PushPayload {
-            ratings: sync::build_ratings_push_payload(data),
+            ratings: sync::build_pending_ratings_push_payload(data),
             ..Default::default()
         });
     }
@@ -379,9 +486,19 @@ impl Session {
         let Some(account) = self.data.sync_account.clone() else {
             return;
         };
+        self.data.pending_sync.mark_progress(record.clone());
         let g = self.sync_generation;
         self.last_sync_push_at = Some(Instant::now());
-        self.task(move || Message::SyncPushed(g, sync::push_progress(&account, &record).map(drop)));
+        self.task(move || {
+            let outcome = match sync::push_progress(&account, &record) {
+                Ok(_) => SyncPushOutcome::Ack(sync::PushAck::from_single_progress(&record)),
+                Err(error) => SyncPushOutcome::Failed {
+                    error,
+                    failure: None,
+                },
+            };
+            Message::SyncPushed(g, outcome)
+        });
     }
 
     pub fn push_records_to_sync(&mut self, records: Vec<sync::ProgressRecord>) {
@@ -397,6 +514,9 @@ impl Session {
         let Some(account) = self.data.sync_account.clone() else {
             return;
         };
+        for record in &records {
+            self.data.pending_sync.mark_progress(record.clone());
+        }
         self.last_sync_push_at = Some(Instant::now());
         self.send_batch(
             account,
@@ -409,6 +529,7 @@ impl Session {
 
     pub fn sign_out_sync(&mut self) {
         let old = self.data.sync_account.take();
+        self.data.pending_sync.clear();
         self.sync_generation = self.sync_generation.wrapping_add(1);
         self.sync_busy = false;
         self.sync_pending = false;

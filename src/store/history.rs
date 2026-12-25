@@ -532,7 +532,11 @@ impl Data {
                     entry.watched = false;
                     entry.position = 0.0;
                     entry.updated_at = now_ms;
-                    records.push(crate::sync::entry_to_record(entry));
+                    let rec = crate::sync::entry_to_record(entry);
+                    if self.sync_account.is_some() && meta.local.is_none() {
+                        self.pending_sync.mark_progress(rec.clone());
+                    }
+                    records.push(rec);
                 } else {
                     self.history
                         .retain(|e| e.meta.kind != meta.kind || e.video_id != *vid);
@@ -541,7 +545,7 @@ impl Data {
                     } else {
                         meta.id.clone()
                     };
-                    records.push(crate::sync::ProgressRecord {
+                    let rec = crate::sync::ProgressRecord {
                         kind: meta.kind.clone(),
                         meta_id,
                         video_id: vid.clone(),
@@ -554,7 +558,11 @@ impl Data {
                         watch_periods: None,
                         updated_at_ms: now_ms,
                         removed: false,
-                    });
+                    };
+                    if self.sync_account.is_some() && meta.local.is_none() {
+                        self.pending_sync.mark_progress(rec.clone());
+                    }
+                    records.push(rec);
                 }
             }
         }
@@ -587,6 +595,15 @@ impl Data {
             prev_times.max(entry.times_watched)
         };
         entry.update_watch_periods(previous);
+        if self.sync_account.is_some()
+            && entry.meta.local.is_none()
+            && !entry.meta.kind.is_empty()
+            && entry.meta.kind != "local"
+            && !entry.video_id.is_empty()
+        {
+            self.pending_sync
+                .mark_progress(crate::sync::entry_to_record(&entry));
+        }
         self.history
             .retain(|old| old.meta.kind != entry.meta.kind || old.video_id != entry.video_id);
         self.history.insert(0, entry);
