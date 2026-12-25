@@ -26,6 +26,112 @@ pub struct GridLayout {
     pub card_width: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArtWindowOverscan {
+    pub before: usize,
+    pub after: usize,
+    pub keep_extra: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArtViewportWindow {
+    pub visible_start: usize,
+    pub visible_end: usize,
+    pub preload_start: usize,
+    pub preload_end: usize,
+    pub keep_start: usize,
+    pub keep_end: usize,
+}
+
+impl ArtViewportWindow {
+    pub fn empty() -> Self {
+        Self {
+            visible_start: 0,
+            visible_end: 0,
+            preload_start: 0,
+            preload_end: 0,
+            keep_start: 0,
+            keep_end: 0,
+        }
+    }
+
+    pub fn for_grid(
+        total_items: usize,
+        cols: usize,
+        row_pitch_px: f32,
+        scroll_top_px: f32,
+        viewport_h_px: f32,
+        overscan: ArtWindowOverscan,
+    ) -> Self {
+        if total_items == 0 {
+            return Self::empty();
+        }
+        let cols = cols.max(1);
+        let total_rows = total_items.div_ceil(cols);
+        let pitch = if row_pitch_px.is_finite() && row_pitch_px > 1.0 {
+            row_pitch_px
+        } else {
+            240.0
+        };
+        let top = if scroll_top_px.is_finite() {
+            scroll_top_px.max(0.0)
+        } else {
+            0.0
+        };
+        let vp_h = if viewport_h_px.is_finite() && viewport_h_px > 1.0 {
+            viewport_h_px
+        } else {
+            900.0
+        };
+        let first_vis_row = ((top / pitch).floor() as usize).min(total_rows);
+        let last_vis_row = (((top + vp_h) / pitch).ceil() as usize)
+            .max(first_vis_row.saturating_add(1))
+            .min(total_rows);
+        let preload_start_row = first_vis_row.saturating_sub(overscan.before);
+        let preload_end_row = last_vis_row.saturating_add(overscan.after).min(total_rows);
+        let keep_start_row = preload_start_row.saturating_sub(overscan.keep_extra);
+        let keep_end_row = preload_end_row
+            .saturating_add(overscan.keep_extra)
+            .min(total_rows);
+
+        Self {
+            visible_start: first_vis_row.saturating_mul(cols).min(total_items),
+            visible_end: last_vis_row.saturating_mul(cols).min(total_items),
+            preload_start: preload_start_row.saturating_mul(cols).min(total_items),
+            preload_end: preload_end_row.saturating_mul(cols).min(total_items),
+            keep_start: keep_start_row.saturating_mul(cols).min(total_items),
+            keep_end: keep_end_row.saturating_mul(cols).min(total_items),
+        }
+    }
+
+    pub fn for_linear(
+        total_items: usize,
+        item_pitch_px: f32,
+        scroll_offset_px: f32,
+        viewport_extent_px: f32,
+        overscan: ArtWindowOverscan,
+    ) -> Self {
+        Self::for_grid(
+            total_items,
+            1,
+            item_pitch_px,
+            scroll_offset_px,
+            viewport_extent_px,
+            overscan,
+        )
+    }
+
+    pub fn request_indices(self) -> impl Iterator<Item = usize> {
+        (self.visible_start..self.visible_end)
+            .chain(self.visible_end..self.preload_end)
+            .chain(self.preload_start..self.visible_start)
+    }
+
+    pub fn should_paint(self, idx: usize) -> bool {
+        idx >= self.keep_start && idx < self.keep_end
+    }
+}
+
 impl GridLayout {
     pub fn compute(
         avail: f32,
@@ -91,6 +197,7 @@ impl Session {
 
 impl Render for Session {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.begin_art_frame();
         self.flush_stale_frames(cx);
         self.arm_toast_timer(cx);
         self.sync_spotlight_autoplay(cx);
@@ -153,16 +260,17 @@ impl Render for Session {
                 board_cw.cols,
                 board_cw.card_width,
                 hero_width,
+                content_height,
                 cx,
             ),
-            Page::Discover => self.render_discover(discover_grid, cx),
+            Page::Discover => self.render_discover(discover_grid, content_height, cx),
             Page::WatchStats => self.render_watch_stats(content_width, cx),
-            Page::Library => self.render_library(false, library_grid, cx),
-            Page::ContinueWatching => self.render_library(true, library_cw, cx),
+            Page::Library => self.render_library(false, library_grid, content_height, cx),
+            Page::ContinueWatching => self.render_library(true, library_cw, content_height, cx),
             Page::Calendar => self.render_calendar(content_width, content_height, cx),
             Page::Addons => self.render_addons(cx),
             Page::Settings => self.render_settings(cx),
-            Page::Search => self.render_search(board_grid, cx),
+            Page::Search => self.render_search(board_grid, content_height, cx),
             Page::Details => self.render_details(cx),
             Page::Downloads => self.render_downloads(cx),
             Page::UserProfiles => self.render_user_profiles(cx),
@@ -435,7 +543,35 @@ impl Render for Session {
 
 #[cfg(test)]
 mod tests {
-    use super::GridLayout;
+    use super::{ArtViewportWindow, ArtWindowOverscan, GridLayout};
+
+    #[test]
+    fn art_viewport_window_prioritizes_visible_items_and_bounds_overscan() {
+        let overscan = ArtWindowOverscan {
+            before: 2,
+            after: 4,
+            keep_extra: 2,
+        };
+        let top = ArtViewportWindow::for_grid(600, 7, 300.0, 0.0, 620.0, overscan);
+        assert_eq!((top.visible_start, top.visible_end), (0, 21));
+        assert_eq!((top.preload_start, top.preload_end), (0, 49));
+        assert_eq!((top.keep_start, top.keep_end), (0, 63));
+        let top_order: Vec<usize> = top.request_indices().collect();
+        assert_eq!(&top_order[..21], &(0..21).collect::<Vec<_>>()[..]);
+        assert_eq!(&top_order[21..], &(21..49).collect::<Vec<_>>()[..]);
+
+        let mid = ArtViewportWindow::for_grid(600, 7, 300.0, 6000.0, 600.0, overscan);
+        assert_eq!((mid.visible_start, mid.visible_end), (140, 154));
+        assert_eq!((mid.preload_start, mid.preload_end), (126, 182));
+        assert!(mid.should_paint(112));
+        assert!(!mid.should_paint(0));
+        assert!(!mid.should_paint(599));
+        let mid_order: Vec<usize> = mid.request_indices().collect();
+        assert_eq!(mid_order[0], 140);
+        assert_eq!(mid_order[13], 153);
+        assert_eq!(mid_order[14], 154);
+        assert_eq!(*mid_order.last().unwrap(), 139);
+    }
 
     #[test]
     fn grid_layout_fills_available_width_without_right_gap_or_overflow() {

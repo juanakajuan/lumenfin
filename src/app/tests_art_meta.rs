@@ -1,9 +1,10 @@
 use super::{
-    ART_NOT_FOUND_RETRY_COOLDOWN, ART_RETRY_COOLDOWN, ArtEntry, METAHUB_CACHE_BUST_BUCKET_SECS,
-    METAHUB_STALE_404_MIN_AGE_SECS, enrich_stored_meta,
+    ART_NOT_FOUND_RETRY_COOLDOWN, ART_RETRY_COOLDOWN, ArtCache, ArtEntry, ArtFetchResult, ArtKey,
+    ArtTier, METAHUB_CACHE_BUST_BUCKET_SECS, METAHUB_STALE_404_MIN_AGE_SECS,
+    downscale_render_image, encode_render_image_as_png, enrich_stored_meta,
     entry_needs_continue_watching_meta_hydration, entry_needs_watched_meta_hydration,
-    is_richer_meta_for_entry, loaded_art_url_in_chain, metahub_stale_404_retry_url,
-    next_art_url_in_chain, should_hydrate_playing_meta,
+    is_richer_meta_for_entry, metahub_stale_404_retry_url, scaled_dimensions,
+    should_hydrate_playing_meta,
 };
 use crate::{
     addon::Meta,
@@ -175,7 +176,6 @@ fn metahub_stale_404_retry_url_handles_cache_headers_and_hosts() {
 #[test]
 fn art_chain_resolution_advances_through_fallbacks_and_retries_primary() {
     use gpui::RenderImage;
-    use std::collections::HashMap;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
@@ -198,55 +198,202 @@ fn art_chain_resolution_advances_through_fallbacks_and_retries_primary() {
         Some(&poster),
     ];
 
-    let mut art: HashMap<String, ArtEntry> = HashMap::new();
-    assert_eq!(next_art_url_in_chain(&art, &chain), Some(ep.as_str()));
-    assert_eq!(loaded_art_url_in_chain(&art, &chain), None);
+    let mut art = ArtCache::new();
+    let tier = ArtTier::Thumb;
+    assert_eq!(art.next_url_in_chain(&chain, tier), Some(ep.as_str()));
+    assert_eq!(art.loaded_url_in_chain(&chain, tier), None);
 
-    art.insert(ep.clone(), ArtEntry::Pending);
-    assert_eq!(next_art_url_in_chain(&art, &chain), None);
-    assert_eq!(loaded_art_url_in_chain(&art, &chain), None);
+    art.insert_for_test(ArtKey::new(ep.clone(), tier), ArtEntry::Pending);
+    assert_eq!(art.next_url_in_chain(&chain, tier), None);
+    assert_eq!(art.loaded_url_in_chain(&chain, tier), None);
 
-    art.insert(bg.clone(), ArtEntry::Loaded(make_img()));
-    assert_eq!(next_art_url_in_chain(&art, &chain), None);
-    assert_eq!(loaded_art_url_in_chain(&art, &chain), Some(bg.as_str()));
+    art.insert_for_test(
+        ArtKey::new(bg.clone(), tier),
+        ArtEntry::Loaded {
+            image: make_img(),
+            bytes: 4,
+        },
+    );
+    assert_eq!(art.next_url_in_chain(&chain, tier), None);
+    assert_eq!(art.loaded_url_in_chain(&chain, tier), Some(bg.as_str()));
 
-    art.remove(&bg);
-    art.insert(
-        ep.clone(),
+    let mut art = ArtCache::new();
+    art.insert_for_test(
+        ArtKey::new(ep.clone(), tier),
         ArtEntry::Failed {
             at: Instant::now(),
             retry_after: ART_NOT_FOUND_RETRY_COOLDOWN,
         },
     );
-    assert_eq!(next_art_url_in_chain(&art, &chain), Some(bg.as_str()));
-    assert_eq!(loaded_art_url_in_chain(&art, &chain), None);
+    assert_eq!(art.next_url_in_chain(&chain, tier), Some(bg.as_str()));
+    assert_eq!(art.loaded_url_in_chain(&chain, tier), None);
 
-    art.insert(
-        bg.clone(),
+    art.insert_for_test(
+        ArtKey::new(bg.clone(), tier),
         ArtEntry::Failed {
             at: Instant::now(),
             retry_after: ART_RETRY_COOLDOWN,
         },
     );
-    assert_eq!(next_art_url_in_chain(&art, &chain), Some(poster.as_str()));
+    assert_eq!(art.next_url_in_chain(&chain, tier), Some(poster.as_str()));
 
-    art.insert(poster.clone(), ArtEntry::Loaded(make_img()));
-    assert_eq!(next_art_url_in_chain(&art, &chain), None);
-    assert_eq!(loaded_art_url_in_chain(&art, &chain), Some(poster.as_str()));
+    art.insert_for_test(
+        ArtKey::new(poster.clone(), tier),
+        ArtEntry::Loaded {
+            image: make_img(),
+            bytes: 4,
+        },
+    );
+    assert_eq!(art.next_url_in_chain(&chain, tier), None);
+    assert_eq!(art.loaded_url_in_chain(&chain, tier), Some(poster.as_str()));
 
-    art.insert(
-        ep.clone(),
+    art.insert_for_test(
+        ArtKey::new(ep.clone(), tier),
         ArtEntry::Failed {
             at: Instant::now() - Duration::from_secs(60),
             retry_after: ART_RETRY_COOLDOWN,
         },
     );
-    assert_eq!(next_art_url_in_chain(&art, &chain), Some(ep.as_str()));
-    assert_eq!(loaded_art_url_in_chain(&art, &chain), Some(poster.as_str()));
+    assert_eq!(art.next_url_in_chain(&chain, tier), Some(ep.as_str()));
+    assert_eq!(art.loaded_url_in_chain(&chain, tier), Some(poster.as_str()));
 
-    art.insert(ep.clone(), ArtEntry::Loaded(make_img()));
-    assert_eq!(next_art_url_in_chain(&art, &chain), None);
-    assert_eq!(loaded_art_url_in_chain(&art, &chain), Some(ep.as_str()));
+    art.insert_for_test(
+        ArtKey::new(ep.clone(), tier),
+        ArtEntry::Loaded {
+            image: make_img(),
+            bytes: 4,
+        },
+    );
+    assert_eq!(art.next_url_in_chain(&chain, tier), None);
+    assert_eq!(art.loaded_url_in_chain(&chain, tier), Some(ep.as_str()));
+}
+
+#[test]
+fn art_downscale_and_png_encoding_cap_dimensions_and_preserve_channels() {
+    use gpui::RenderImage;
+    use std::sync::Arc;
+
+    assert_eq!(
+        scaled_dimensions(1000, 1500, ArtTier::Poster.max_dimensions()),
+        Some((360, 540))
+    );
+    assert_eq!(
+        scaled_dimensions(2000, 3000, ArtTier::Poster.max_dimensions()),
+        Some((360, 540))
+    );
+    assert_eq!(
+        scaled_dimensions(3840, 2160, ArtTier::Backdrop.max_dimensions()),
+        Some((1408, 792))
+    );
+    assert_eq!(
+        scaled_dimensions(300, 450, ArtTier::Poster.max_dimensions()),
+        None
+    );
+
+    let bgra_pixel = image::Rgba([0x11, 0x22, 0x33, 0xff]);
+    let big = Arc::new(RenderImage::new([image::Frame::new(
+        image::RgbaImage::from_pixel(1000, 1500, bgra_pixel),
+    )]));
+    let (downscaled, bytes, was_resized) = downscale_render_image(big, ArtTier::Poster).unwrap();
+    assert!(was_resized);
+    assert_eq!(downscaled.size(0).width.0, 360);
+    assert_eq!(downscaled.size(0).height.0, 540);
+    assert_eq!(bytes, 360 * 540 * 4);
+    assert_eq!(
+        &downscaled.as_bytes(0).unwrap()[..4],
+        &[0x11, 0x22, 0x33, 0xff]
+    );
+
+    let png_bytes = encode_render_image_as_png(&downscaled).unwrap();
+    let decoded_rgba = image::load_from_memory_with_format(&png_bytes, image::ImageFormat::Png)
+        .unwrap()
+        .to_rgba8();
+    assert_eq!(decoded_rgba.dimensions(), (360, 540));
+    assert_eq!(decoded_rgba.get_pixel(0, 0).0, [0x33, 0x22, 0x11, 0xff]);
+}
+
+#[test]
+fn art_cache_evicts_lru_by_byte_budget_and_pins_current_frame() {
+    use gpui::RenderImage;
+    use std::sync::Arc;
+
+    let make_img = || {
+        Arc::new(RenderImage::new([image::Frame::new(
+            image::RgbaImage::new(1, 1),
+        )]))
+    };
+
+    let mut cache = ArtCache::with_limits(200, 10, 64);
+    let mut stale = Vec::new();
+
+    cache.begin_frame();
+    for i in 0..2 {
+        let key = ArtKey::new(format!("https://img.test/{i}.jpg"), ArtTier::Poster);
+        cache.receive(
+            key,
+            ArtFetchResult::Loaded {
+                image: make_img(),
+                bytes: 100,
+            },
+            &mut stale,
+        );
+    }
+    assert_eq!(cache.loaded_bytes(), 200);
+    assert!(stale.is_empty());
+
+    cache.begin_frame();
+    assert!(
+        cache
+            .loaded("https://img.test/0.jpg", ArtTier::Poster)
+            .is_some()
+    );
+    cache.receive(
+        ArtKey::new("https://img.test/2.jpg", ArtTier::Poster),
+        ArtFetchResult::Loaded {
+            image: make_img(),
+            bytes: 100,
+        },
+        &mut stale,
+    );
+    assert_eq!(cache.loaded_bytes(), 200);
+    assert_eq!(stale.len(), 1);
+    assert!(
+        cache
+            .loaded("https://img.test/0.jpg", ArtTier::Poster)
+            .is_some()
+    );
+    assert!(
+        cache
+            .loaded("https://img.test/1.jpg", ArtTier::Poster)
+            .is_none()
+    );
+    assert!(
+        cache
+            .loaded("https://img.test/2.jpg", ArtTier::Poster)
+            .is_some()
+    );
+
+    cache.begin_frame();
+    assert!(
+        cache
+            .loaded("https://img.test/0.jpg", ArtTier::Poster)
+            .is_some()
+    );
+    assert!(
+        cache
+            .loaded("https://img.test/2.jpg", ArtTier::Poster)
+            .is_some()
+    );
+    cache.receive(
+        ArtKey::new("https://img.test/3.jpg", ArtTier::Poster),
+        ArtFetchResult::Loaded {
+            image: make_img(),
+            bytes: 100,
+        },
+        &mut stale,
+    );
+    assert_eq!(cache.len(), 3);
+    assert_eq!(cache.loaded_bytes(), 300);
 }
 
 #[test]

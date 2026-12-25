@@ -1,6 +1,6 @@
 use super::{HorizontalRailSpec, actor_initials, details_info_rows, wrap_horizontal_rail};
 use crate::{
-    Dropdown, Session,
+    ArtTier, Dropdown, Session,
     addon::{CastMember, Meta, TrailerItem},
     details_enrichment::DetailsEnrichment,
     ui::{
@@ -92,8 +92,8 @@ impl Session {
 
         for (idx, member) in cast.into_iter().take(24).enumerate() {
             let loaded_photo = member.photo.as_ref().and_then(|url| {
-                self.request_art(url);
-                self.loaded_art(url).cloned()
+                self.request_art(url, ArtTier::Avatar);
+                self.loaded_art(url, ArtTier::Avatar).cloned()
             });
 
             let avatar = if let Some(image) = loaded_photo {
@@ -362,6 +362,7 @@ impl Session {
                     meta.background.as_ref(),
                     meta.poster.as_ref(),
                 ],
+                ArtTier::Thumb,
                 10.,
                 Some((icons::TRAILER, 26.)),
             );

@@ -1,5 +1,5 @@
 use crate::{
-    PlayerMenu, Session,
+    ArtTier, PlayerMenu, Session,
     addon::Video,
     store::{Entry, EpisodeWatchState},
     ui::{components::*, icons, theme::*},
@@ -217,6 +217,7 @@ impl Session {
                 entry.meta.background.as_ref(),
                 entry.meta.poster.as_ref(),
             ],
+            ArtTier::Thumb,
             8.,
             Some((icons::TV, 18.)),
         );

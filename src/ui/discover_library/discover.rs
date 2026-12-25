@@ -1,8 +1,11 @@
 use super::kind_label;
 use crate::{
-    Dropdown, Session,
+    ArtTier, Dropdown, Session,
     addon::{Catalog, Meta},
-    ui::{GridLayout, board::open_genre_in_discover, components::*, icons, theme::*},
+    ui::{
+        ArtViewportWindow, ArtWindowOverscan, GridLayout, board::open_genre_in_discover,
+        components::*, icons, theme::*,
+    },
 };
 use gpui::{prelude::*, *};
 
@@ -18,7 +21,12 @@ fn discover_dropdown_list(id: &'static str) -> Stateful<Div> {
 }
 
 impl Session {
-    pub fn render_discover(&mut self, layout: GridLayout, cx: &Context<Self>) -> Div {
+    pub fn render_discover(
+        &mut self,
+        layout: GridLayout,
+        content_height: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let mut all_catalogs: Vec<(usize, Catalog)> = self
             .catalogs()
             .filter(|(_, c)| c.required.iter().all(|r| r == "genre"))
@@ -75,18 +83,42 @@ impl Session {
             .discover_selected
             .min(item_count.saturating_sub(1));
 
+        let scale = self.ui_scale_factor();
+        let row_pitch = (layout.card_width * 1.464 + 8.0 + 38.0 + 16.0) * scale;
+        let scroll_top = (-f32::from(self.screen.page_scroll.offset().y)).max(0.0);
+        let measured_h = f32::from(self.screen.page_scroll.bounds().size.height);
+        let viewport_h = if measured_h > 1.0 {
+            measured_h
+        } else {
+            content_height * scale
+        };
+        let art_window = ArtViewportWindow::for_grid(
+            item_count,
+            layout.cols,
+            row_pitch,
+            scroll_top,
+            viewport_h,
+            ArtWindowOverscan {
+                before: 2,
+                after: 4,
+                keep_extra: 2,
+            },
+        );
         let mut missing_art = Vec::new();
         if let Some(shelf) = self.screen.shelves.first() {
-            for meta in &shelf.items {
-                if let Some(url) =
-                    self.next_art_to_request(&[meta.poster.as_ref(), meta.background.as_ref()])
+            for idx in art_window.request_indices() {
+                if let Some(meta) = shelf.items.get(idx)
+                    && let Some(url) = self.next_art_to_request(
+                        &[meta.poster.as_ref(), meta.background.as_ref()],
+                        ArtTier::Poster,
+                    )
                 {
                     missing_art.push(url.to_owned());
                 }
             }
         }
         for url in missing_art {
-            self.request_art(&url);
+            self.request_art(&url, ArtTier::Poster);
         }
 
         let history_index = HistoryIndex::build(&self.data);
@@ -106,6 +138,7 @@ impl Session {
                         width: layout.card_width,
                         selected,
                         watched,
+                        load_art: art_window.should_paint(idx),
                         ..Default::default()
                     },
                     cx,
@@ -522,6 +555,7 @@ impl Session {
             .child(art_cover_rounded_chain(
                 self,
                 &[m.background.as_ref(), m.poster.as_ref()],
+                ArtTier::Thumb,
                 12.,
                 None,
             ))
@@ -541,8 +575,8 @@ impl Session {
             );
 
         let logo_img = m.logo.as_ref().and_then(|url| {
-            self.request_art(url);
-            self.loaded_art(url).cloned()
+            self.request_art(url, ArtTier::Logo);
+            self.loaded_art(url, ArtTier::Logo).cloned()
         });
         let title_block = if let Some(image) = logo_img {
             div()

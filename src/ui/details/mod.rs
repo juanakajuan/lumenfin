@@ -6,7 +6,7 @@ mod streams;
 mod streams_model;
 
 use crate::{
-    Dropdown, Session,
+    ArtTier, Dropdown, Session,
     addon::Meta,
     details_enrichment::DetailsEnrichment,
     store::EpisodeWatchState,
@@ -513,7 +513,10 @@ impl Session {
             .map(|(k, v)| (k.to_owned(), v))
             .collect();
 
-        let backdrop = self.art_cover_chain(&[meta.background.as_ref(), meta.poster.as_ref()]);
+        let backdrop = self.art_cover_chain(
+            &[meta.background.as_ref(), meta.poster.as_ref()],
+            ArtTier::Backdrop,
+        );
 
         let hero_section =
             self.render_details_hero(meta.clone(), &seasons, current_season, &watch_states, cx);

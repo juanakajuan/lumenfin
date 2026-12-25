@@ -1,5 +1,5 @@
 use crate::{
-    Message, Modal, Page, Session,
+    ArtTier, Message, Modal, Page, Session,
     addon::Meta,
     ui::{components::*, icons, theme::*},
 };
@@ -1296,7 +1296,7 @@ impl Session {
         url: &str,
         aspect_bucket: u32,
     ) -> Option<Arc<PreparedBackdrop>> {
-        self.request_art(url);
+        self.request_art(url, ArtTier::Backdrop);
         let key = (url.to_owned(), aspect_bucket);
         match self.spotlight.backdrops.get(&key) {
             Some(BackdropEntry::Ready(prepared)) => return Some(prepared.clone()),
@@ -1304,7 +1304,7 @@ impl Session {
             Some(BackdropEntry::Failed) => return None,
             None => {}
         }
-        if let Some(raw) = self.loaded_art(url).cloned() {
+        if let Some(raw) = self.loaded_art(url, ArtTier::Backdrop).cloned() {
             self.evict_spotlight_backdrops_if_needed();
             self.spotlight
                 .backdrops
@@ -1356,7 +1356,7 @@ impl Session {
                 let _ = self.ensure_spotlight_backdrop(url, aspect_bucket);
             }
             if let Some(logo) = &meta.logo {
-                self.request_art(logo);
+                self.request_art(logo, ArtTier::Logo);
             }
         }
 
@@ -1457,8 +1457,8 @@ impl Session {
         }
 
         let logo_img = item.logo.as_ref().and_then(|url| {
-            self.request_art(url);
-            self.loaded_art(url).cloned()
+            self.request_art(url, ArtTier::Logo);
+            self.loaded_art(url, ArtTier::Logo).cloned()
         });
 
         let title_item = item.clone();

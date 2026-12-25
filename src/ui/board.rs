@@ -1,7 +1,10 @@
 use crate::{
-    CINEMA, ContinueWatchingDismissScope, Page, Session, SettingsSection,
+    ArtTier, CINEMA, ContinueWatchingDismissScope, Page, Session, SettingsSection,
     addon::Meta,
-    ui::{GridLayout, components::*, icons, spotlight::SPOTLIGHT_MAX_ITEMS, theme::*},
+    ui::{
+        ArtViewportWindow, ArtWindowOverscan, GridLayout, components::*, icons,
+        spotlight::SPOTLIGHT_MAX_ITEMS, theme::*,
+    },
 };
 use gpui::{prelude::*, *};
 use std::collections::HashSet;
@@ -94,9 +97,11 @@ struct CatalogRowLayout {
     skel_count: usize,
     item_cap: Option<usize>,
     card_width: f32,
+    art_window: Option<ArtViewportWindow>,
 }
 
 impl Session {
+    #[expect(clippy::too_many_arguments, reason = "Board layout parameters")]
     pub fn render_board(
         &mut self,
         cols: usize,
@@ -104,6 +109,7 @@ impl Session {
         cw_cols: usize,
         cw_width: f32,
         hero_width: f32,
+        content_height: f32,
         cx: &Context<Self>,
     ) -> Div {
         let mut scroll = div()
@@ -162,18 +168,44 @@ impl Session {
             rows_body = rows_body.child(self.render_continue_watching_row(cw_cols, cw_width, cx));
         }
 
+        let scale = self.ui_scale_factor();
+        let scroll_top = (-f32::from(self.screen.page_scroll.offset().y)).max(0.0);
+        let measured_h = f32::from(self.screen.page_scroll.bounds().size.height);
+        let viewport_h = if measured_h > 1.0 {
+            measured_h
+        } else {
+            content_height * scale
+        };
+        let shelf_pitch = (card_width * 1.464 + 120.0) * scale;
+        let top_offset = if has_spotlight { 552.0 } else { 88.0 } * scale;
+        let shelves_scroll = (scroll_top - top_offset).max(0.0);
+        let shelf_window = ArtViewportWindow::for_linear(
+            self.screen.shelves.len(),
+            shelf_pitch,
+            shelves_scroll,
+            viewport_h,
+            ArtWindowOverscan {
+                before: 2,
+                after: 3,
+                keep_extra: 2,
+            },
+        );
+
         let mut missing_art = Vec::new();
-        for shelf in &self.screen.shelves {
-            for item in shelf.items.iter().take(cols) {
-                if let Some(url) =
-                    self.next_art_to_request(&[item.poster.as_ref(), item.background.as_ref()])
-                {
-                    missing_art.push(url.to_owned());
+        for shelf_idx in shelf_window.request_indices() {
+            if let Some(shelf) = self.screen.shelves.get(shelf_idx) {
+                for item in shelf.items.iter().take(cols) {
+                    if let Some(url) = self.next_art_to_request(
+                        &[item.poster.as_ref(), item.background.as_ref()],
+                        ArtTier::Poster,
+                    ) {
+                        missing_art.push(url.to_owned());
+                    }
                 }
             }
         }
         for url in missing_art {
-            self.request_art(&url);
+            self.request_art(&url, ArtTier::Poster);
         }
 
         let shelf_count = self.screen.shelves.len();
@@ -246,6 +278,11 @@ impl Session {
             let skel_count = cols.max(2);
             let history_index = HistoryIndex::build(&self.data);
             for i in 0..shelf_count {
+                let row_art_window = if shelf_window.should_paint(i) {
+                    None
+                } else {
+                    Some(ArtViewportWindow::empty())
+                };
                 rows_body = rows_body.child(self.render_catalog_row(
                     "board",
                     i,
@@ -255,6 +292,7 @@ impl Session {
                         skel_count,
                         item_cap: Some(cols),
                         card_width,
+                        art_window: row_art_window,
                     },
                     cx,
                 ));
@@ -332,16 +370,19 @@ impl Session {
         for &hist_idx in entry_indices {
             let entry = &self.data.history[hist_idx];
             let (_, _, ep_thumb) = continue_watching_episode_info(&entry.meta, &entry.video_id);
-            if let Some(url) = self.next_art_to_request(&[
-                ep_thumb,
-                entry.meta.background.as_ref(),
-                entry.meta.poster.as_ref(),
-            ]) {
+            if let Some(url) = self.next_art_to_request(
+                &[
+                    ep_thumb,
+                    entry.meta.background.as_ref(),
+                    entry.meta.poster.as_ref(),
+                ],
+                ArtTier::Thumb,
+            ) {
                 missing_art.push(url.to_owned());
             }
         }
         for url in missing_art {
-            self.request_art(&url);
+            self.request_art(&url, ArtTier::Thumb);
         }
     }
 
@@ -395,6 +436,7 @@ impl Session {
                 entry,
                 cw_width,
                 ContinueWatchingDismissScope::Title,
+                true,
                 cx,
             ));
         }
@@ -416,6 +458,7 @@ impl Session {
             skel_count,
             item_cap,
             card_width,
+            art_window,
         } = layout;
         let addon_idx = shelf.addon;
         let catalog_for_click = shelf.catalog.clone();
@@ -546,12 +589,14 @@ impl Session {
             let limit = item_cap.unwrap_or(shelf.items.len());
             for (j, item) in shelf.items.iter().take(limit).enumerate() {
                 let watched = history_index.is_meta_watched(item);
+                let load_art = art_window.is_none_or(|w| w.should_paint(j));
                 strip = strip.child(self.poster_card(
                     SharedString::from(format!("{prefix}-card-{shelf_idx}-{j}")),
                     item,
                     CardOptions {
                         width: card_width,
                         watched,
+                        load_art,
                         ..Default::default()
                     },
                     cx,
@@ -618,7 +663,12 @@ impl Session {
         column().w_full().gap(sp(14.)).child(header).child(body)
     }
 
-    pub fn render_search(&mut self, layout: GridLayout, cx: &Context<Self>) -> Div {
+    pub fn render_search(
+        &mut self,
+        layout: GridLayout,
+        content_height: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let mut scroll = div()
             .id(("search-scroll", self.generation))
             .size_full()
@@ -630,7 +680,7 @@ impl Session {
         if self.screen.query.is_empty() {
             scroll = scroll.child(self.render_search_empty());
         } else {
-            scroll = scroll.child(self.render_search_results(layout, cx));
+            scroll = scroll.child(self.render_search_results(layout, content_height, cx));
         }
 
         div().size_full().child(scroll)
@@ -707,7 +757,12 @@ impl Session {
             .child(grid)
     }
 
-    fn render_search_results(&mut self, layout: GridLayout, cx: &Context<Self>) -> Div {
+    fn render_search_results(
+        &mut self,
+        layout: GridLayout,
+        content_height: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let mut results = div()
             .w_full()
             .pt(sp(16.))
@@ -740,18 +795,63 @@ impl Session {
                     ),
             );
 
+        let scale = self.ui_scale_factor();
+        let scroll_top = (-f32::from(self.screen.page_scroll.offset().y)).max(0.0);
+        let measured_h = f32::from(self.screen.page_scroll.bounds().size.height);
+        let viewport_h = if measured_h > 1.0 {
+            measured_h
+        } else {
+            content_height * scale
+        };
+        let row_pitch = (layout.card_width * 1.464 + 8.0 + 38.0 + 16.0) * scale;
+        let shelf_header_h = 64.0 * scale;
+        let shelf_gap_h = 28.0 * scale;
+        let mut cursor_y = 76.0 * scale;
+        let mut shelf_windows = Vec::with_capacity(self.screen.shelves.len());
         let mut missing_art = Vec::new();
         for shelf in &self.screen.shelves {
-            for item in &shelf.items {
-                if let Some(url) =
-                    self.next_art_to_request(&[item.poster.as_ref(), item.background.as_ref()])
+            let rows = shelf.items.len().div_ceil(layout.cols.max(1));
+            let grid_h = (rows as f32) * row_pitch;
+            let shelf_top = cursor_y + shelf_header_h;
+            let shelf_bottom = shelf_top + grid_h;
+            let overscan_px = row_pitch * 4.0;
+            let win = if shelf.items.is_empty()
+                || shelf_bottom < scroll_top - overscan_px
+                || shelf_top > scroll_top + viewport_h + overscan_px
+            {
+                ArtViewportWindow::empty()
+            } else {
+                let local_scroll = (scroll_top - shelf_top).max(0.0);
+                let visible_h = (scroll_top + viewport_h - shelf_top.max(scroll_top))
+                    .clamp(row_pitch, viewport_h);
+                ArtViewportWindow::for_grid(
+                    shelf.items.len(),
+                    layout.cols,
+                    row_pitch,
+                    local_scroll,
+                    visible_h,
+                    ArtWindowOverscan {
+                        before: 2,
+                        after: 4,
+                        keep_extra: 2,
+                    },
+                )
+            };
+            for idx in win.request_indices() {
+                if let Some(item) = shelf.items.get(idx)
+                    && let Some(url) = self.next_art_to_request(
+                        &[item.poster.as_ref(), item.background.as_ref()],
+                        ArtTier::Poster,
+                    )
                 {
                     missing_art.push(url.to_owned());
                 }
             }
+            shelf_windows.push(win);
+            cursor_y = shelf_bottom + shelf_gap_h;
         }
         for url in missing_art {
-            self.request_art(&url);
+            self.request_art(&url, ArtTier::Poster);
         }
 
         let shelf_count = self.screen.shelves.len();
@@ -793,6 +893,7 @@ impl Session {
                         skel_count,
                         item_cap: None,
                         card_width: layout.card_width,
+                        art_window: shelf_windows.get(i).copied(),
                     },
                     cx,
                 ));

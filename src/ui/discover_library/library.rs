@@ -1,10 +1,10 @@
 use super::{kind_label, open_discover_series};
 use crate::{
-    CardContextMenuTarget, ContinueWatchingDismissScope, Dropdown, LibrarySort, Page, Session,
-    SettingsSection, WatchlistView,
+    ArtTier, CardContextMenuTarget, ContinueWatchingDismissScope, Dropdown, LibrarySort, Page,
+    Session, SettingsSection, WatchlistView,
     addon::Meta,
     store::{Data, LIST_FAVORITES, LIST_FOLLOWING, LIST_WATCH_LATER, StarRating},
-    ui::{GridLayout, components::*, icons, theme::*},
+    ui::{ArtViewportWindow, ArtWindowOverscan, GridLayout, components::*, icons, theme::*},
 };
 use gpui::{prelude::*, *};
 
@@ -247,16 +247,22 @@ impl Session {
         &mut self,
         continue_only: bool,
         layout: GridLayout,
+        content_height: f32,
         cx: &Context<Self>,
     ) -> Div {
         if continue_only {
-            self.render_continue_watching(layout, cx)
+            self.render_continue_watching(layout, content_height, cx)
         } else {
-            self.render_watchlist_library(layout, cx)
+            self.render_watchlist_library(layout, content_height, cx)
         }
     }
 
-    fn render_continue_watching(&mut self, layout: GridLayout, cx: &Context<Self>) -> Div {
+    fn render_continue_watching(
+        &mut self,
+        layout: GridLayout,
+        content_height: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let header_left = row()
             .flex_wrap()
             .gap(sp(16.))
@@ -308,7 +314,32 @@ impl Session {
                 cx,
             ));
         } else {
-            self.request_continue_watching_art(&entry_indices);
+            let scale = self.ui_scale_factor();
+            let row_pitch = (layout.card_width * 0.5625 + 14.0) * scale;
+            let scroll_top = (-f32::from(self.screen.page_scroll.offset().y)).max(0.0);
+            let measured_h = f32::from(self.screen.page_scroll.bounds().size.height);
+            let viewport_h = if measured_h > 1.0 {
+                measured_h
+            } else {
+                content_height * scale
+            };
+            let window = ArtViewportWindow::for_grid(
+                entry_indices.len(),
+                layout.cols,
+                row_pitch,
+                scroll_top,
+                viewport_h,
+                ArtWindowOverscan {
+                    before: 2,
+                    after: 4,
+                    keep_extra: 2,
+                },
+            );
+            let visible_entries: Vec<usize> = window
+                .request_indices()
+                .map(|idx| entry_indices[idx])
+                .collect();
+            self.request_continue_watching_art(&visible_entries);
 
             let mut grid = div()
                 .w_full()
@@ -322,6 +353,7 @@ impl Session {
                     entry,
                     layout.card_width,
                     ContinueWatchingDismissScope::Episode,
+                    window.should_paint(idx),
                     cx,
                 ));
             }
@@ -331,7 +363,12 @@ impl Session {
         library_page_shell(header, grid_scroll)
     }
 
-    fn render_watchlist_library(&mut self, layout: GridLayout, cx: &Context<Self>) -> Div {
+    fn render_watchlist_library(
+        &mut self,
+        layout: GridLayout,
+        content_height: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let active_view = self.active_watchlist_view();
         self.screen.watchlist_view = active_view.clone();
         if active_view == WatchlistView::Watched {
@@ -386,16 +423,6 @@ impl Session {
             self.render_watchlist_header(&active_view, &spec, &kinds, watched_count, sort, cx);
         let type_filter = self.screen.library_type.clone();
 
-        let mut missing_art = Vec::new();
-        for m in &view_metas {
-            if type_filter.as_deref().is_none_or(|wanted| m.kind == wanted)
-                && let Some(url) =
-                    self.next_art_to_request(&[m.poster.as_ref(), m.background.as_ref()])
-            {
-                missing_art.push(url.to_owned());
-            }
-        }
-
         let mut items: Vec<LibraryRow> = view_metas
             .iter()
             .enumerate()
@@ -414,9 +441,6 @@ impl Session {
             })
             .collect();
         drop(history_index);
-        for url in missing_art {
-            self.request_art(&url);
-        }
 
         match sort {
             LibrarySort::LastWatched if active_view == WatchlistView::Watched => {}
@@ -447,6 +471,40 @@ impl Session {
                 items.sort_by_key(|it| (std::cmp::Reverse(it.rating), it.orig_idx));
             }
             LibrarySort::LastAdded | LibrarySort::LastRated => {}
+        }
+
+        let scale = self.ui_scale_factor();
+        let row_pitch = (layout.card_width * 1.464 + 8.0 + 38.0 + 16.0) * scale;
+        let scroll_top = (-f32::from(self.screen.page_scroll.offset().y)).max(0.0);
+        let measured_h = f32::from(self.screen.page_scroll.bounds().size.height);
+        let viewport_h = if measured_h > 1.0 {
+            measured_h
+        } else {
+            content_height * scale
+        };
+        let art_window = ArtViewportWindow::for_grid(
+            items.len(),
+            layout.cols,
+            row_pitch,
+            scroll_top,
+            viewport_h,
+            ArtWindowOverscan {
+                before: 2,
+                after: 4,
+                keep_extra: 2,
+            },
+        );
+        let mut missing_art = Vec::new();
+        for idx in art_window.request_indices() {
+            let m = &view_metas[items[idx].orig_idx];
+            if let Some(url) = self
+                .next_art_to_request(&[m.poster.as_ref(), m.background.as_ref()], ArtTier::Poster)
+            {
+                missing_art.push(url.to_owned());
+            }
+        }
+        for url in missing_art {
+            self.request_art(&url, ArtTier::Poster);
         }
 
         let mut grid_scroll = div()
@@ -527,6 +585,7 @@ impl Session {
                         progress: item.progress,
                         watched: item.watched,
                         rating: item.rating,
+                        load_art: art_window.should_paint(idx),
                         ..Default::default()
                     },
                     cx,

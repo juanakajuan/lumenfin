@@ -4,7 +4,7 @@ mod drawer;
 mod popups;
 
 use crate::{
-    PIP_CONTROL_BAR_HEIGHT_PX, PIP_MARGIN_PX, PIP_TOP_MARGIN_PX, PIP_VIDEO_HEIGHT_PX,
+    ArtTier, PIP_CONTROL_BAR_HEIGHT_PX, PIP_MARGIN_PX, PIP_TOP_MARGIN_PX, PIP_VIDEO_HEIGHT_PX,
     PIP_VIDEO_WIDTH_PX, PendingEpisodeTransition, PipCorner, PlayerMenu, Session,
     addon::Meta,
     player::{Control, Track},
@@ -346,19 +346,21 @@ impl Session {
     }
 
     fn prefetch_player_artwork(&mut self) {
-        let mut missing_art = Vec::new();
+        let mut missing_art: Vec<(String, ArtTier)> = Vec::new();
         if let Some(entry) = self.playing.as_ref() {
             if !self.native_video_ready && self.frame.is_none() {
-                if let Some(url) = self.next_art_to_request(&[
-                    entry.meta.background.as_ref(),
-                    entry.meta.poster.as_ref(),
-                ]) {
-                    missing_art.push(url.to_owned());
+                if let Some(url) = self.next_art_to_request(
+                    &[entry.meta.background.as_ref(), entry.meta.poster.as_ref()],
+                    ArtTier::Backdrop,
+                ) {
+                    missing_art.push((url.to_owned(), ArtTier::Backdrop));
                 }
                 if let Some(url) = entry.meta.logo.as_ref()
-                    && self.needs_art(url)
+                    && self
+                        .next_art_to_request(&[Some(url)], ArtTier::Logo)
+                        .is_some()
                 {
-                    missing_art.push(url.clone());
+                    missing_art.push((url.clone(), ArtTier::Logo));
                 }
             }
             if self.player_menu == PlayerMenu::SideDrawer {
@@ -379,24 +381,34 @@ impl Session {
                 } else {
                     current_season
                 };
-                for v in entry
+                let season_videos: Vec<_> = entry
                     .meta
                     .videos
                     .iter()
                     .filter(|v| v.season == selected_season)
-                {
-                    if let Some(url) = self.next_art_to_request(&[
-                        v.thumbnail.as_ref(),
-                        entry.meta.background.as_ref(),
-                        entry.meta.poster.as_ref(),
-                    ]) {
-                        missing_art.push(url.to_owned());
+                    .collect();
+                let focus_idx = season_videos
+                    .iter()
+                    .position(|v| v.id == entry.video_id)
+                    .unwrap_or(0);
+                let start = focus_idx.saturating_sub(24);
+                let end = (focus_idx + 24).min(season_videos.len());
+                for v in &season_videos[start..end] {
+                    if let Some(url) = self.next_art_to_request(
+                        &[
+                            v.thumbnail.as_ref(),
+                            entry.meta.background.as_ref(),
+                            entry.meta.poster.as_ref(),
+                        ],
+                        ArtTier::Thumb,
+                    ) {
+                        missing_art.push((url.to_owned(), ArtTier::Thumb));
                     }
                 }
             }
         }
-        for url in missing_art {
-            self.request_art(&url);
+        for (url, tier) in missing_art {
+            self.request_art(&url, tier);
         }
     }
 
@@ -419,12 +431,14 @@ impl Session {
     }
 
     fn render_player_loading_backdrop_loaded(&self, meta: &Meta) -> Div {
-        let backdrop =
-            self.art_cover_chain_loaded(&[meta.background.as_ref(), meta.poster.as_ref()]);
+        let backdrop = self.art_cover_chain_loaded(
+            &[meta.background.as_ref(), meta.poster.as_ref()],
+            ArtTier::Backdrop,
+        );
         let logo_image = meta
             .logo
             .as_deref()
-            .and_then(|url| self.loaded_art(url).cloned());
+            .and_then(|url| self.loaded_art(url, ArtTier::Logo).cloned());
         let logo_view = if let Some(image) = logo_image {
             div()
                 .w(sp(340.))
@@ -467,9 +481,12 @@ impl Session {
     }
 
     fn render_player_loading_backdrop(&mut self, meta: &Meta) -> Div {
-        self.request_art_chain(&[meta.background.as_ref(), meta.poster.as_ref()]);
+        self.request_art_chain(
+            &[meta.background.as_ref(), meta.poster.as_ref()],
+            ArtTier::Backdrop,
+        );
         if let Some(url) = meta.logo.as_ref() {
-            self.request_art(url);
+            self.request_art(url, ArtTier::Logo);
         }
         self.render_player_loading_backdrop_loaded(meta)
     }

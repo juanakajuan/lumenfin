@@ -3,7 +3,7 @@ use super::{
     resolved_certification, season_count_label, season_label,
 };
 use crate::{
-    ActiveInput, Dropdown, Modal, Session,
+    ActiveInput, ArtTier, Dropdown, Modal, Session,
     addon::Meta,
     i18n::{TextKey, tr},
     store::EpisodeWatchState,
@@ -166,8 +166,8 @@ impl Session {
 
     fn render_details_hero_logo(&mut self, meta: &Meta) -> Div {
         let logo_img = meta.logo.as_ref().and_then(|url| {
-            self.request_art(url);
-            self.loaded_art(url).cloned()
+            self.request_art(url, ArtTier::Logo);
+            self.loaded_art(url, ArtTier::Logo).cloned()
         });
         if let Some(image) = logo_img {
             div()

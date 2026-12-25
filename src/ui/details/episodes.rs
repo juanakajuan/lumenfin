@@ -3,12 +3,13 @@ use super::{
     nuvio_imdb_badge, season_label, wrap_horizontal_rail,
 };
 use crate::{
-    ActiveInput, Dropdown, SeasonDisplayMode, Session,
+    ActiveInput, ArtTier, Dropdown, SeasonDisplayMode, Session,
     addon::Meta,
     details_enrichment::DetailsEnrichment,
     store::EpisodeWatchState,
     ui::{
-        components::{self, TooltipExt, art_cover_rounded_chain},
+        ArtViewportWindow, ArtWindowOverscan,
+        components::{self, TooltipExt, art_cover_rounded_chain_loaded},
         icons,
         theme::*,
     },
@@ -180,6 +181,39 @@ impl Session {
                 cx.notify();
             }
         }
+        let scale = self.ui_scale_factor();
+        let scroll_left = (-f32::from(self.screen.details_seasons_scroll.offset().x)).max(0.0);
+        let measured_w = f32::from(self.screen.details_seasons_scroll.bounds().size.width);
+        let viewport_w = if measured_w > 1.0 {
+            measured_w
+        } else {
+            1200.0 * scale
+        };
+        let season_window = ArtViewportWindow::for_linear(
+            seasons.len(),
+            138.0 * scale,
+            scroll_left,
+            viewport_w,
+            ArtWindowOverscan {
+                before: 2,
+                after: 4,
+                keep_extra: 2,
+            },
+        );
+        for idx in season_window.request_indices() {
+            if let Some(&sec) = seasons.get(idx) {
+                self.request_art_chain(
+                    &[
+                        meta.season_posters.get(&sec),
+                        enrichment.and_then(|e| e.season_posters.get(&sec)),
+                        meta.poster.as_ref(),
+                        meta.background.as_ref(),
+                    ],
+                    ArtTier::Poster,
+                );
+            }
+        }
+
         let hovered_season = self.screen.details_hovered_season;
         let mut posters_row = div()
             .id("details-seasons-scroll")
@@ -194,7 +228,7 @@ impl Session {
             .pt(sp(6.))
             .pb(sp(4.));
 
-        for &sec in seasons {
+        for (season_idx, &sec) in seasons.iter().enumerate() {
             let is_selected = sec == current_season;
             let is_hovered = hovered_season == Some(sec);
             let all_watched = self
@@ -202,17 +236,22 @@ impl Session {
                 .season_watch_summary(&meta, sec, utc_today)
                 .all_watched();
 
-            let poster_art = art_cover_rounded_chain(
-                self,
-                &[
-                    meta.season_posters.get(&sec),
-                    enrichment.and_then(|e| e.season_posters.get(&sec)),
-                    meta.poster.as_ref(),
-                    meta.background.as_ref(),
-                ],
-                9.,
-                Some((icons::TV, 26.)),
-            );
+            let poster_art = if season_window.should_paint(season_idx) {
+                art_cover_rounded_chain_loaded(
+                    self,
+                    &[
+                        meta.season_posters.get(&sec),
+                        enrichment.and_then(|e| e.season_posters.get(&sec)),
+                        meta.poster.as_ref(),
+                        meta.background.as_ref(),
+                    ],
+                    ArtTier::Poster,
+                    9.,
+                    Some((icons::TV, 26.)),
+                )
+            } else {
+                div().size_full().rounded(sp(9.)).bg(c(CARD_BG))
+            };
 
             let card_inner = div()
                 .relative()
@@ -562,6 +601,39 @@ impl Session {
             }
         }
 
+        let scale = self.ui_scale_factor();
+        let scroll_left = (-f32::from(self.screen.details_episodes_scroll.offset().x)).max(0.0);
+        let measured_w = f32::from(self.screen.details_episodes_scroll.bounds().size.width);
+        let viewport_w = if measured_w > 1.0 {
+            measured_w
+        } else {
+            1200.0 * scale
+        };
+        let ep_window = ArtViewportWindow::for_linear(
+            episode_count,
+            376.0 * scale,
+            scroll_left,
+            viewport_w,
+            ArtWindowOverscan {
+                before: 2,
+                after: 4,
+                keep_extra: 2,
+            },
+        );
+        for idx in ep_window.request_indices() {
+            if let Some(&ep_idx) = episode_indices.get(idx) {
+                let ep = &meta.videos[ep_idx];
+                self.request_art_chain(
+                    &[
+                        ep.thumbnail.as_ref(),
+                        meta.background.as_ref(),
+                        meta.poster.as_ref(),
+                    ],
+                    ArtTier::Thumb,
+                );
+            }
+        }
+
         let active_video_id = self.screen.video.clone();
         let card_ctx = EpisodeCardCtx {
             meta: &meta,
@@ -590,7 +662,13 @@ impl Session {
             .py(sp(2.));
 
         for (idx, ep_idx) in episode_indices.into_iter().enumerate() {
-            scroll_track = scroll_track.child(self.render_episode_card(idx, ep_idx, &card_ctx, cx));
+            scroll_track = scroll_track.child(self.render_episode_card(
+                idx,
+                ep_idx,
+                ep_window.should_paint(idx),
+                &card_ctx,
+                cx,
+            ));
         }
 
         wrap_horizontal_rail(
@@ -655,9 +733,10 @@ impl Session {
     }
 
     fn render_episode_card(
-        &mut self,
+        &self,
         idx: usize,
         ep_idx: usize,
+        load_art: bool,
         ctx: &EpisodeCardCtx<'_>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -688,16 +767,21 @@ impl Session {
                 .map(String::as_str)
         });
 
-        let thumb = art_cover_rounded_chain(
-            self,
-            &[
-                ep.thumbnail.as_ref(),
-                ctx.meta.background.as_ref(),
-                ctx.meta.poster.as_ref(),
-            ],
-            12.,
-            Some((icons::TV, 28.)),
-        );
+        let thumb = if load_art {
+            art_cover_rounded_chain_loaded(
+                self,
+                &[
+                    ep.thumbnail.as_ref(),
+                    ctx.meta.background.as_ref(),
+                    ctx.meta.poster.as_ref(),
+                ],
+                ArtTier::Thumb,
+                12.,
+                Some((icons::TV, 28.)),
+            )
+        } else {
+            div().size_full().rounded(sp(12.)).bg(c(CARD_BG))
+        };
 
         let top_right_badge: Option<Div> = if upcoming {
             Some(

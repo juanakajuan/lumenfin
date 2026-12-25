@@ -1,6 +1,6 @@
 use super::{TooltipExt, row};
 use crate::{
-    CardContextMenuTarget, ContinueWatchingDismissScope, ContinueWatchingTarget, Session,
+    ArtTier, CardContextMenuTarget, ContinueWatchingDismissScope, ContinueWatchingTarget, Session,
     WatchlistView,
     addon::Meta,
     store::{Entry, StarRating},
@@ -14,6 +14,7 @@ pub struct CardOptions {
     pub progress: Option<f32>,
     pub watched: bool,
     pub rating: Option<StarRating>,
+    pub load_art: bool,
 }
 
 impl Default for CardOptions {
@@ -24,6 +25,7 @@ impl Default for CardOptions {
             progress: None,
             watched: false,
             rating: None,
+            load_art: true,
         }
     }
 }
@@ -43,6 +45,7 @@ pub fn contained_logo(
 pub fn art_cover_rounded_chain_loaded(
     session: &Session,
     candidates: &[Option<&String>],
+    tier: ArtTier,
     radius: f32,
     fallback_icon: Option<(&'static [u8], f32)>,
 ) -> Div {
@@ -51,7 +54,7 @@ pub fn art_cover_rounded_chain_loaded(
         .rounded(sp(radius))
         .bg(c(CARD_BG))
         .overflow_hidden();
-    if let Some(image) = session.loaded_art_chain(candidates).cloned() {
+    if let Some(image) = session.loaded_art_chain(candidates, tier).cloned() {
         node = node.child(
             img(image)
                 .size_full()
@@ -71,11 +74,12 @@ pub fn art_cover_rounded_chain_loaded(
 pub fn art_cover_rounded_chain(
     session: &mut Session,
     candidates: &[Option<&String>],
+    tier: ArtTier,
     radius: f32,
     fallback_icon: Option<(&'static [u8], f32)>,
 ) -> Div {
-    session.request_art_chain(candidates);
-    art_cover_rounded_chain_loaded(session, candidates, radius, fallback_icon)
+    session.request_art_chain(candidates, tier);
+    art_cover_rounded_chain_loaded(session, candidates, tier, radius, fallback_icon)
 }
 
 fn card_context_menu_item(
@@ -113,17 +117,17 @@ fn card_context_menu_item(
 }
 
 impl Session {
-    pub fn art_cover_chain_loaded(&self, candidates: &[Option<&String>]) -> Div {
+    pub fn art_cover_chain_loaded(&self, candidates: &[Option<&String>], tier: ArtTier) -> Div {
         let mut node = div().size_full().bg(c(CARD_BG)).overflow_hidden();
-        if let Some(image) = self.loaded_art_chain(candidates).cloned() {
+        if let Some(image) = self.loaded_art_chain(candidates, tier).cloned() {
             node = node.child(img(image).size_full().object_fit(ObjectFit::Cover));
         }
         node
     }
 
-    pub fn art_cover_chain(&mut self, candidates: &[Option<&String>]) -> Div {
-        self.request_art_chain(candidates);
-        self.art_cover_chain_loaded(candidates)
+    pub fn art_cover_chain(&mut self, candidates: &[Option<&String>], tier: ArtTier) -> Div {
+        self.request_art_chain(candidates, tier);
+        self.art_cover_chain_loaded(candidates, tier)
     }
 
     pub fn poster_card(
@@ -152,12 +156,11 @@ impl Session {
                 ca(TRANSPARENT)
             })
             .hover(|s| s.border_color(ca(BORDER_ACTIVE)))
-            .child(art_cover_rounded_chain_loaded(
-                self,
-                &art_candidates,
-                12.,
-                None,
-            ));
+            .child(if opts.load_art {
+                art_cover_rounded_chain_loaded(self, &art_candidates, ArtTier::Poster, 12., None)
+            } else {
+                div().size_full().rounded(sp(12.)).bg(c(CARD_BG))
+            });
 
         if opts.watched {
             poster = poster.child(
@@ -274,6 +277,7 @@ impl Session {
         entry: &Entry,
         width: f32,
         dismiss_scope: ContinueWatchingDismissScope,
+        load_art: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let card_id: ElementId = id.into();
@@ -393,16 +397,21 @@ impl Session {
             .border_color(ca(TRANSPARENT))
             .cursor_pointer()
             .hover(|s| s.border_color(ca(BORDER_ACTIVE)))
-            .child(art_cover_rounded_chain_loaded(
-                self,
-                &[
-                    ep_thumb,
-                    entry.meta.background.as_ref(),
-                    entry.meta.poster.as_ref(),
-                ],
-                12.,
-                Some((fallback_icon, 24.)),
-            ))
+            .child(if load_art {
+                art_cover_rounded_chain_loaded(
+                    self,
+                    &[
+                        ep_thumb,
+                        entry.meta.background.as_ref(),
+                        entry.meta.poster.as_ref(),
+                    ],
+                    ArtTier::Thumb,
+                    12.,
+                    Some((fallback_icon, 24.)),
+                )
+            } else {
+                div().size_full().rounded(sp(12.)).bg(c(CARD_BG))
+            })
             .child(
                 div()
                     .absolute()

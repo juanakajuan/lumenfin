@@ -1,6 +1,6 @@
 use super::modal_footer;
 use crate::{
-    ActiveInput, AddonDetailInfo, CINEMA, Session,
+    ActiveInput, AddonDetailInfo, ArtTier, CINEMA, Session,
     ui::{components::*, icons, theme::*},
 };
 use gpui::{prelude::*, *};
@@ -235,8 +235,8 @@ impl Session {
         }
 
         let logo_inner = if let Some(url) = logo.as_ref() {
-            self.request_art(url);
-            if let Some(image) = self.loaded_art(url).cloned() {
+            self.request_art(url, ArtTier::Avatar);
+            if let Some(image) = self.loaded_art(url, ArtTier::Avatar).cloned() {
                 div()
                     .size_full()
                     .rounded(sp(12.))

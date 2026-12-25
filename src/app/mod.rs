@@ -1,4 +1,5 @@
 mod art_cache;
+mod art_disk_cache;
 mod downloads;
 mod integrations;
 mod navigation;
@@ -42,7 +43,7 @@ use crate::{
 use async_channel::{Receiver, Sender};
 use gpui::{prelude::*, *};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet},
     rc::Rc,
     sync::{Arc, Mutex, atomic::AtomicBool},
     thread,
@@ -90,9 +91,8 @@ pub struct Session {
     pub cast_generation: u64,
     pub focus: FocusHandle,
     pub tx: Sender<Message>,
-    pub art_tx: Sender<String>,
-    pub art: HashMap<String, ArtEntry>,
-    art_order: VecDeque<String>,
+    pub art_tx: Sender<ArtKey>,
+    pub art: ArtCache,
     hydrated_cw_meta: HashSet<(String, String)>,
     hydrated_watched_meta: HashSet<(String, String)>,
     pub status: String,
@@ -203,7 +203,7 @@ impl Session {
         cx: &mut Context<Self>,
     ) -> Self {
         let (tx, rx) = async_channel::unbounded();
-        let (art_tx, requests) = async_channel::bounded::<String>(256);
+        let (art_tx, requests) = async_channel::bounded::<ArtKey>(ART_QUEUE_CAPACITY);
         art_cache::spawn_art_workers(requests, tx.clone(), cx.svg_renderer());
         Self::spawn_message_loop(rx, cx);
 
@@ -274,8 +274,7 @@ impl Session {
             focus,
             tx,
             art_tx,
-            art: HashMap::new(),
-            art_order: VecDeque::new(),
+            art: ArtCache::new(),
             hydrated_cw_meta: HashSet::new(),
             hydrated_watched_meta: HashSet::new(),
             status,

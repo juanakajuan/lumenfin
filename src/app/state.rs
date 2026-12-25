@@ -1,4 +1,4 @@
-use super::{ArtFetchResult, MAX_NAV_HISTORY};
+use super::{ArtFetchResult, ArtKey, MAX_NAV_HISTORY};
 use crate::{
     addon::{self, Addon, Catalog, Meta, Stream, Subtitle},
     calendar, details_enrichment, discord, downloads, engine, mpris, player, profiles,
@@ -711,7 +711,7 @@ pub enum Message {
     SkipSegments(u64, Vec<skip_segments::SkipSegment>),
     DiscordStatus(discord::Status),
     Mpris(mpris::MprisCommand),
-    Art(String, ArtFetchResult),
+    Art(ArtKey, ArtFetchResult),
     SpotlightBackdrop(String, u32, Option<Arc<ui::spotlight::PreparedBackdrop>>),
     SaveError(String),
 }

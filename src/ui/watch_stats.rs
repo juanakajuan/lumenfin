@@ -1,7 +1,10 @@
 use crate::{
-    Page, Session,
+    ArtTier, Page, Session,
     store::{TitleStats, WatchSort, WatchStats},
-    ui::{components::*, discover_library::kind_label, icons, theme::*},
+    ui::{
+        ArtViewportWindow, ArtWindowOverscan, components::*, discover_library::kind_label, icons,
+        theme::*,
+    },
 };
 use gpui::{prelude::*, *};
 use num_traits::ToPrimitive;
@@ -189,15 +192,50 @@ impl Session {
         body = body.child(metrics).child(charts)
             .child(caption("Estimates include rewatches and current progress. For older history, only the latest play counts toward month and year totals."))
             .child(row().flex_wrap().justify_between().child(heading("Watch history")).child(controls));
-        let mut history = column().gap(sp(4.));
+        let shown_count = stats.titles.len().min(self.screen.limit);
+        let scale = self.ui_scale_factor();
+        let scroll_top = (-f32::from(self.screen.page_scroll.offset().y)).max(0.0);
+        let measured_h = f32::from(self.screen.page_scroll.bounds().size.height);
+        let viewport_h = if measured_h > 1.0 {
+            measured_h
+        } else {
+            900.0 * scale
+        };
+        let list_scroll = (scroll_top - 420.0 * scale).max(0.0);
+        let art_window = ArtViewportWindow::for_linear(
+            shown_count,
+            78.0 * scale,
+            list_scroll,
+            viewport_h,
+            ArtWindowOverscan {
+                before: 4,
+                after: 10,
+                keep_extra: 4,
+            },
+        );
         let mut missing_art = Vec::new();
+        for idx in art_window.request_indices() {
+            if let Some((meta, _)) = stats.titles.get(idx) {
+                let candidates = [meta.poster.as_ref(), meta.background.as_ref()];
+                if let Some(url) = self.next_art_to_request(&candidates, ArtTier::Poster) {
+                    missing_art.push(url.to_owned());
+                }
+            }
+        }
+        let mut history = column().gap(sp(4.));
         for (idx, (meta, title)) in stats.titles.iter().take(self.screen.limit).enumerate() {
             let candidates = [meta.poster.as_ref(), meta.background.as_ref()];
-            if let Some(url) = self.next_art_to_request(&candidates) {
-                missing_art.push(url.to_owned());
-            }
-            let art =
-                art_cover_rounded_chain_loaded(self, &candidates, 6., Some((icons::PLAY, 16.)));
+            let art = if art_window.should_paint(idx) {
+                art_cover_rounded_chain_loaded(
+                    self,
+                    &candidates,
+                    ArtTier::Poster,
+                    6.,
+                    Some((icons::PLAY, 16.)),
+                )
+            } else {
+                div().size_full().rounded(sp(6.)).bg(c(CARD_BG))
+            };
             let target = (*meta).clone();
             let name = if meta.name.trim().is_empty() {
                 &meta.id
@@ -259,7 +297,7 @@ impl Session {
             ));
         }
         for url in missing_art {
-            self.request_art(&url);
+            self.request_art(&url, ArtTier::Poster);
         }
         div().size_full().px(sp(28.)).child(
             div()

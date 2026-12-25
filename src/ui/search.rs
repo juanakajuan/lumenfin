@@ -1,6 +1,6 @@
 use super::{components::row, icons, theme::*};
 use crate::{
-    ActiveInput, Dropdown, Message, Page, SearchAction, Session,
+    ActiveInput, ArtTier, Dropdown, Message, Page, SearchAction, Session,
     addon::{Catalog, Meta},
     classify_search_input,
 };
@@ -223,7 +223,7 @@ impl Session {
             .filter_map(|m| m.poster.clone())
             .collect();
         for poster in posters {
-            self.request_art(&poster);
+            self.request_art(&poster, ArtTier::Poster);
         }
     }
 
@@ -486,12 +486,15 @@ impl Session {
                     .flex()
                     .items_center()
                     .justify_center();
-                let poster =
-                    if let Some(image) = m.poster.as_ref().and_then(|url| self.loaded_art(url)) {
-                        poster.child(img(image.clone()).size_full().object_fit(ObjectFit::Cover))
-                    } else {
-                        poster.child(icons::icon(icons::TV, 18., cha(FG_SECONDARY)))
-                    };
+                let poster = if let Some(image) = m
+                    .poster
+                    .as_ref()
+                    .and_then(|url| self.loaded_art(url, ArtTier::Poster))
+                {
+                    poster.child(img(image.clone()).size_full().object_fit(ObjectFit::Cover))
+                } else {
+                    poster.child(icons::icon(icons::TV, 18., cha(FG_SECONDARY)))
+                };
                 panel = panel.child(
                     item(i)
                         .h(sp(60.))

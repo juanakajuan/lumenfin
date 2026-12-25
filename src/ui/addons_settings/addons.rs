@@ -1,6 +1,6 @@
 use super::widgets::{DisabledPillStyle, InlineSearchBox, disabled_pill, inline_search_box};
 use crate::{
-    ActiveInput, AddonDetailInfo, AddonsCatalog, CINEMA, Dropdown, Modal, Session,
+    ActiveInput, AddonDetailInfo, AddonsCatalog, ArtTier, CINEMA, Dropdown, Modal, Session,
     ui::{components::*, icons, theme::*},
 };
 use gpui::{prelude::*, *};
@@ -548,8 +548,8 @@ impl Session {
             required: card.required,
         };
         let loaded_logo = card.logo.as_ref().and_then(|url| {
-            self.request_art(url);
-            self.loaded_art(url).cloned()
+            self.request_art(url, ArtTier::Avatar);
+            self.loaded_art(url, ArtTier::Avatar).cloned()
         });
         let logo_inner = if let Some(image) = loaded_logo {
             div().size_full().rounded(sp(12.)).overflow_hidden().child(

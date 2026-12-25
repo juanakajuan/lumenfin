@@ -1,6 +1,6 @@
 use super::open_discover_series;
 use crate::{
-    Page, Session, WatchlistView,
+    ArtTier, Page, Session, WatchlistView,
     calendar::{self, CalendarEpisode},
     ui::{components::*, icons, theme::*},
 };
@@ -661,6 +661,7 @@ impl Session {
                 .child(div().absolute().inset_0().child(art_cover_rounded_chain(
                     self,
                     &[art[0].as_ref(), art[1].as_ref(), art[2].as_ref()],
+                    ArtTier::Thumb,
                     8.,
                     None,
                 )))
@@ -715,6 +716,7 @@ impl Session {
                         .child(art_cover_rounded_chain(
                             self,
                             &[ep.meta.poster.as_ref(), ep.meta.background.as_ref()],
+                            ArtTier::Poster,
                             layout.radius,
                             None,
                         )),
@@ -1061,6 +1063,7 @@ impl Session {
                     ep.meta.background.as_ref(),
                     ep.meta.poster.as_ref(),
                 ],
+                ArtTier::Thumb,
                 8.,
                 Some((icons::TV, 18.)),
             ))
