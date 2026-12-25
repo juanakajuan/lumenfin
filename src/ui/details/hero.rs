@@ -6,7 +6,7 @@ use crate::{
     ActiveInput, Dropdown, Modal, Session,
     addon::Meta,
     i18n::{TextKey, tr},
-    store::EpisodeWatchState,
+    store::DetailsWatchSnapshot,
     ui::{
         board::open_genre_in_discover,
         components::{self, TooltipExt},
@@ -16,7 +16,7 @@ use crate::{
 };
 use chrono::Local;
 use gpui::{prelude::*, *};
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 const DETAILS_PRIMARY_CTA_MIN_W: f32 = 320.;
 
@@ -33,6 +33,7 @@ struct HeroActionCtx<'a> {
     current_season: u32,
     is_series: bool,
     active_vid: String,
+    watch_snapshot: &'a DetailsWatchSnapshot,
 }
 
 fn hero_circle_icon_btn(
@@ -90,7 +91,7 @@ impl Session {
         meta: Arc<Meta>,
         seasons: &[u32],
         current_season: u32,
-        watch_states: &HashMap<String, EpisodeWatchState>,
+        watch_snapshot: &DetailsWatchSnapshot,
         cx: &Context<Self>,
     ) -> Div {
         let is_series = meta.kind == "series" || !meta.videos.is_empty();
@@ -100,22 +101,11 @@ impl Session {
             self.screen.video.clone()
         };
         let today = Local::now().format("%Y-%m-%d").to_string();
-        let resumable_video: Option<String> = self
-            .data
-            .history
-            .iter()
-            .find(|e| {
-                e.meta.id == meta.id
-                    && e.meta.kind == meta.kind
-                    && !e.watched
-                    && (e.position > 0.0 || e.last_stream.is_some())
-            })
-            .map(|e| e.video_id.clone());
 
         let cta = build_hero_cta(
             &meta,
-            resumable_video.as_deref(),
-            watch_states,
+            watch_snapshot.resumable_video.as_deref(),
+            &watch_snapshot.watch_states,
             today.as_str(),
         );
 
@@ -146,6 +136,7 @@ impl Session {
                 current_season,
                 is_series,
                 active_vid,
+                watch_snapshot,
             },
             cta,
             cx,
@@ -290,9 +281,9 @@ impl Session {
         cx: &Context<Self>,
     ) -> Div {
         let is_watched = if ctx.is_series {
-            self.is_meta_watched(&ctx.meta)
+            ctx.watch_snapshot.is_series_watched
         } else {
-            self.is_video_watched(&ctx.meta.kind, &ctx.active_vid)
+            ctx.watch_snapshot.is_active_video_watched
         };
 
         let primary_cta = render_details_primary_cta(ctx.meta.clone(), cta, cx);
@@ -450,11 +441,13 @@ impl Session {
         cx: &Context<Self>,
     ) -> Deferred {
         let meta = &ctx.meta;
-        let utc_today = chrono::Utc::now().date_naive();
         let season_summary = if ctx.is_series && !ctx.seasons.is_empty() {
             Some(
-                self.data
-                    .season_watch_summary(meta, ctx.current_season, utc_today),
+                ctx.watch_snapshot
+                    .season_summaries
+                    .get(&ctx.current_season)
+                    .copied()
+                    .unwrap_or_default(),
             )
         } else {
             None

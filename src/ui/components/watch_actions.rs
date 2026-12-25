@@ -245,17 +245,13 @@ impl Session {
 
     pub fn is_meta_watched(&self, meta: &Meta) -> bool {
         let today = chrono::Utc::now().date_naive();
-        is_meta_watched_canonical(
-            meta,
-            today,
-            |kind, vid| self.data.is_video_watched(kind, vid),
-            |kind, vid| {
-                self.data
-                    .history_entry(kind, vid)
-                    .is_some_and(|e| !e.watched && e.position > 0.0)
-            },
-            |kind, id| self.data.saved_meta(kind, id),
-        )
+        if !meta.videos.is_empty() || meta.kind == "series" {
+            return self
+                .data
+                .details_watch_snapshot(meta, meta.video_id(), today)
+                .is_series_watched;
+        }
+        self.data.is_video_watched(&meta.kind, meta.video_id())
     }
 
     pub fn toggle_list_item(&mut self, list_id: &str, meta: Meta) {

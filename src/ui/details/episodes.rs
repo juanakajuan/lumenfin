@@ -6,7 +6,7 @@ use crate::{
     ActiveInput, Dropdown, SeasonDisplayMode, Session,
     addon::Meta,
     details_enrichment::DetailsEnrichment,
-    store::EpisodeWatchState,
+    store::{DetailsWatchSnapshot, EpisodeWatchState},
     ui::{
         components::{self, TooltipExt, art_cover_rounded_chain},
         icons,
@@ -23,7 +23,7 @@ struct EpisodeCardCtx<'a> {
     meta: &'a Arc<Meta>,
     enrichment: Option<&'a DetailsEnrichment>,
     watch_states: &'a HashMap<String, EpisodeWatchState>,
-    completions: HashMap<String, u32>,
+    completions: &'a HashMap<String, u32>,
     active_video_id: &'a str,
     blur_unwatched: bool,
     today: NaiveDate,
@@ -69,11 +69,10 @@ impl Session {
         seasons: &[u32],
         current_season: u32,
         enrichment: Option<&DetailsEnrichment>,
-        watch_states: &HashMap<String, EpisodeWatchState>,
+        watch_snapshot: &DetailsWatchSnapshot,
         cx: &mut Context<Self>,
     ) -> Div {
         let mode = self.screen.details_season_mode;
-        let utc_today = chrono::Utc::now().date_naive();
         let mut section = div().w_full().flex().flex_col().gap(sp(16.));
 
         if !seasons.is_empty() {
@@ -129,14 +128,14 @@ impl Session {
                     seasons,
                     current_season,
                     enrichment,
-                    utc_today,
+                    watch_snapshot,
                     cx,
                 ),
                 SeasonDisplayMode::Chips => self.render_season_chips_row(
                     meta.clone(),
                     seasons,
                     current_season,
-                    utc_today,
+                    watch_snapshot,
                     cx,
                 ),
             };
@@ -154,7 +153,7 @@ impl Session {
             meta,
             current_season,
             enrichment,
-            watch_states,
+            watch_snapshot,
             cx,
         );
         section.child(episodes_carousel)
@@ -166,7 +165,7 @@ impl Session {
         seasons: &[u32],
         current_season: u32,
         enrichment: Option<&DetailsEnrichment>,
-        utc_today: NaiveDate,
+        watch_snapshot: &DetailsWatchSnapshot,
         cx: &mut Context<Self>,
     ) -> Div {
         if !self.screen.details_seasons_auto_scrolled {
@@ -197,9 +196,11 @@ impl Session {
         for &sec in seasons {
             let is_selected = sec == current_season;
             let is_hovered = hovered_season == Some(sec);
-            let all_watched = self
-                .data
-                .season_watch_summary(&meta, sec, utc_today)
+            let all_watched = watch_snapshot
+                .season_summaries
+                .get(&sec)
+                .copied()
+                .unwrap_or_default()
                 .all_watched();
 
             let poster_art = art_cover_rounded_chain(
@@ -345,15 +346,17 @@ impl Session {
         meta: Arc<Meta>,
         seasons: &[u32],
         current_season: u32,
-        utc_today: NaiveDate,
+        watch_snapshot: &DetailsWatchSnapshot,
         cx: &Context<Self>,
     ) -> Div {
         let mut chips_row = components::row().flex_wrap().gap(sp(8.));
         for &sec in seasons {
             let is_selected = sec == current_season;
-            let all_watched = self
-                .data
-                .season_watch_summary(&meta, sec, utc_today)
+            let all_watched = watch_snapshot
+                .season_summaries
+                .get(&sec)
+                .copied()
+                .unwrap_or_default()
                 .all_watched();
             chips_row = chips_row.child(season_actions(
                 div()
@@ -481,7 +484,7 @@ impl Session {
         meta: Arc<Meta>,
         current_season: u32,
         enrichment: Option<&DetailsEnrichment>,
-        watch_states: &HashMap<String, EpisodeWatchState>,
+        watch_snapshot: &DetailsWatchSnapshot,
         cx: &mut Context<Self>,
     ) -> Div {
         if self.screen.pending > 0 && meta.videos.is_empty() {
@@ -536,22 +539,11 @@ impl Session {
             && self.screen.details_episodes_auto_scrolled_season != Some(current_season)
         {
             self.screen.details_episodes_auto_scrolled_season = Some(current_season);
-            let resumable_video = self
-                .data
-                .history
-                .iter()
-                .find(|e| {
-                    e.meta.id == meta.id
-                        && e.meta.kind == meta.kind
-                        && !e.watched
-                        && (e.position > 0.0 || e.last_stream.is_some())
-                })
-                .map(|e| e.video_id.as_str());
             let focus_idx = focus_episode_index(
                 &meta,
                 &episode_indices,
-                resumable_video,
-                watch_states,
+                watch_snapshot.resumable_video.as_deref(),
+                &watch_snapshot.watch_states,
                 today,
             );
             if let Some(target_idx) = auto_scroll_target_index(focus_idx, episode_count) {
@@ -566,14 +558,8 @@ impl Session {
         let card_ctx = EpisodeCardCtx {
             meta: &meta,
             enrichment,
-            watch_states,
-            completions: self
-                .data
-                .history
-                .iter()
-                .filter(|entry| entry.meta.kind == meta.kind && entry.meta.id == meta.id)
-                .map(|entry| (entry.video_id.clone(), entry.completions()))
-                .collect(),
+            watch_states: &watch_snapshot.watch_states,
+            completions: &watch_snapshot.completions,
             active_video_id: &active_video_id,
             blur_unwatched,
             today,

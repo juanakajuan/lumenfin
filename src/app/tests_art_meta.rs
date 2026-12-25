@@ -576,3 +576,87 @@ fn entry_needs_continue_watching_meta_hydration_covers_all_cases() {
         &series_video_without_thumb
     ));
 }
+
+#[test]
+fn derived_caches_hit_and_invalidate_on_history_lists_ratings_and_profile_switch() {
+    use crate::{
+        DerivedCaches,
+        addon::Video,
+        profiles::ProfileAvatarColor,
+        store::{LIST_FOLLOWING, StarRating, WatchSort},
+    };
+    use chrono::{Local, NaiveDate, TimeZone};
+    use std::sync::Arc;
+
+    let today = NaiveDate::from_ymd_opt(2026, 3, 15).unwrap();
+    let now = Local
+        .with_ymd_and_hms(2026, 3, 15, 12, 0, 0)
+        .single()
+        .unwrap();
+    let show = Meta {
+        id: "tt_cache_show".into(),
+        kind: "series".into(),
+        name: "Cache Show".into(),
+        genres: vec!["Drama".into()],
+        videos: vec![Video {
+            id: "tt_cache_show:1:1".into(),
+            title: "Pilot".into(),
+            season: 1,
+            episode: 1,
+            released: Some("2026-03-16".into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    let mut data = Data::default();
+    let mut caches = DerivedCaches::default();
+
+    let cal_1 = caches.calendar_snapshot(&data, 2026, 3, today);
+    let cal_2 = caches.calendar_snapshot(&data, 2026, 3, today);
+    assert!(Arc::ptr_eq(&cal_1, &cal_2));
+    assert!(!cal_1.has_library_series);
+
+    data.add_to_list(LIST_FOLLOWING, show.clone(), 1_000);
+    let cal_3 = caches.calendar_snapshot(&data, 2026, 3, today);
+    assert!(!Arc::ptr_eq(&cal_2, &cal_3));
+    assert!(cal_3.has_library_series);
+    assert_eq!(cal_3.episodes_by_day[&16].len(), 1);
+    assert!(!cal_3.episodes_by_day[&16][0].watched);
+
+    data.set_videos_watched(
+        &show,
+        &["tt_cache_show:1:1".into()],
+        true,
+        now.timestamp_millis() - 10_000,
+    );
+    let cal_4 = caches.calendar_snapshot(&data, 2026, 3, today);
+    assert!(!Arc::ptr_eq(&cal_3, &cal_4));
+    assert!(cal_4.episodes_by_day[&16][0].watched);
+
+    let ws_1 = caches.watch_stats_snapshot(&data, now, WatchSort::MostRewatched);
+    let ws_2 = caches.watch_stats_snapshot(&data, now, WatchSort::MostRewatched);
+    assert!(Arc::ptr_eq(&ws_1, &ws_2));
+    assert_eq!(ws_1.episodes, 1);
+
+    let ws_sort = caches.watch_stats_snapshot(&data, now, WatchSort::MostTimeWatched);
+    assert!(!Arc::ptr_eq(&ws_2, &ws_sort));
+
+    let rev_before_rating = data.revision;
+    assert!(data.rate_title(show.clone(), StarRating::try_from(4).unwrap(), 2_000));
+    assert_ne!(data.revision, rev_before_rating);
+    let ws_after_rating = caches.watch_stats_snapshot(&data, now, WatchSort::MostTimeWatched);
+    assert!(!Arc::ptr_eq(&ws_sort, &ws_after_rating));
+
+    let guest = data
+        .create_profile("Guest", ProfileAvatarColor::Ocean, false)
+        .unwrap();
+    assert!(data.switch_profile(&guest.id).unwrap());
+    let cal_guest = caches.calendar_snapshot(&data, 2026, 3, today);
+    let ws_guest = caches.watch_stats_snapshot(&data, now, WatchSort::MostTimeWatched);
+    assert!(!cal_guest.has_library_series);
+    assert!(ws_guest.titles.is_empty());
+
+    let serialized = serde_json::to_string(&data).unwrap();
+    assert!(!serialized.contains("\"revision\""));
+}

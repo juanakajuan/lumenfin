@@ -57,8 +57,102 @@ const VOLUME_SAVE_DEBOUNCE: Duration = Duration::from_millis(350);
 const MAX_NAV_HISTORY: usize = 64;
 const UPDATE_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CalendarCacheKey {
+    data_revision: u64,
+    year: i32,
+    month: u32,
+    today: chrono::NaiveDate,
+}
+
+struct CalendarCacheEntry {
+    key: CalendarCacheKey,
+    snapshot: Arc<crate::calendar::CalendarSnapshot>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct WatchStatsCacheKey {
+    data_revision: u64,
+    sort: store::WatchSort,
+    local_date: chrono::NaiveDate,
+}
+
+struct WatchStatsCacheEntry {
+    key: WatchStatsCacheKey,
+    snapshot: Arc<store::WatchStatsSnapshot>,
+}
+
+#[derive(Default)]
+pub(crate) struct DerivedCaches {
+    calendar: Option<CalendarCacheEntry>,
+    watch_stats: Option<WatchStatsCacheEntry>,
+}
+
+impl DerivedCaches {
+    pub(crate) fn calendar_snapshot(
+        &mut self,
+        data: &Data,
+        year: i32,
+        month: u32,
+        today: chrono::NaiveDate,
+    ) -> Arc<crate::calendar::CalendarSnapshot> {
+        let key = CalendarCacheKey {
+            data_revision: data.revision,
+            year,
+            month,
+            today,
+        };
+        if let Some(entry) = self.calendar.as_ref().filter(|entry| entry.key == key) {
+            return Arc::clone(&entry.snapshot);
+        }
+        let series = data.calendar_series_borrowed();
+        let snapshot = Arc::new(crate::calendar::collect_calendar_snapshot(
+            &series,
+            &data.history,
+            year,
+            month,
+            today,
+            14,
+        ));
+        self.calendar = Some(CalendarCacheEntry {
+            key,
+            snapshot: Arc::clone(&snapshot),
+        });
+        snapshot
+    }
+
+    pub(crate) fn watch_stats_snapshot(
+        &mut self,
+        data: &Data,
+        now: chrono::DateTime<chrono::Local>,
+        sort: store::WatchSort,
+    ) -> Arc<store::WatchStatsSnapshot> {
+        let key = WatchStatsCacheKey {
+            data_revision: data.revision,
+            sort,
+            local_date: now.date_naive(),
+        };
+        if let Some(entry) = self.watch_stats.as_ref().filter(|entry| entry.key == key) {
+            return Arc::clone(&entry.snapshot);
+        }
+        let built = store::WatchStatsSnapshot::build(data, now, sort);
+        let cacheable = !built.has_future_entry;
+        let snapshot = Arc::new(built);
+        if cacheable {
+            self.watch_stats = Some(WatchStatsCacheEntry {
+                key,
+                snapshot: Arc::clone(&snapshot),
+            });
+        } else {
+            self.watch_stats = None;
+        }
+        snapshot
+    }
+}
+
 pub struct Session {
     pub data: Data,
+    pub(crate) derived_caches: DerivedCaches,
     pub sync_server_input: String,
     pub sync_email_input: String,
     pub sync_password_input: String,
@@ -242,6 +336,7 @@ impl Session {
 
         let mut s = Self {
             data,
+            derived_caches: DerivedCaches::default(),
             sync_server_input: initial_sync_url,
             sync_email_input: String::new(),
             sync_password_input: String::new(),
@@ -653,6 +748,25 @@ impl Session {
 
     pub fn check_server(&mut self) {
         self.start_engine();
+    }
+
+    pub(crate) fn cached_calendar_snapshot(
+        &mut self,
+        year: i32,
+        month: u32,
+        today: chrono::NaiveDate,
+    ) -> Arc<crate::calendar::CalendarSnapshot> {
+        self.derived_caches
+            .calendar_snapshot(&self.data, year, month, today)
+    }
+
+    pub(crate) fn cached_watch_stats_snapshot(
+        &mut self,
+        now: chrono::DateTime<chrono::Local>,
+        sort: store::WatchSort,
+    ) -> Arc<store::WatchStatsSnapshot> {
+        self.derived_caches
+            .watch_stats_snapshot(&self.data, now, sort)
     }
 
     pub fn save(&mut self) {

@@ -1,7 +1,7 @@
 use super::open_discover_series;
 use crate::{
     Page, Session, WatchlistView,
-    calendar::{self, CalendarEpisode},
+    calendar::CalendarEpisode,
     ui::{components::*, icons, theme::*},
 };
 use chrono::{Datelike, Local, NaiveDate};
@@ -314,19 +314,19 @@ impl Session {
         let leading_blanks = first_date.weekday().num_days_from_monday() as usize;
         let selected_date = NaiveDate::from_ymd_opt(year, month, selected_day);
 
-        let calendar_series = self.data.calendar_series();
-        let has_library_series = !calendar_series.is_empty();
-        let episodes_by_day =
-            calendar::collect_month_episodes(&calendar_series, &self.data.history, year, month);
-        let (upcoming_all, recent_all) =
-            calendar::collect_upcoming_and_recent(&calendar_series, &self.data.history, today, 14);
-        let upcoming_eps: Vec<CalendarEpisode> = upcoming_all
-            .into_iter()
+        let snapshot = self.cached_calendar_snapshot(year, month, today);
+        let has_library_series = snapshot.has_library_series;
+        let upcoming_eps: Vec<CalendarEpisode> = snapshot
+            .upcoming
+            .iter()
             .filter(|ep| Some(ep.released) != selected_date)
+            .cloned()
             .collect();
-        let recent_eps: Vec<CalendarEpisode> = recent_all
-            .into_iter()
+        let recent_eps: Vec<CalendarEpisode> = snapshot
+            .recent
+            .iter()
             .filter(|ep| Some(ep.released) != selected_date)
+            .cloned()
             .collect();
 
         let used_cells = leading_blanks + total_days as usize;
@@ -351,7 +351,7 @@ impl Session {
                     leading_blanks,
                     today,
                     metrics,
-                    episodes_by_day: &episodes_by_day,
+                    episodes_by_day: &snapshot.episodes_by_day,
                 },
                 cx,
             ));
@@ -363,7 +363,7 @@ impl Session {
                 selected_day,
                 today,
                 has_library_series,
-                episodes_by_day: &episodes_by_day,
+                episodes_by_day: &snapshot.episodes_by_day,
                 upcoming_eps: &upcoming_eps,
                 recent_eps: &recent_eps,
             },

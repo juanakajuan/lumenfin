@@ -1,8 +1,67 @@
-use super::{Data, Entry, released_episodes};
+use super::{Data, Entry};
 use crate::addon::Meta;
-use chrono::{DateTime, Datelike, Local, NaiveDate};
+use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
+const PERIOD_BOUNDARY_MARGIN_MS: i64 = 86_400_000;
+
+#[derive(Clone, Copy)]
+struct LocalPeriodBounds {
+    now_ms: i64,
+    now_date: NaiveDate,
+    year_start_ms: Option<i64>,
+    month_start_ms: Option<i64>,
+}
+
+impl LocalPeriodBounds {
+    fn from_now(now: DateTime<Local>) -> Self {
+        let now_date = now.date_naive();
+        let start_of = |y: i32, m: u32| -> Option<i64> {
+            let naive = NaiveDate::from_ymd_opt(y, m, 1)?.and_hms_opt(0, 0, 0)?;
+            Local
+                .from_local_datetime(&naive)
+                .single()
+                .map(|dt| dt.timestamp_millis())
+        };
+        Self {
+            now_ms: now.timestamp_millis(),
+            now_date,
+            year_start_ms: start_of(now_date.year(), 1),
+            month_start_ms: start_of(now_date.year(), now_date.month()),
+        }
+    }
+
+    fn classify(&self, ts: i64) -> (bool, bool) {
+        if ts <= 0 || ts > self.now_ms {
+            return (false, false);
+        }
+        if let (Some(year_start), Some(month_start)) = (self.year_start_ms, self.month_start_ms) {
+            if ts < year_start.saturating_sub(PERIOD_BOUNDARY_MARGIN_MS) {
+                return (false, false);
+            }
+            if ts >= month_start.saturating_add(PERIOD_BOUNDARY_MARGIN_MS) {
+                return (true, true);
+            }
+            if ts >= year_start.saturating_add(PERIOD_BOUNDARY_MARGIN_MS)
+                && ts < month_start.saturating_sub(PERIOD_BOUNDARY_MARGIN_MS)
+            {
+                return (true, false);
+            }
+        }
+        let Some(date) = local_date(ts) else {
+            return (false, false);
+        };
+        if date.year() != self.now_date.year() {
+            (false, false)
+        } else {
+            (true, date.month() == self.now_date.month())
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchPeriods {
@@ -88,11 +147,8 @@ impl Entry {
             .saturating_add(self.partial_ms())
     }
 
-    pub(super) fn periods_at(&self, now_ms: i64) -> WatchPeriods {
-        let (Some(date), Some(now)) = (local_date(self.updated_at), local_date(now_ms)) else {
-            return WatchPeriods::default();
-        };
-        if self.updated_at <= 0 || self.updated_at > now_ms || date.year() != now.year() {
+    fn periods_for_classification(&self, in_year: bool, in_month: bool) -> WatchPeriods {
+        if !in_year {
             return WatchPeriods::default();
         }
         let latest = if self.watched {
@@ -104,7 +160,7 @@ impl Entry {
             .watch_periods
             .map_or(latest, |p| p.year_ms)
             .min(self.total_ms());
-        let month_ms = if date.month() == now.month() {
+        let month_ms = if in_month {
             self.watch_periods
                 .map_or(latest, |p| p.month_ms)
                 .min(year_ms)
@@ -112,6 +168,21 @@ impl Entry {
             0
         };
         WatchPeriods { month_ms, year_ms }
+    }
+
+    fn periods_with_bounds(&self, bounds: &LocalPeriodBounds) -> WatchPeriods {
+        let (in_year, in_month) = bounds.classify(self.updated_at);
+        self.periods_for_classification(in_year, in_month)
+    }
+
+    pub(super) fn periods_at(&self, now_ms: i64) -> WatchPeriods {
+        let (Some(date), Some(now)) = (local_date(self.updated_at), local_date(now_ms)) else {
+            return WatchPeriods::default();
+        };
+        if self.updated_at <= 0 || self.updated_at > now_ms || date.year() != now.year() {
+            return WatchPeriods::default();
+        }
+        self.periods_for_classification(true, date.month() == now.month())
     }
 
     pub(super) fn update_watch_periods(&mut self, previous: Option<&Self>) {
@@ -147,7 +218,7 @@ pub enum WatchSort {
     MostTimeWatched,
 }
 
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct TitleStats {
     pub time_ms: u64,
     pub completions: u64,
@@ -170,14 +241,24 @@ impl TitleStats {
             stats.time_ms = stats.time_ms.saturating_add(entry.total_ms());
         }
         if episodic && !meta.videos.is_empty() {
-            let counts: HashMap<_, _> = entries
+            let counts: HashMap<&str, u32> = entries
                 .iter()
                 .map(|e| (e.video_id.as_str(), e.completions()))
                 .collect();
-            stats.series_runs = released_episodes(&meta.videos, today)
-                .iter()
-                .map(|ep| counts.get(ep.id.as_str()).copied().unwrap_or(0))
-                .min();
+            let mut any_dated = false;
+            let mut dated_min: Option<u32> = None;
+            let mut all_min: Option<u32> = None;
+            for ep in &meta.videos {
+                let c = counts.get(ep.id.as_str()).copied().unwrap_or(0);
+                all_min = Some(all_min.map_or(c, |m| m.min(c)));
+                if let Some(date) = ep.released.as_deref().and_then(crate::calendar::parse_ymd) {
+                    any_dated = true;
+                    if date <= today {
+                        dated_min = Some(dated_min.map_or(c, |m| m.min(c)));
+                    }
+                }
+            }
+            stats.series_runs = if any_dated { dated_min } else { all_min };
         }
         stats
     }
@@ -204,7 +285,8 @@ fn title_id(entry: &Entry) -> &str {
 fn latest_entries<'a>(
     entries: impl Iterator<Item = &'a Entry>,
 ) -> HashMap<(&'a str, &'a str), &'a Entry> {
-    let mut latest: HashMap<_, &Entry> = HashMap::new();
+    let (lower, _) = entries.size_hint();
+    let mut latest: HashMap<_, &Entry> = HashMap::with_capacity(lower);
     for entry in entries {
         let slot = latest
             .entry((entry.meta.kind.as_str(), entry.video_id.as_str()))
@@ -228,12 +310,51 @@ pub struct WatchStats<'a> {
     pub genres: Vec<(&'a str, u64)>,
 }
 
+#[derive(Clone, Default)]
+pub struct WatchStatsSnapshot {
+    pub total_ms: u64,
+    pub periods: WatchPeriods,
+    pub movies: u64,
+    pub episodes: u64,
+    pub titles: Vec<(Arc<Meta>, TitleStats)>,
+    pub kinds: Vec<(&'static str, u64)>,
+    pub genres: Vec<(String, u64)>,
+    pub has_future_entry: bool,
+}
+
+impl WatchStatsSnapshot {
+    pub fn build(data: &Data, now: DateTime<Local>, sort: WatchSort) -> Self {
+        let now_ms = now.timestamp_millis();
+        let has_future_entry = data.history.iter().any(|entry| entry.updated_at > now_ms);
+        let stats = WatchStats::build(data, now, sort);
+        Self {
+            total_ms: stats.total_ms,
+            periods: stats.periods,
+            movies: stats.movies,
+            episodes: stats.episodes,
+            titles: stats
+                .titles
+                .into_iter()
+                .map(|(meta, title)| (Arc::new(meta.clone()), title))
+                .collect(),
+            kinds: stats.kinds,
+            genres: stats
+                .genres
+                .into_iter()
+                .map(|(genre, ms)| (genre.to_owned(), ms))
+                .collect(),
+            has_future_entry,
+        }
+    }
+}
+
 impl<'a> WatchStats<'a> {
     pub fn build(data: &'a Data, now: DateTime<Local>, sort: WatchSort) -> Self {
+        let bounds = LocalPeriodBounds::from_now(now);
         let mut stats = Self::default();
         let mut groups: HashMap<_, Vec<&Entry>> = HashMap::new();
         for entry in latest_entries(data.history.iter()).into_values() {
-            let periods = entry.periods_at(now.timestamp_millis());
+            let periods = entry.periods_with_bounds(&bounds);
             stats.periods.month_ms = stats.periods.month_ms.saturating_add(periods.month_ms);
             stats.periods.year_ms = stats.periods.year_ms.saturating_add(periods.year_ms);
             groups
@@ -242,7 +363,8 @@ impl<'a> WatchStats<'a> {
                 .push(entry);
         }
         let mut kinds = [("Movies", 0u64), ("Series", 0), ("Anime", 0), ("Other", 0)];
-        let mut genres = HashMap::new();
+        let mut genres: HashMap<String, (&'a str, u64)> = HashMap::new();
+        let mut seen_genres: HashSet<String> = HashSet::new();
         for ((kind, id), entries) in groups {
             let candidates = entries
                 .iter()
@@ -264,7 +386,7 @@ impl<'a> WatchStats<'a> {
                 .filter(|(m, _, _)| !m.genres.is_empty())
                 .max_by_key(|(_, updated_at, video)| (*updated_at, *video))
                 .map_or(meta, |(m, _, _)| m);
-            let title = TitleStats::from_entries(meta, &entries, now.date_naive());
+            let title = TitleStats::from_entries(meta, &entries, bounds.now_date);
             if title.episodic {
                 stats.episodes += title.completions;
             } else if kind == "movie" {
@@ -278,7 +400,7 @@ impl<'a> WatchStats<'a> {
             };
             kinds[index].1 = kinds[index].1.saturating_add(title.time_ms);
             stats.total_ms = stats.total_ms.saturating_add(title.time_ms);
-            let mut seen = HashSet::new();
+            seen_genres.clear();
             for genre in genre_source
                 .genres
                 .iter()
@@ -286,11 +408,16 @@ impl<'a> WatchStats<'a> {
                 .filter(|g| !g.is_empty())
             {
                 let key = genre.to_lowercase();
-                if seen.insert(key.clone()) {
-                    let (label, time) = genres.entry(key).or_insert((genre, 0u64));
+                if seen_genres.contains(&key) {
+                    continue;
+                }
+                if let Some((label, time)) = genres.get_mut(&key) {
                     *label = (*label).min(genre);
                     *time = time.saturating_add(title.time_ms);
+                } else {
+                    genres.insert(key.clone(), (genre, title.time_ms));
                 }
+                seen_genres.insert(key);
             }
             stats.titles.push((meta, title));
         }
@@ -546,5 +673,48 @@ mod tests {
             WatchStats::build(&data, now, WatchSort::default()).total_ms,
             0
         );
+    }
+
+    #[test]
+    fn hoisted_period_bounds_match_exact_local_dates_around_boundaries() {
+        let now = Local
+            .with_ymd_and_hms(2026, 3, 15, 14, 0, 0)
+            .single()
+            .unwrap();
+        let bounds = LocalPeriodBounds::from_now(now);
+        let samples = [
+            (2025, 12, 31, 23, 59, 59),
+            (2026, 1, 1, 0, 0, 1),
+            (2026, 1, 2, 12, 0, 0),
+            (2026, 2, 28, 23, 59, 59),
+            (2026, 3, 1, 0, 0, 1),
+            (2026, 3, 2, 12, 0, 0),
+            (2026, 3, 15, 13, 59, 59),
+            (2026, 3, 15, 14, 0, 1),
+        ];
+        let mut data = Data::default();
+        for (idx, (y, m, d, hh, mm, ss)) in samples.into_iter().enumerate() {
+            let dt = Local
+                .with_ymd_and_hms(y, m, d, hh, mm, ss)
+                .single()
+                .unwrap();
+            let mut e = movie(1, 0.);
+            e.meta.id = format!("m_{idx}");
+            e.video_id = format!("m_{idx}");
+            e.updated_at = dt.timestamp_millis();
+            assert_eq!(
+                e.periods_with_bounds(&bounds),
+                e.periods_at(now.timestamp_millis())
+            );
+            data.history.push(e);
+        }
+        let borrowed = WatchStats::build(&data, now, WatchSort::MostTimeWatched);
+        let snap = WatchStatsSnapshot::build(&data, now, WatchSort::MostTimeWatched);
+        assert!(snap.has_future_entry);
+        assert_eq!(snap.total_ms, borrowed.total_ms);
+        assert_eq!(snap.periods, borrowed.periods);
+        assert_eq!(snap.movies, borrowed.movies);
+        assert_eq!(snap.episodes, borrowed.episodes);
+        assert_eq!(snap.titles.len(), borrowed.titles.len());
     }
 }

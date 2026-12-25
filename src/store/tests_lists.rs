@@ -658,3 +658,104 @@ fn anime_in_watch_later_moves_to_following_when_started_or_watched() {
     assert!(!data.is_in_watch_later("anime", "kitsu:123"));
     assert!(data.is_following("anime", "kitsu:123"));
 }
+
+#[test]
+fn list_item_counts_matches_list_item_count_for_small_and_large_list_sets() {
+    for custom_count in [3usize, 15usize] {
+        let mut data = Data::default();
+        let mut list_ids = Vec::new();
+        for i in 0..custom_count {
+            let list = data
+                .create_custom_list(&format!("List {i:02}"), 1_000 + i as i64)
+                .unwrap();
+            list_ids.push(list.id);
+        }
+        for (idx, list_id) in list_ids.iter().enumerate() {
+            for item_i in 0..=(idx % 4) {
+                let m = Meta {
+                    id: format!("tt_{idx}_{item_i}"),
+                    kind: "movie".into(),
+                    name: format!("Movie {idx}-{item_i}"),
+                    ..Default::default()
+                };
+                data.add_to_list(list_id, m, 5_000 + (idx * 10 + item_i) as i64);
+            }
+        }
+        data.add_to_list(
+            LIST_WATCH_LATER,
+            Meta {
+                id: "tt_wl_1".into(),
+                kind: "movie".into(),
+                name: "WL".into(),
+                ..Default::default()
+            },
+            9_000,
+        );
+        data.add_to_list(
+            LIST_FAVORITES,
+            Meta {
+                id: "tt_fav_1".into(),
+                kind: "movie".into(),
+                name: "Fav".into(),
+                ..Default::default()
+            },
+            9_100,
+        );
+        let deleted_id = list_ids[0].clone();
+        assert!(data.delete_custom_list(&deleted_id, 10_000));
+
+        let counts = data.list_item_counts();
+        for builtin in [LIST_WATCH_LATER, LIST_FOLLOWING, LIST_FAVORITES] {
+            assert_eq!(
+                counts.get(builtin).copied().unwrap_or(0),
+                data.list_item_count(builtin)
+            );
+        }
+        for id in &list_ids {
+            assert_eq!(
+                counts.get(id.as_str()).copied().unwrap_or(0),
+                data.list_item_count(id)
+            );
+        }
+        assert_eq!(counts.get(deleted_id.as_str()).copied().unwrap_or(0), 0);
+    }
+}
+
+#[test]
+fn delete_custom_list_prunes_only_true_orphans_preserving_protected_metas() {
+    let mut data = Data::default();
+    let list_a = data.create_custom_list("Delete Me", 1_000).unwrap();
+    let list_b = data.create_custom_list("Keep Me", 1_100).unwrap();
+
+    let mk = |id: &str, kind: &str| Meta {
+        id: id.into(),
+        kind: kind.into(),
+        name: id.into(),
+        ..Default::default()
+    };
+    let orphan = mk("tt_orphan", "movie");
+    let shared = mk("tt_shared", "movie");
+    let rated = mk("tt_rated", "movie");
+    let notified_rel = mk("tt_rel", "movie");
+    let notified_ep = mk("tt_ep", "series");
+
+    for m in [&orphan, &shared, &rated, &notified_rel, &notified_ep] {
+        assert!(data.add_to_list(&list_a.id, m.clone(), 2_000));
+    }
+    assert!(data.add_to_list(&list_b.id, shared.clone(), 2_100));
+    assert!(data.rate_title(
+        rated.clone(),
+        crate::store::StarRating::try_from(5).unwrap(),
+        2_200
+    ));
+    assert!(data.toggle_release_notifications_at("movie", "tt_rel", 2_300));
+    assert!(data.toggle_episode_notifications("series", "tt_ep"));
+
+    assert!(data.delete_custom_list(&list_a.id, 3_000));
+
+    assert!(data.saved_meta("movie", "tt_orphan").is_none());
+    assert!(data.saved_meta("movie", "tt_shared").is_some());
+    assert!(data.saved_meta("movie", "tt_rated").is_some());
+    assert!(data.saved_meta("movie", "tt_rel").is_some());
+    assert!(data.saved_meta("series", "tt_ep").is_some());
+}

@@ -7,6 +7,7 @@ use crate::{
     ui::{GridLayout, components::*, icons, theme::*},
 };
 use gpui::{prelude::*, *};
+use std::sync::Arc;
 
 struct LibraryRow {
     orig_idx: usize,
@@ -509,19 +510,25 @@ impl Session {
                 .grid()
                 .grid_cols(layout.cols as u16)
                 .gap(sp(16.));
+            let mut owned_metas: Vec<Option<Arc<Meta>>> = view_metas
+                .into_iter()
+                .map(|meta| Some(Arc::new(meta)))
+                .collect();
             for (idx, item) in items.into_iter().enumerate() {
-                let meta = &view_metas[item.orig_idx];
-                let click_meta = meta.clone();
+                let Some(arc_meta) = owned_metas[item.orig_idx].take() else {
+                    continue;
+                };
+                let click_meta = Arc::clone(&arc_meta);
                 let context_menu =
                     (!matches!(active_view, WatchlistView::Watched | WatchlistView::Rated)).then(
                         || CardContextMenuTarget::Watchlist {
-                            meta: Box::new(meta.clone()),
+                            meta: Arc::clone(&arc_meta),
                             view: active_view.clone(),
                         },
                     );
                 grid = grid.child(self.poster_card(
                     ("lib-card", idx),
-                    meta,
+                    arc_meta.as_ref(),
                     CardOptions {
                         width: layout.card_width,
                         progress: item.progress,
@@ -530,7 +537,7 @@ impl Session {
                         ..Default::default()
                     },
                     cx,
-                    move |s, _| s.details(click_meta.clone()),
+                    move |s, _| s.details((*click_meta).clone()),
                     context_menu,
                 ));
             }
@@ -550,6 +557,7 @@ impl Session {
         cx: &Context<Self>,
     ) -> Div {
         let local_count = self.data.local_files.len();
+        let list_counts = self.data.list_item_counts();
         let custom_tabs: Vec<(String, String, usize)> = self
             .data
             .active_custom_lists()
@@ -558,7 +566,7 @@ impl Session {
                 (
                     list.id.clone(),
                     list.name.clone(),
-                    self.data.list_item_count(&list.id),
+                    list_counts.get(list.id.as_str()).copied().unwrap_or(0),
                 )
             })
             .collect();
@@ -576,7 +584,7 @@ impl Session {
                         tab.inactive_icon
                     }),
                     tab.label,
-                    self.data.list_item_count(tab.list_id),
+                    list_counts.get(tab.list_id).copied().unwrap_or(0),
                     is_active,
                     cx,
                     move |s, _| select_watchlist_view(s, tab_view.clone()),

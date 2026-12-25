@@ -37,6 +37,7 @@ impl Data {
     pub fn payload_mut(&mut self, id: &ProfileId) -> Option<&mut ProfilePayload> {
         let idx = self.profiles.iter().position(|p| &p.meta.id == id)?;
         if self.profiles[idx].meta.id == self.active_profile_id {
+            self.revision = self.revision.wrapping_add(1);
             Some(&mut self.active)
         } else {
             Some(
@@ -58,6 +59,7 @@ impl Data {
     }
 
     pub fn all_payloads_mut(&mut self) -> impl Iterator<Item = &mut ProfilePayload> {
+        self.revision = self.revision.wrapping_add(1);
         let active_id = &self.active_profile_id;
         std::iter::once(&mut self.active).chain(
             self.profiles
@@ -115,6 +117,7 @@ impl Data {
                 && let Some(payload) = normalized[fallback_idx].payload.take()
             {
                 self.active = payload;
+                self.revision = self.revision.wrapping_add(1);
             }
         }
 
@@ -345,6 +348,7 @@ impl Data {
             self.profiles[idx].payload = Some(incoming);
         }
         self.active_profile_id = target_id.clone();
+        self.revision = self.revision.wrapping_add(1);
         Ok(true)
     }
 
@@ -374,6 +378,7 @@ impl Data {
             incoming.sanitize();
             self.active = incoming;
             self.active_profile_id = self.profiles[next_idx].meta.id.clone();
+            self.revision = self.revision.wrapping_add(1);
         }
 
         if removed.meta.is_admin && !self.profiles.iter().any(|p| p.meta.is_admin) {

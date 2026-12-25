@@ -1,10 +1,11 @@
 use crate::{
     Page, Session,
-    store::{TitleStats, WatchSort, WatchStats},
+    store::{TitleStats, WatchSort},
     ui::{components::*, discover_library::kind_label, icons, theme::*},
 };
 use gpui::{prelude::*, *};
 use num_traits::ToPrimitive;
+use std::sync::Arc;
 
 fn watch_time(ms: u64) -> String {
     let minutes = ms / 60_000;
@@ -63,7 +64,7 @@ fn panel() -> Div {
         .border_color(ca(BORDER_SUBTLE))
 }
 
-fn breakdown(heading: &'static str, values: &[(&str, u64)], max: u64) -> Div {
+fn breakdown<S: AsRef<str>>(heading: &'static str, values: &[(S, u64)], max: u64) -> Div {
     let mut panel = panel()
         .flex_1()
         .min_w_0()
@@ -73,12 +74,13 @@ fn breakdown(heading: &'static str, values: &[(&str, u64)], max: u64) -> Div {
             "Genre data will appear as title details become available.",
         ));
     }
-    for &(label, time) in values {
+    for (label, time) in values {
+        let time = *time;
         let ratio = time.to_f32().unwrap_or_default() / max.max(1).to_f32().unwrap_or(1.);
         panel = panel.child(
             row()
                 .gap(sp(14.))
-                .child(caption(label.to_owned()).truncate().w(relative(0.32)))
+                .child(caption(label.as_ref().to_owned()).truncate().w(relative(0.32)))
                 .child(
                     div()
                         .flex_1()
@@ -109,7 +111,7 @@ impl Session {
     pub(super) fn render_watch_stats(&mut self, width: f32, cx: &Context<Self>) -> Div {
         self.hydrate_watched_meta_if_needed();
         let sort = self.screen.watch_sort;
-        let stats = WatchStats::build(&self.data, chrono::Local::now(), sort);
+        let stats = self.cached_watch_stats_snapshot(chrono::Local::now(), sort);
         let mut body = column()
             .w_full()
             .gap(sp(20.))
@@ -198,7 +200,7 @@ impl Session {
             }
             let art =
                 art_cover_rounded_chain_loaded(self, &candidates, 6., Some((icons::PLAY, 16.)));
-            let target = (*meta).clone();
+            let target = Arc::clone(meta);
             let name = if meta.name.trim().is_empty() {
                 &meta.id
             } else {
@@ -244,7 +246,7 @@ impl Session {
                         ))
                         .child(icons::icon(icons::CHEVRON_FORWARD, 14., cha(FG_TERTIARY)))
                         .on_click(cx.listener(move |s, _, _, cx| {
-                            s.details(target.clone());
+                            s.details((*target).clone());
                             cx.notify();
                         })),
                 );

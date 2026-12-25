@@ -630,3 +630,179 @@ fn read_promotes_legacy_completed_history_entries_across_profiles_preserving_upd
     assert_eq!(main_ep.times_watched, 0);
     assert_eq!(main_ep.updated_at, 1_700_000_002_000);
 }
+
+#[test]
+fn details_watch_snapshot_matches_individual_queries_and_edge_cases() {
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 6, 15).unwrap();
+    let make_ep = |id: &str, season: u32, episode: u32, released: Option<&str>| Video {
+        id: id.into(),
+        title: format!("Ep {season}x{episode}"),
+        season,
+        episode,
+        released: released.map(str::to_owned),
+        ..Default::default()
+    };
+    let meta = Meta {
+        id: "tt_snap".into(),
+        kind: "series".into(),
+        name: "Snapshot Show".into(),
+        videos: vec![
+            make_ep("tt_snap:1:1", 1, 1, Some("2026-05-01")),
+            make_ep("tt_snap:1:2", 1, 2, Some("2026-06-15")),
+            make_ep("tt_snap:1:3", 1, 3, Some("2026-07-01")),
+            make_ep("tt_snap:2:1", 2, 1, None),
+            make_ep("tt_snap:2:2", 2, 2, None),
+        ],
+        ..Default::default()
+    };
+    let mut data = Data::default();
+    data.record(Entry {
+        meta: meta.clone(),
+        video_id: "tt_snap:1:1".into(),
+        position: 0.0,
+        duration: 1800.0,
+        watched: true,
+        times_watched: 2,
+        watch_periods: None,
+        last_stream: None,
+        updated_at: 100,
+    });
+    data.record(Entry {
+        meta: meta.clone(),
+        video_id: "tt_snap:1:2".into(),
+        position: 0.0,
+        duration: 1800.0,
+        watched: true,
+        times_watched: 1,
+        watch_periods: None,
+        last_stream: None,
+        updated_at: 200,
+    });
+    data.record(Entry {
+        meta: meta.clone(),
+        video_id: "tt_snap:2:1".into(),
+        position: 300.0,
+        duration: 0.0,
+        watched: false,
+        times_watched: 0,
+        watch_periods: None,
+        last_stream: None,
+        updated_at: 300,
+    });
+
+    let snap = data.details_watch_snapshot(&meta, meta.video_id(), today);
+    assert_eq!(
+        snap.season_summaries.get(&1).copied().unwrap_or_default(),
+        data.season_watch_summary(&meta, 1, today)
+    );
+    assert_eq!(
+        snap.season_summaries.get(&2).copied().unwrap_or_default(),
+        data.season_watch_summary(&meta, 2, today)
+    );
+    assert!(snap.season_summaries[&1].all_watched());
+    assert!(!snap.season_summaries[&2].all_watched());
+    assert!(!snap.is_series_watched);
+    assert_eq!(snap.resumable_video.as_deref(), Some("tt_snap:2:1"));
+    assert_eq!(snap.completions.get("tt_snap:1:1").copied(), Some(2));
+
+    data.history.retain(|e| e.video_id != "tt_snap:2:1");
+    let snap_done = data.details_watch_snapshot(&meta, meta.video_id(), today);
+    assert!(snap_done.is_series_watched);
+    assert!(snap_done.resumable_video.is_none());
+
+    let slim_series = Meta {
+        id: "tt_snap".into(),
+        kind: "series".into(),
+        name: "Snapshot Show".into(),
+        videos: vec![],
+        ..Default::default()
+    };
+    data.upsert_saved_meta(meta);
+    let snap_saved = data.details_watch_snapshot(&slim_series, slim_series.video_id(), today);
+    assert!(snap_saved.is_series_watched);
+}
+
+#[test]
+fn set_videos_watched_batch_preserves_order_deduplicates_and_updates_streams() {
+    let mut data = Data::default();
+    let meta = Meta {
+        id: "tt_batch".into(),
+        kind: "series".into(),
+        name: "Batch Show".into(),
+        ..Default::default()
+    };
+    let saved_stream = SavedStream {
+        source: StreamSource::Direct(Url::parse("https://cdn.example/ep2.mkv").unwrap()),
+        name: "1080p".into(),
+        description: "Direct".into(),
+        label: "1080p".into(),
+        binge_group: None,
+        headers: BTreeMap::new(),
+        provider_url: None,
+    };
+    data.record(Entry {
+        meta: meta.clone(),
+        video_id: "tt_batch:1:1".into(),
+        position: 0.0,
+        duration: 1800.0,
+        watched: true,
+        times_watched: 1,
+        watch_periods: None,
+        last_stream: None,
+        updated_at: 1_000,
+    });
+    data.record(Entry {
+        meta: meta.clone(),
+        video_id: "tt_batch:1:2".into(),
+        position: 400.0,
+        duration: 1800.0,
+        watched: false,
+        times_watched: 0,
+        watch_periods: None,
+        last_stream: Some(saved_stream.clone()),
+        updated_at: 2_000,
+    });
+    data.record(Entry {
+        meta: Meta {
+            id: "tt_other".into(),
+            kind: "movie".into(),
+            name: "Untouched".into(),
+            ..Default::default()
+        },
+        video_id: "tt_other".into(),
+        position: 500.0,
+        duration: 5000.0,
+        watched: false,
+        times_watched: 0,
+        watch_periods: None,
+        last_stream: None,
+        updated_at: 3_000,
+    });
+
+    let batch = vec![
+        "tt_batch:1:1".to_owned(),
+        "tt_batch:1:2".to_owned(),
+        "tt_batch:1:3".to_owned(),
+        "tt_batch:1:2".to_owned(),
+    ];
+    let recs = data.set_videos_watched(&meta, &batch, true, 5_000);
+    let rec_ids: Vec<&str> = recs.iter().map(|r| r.video_id.as_str()).collect();
+    assert_eq!(rec_ids, vec!["tt_batch:1:2", "tt_batch:1:3"]);
+    let hist_ids: Vec<&str> = data.history.iter().map(|e| e.video_id.as_str()).collect();
+    assert_eq!(
+        hist_ids,
+        vec!["tt_batch:1:3", "tt_batch:1:2", "tt_other", "tt_batch:1:1"]
+    );
+    assert_eq!(data.history[1].last_stream, Some(saved_stream.clone()));
+    assert_eq!(data.history[1].duration, 1800.0);
+
+    let off_recs = data.set_videos_watched(&meta, &batch[..3], false, 6_000);
+    assert_eq!(off_recs.len(), 3);
+    assert!(data.history_entry("series", "tt_batch:1:1").is_none());
+    assert!(data.history_entry("series", "tt_batch:1:3").is_none());
+    let kept = data.history_entry("series", "tt_batch:1:2").unwrap();
+    assert!(!kept.watched);
+    assert_eq!(kept.position, 0.0);
+    assert_eq!(kept.last_stream, Some(saved_stream));
+    assert!(data.history_entry("movie", "tt_other").is_some());
+}

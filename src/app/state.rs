@@ -201,7 +201,7 @@ pub enum CardContextMenuTarget {
         dismiss_scope: ContinueWatchingDismissScope,
     },
     Watchlist {
-        meta: Box<Meta>,
+        meta: Arc<Meta>,
         view: WatchlistView,
     },
 }
