@@ -351,7 +351,6 @@ impl Session {
         cw_width: f32,
         cx: &Context<Self>,
     ) -> Div {
-        self.hydrate_continue_watching_meta_if_needed();
         let mut seen: HashSet<(&str, &str)> = HashSet::new();
         let entry_indices: Vec<usize> = self
             .data
@@ -363,6 +362,7 @@ impl Session {
             .take(cw_cols)
             .collect();
 
+        self.hydrate_continue_watching_entries_if_needed(&entry_indices);
         self.request_continue_watching_art(&entry_indices);
 
         let header = row()

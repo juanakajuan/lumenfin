@@ -288,7 +288,12 @@ impl Session {
             .first()
             .and_then(|s| s.items.get(selected_idx).or_else(|| s.items.first()))
             .cloned();
-        let right_panel = self.render_discover_preview(selected_meta, selected_idx, cx);
+        let selected_watched = selected_meta
+            .as_ref()
+            .is_some_and(|m| history_index.is_meta_watched(m));
+        drop(history_index);
+        let right_panel =
+            self.render_discover_preview(selected_meta, selected_idx, selected_watched, cx);
 
         div().size_full().flex().child(left_col).child(right_panel)
     }
@@ -476,6 +481,7 @@ impl Session {
         &mut self,
         meta: Option<Meta>,
         selected_idx: usize,
+        watched: bool,
         cx: &Context<Self>,
     ) -> Div {
         let panel_outer = div()
@@ -508,7 +514,6 @@ impl Session {
 
         let in_watch_later = self.is_in_watch_later(&m);
         let video_id = m.video_id().to_owned();
-        let watched = self.is_meta_watched(&m);
         let can_toggle_watched = !(m.kind == "series" && m.videos.is_empty());
 
         let header_art = div()

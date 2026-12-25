@@ -506,17 +506,25 @@ impl Session {
             seasons.first().copied().unwrap_or(self.screen.season)
         };
         let enrichment = self.screen.details_enrichment.clone();
-        let watch_states: HashMap<String, EpisodeWatchState> = self
-            .data
-            .episode_watch_states(&meta.kind)
-            .into_iter()
-            .map(|(k, v)| (k.to_owned(), v))
-            .collect();
+        let utc_today = chrono::Utc::now().date_naive();
+        let watch_states = self.data.episode_watch_states_for_meta(&meta);
+        let season_summaries = if is_series {
+            crate::store::season_watch_summaries(&meta.videos, utc_today, &watch_states)
+        } else {
+            HashMap::new()
+        };
 
         let backdrop = self.art_cover_chain(&[meta.background.as_ref(), meta.poster.as_ref()]);
 
-        let hero_section =
-            self.render_details_hero(meta.clone(), &seasons, current_season, &watch_states, cx);
+        let hero_section = self.render_details_hero(
+            meta.clone(),
+            &seasons,
+            current_season,
+            utc_today,
+            &watch_states,
+            &season_summaries,
+            cx,
+        );
 
         let seasons_and_episodes = if is_series {
             Some(self.render_details_series_section(
@@ -525,6 +533,7 @@ impl Session {
                 current_season,
                 enrichment.as_ref(),
                 &watch_states,
+                &season_summaries,
                 cx,
             ))
         } else {
