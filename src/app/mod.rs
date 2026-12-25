@@ -139,6 +139,10 @@ pub struct Session {
     pub input: String,
     pub(crate) search_state: ui::search::SearchState,
     pub(crate) spotlight: ui::spotlight::SpotlightState,
+    pub(crate) spotlight_view: Entity<ui::spotlight::SpotlightView>,
+    pub(crate) data_rev: u64,
+    pub(crate) board_history_cache: Option<ui::components::BoardHistoryCache>,
+    pub(crate) hydrated_cw_rev: Option<u64>,
     pub addon_url_input: String,
     pub list_name_input: String,
     pub list_modal_error: Option<String>,
@@ -162,6 +166,7 @@ pub struct Session {
     opened_at: Instant,
     awaiting_initial_maximize: bool,
     pub(crate) window_visibility: WindowVisibility,
+    pub(crate) window_active: bool,
     window_save_dirty: bool,
     window_save_gen: u64,
     volume_save_dirty: bool,
@@ -239,6 +244,8 @@ impl Session {
         });
         let initial_profile_lock =
             user_profiles::ProfileLockState::initial_for(data.active_profile(), Instant::now());
+        let session_weak = cx.weak_entity();
+        let spotlight_view = cx.new(|_| ui::spotlight::SpotlightView::new(session_weak));
 
         let mut s = Self {
             data,
@@ -325,6 +332,10 @@ impl Session {
             input: String::new(),
             search_state: Default::default(),
             spotlight: ui::spotlight::SpotlightState::new(spotlight_autoplay),
+            spotlight_view,
+            data_rev: 0,
+            board_history_cache: None,
+            hydrated_cw_rev: None,
             addon_url_input: String::new(),
             list_name_input: String::new(),
             list_modal_error: None,
@@ -348,6 +359,7 @@ impl Session {
             opened_at: Instant::now(),
             awaiting_initial_maximize,
             window_visibility: window.visibility(),
+            window_active: true,
             window_save_dirty: false,
             window_save_gen: 0,
             volume_save_dirty: false,
@@ -655,7 +667,24 @@ impl Session {
         self.start_engine();
     }
 
+    pub(crate) fn ensure_board_history_cache(&mut self) -> &ui::components::BoardHistoryCache {
+        let today = chrono::Utc::now().date_naive();
+        let needs_rebuild = self
+            .board_history_cache
+            .as_ref()
+            .is_none_or(|c| c.data_rev != self.data_rev || c.today != today);
+        if needs_rebuild {
+            self.board_history_cache = Some(ui::components::BoardHistoryCache::build(
+                &self.data,
+                self.data_rev,
+                today,
+            ));
+        }
+        self.board_history_cache.as_ref().expect("initialized above")
+    }
+
     pub fn save(&mut self) {
+        self.data_rev = self.data_rev.wrapping_add(1);
         if self.read_only {
             self.status = "Could not load your profile. Changes are temporary.".into();
         } else {

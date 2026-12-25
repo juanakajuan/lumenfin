@@ -342,6 +342,7 @@ impl Session {
         stream: &Stream,
         prefs: &store::PlayerPrefs,
     ) -> u64 {
+        self.clear_spotlight_backdrops();
         self.playback_generation = self.playback_generation.wrapping_add(1);
         let playback_gen = self.playback_generation;
         self.clear_frame();
