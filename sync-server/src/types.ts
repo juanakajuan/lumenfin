@@ -78,17 +78,11 @@ export interface ClearHistoryResponse {
   readonly cursor: number;
 }
 
-export interface AccountExportResponse {
+export interface AccountExportResponse extends PushRequest {
   readonly exported_at_ms: number;
   readonly account: AccountPublic;
   readonly cursor: number;
   readonly active_sessions: number;
-  readonly progress: readonly ProgressRecord[];
-  readonly library: readonly LibraryRecord[];
-  readonly lists: readonly ListRecord[];
-  readonly list_items: readonly ListItemRecord[];
-  readonly release_notifications: readonly ReleaseNotificationRecord[];
-  readonly ratings: readonly RatingRecord[];
 }
 
 export interface ProgressRecord {
@@ -126,24 +120,11 @@ export interface ListRecord {
   readonly updated_at_ms: number;
 }
 
-export interface ListItemRecord {
+export interface ListItemRecord extends LibraryRecord {
   readonly list_id: string;
-  readonly kind: string;
-  readonly meta_id: string;
-  readonly title: string;
-  readonly poster: string | null;
-  readonly removed: boolean;
-  readonly updated_at_ms: number;
 }
 
-export interface ReleaseNotificationRecord {
-  readonly kind: string;
-  readonly meta_id: string;
-  readonly title: string;
-  readonly poster: string | null;
-  readonly removed: boolean;
-  readonly updated_at_ms: number;
-}
+export type ReleaseNotificationRecord = LibraryRecord;
 
 export type StarRating = 1 | 2 | 3 | 4 | 5;
 
@@ -187,14 +168,8 @@ export interface PushResponse {
   readonly applied_ratings: number;
 }
 
-export interface PullResponse {
+export interface PullResponse extends PushRequest {
   readonly cursor: number;
-  readonly progress: readonly ProgressRecord[];
-  readonly library: readonly LibraryRecord[];
-  readonly lists: readonly ListRecord[];
-  readonly list_items: readonly ListItemRecord[];
-  readonly release_notifications: readonly ReleaseNotificationRecord[];
-  readonly ratings: readonly RatingRecord[];
 }
 
 export type D1BindValue = string | number | null;
@@ -563,9 +538,12 @@ export function parseProgressRecord(
   });
 }
 
-function parseLibraryRecord(input: unknown): ParseResult<LibraryRecord> {
+function parseLibraryRecord(
+  input: unknown,
+  label = "library",
+): ParseResult<LibraryRecord> {
   if (!isRecord(input)) {
-    return fail("library record must be a JSON object");
+    return fail(`${label} record must be a JSON object`);
   }
   const kind = parseNonEmptyString(input, "kind");
   if (!kind.ok) return kind;
@@ -626,57 +604,14 @@ function parseListItemRecord(input: unknown): ParseResult<ListItemRecord> {
   }
   const listId = parseListId(input, "list_id");
   if (!listId.ok) return listId;
-  const kind = parseNonEmptyString(input, "kind");
-  if (!kind.ok) return kind;
-  const metaId = parseNonEmptyString(input, "meta_id");
-  if (!metaId.ok) return metaId;
-  const title = parseString(input, "title");
-  if (!title.ok) return title;
-  const poster = parseNullableString(input, "poster");
-  if (!poster.ok) return poster;
-  const removed = parseBoolean(input, "removed");
-  if (!removed.ok) return removed;
-  const updatedAtMs = parseNonNegativeInt(input, "updated_at_ms");
-  if (!updatedAtMs.ok) return updatedAtMs;
-
-  return ok({
-    list_id: listId.value,
-    kind: kind.value,
-    meta_id: metaId.value,
-    title: title.value,
-    poster: poster.value,
-    removed: removed.value,
-    updated_at_ms: updatedAtMs.value,
-  });
+  const record = parseLibraryRecord(input);
+  return record.ok ? ok({ list_id: listId.value, ...record.value }) : record;
 }
 
 export function parseReleaseNotificationRecord(
   input: unknown,
 ): ParseResult<ReleaseNotificationRecord> {
-  if (!isRecord(input)) {
-    return fail("release notification record must be a JSON object");
-  }
-  const kind = parseNonEmptyString(input, "kind");
-  if (!kind.ok) return kind;
-  const metaId = parseNonEmptyString(input, "meta_id");
-  if (!metaId.ok) return metaId;
-  const title = parseString(input, "title");
-  if (!title.ok) return title;
-  const poster = parseNullableString(input, "poster");
-  if (!poster.ok) return poster;
-  const removed = parseBoolean(input, "removed");
-  if (!removed.ok) return removed;
-  const updatedAtMs = parseNonNegativeInt(input, "updated_at_ms");
-  if (!updatedAtMs.ok) return updatedAtMs;
-
-  return ok({
-    kind: kind.value,
-    meta_id: metaId.value,
-    title: title.value,
-    poster: poster.value,
-    removed: removed.value,
-    updated_at_ms: updatedAtMs.value,
-  });
+  return parseLibraryRecord(input, "release notification");
 }
 
 function parseRatingRecord(input: unknown): ParseResult<RatingRecord> {

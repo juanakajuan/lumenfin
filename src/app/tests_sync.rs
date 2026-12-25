@@ -1,7 +1,7 @@
 use super::{
     BinaryIdentity, Message, MprisAction, PlaybackMsgNotifyKind, ReceiveNotifyCheck,
-    UpdateWatchState, apply_sync_pull, classify_message_for_notify, handle_progress_push,
-    resolve_mpris_command, should_notify_for_receive,
+    UpdateWatchState, apply_sync_pull, classify_message_for_notify, handle_sync_push,
+    pull_requires_save, resolve_mpris_command, should_notify_for_receive,
 };
 use crate::{
     addon::Meta,
@@ -10,41 +10,68 @@ use crate::{
     sync,
 };
 
+fn signed_in(cursor: i64) -> Data {
+    Data {
+        active: store::ProfilePayload {
+            sync_account: Some(sync::SyncAccount {
+                server_url: "https://sync.example".into(),
+                account_id: "test".into(),
+                email: "test@example.org".into(),
+                token: "test".into(),
+                cursor,
+                last_synced_at_ms: 0,
+                ratings_backfilled: true,
+            }),
+            ..Default::default()
+        },
+        ..Data::default()
+    }
+}
+
+#[test]
+fn empty_background_pulls_persist_backfill_and_cursor_once() {
+    let mut data = signed_in(10);
+    data.sync_account.as_mut().unwrap().ratings_backfilled = false;
+    let mut pull = sync::SyncPullResponse::default();
+    assert!(pull_requires_save(&data, &pull));
+    apply_sync_pull(&mut data, pull.clone());
+    let mut data: Data = serde_json::from_slice(&serde_json::to_vec(&data).unwrap()).unwrap();
+    assert!(!pull_requires_save(&data, &pull));
+    pull.cursor = 11;
+    assert!(pull_requires_save(&data, &pull));
+    apply_sync_pull(&mut data, pull.clone());
+    assert!(!pull_requires_save(&data, &pull));
+    assert_eq!(data.sync_account.as_ref().unwrap().pull_cursor(), 11);
+}
+
+#[test]
+fn sync_totals_include_removals_and_rearmed_notifications() {
+    let summary = sync::MergeSummary {
+        progress_removed: 1,
+        list_items_removed: 2,
+        release_notifications_removed: 3,
+        release_notifications_rearmed: 4,
+        ..Default::default()
+    };
+    assert_eq!(summary.total_changes(), 10);
+}
+
 #[test]
 fn local_push_does_not_skip_another_devices_progress() {
     for push_first in [false, true] {
-        let mut data = Data {
-            active: store::ProfilePayload {
-                sync_account: Some(sync::SyncAccount {
-                    server_url: "https://sync.example".into(),
-                    account_id: "test".into(),
-                    email: "test@example.org".into(),
-                    token: "test".into(),
-                    cursor: 10,
-                    last_synced_at_ms: 0,
-                    ratings_backfilled: true,
-                }),
-                ..Default::default()
-            },
-            ..Data::default()
-        };
+        let mut data = signed_in(10);
         let remote_cursor = 12;
         let pull = sync::SyncPullResponse {
             cursor: 11,
             ..Default::default()
         };
-        let push = sync::ProgressPutResponse {
-            cursor: 13,
-            applied: true,
-            record: None,
-        };
         if push_first {
-            handle_progress_push(&mut data, Ok(push));
+            handle_sync_push(&mut data, Ok(()));
             assert_eq!(data.sync_account.as_ref().unwrap().cursor, 10);
             apply_sync_pull(&mut data, pull);
         } else {
             apply_sync_pull(&mut data, pull);
-            handle_progress_push(&mut data, Ok(push));
+            handle_sync_push(&mut data, Ok(()));
         }
 
         let since = data.sync_account.as_ref().unwrap().cursor;
@@ -85,21 +112,7 @@ fn local_push_does_not_skip_another_devices_progress() {
 
 #[test]
 fn apply_sync_pull_never_regresses_cursor() {
-    let mut data = Data {
-        active: store::ProfilePayload {
-            sync_account: Some(sync::SyncAccount {
-                server_url: "https://sync.example".into(),
-                account_id: "test".into(),
-                email: "test@example.org".into(),
-                token: "test".into(),
-                cursor: 5,
-                last_synced_at_ms: 0,
-                ratings_backfilled: true,
-            }),
-            ..Default::default()
-        },
-        ..Data::default()
-    };
+    let mut data = signed_in(5);
 
     apply_sync_pull(
         &mut data,
@@ -113,21 +126,7 @@ fn apply_sync_pull_never_regresses_cursor() {
 
 #[test]
 fn apply_sync_pull_merges_lists_and_list_items_and_advances_cursor() {
-    let mut data = Data {
-        active: store::ProfilePayload {
-            sync_account: Some(sync::SyncAccount {
-                server_url: "https://sync.example".into(),
-                account_id: "test".into(),
-                email: "test@example.org".into(),
-                token: "test".into(),
-                cursor: 3,
-                last_synced_at_ms: 0,
-                ratings_backfilled: true,
-            }),
-            ..Default::default()
-        },
-        ..Data::default()
-    };
+    let mut data = signed_in(3);
 
     let summary = apply_sync_pull(
         &mut data,
@@ -163,21 +162,7 @@ fn apply_sync_pull_merges_lists_and_list_items_and_advances_cursor() {
 
 #[test]
 fn apply_sync_pull_merges_release_notifications_and_advances_cursor() {
-    let mut data = Data {
-        active: store::ProfilePayload {
-            sync_account: Some(sync::SyncAccount {
-                server_url: "https://sync.example".into(),
-                account_id: "test".into(),
-                email: "test@example.org".into(),
-                token: "test".into(),
-                cursor: 4,
-                last_synced_at_ms: 0,
-                ratings_backfilled: true,
-            }),
-            ..Default::default()
-        },
-        ..Data::default()
-    };
+    let mut data = signed_in(4);
 
     let enable = apply_sync_pull(
         &mut data,

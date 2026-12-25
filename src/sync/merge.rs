@@ -191,53 +191,7 @@ pub fn build_push_payload(data: &Data) -> PushPayload {
         .map(entry_to_record)
         .collect();
 
-    let mut library = Vec::new();
-    if !data.library_migrated_v2 {
-        for meta in &data.library {
-            if meta.local.is_some()
-                || meta.kind.is_empty()
-                || meta.kind == "local"
-                || meta.id.is_empty()
-            {
-                continue;
-            }
-            let key = library_key(&meta.kind, &meta.id);
-            let updated_at_ms = data.library_updated_at.get(&key).copied().unwrap_or(0);
-            library.push(LibraryRecord {
-                kind: meta.kind.clone(),
-                meta_id: meta.id.clone(),
-                title: meta.name.clone(),
-                poster: meta.poster.clone(),
-                removed: false,
-                updated_at_ms,
-            });
-        }
-
-        for (key, &removed_at_ms) in &data.library_removed {
-            let Some((kind, meta_id)) = key.split_once(':') else {
-                continue;
-            };
-            if kind.is_empty() || kind == "local" || meta_id.is_empty() {
-                continue;
-            }
-            let has_newer_live = data
-                .library
-                .iter()
-                .any(|m| m.kind == kind && m.id == meta_id)
-                && data.library_updated_at.get(key).copied().unwrap_or(0) >= removed_at_ms;
-            if has_newer_live {
-                continue;
-            }
-            library.push(LibraryRecord {
-                kind: kind.to_owned(),
-                meta_id: meta_id.to_owned(),
-                title: String::new(),
-                poster: None,
-                removed: true,
-                updated_at_ms: removed_at_ms,
-            });
-        }
-    }
+    let library = Vec::new();
 
     let (lists, list_items) = build_lists_push_payload(data);
     let release_notifications = build_release_notifications_push_payload(data);

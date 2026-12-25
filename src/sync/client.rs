@@ -1,6 +1,6 @@
 use super::types::{
     AuthResponse, ChangePasswordResponse, ClearHistoryResponse, CloudAccountExport, LibraryRecord,
-    ListItemRecord, ListRecord, ProgressPutResponse, ProgressRecord, RatingRecord,
+    ListItemRecord, ListRecord, ProgressPutResponse, ProgressRecord, PushPayload, RatingRecord,
     ReleaseNotificationRecord, RevokeSessionResponse, RevokeSessionsResponse, SessionInfo,
     SessionsListResponse, SyncAccount, SyncPullResponse, SyncPushResponse, normalize_email,
     normalize_server_url, validate_password_change, validate_registration,
@@ -225,11 +225,15 @@ pub fn register(
             "confirm_password": confirm_password,
         }),
     )?;
+    authenticated_account(api.base, auth)
+}
+
+fn authenticated_account(server_url: String, auth: AuthResponse) -> Result<SyncAccount, String> {
     if auth.token.trim().is_empty() || auth.account.id.trim().is_empty() {
         return Err(FAILURE.to_owned());
     }
     Ok(SyncAccount {
-        server_url: api.base,
+        server_url,
         account_id: auth.account.id,
         email: auth.account.email,
         token: auth.token,
@@ -252,18 +256,7 @@ pub fn login(server_url: &str, email: &str, password: &str) -> Result<SyncAccoun
             "password": password,
         }),
     )?;
-    if auth.token.trim().is_empty() || auth.account.id.trim().is_empty() {
-        return Err(FAILURE.to_owned());
-    }
-    Ok(SyncAccount {
-        server_url: api.base,
-        account_id: auth.account.id,
-        email: auth.account.email,
-        token: auth.token,
-        cursor: 0,
-        last_synced_at_ms: 0,
-        ratings_backfilled: false,
-    })
+    authenticated_account(api.base, auth)
 }
 
 pub fn logout(account: &SyncAccount) -> Result<(), String> {
@@ -279,95 +272,52 @@ pub fn push_progress(
 
 const PUSH_BATCH_CHUNK_SIZE: usize = 20;
 
+#[derive(Serialize)]
+struct PushChunk<'a> {
+    lists: &'a [ListRecord],
+    list_items: &'a [ListItemRecord],
+    release_notifications: &'a [ReleaseNotificationRecord],
+    ratings: &'a [RatingRecord],
+    library: &'a [LibraryRecord],
+    progress: &'a [ProgressRecord],
+}
+
+fn take_records<'a, T>(records: &mut &'a [T], remaining: &mut usize) -> &'a [T] {
+    let (chunk, rest) = records.split_at((*remaining).min(records.len()));
+    *records = rest;
+    *remaining -= chunk.len();
+    chunk
+}
+
 pub fn push_batch(
     account: &SyncAccount,
-    progress: &[ProgressRecord],
-    library: &[LibraryRecord],
-    lists: &[ListRecord],
-    list_items: &[ListItemRecord],
-    release_notifications: &[ReleaseNotificationRecord],
-    ratings: &[RatingRecord],
+    payload: &PushPayload,
 ) -> Result<SyncPushResponse, String> {
     let api = SyncClient::from_account(account)?;
-    let total = progress.len()
-        + library.len()
-        + lists.len()
-        + list_items.len()
-        + release_notifications.len()
-        + ratings.len();
-
-    if total <= PUSH_BATCH_CHUNK_SIZE {
-        return api.post_json(
-            "/v1/sync/push",
-            &json!({
-                "progress": progress,
-                "library": library,
-                "lists": lists,
-                "list_items": list_items,
-                "release_notifications": release_notifications,
-                "ratings": ratings,
-            }),
-        );
-    }
-
-    let mut list_offset = 0usize;
-    let mut list_item_offset = 0usize;
-    let mut release_notification_offset = 0usize;
-    let mut rating_offset = 0usize;
-    let mut library_offset = 0usize;
-    let mut progress_offset = 0usize;
+    let mut lists = payload.lists.as_slice();
+    let mut list_items = payload.list_items.as_slice();
+    let mut release_notifications = payload.release_notifications.as_slice();
+    let mut ratings = payload.ratings.as_slice();
+    let mut library = payload.library.as_slice();
+    let mut progress = payload.progress.as_slice();
     let mut combined = SyncPushResponse::default();
-
-    while list_offset < lists.len()
-        || list_item_offset < list_items.len()
-        || release_notification_offset < release_notifications.len()
-        || rating_offset < ratings.len()
-        || library_offset < library.len()
-        || progress_offset < progress.len()
+    while !(lists.is_empty()
+        && list_items.is_empty()
+        && release_notifications.is_empty()
+        && ratings.is_empty()
+        && library.is_empty()
+        && progress.is_empty())
     {
         let mut remaining = PUSH_BATCH_CHUNK_SIZE;
-
-        let list_take = remaining.min(lists.len() - list_offset);
-        let list_slice = &lists[list_offset..list_offset + list_take];
-        list_offset += list_take;
-        remaining -= list_take;
-
-        let list_item_take = remaining.min(list_items.len() - list_item_offset);
-        let list_item_slice = &list_items[list_item_offset..list_item_offset + list_item_take];
-        list_item_offset += list_item_take;
-        remaining -= list_item_take;
-
-        let release_take = remaining.min(release_notifications.len() - release_notification_offset);
-        let release_slice = &release_notifications
-            [release_notification_offset..release_notification_offset + release_take];
-        release_notification_offset += release_take;
-        remaining -= release_take;
-
-        let rating_take = remaining.min(ratings.len() - rating_offset);
-        let rating_slice = &ratings[rating_offset..rating_offset + rating_take];
-        rating_offset += rating_take;
-        remaining -= rating_take;
-
-        let library_take = remaining.min(library.len() - library_offset);
-        let library_slice = &library[library_offset..library_offset + library_take];
-        library_offset += library_take;
-        remaining -= library_take;
-
-        let progress_take = remaining.min(progress.len() - progress_offset);
-        let progress_slice = &progress[progress_offset..progress_offset + progress_take];
-        progress_offset += progress_take;
-
-        let resp: SyncPushResponse = api.post_json(
-            "/v1/sync/push",
-            &json!({
-                "progress": progress_slice,
-                "library": library_slice,
-                "lists": list_slice,
-                "list_items": list_item_slice,
-                "release_notifications": release_slice,
-                "ratings": rating_slice,
-            }),
-        )?;
+        let chunk = PushChunk {
+            lists: take_records(&mut lists, &mut remaining),
+            list_items: take_records(&mut list_items, &mut remaining),
+            release_notifications: take_records(&mut release_notifications, &mut remaining),
+            ratings: take_records(&mut ratings, &mut remaining),
+            library: take_records(&mut library, &mut remaining),
+            progress: take_records(&mut progress, &mut remaining),
+        };
+        let resp: SyncPushResponse = api.post_json("/v1/sync/push", &chunk)?;
         combined.cursor = combined.cursor.max(resp.cursor);
         combined.applied_progress += resp.applied_progress;
         combined.applied_library += resp.applied_library;
@@ -376,7 +326,6 @@ pub fn push_batch(
         combined.applied_release_notifications += resp.applied_release_notifications;
         combined.applied_ratings += resp.applied_ratings;
     }
-
     Ok(combined)
 }
 

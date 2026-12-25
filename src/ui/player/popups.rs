@@ -11,7 +11,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 
-fn popup_choice_pill(
+pub(super) fn popup_choice_pill(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     active: bool,

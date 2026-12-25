@@ -418,30 +418,16 @@ pub fn active_palette() -> &'static ThemePalette {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RgbToken {
+    Fixed(u32),
     BgPrimary,
     CardBg,
-    PureBlack,
     Accent,
     AccentHover,
-    Action,
-    ActionHover,
-    Notice,
-    NoticeFg,
-    ImdbGold,
-    Warning,
-    Danger,
-    FacebookBlue,
-    RedditOrange,
-    OnMediaFg,
-    OnMediaCtaBg,
-    OnMediaCtaFg,
-    OnMediaCtaHover,
-    OnMediaCardBg,
-    OnMediaAvatarBg,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RgbaToken {
+    Fixed(u32),
     Surface,
     SurfaceHover,
     SurfaceStrong,
@@ -452,131 +438,50 @@ pub enum RgbaToken {
     OverlayPanel,
     OverlayBadge,
     OverlayScrim,
-    ThumbScrim,
     CellEmptyBg,
     ProgressTrack,
-    ModalBackdrop,
-    Transparent,
     FgPrimary,
     FgSecondary,
     FgTertiary,
     FgMuted,
     AccentSoft,
     AccentBorder,
-    ActionSoft,
-    ActionBorder,
-    NoticeBorder,
-    NoticeGlow,
-    WarningSoft,
-    WarningBorder,
-    DangerSoft,
-    DangerBorder,
-    OnMediaFgStrong,
-    OnMediaFgSoft,
-    OnMediaFgMuted,
-    OnMediaFgSubtle,
-    OnMediaSurfaceSubtle,
-    OnMediaSurface,
-    OnMediaSurfaceHover,
-    OnMediaSurfaceStrong,
-    OnMediaDivider,
-    OnMediaBorder,
-    OnMediaBorderMedium,
-    OnMediaBorderStrong,
-    OnMediaBorderHover,
-    OnMediaScrim,
-    OnMediaHoverScrim,
-    OnMediaPillBg,
-    OnMediaPillHover,
-    OnMediaBadgeBg,
-    OnMediaProgressTrack,
-    CalendarWatchedPillBg,
-    CalendarUpcomingPillBg,
-    CalendarAiredPillBg,
 }
 
 impl RgbToken {
     pub fn resolve(self) -> u32 {
-        let p = active_palette();
         match self {
-            Self::BgPrimary => p.bg_primary,
-            Self::CardBg => p.card_bg,
-            Self::PureBlack => 0x000000,
-            Self::Accent => p.accent,
-            Self::AccentHover => p.accent_hover,
-            Self::Action => 0x22b365,
-            Self::ActionHover => 0x2bc773,
-            Self::Notice => 0xf6c700,
-            Self::NoticeFg => 0x0b0b0b,
-            Self::ImdbGold => 0xf5c518,
-            Self::Warning => 0xdc9718,
-            Self::Danger => 0xdc2626,
-            Self::FacebookBlue => 0x1877f1,
-            Self::RedditOrange => 0xff4500,
-            Self::OnMediaFg | Self::OnMediaCtaBg => 0xffffff,
-            Self::OnMediaCtaFg => 0x0b0c10,
-            Self::OnMediaCtaHover => 0xe6e8ee,
-            Self::OnMediaCardBg => 0x161820,
-            Self::OnMediaAvatarBg => 0x1c1f28,
+            Self::Fixed(value) => value,
+            Self::BgPrimary => active_palette().bg_primary,
+            Self::CardBg => active_palette().card_bg,
+            Self::Accent => active_palette().accent,
+            Self::AccentHover => active_palette().accent_hover,
         }
     }
 }
 
 impl RgbaToken {
     pub fn resolve(self) -> u32 {
-        let p = active_palette();
         match self {
-            Self::Surface => p.surface,
-            Self::SurfaceHover => p.surface_hover,
-            Self::SurfaceStrong => p.surface_strong,
-            Self::BorderSubtle => p.border_subtle,
-            Self::BorderMedium => p.border_medium,
-            Self::BorderGlass => p.border_glass,
-            Self::BorderActive => p.border_active,
-            Self::OverlayPanel => p.overlay_panel,
-            Self::OverlayBadge => p.overlay_badge,
-            Self::OverlayScrim => p.overlay_scrim,
-            Self::ThumbScrim => 0x00000066,
-            Self::CellEmptyBg => p.cell_empty_bg,
-            Self::ProgressTrack => p.progress_track,
-            Self::ModalBackdrop => 0x00000080,
-            Self::Transparent => 0x00000000,
-            Self::FgPrimary => p.fg_primary,
-            Self::FgSecondary => p.fg_secondary,
-            Self::FgTertiary => p.fg_tertiary,
-            Self::FgMuted => p.fg_muted,
-            Self::AccentSoft => p.accent_soft,
-            Self::AccentBorder => p.accent_border,
-            Self::ActionSoft => 0x22b36529,
-            Self::ActionBorder => 0x22b36566,
-            Self::NoticeBorder => 0x00000047,
-            Self::NoticeGlow => 0xf6c700a6,
-            Self::WarningSoft => 0xdc971824,
-            Self::WarningBorder => 0xdc971866,
-            Self::DangerSoft => 0xdc262624,
-            Self::DangerBorder => 0xdc262666,
-            Self::OnMediaFgStrong => 0xffffffe6,
-            Self::OnMediaFgSoft => 0xffffffcc,
-            Self::OnMediaFgMuted => 0xffffffa0,
-            Self::OnMediaFgSubtle => 0xffffff66,
-            Self::OnMediaSurfaceSubtle => 0xffffff14,
-            Self::OnMediaSurface => 0xffffff1a,
-            Self::OnMediaSurfaceHover => 0xffffff2c,
-            Self::OnMediaSurfaceStrong => 0xffffff30,
-            Self::OnMediaDivider => 0xffffff14,
-            Self::OnMediaBorder => 0xffffff24,
-            Self::OnMediaBorderMedium => 0xffffff44,
-            Self::OnMediaBorderStrong => 0xffffff66,
-            Self::OnMediaBorderHover => 0xffffffaa,
-            Self::OnMediaScrim => 0x090b106e,
-            Self::OnMediaHoverScrim => 0x00000038,
-            Self::OnMediaPillBg => 0x0b0d12cc,
-            Self::OnMediaPillHover => 0x1b1e28eb,
-            Self::OnMediaBadgeBg => 0x00000088,
-            Self::OnMediaProgressTrack => 0xffffff3d,
-            Self::CalendarWatchedPillBg => 0x0b1610cc,
-            Self::CalendarUpcomingPillBg => 0x1f1908cc,
-            Self::CalendarAiredPillBg => 0x141024cc,
+            Self::Fixed(value) => value,
+            Self::Surface => active_palette().surface,
+            Self::SurfaceHover => active_palette().surface_hover,
+            Self::SurfaceStrong => active_palette().surface_strong,
+            Self::BorderSubtle => active_palette().border_subtle,
+            Self::BorderMedium => active_palette().border_medium,
+            Self::BorderGlass => active_palette().border_glass,
+            Self::BorderActive => active_palette().border_active,
+            Self::OverlayPanel => active_palette().overlay_panel,
+            Self::OverlayBadge => active_palette().overlay_badge,
+            Self::OverlayScrim => active_palette().overlay_scrim,
+            Self::CellEmptyBg => active_palette().cell_empty_bg,
+            Self::ProgressTrack => active_palette().progress_track,
+            Self::FgPrimary => active_palette().fg_primary,
+            Self::FgSecondary => active_palette().fg_secondary,
+            Self::FgTertiary => active_palette().fg_tertiary,
+            Self::FgMuted => active_palette().fg_muted,
+            Self::AccentSoft => active_palette().accent_soft,
+            Self::AccentBorder => active_palette().accent_border,
         }
     }
 }
@@ -615,7 +520,7 @@ impl IntoRgba for RgbaToken {
 
 pub const BG_PRIMARY: RgbToken = RgbToken::BgPrimary;
 pub const CARD_BG: RgbToken = RgbToken::CardBg;
-pub const PURE_BLACK: RgbToken = RgbToken::PureBlack;
+pub const PURE_BLACK: RgbToken = RgbToken::Fixed(0x000000);
 
 pub const SURFACE: RgbaToken = RgbaToken::Surface;
 pub const SURFACE_HOVER: RgbaToken = RgbaToken::SurfaceHover;
@@ -627,11 +532,11 @@ pub const BORDER_ACTIVE: RgbaToken = RgbaToken::BorderActive;
 pub const OVERLAY_PANEL: RgbaToken = RgbaToken::OverlayPanel;
 pub const OVERLAY_BADGE: RgbaToken = RgbaToken::OverlayBadge;
 pub const OVERLAY_SCRIM: RgbaToken = RgbaToken::OverlayScrim;
-pub const THUMB_SCRIM: RgbaToken = RgbaToken::ThumbScrim;
+pub const THUMB_SCRIM: RgbaToken = RgbaToken::Fixed(0x00000066);
 pub const CELL_EMPTY_BG: RgbaToken = RgbaToken::CellEmptyBg;
 pub const PROGRESS_TRACK: RgbaToken = RgbaToken::ProgressTrack;
-pub const MODAL_BACKDROP: RgbaToken = RgbaToken::ModalBackdrop;
-pub const TRANSPARENT: RgbaToken = RgbaToken::Transparent;
+pub const MODAL_BACKDROP: RgbaToken = RgbaToken::Fixed(0x00000080);
+pub const TRANSPARENT: RgbaToken = RgbaToken::Fixed(0x00000000);
 
 pub const FG_PRIMARY: RgbaToken = RgbaToken::FgPrimary;
 pub const FG_SECONDARY: RgbaToken = RgbaToken::FgSecondary;
@@ -642,52 +547,52 @@ pub const ACCENT: RgbToken = RgbToken::Accent;
 pub const ACCENT_HOVER: RgbToken = RgbToken::AccentHover;
 pub const ACCENT_SOFT: RgbaToken = RgbaToken::AccentSoft;
 pub const ACCENT_BORDER: RgbaToken = RgbaToken::AccentBorder;
-pub const ACTION: RgbToken = RgbToken::Action;
-pub const ACTION_HOVER: RgbToken = RgbToken::ActionHover;
-pub const ACTION_SOFT: RgbaToken = RgbaToken::ActionSoft;
-pub const ACTION_BORDER: RgbaToken = RgbaToken::ActionBorder;
-pub const NOTICE: RgbToken = RgbToken::Notice;
-pub const NOTICE_FG: RgbToken = RgbToken::NoticeFg;
-pub const NOTICE_BORDER: RgbaToken = RgbaToken::NoticeBorder;
-pub const NOTICE_GLOW: RgbaToken = RgbaToken::NoticeGlow;
-pub const IMDB_GOLD: RgbToken = RgbToken::ImdbGold;
-pub const WARNING: RgbToken = RgbToken::Warning;
-pub const WARNING_SOFT: RgbaToken = RgbaToken::WarningSoft;
-pub const WARNING_BORDER: RgbaToken = RgbaToken::WarningBorder;
-pub const DANGER: RgbToken = RgbToken::Danger;
-pub const DANGER_SOFT: RgbaToken = RgbaToken::DangerSoft;
-pub const DANGER_BORDER: RgbaToken = RgbaToken::DangerBorder;
-pub const FACEBOOK_BLUE: RgbToken = RgbToken::FacebookBlue;
-pub const REDDIT_ORANGE: RgbToken = RgbToken::RedditOrange;
+pub const ACTION: RgbToken = RgbToken::Fixed(0x22b365);
+pub const ACTION_HOVER: RgbToken = RgbToken::Fixed(0x2bc773);
+pub const ACTION_SOFT: RgbaToken = RgbaToken::Fixed(0x22b36529);
+pub const ACTION_BORDER: RgbaToken = RgbaToken::Fixed(0x22b36566);
+pub const NOTICE: RgbToken = RgbToken::Fixed(0xf6c700);
+pub const NOTICE_FG: RgbToken = RgbToken::Fixed(0x0b0b0b);
+pub const NOTICE_BORDER: RgbaToken = RgbaToken::Fixed(0x00000047);
+pub const NOTICE_GLOW: RgbaToken = RgbaToken::Fixed(0xf6c700a6);
+pub const IMDB_GOLD: RgbToken = RgbToken::Fixed(0xf5c518);
+pub const WARNING: RgbToken = RgbToken::Fixed(0xdc9718);
+pub const WARNING_SOFT: RgbaToken = RgbaToken::Fixed(0xdc971824);
+pub const WARNING_BORDER: RgbaToken = RgbaToken::Fixed(0xdc971866);
+pub const DANGER: RgbToken = RgbToken::Fixed(0xdc2626);
+pub const DANGER_SOFT: RgbaToken = RgbaToken::Fixed(0xdc262624);
+pub const DANGER_BORDER: RgbaToken = RgbaToken::Fixed(0xdc262666);
+pub const FACEBOOK_BLUE: RgbToken = RgbToken::Fixed(0x1877f1);
+pub const REDDIT_ORANGE: RgbToken = RgbToken::Fixed(0xff4500);
 
-pub const ON_MEDIA_FG: RgbToken = RgbToken::OnMediaFg;
-pub const ON_MEDIA_CTA_BG: RgbToken = RgbToken::OnMediaCtaBg;
-pub const ON_MEDIA_CTA_FG: RgbToken = RgbToken::OnMediaCtaFg;
-pub const ON_MEDIA_CTA_HOVER: RgbToken = RgbToken::OnMediaCtaHover;
-pub const ON_MEDIA_CARD_BG: RgbToken = RgbToken::OnMediaCardBg;
-pub const ON_MEDIA_AVATAR_BG: RgbToken = RgbToken::OnMediaAvatarBg;
-pub const ON_MEDIA_FG_STRONG: RgbaToken = RgbaToken::OnMediaFgStrong;
-pub const ON_MEDIA_FG_SOFT: RgbaToken = RgbaToken::OnMediaFgSoft;
-pub const ON_MEDIA_FG_MUTED: RgbaToken = RgbaToken::OnMediaFgMuted;
-pub const ON_MEDIA_FG_SUBTLE: RgbaToken = RgbaToken::OnMediaFgSubtle;
-pub const ON_MEDIA_SURFACE_SUBTLE: RgbaToken = RgbaToken::OnMediaSurfaceSubtle;
-pub const ON_MEDIA_SURFACE: RgbaToken = RgbaToken::OnMediaSurface;
-pub const ON_MEDIA_SURFACE_HOVER: RgbaToken = RgbaToken::OnMediaSurfaceHover;
-pub const ON_MEDIA_SURFACE_STRONG: RgbaToken = RgbaToken::OnMediaSurfaceStrong;
-pub const ON_MEDIA_DIVIDER: RgbaToken = RgbaToken::OnMediaDivider;
-pub const ON_MEDIA_BORDER: RgbaToken = RgbaToken::OnMediaBorder;
-pub const ON_MEDIA_BORDER_MEDIUM: RgbaToken = RgbaToken::OnMediaBorderMedium;
-pub const ON_MEDIA_BORDER_STRONG: RgbaToken = RgbaToken::OnMediaBorderStrong;
-pub const ON_MEDIA_BORDER_HOVER: RgbaToken = RgbaToken::OnMediaBorderHover;
-pub const ON_MEDIA_SCRIM: RgbaToken = RgbaToken::OnMediaScrim;
-pub const ON_MEDIA_HOVER_SCRIM: RgbaToken = RgbaToken::OnMediaHoverScrim;
-pub const ON_MEDIA_PILL_BG: RgbaToken = RgbaToken::OnMediaPillBg;
-pub const ON_MEDIA_PILL_HOVER: RgbaToken = RgbaToken::OnMediaPillHover;
-pub const ON_MEDIA_BADGE_BG: RgbaToken = RgbaToken::OnMediaBadgeBg;
-pub const ON_MEDIA_PROGRESS_TRACK: RgbaToken = RgbaToken::OnMediaProgressTrack;
-pub const CALENDAR_WATCHED_PILL_BG: RgbaToken = RgbaToken::CalendarWatchedPillBg;
-pub const CALENDAR_UPCOMING_PILL_BG: RgbaToken = RgbaToken::CalendarUpcomingPillBg;
-pub const CALENDAR_AIRED_PILL_BG: RgbaToken = RgbaToken::CalendarAiredPillBg;
+pub const ON_MEDIA_FG: RgbToken = RgbToken::Fixed(0xffffff);
+pub const ON_MEDIA_CTA_BG: RgbToken = RgbToken::Fixed(0xffffff);
+pub const ON_MEDIA_CTA_FG: RgbToken = RgbToken::Fixed(0x0b0c10);
+pub const ON_MEDIA_CTA_HOVER: RgbToken = RgbToken::Fixed(0xe6e8ee);
+pub const ON_MEDIA_CARD_BG: RgbToken = RgbToken::Fixed(0x161820);
+pub const ON_MEDIA_AVATAR_BG: RgbToken = RgbToken::Fixed(0x1c1f28);
+pub const ON_MEDIA_FG_STRONG: RgbaToken = RgbaToken::Fixed(0xffffffe6);
+pub const ON_MEDIA_FG_SOFT: RgbaToken = RgbaToken::Fixed(0xffffffcc);
+pub const ON_MEDIA_FG_MUTED: RgbaToken = RgbaToken::Fixed(0xffffffa0);
+pub const ON_MEDIA_FG_SUBTLE: RgbaToken = RgbaToken::Fixed(0xffffff66);
+pub const ON_MEDIA_SURFACE_SUBTLE: RgbaToken = RgbaToken::Fixed(0xffffff14);
+pub const ON_MEDIA_SURFACE: RgbaToken = RgbaToken::Fixed(0xffffff1a);
+pub const ON_MEDIA_SURFACE_HOVER: RgbaToken = RgbaToken::Fixed(0xffffff2c);
+pub const ON_MEDIA_SURFACE_STRONG: RgbaToken = RgbaToken::Fixed(0xffffff30);
+pub const ON_MEDIA_DIVIDER: RgbaToken = RgbaToken::Fixed(0xffffff14);
+pub const ON_MEDIA_BORDER: RgbaToken = RgbaToken::Fixed(0xffffff24);
+pub const ON_MEDIA_BORDER_MEDIUM: RgbaToken = RgbaToken::Fixed(0xffffff44);
+pub const ON_MEDIA_BORDER_STRONG: RgbaToken = RgbaToken::Fixed(0xffffff66);
+pub const ON_MEDIA_BORDER_HOVER: RgbaToken = RgbaToken::Fixed(0xffffffaa);
+pub const ON_MEDIA_SCRIM: RgbaToken = RgbaToken::Fixed(0x090b106e);
+pub const ON_MEDIA_HOVER_SCRIM: RgbaToken = RgbaToken::Fixed(0x00000038);
+pub const ON_MEDIA_PILL_BG: RgbaToken = RgbaToken::Fixed(0x0b0d12cc);
+pub const ON_MEDIA_PILL_HOVER: RgbaToken = RgbaToken::Fixed(0x1b1e28eb);
+pub const ON_MEDIA_BADGE_BG: RgbaToken = RgbaToken::Fixed(0x00000088);
+pub const ON_MEDIA_PROGRESS_TRACK: RgbaToken = RgbaToken::Fixed(0xffffff3d);
+pub const CALENDAR_WATCHED_PILL_BG: RgbaToken = RgbaToken::Fixed(0x0b1610cc);
+pub const CALENDAR_UPCOMING_PILL_BG: RgbaToken = RgbaToken::Fixed(0x1f1908cc);
+pub const CALENDAR_AIRED_PILL_BG: RgbaToken = RgbaToken::Fixed(0x141024cc);
 
 pub fn c(color: impl IntoRgb) -> Rgba {
     rgb(color.into_rgb_u32())
@@ -889,6 +794,8 @@ mod tests {
             assert_eq!(active_theme(), theme);
             let p = active_palette();
             accents.insert(p.accent);
+            assert_eq!(ACTION.resolve(), 0x22b365);
+            assert_eq!(ON_MEDIA_DIVIDER.resolve(), 0xffffff14);
             assert_eq!(BG_PRIMARY.resolve(), p.bg_primary);
             assert_eq!(FG_PRIMARY.resolve(), p.fg_primary);
             if theme.is_light() {

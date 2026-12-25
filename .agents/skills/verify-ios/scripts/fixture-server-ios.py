@@ -20,7 +20,7 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import TypedDict
 from urllib.parse import unquote, urlparse
 
 CHUNK_SIZE = 65536
@@ -41,6 +41,13 @@ Fixture subtitle cue two: playback advancing.
 00:08.200 --> 00:11.800
 Fixture subtitle cue three: end of test clip.
 """.encode("utf-8")
+
+
+class RequestRecord(TypedDict):
+    method: str
+    path: str
+    status: int
+    range: str | None
 
 
 def _content_type_for_clip(path: Path) -> str:
@@ -78,7 +85,7 @@ class FixtureServer(ThreadingHTTPServer):
                 _content_type_for_clip(hdr_mkv_path),
             )
         self._lock = threading.Lock()
-        self._requests: list[dict[str, Any]] = []
+        self._requests: list[RequestRecord] = []
         super().__init__(server_address, FixtureRequestHandler)
 
     def resolve_media(self, path: str) -> tuple[Path, int, str] | None:
@@ -104,7 +111,7 @@ class FixtureServer(ThreadingHTTPServer):
                 }
             )
 
-    def snapshot_requests(self) -> list[dict[str, Any]]:
+    def snapshot_requests(self) -> list[RequestRecord]:
         with self._lock:
             return list(self._requests)
 
@@ -164,7 +171,7 @@ class FixtureRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server: FixtureServer
 
-    def log_message(self, format: str, *args: Any) -> None:
+    def log_message(self, format: str, *args: object) -> None:
         return
 
     def _send_bytes(
@@ -198,7 +205,7 @@ class FixtureRequestHandler(BaseHTTPRequestHandler):
     def _send_json(
         self,
         status: int,
-        payload: Any,
+        payload: object,
         *,
         record: bool = True,
         head_only: bool = False,
@@ -271,7 +278,7 @@ class FixtureRequestHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def _manifest_payload(self) -> dict[str, Any]:
+    def _manifest_payload(self) -> dict[str, object]:
         return {
             "id": "org.lumenfin.ios.fixture",
             "version": "1.1.0",
@@ -310,7 +317,7 @@ class FixtureRequestHandler(BaseHTTPRequestHandler):
             ],
         }
 
-    def _movie_meta_preview(self) -> dict[str, Any]:
+    def _movie_meta_preview(self) -> dict[str, object]:
         return {
             "id": FIXTURE_MOVIE_ID,
             "type": "movie",
@@ -321,7 +328,7 @@ class FixtureRequestHandler(BaseHTTPRequestHandler):
             "description": "Deterministic local verification movie clip.",
         }
 
-    def _movie_meta_full(self) -> dict[str, Any]:
+    def _movie_meta_full(self) -> dict[str, object]:
         return {
             **self._movie_meta_preview(),
             "runtime": "12s",
@@ -335,7 +342,7 @@ class FixtureRequestHandler(BaseHTTPRequestHandler):
             ),
         }
 
-    def _series_meta_preview(self) -> dict[str, Any]:
+    def _series_meta_preview(self) -> dict[str, object]:
         return {
             "id": FIXTURE_SERIES_ID,
             "type": "series",
@@ -346,7 +353,7 @@ class FixtureRequestHandler(BaseHTTPRequestHandler):
             "description": "Deterministic local verification series with recent, today, and upcoming episodes.",
         }
 
-    def _series_meta_full(self) -> dict[str, Any]:
+    def _series_meta_full(self) -> dict[str, object]:
         return {
             **self._series_meta_preview(),
             "status": "Continuing",
@@ -380,11 +387,11 @@ class FixtureRequestHandler(BaseHTTPRequestHandler):
             ],
         }
 
-    def _streams_payload(self) -> dict[str, Any]:
+    def _streams_payload(self) -> dict[str, object]:
         port = self.server.server_address[1]
         clip_route = self.server.primary_clip_route()
         sub_url = f"http://127.0.0.1:{port}/subtitles.vtt"
-        streams: list[dict[str, Any]] = [
+        streams: list[dict[str, object]] = [
             {
                 "name": "TorBox · 1080p Fixture",
                 "description": "1280x720 24fps H.264 + AAC deterministic verification clip",
@@ -415,7 +422,7 @@ class FixtureRequestHandler(BaseHTTPRequestHandler):
             )
         return {"streams": streams}
 
-    def _subtitles_payload(self) -> dict[str, Any]:
+    def _subtitles_payload(self) -> dict[str, object]:
         port = self.server.server_address[1]
         return {
             "subtitles": [
@@ -427,14 +434,15 @@ class FixtureRequestHandler(BaseHTTPRequestHandler):
             ]
         }
 
-    def _filter_metas(self, metas: list[dict[str, Any]], extras: dict[str, str]) -> list[dict[str, Any]]:
+    def _filter_metas(self, metas: list[dict[str, object]], extras: dict[str, str]) -> list[dict[str, object]]:
         result = list(metas)
         genre = extras.get("genre", "").strip().lower()
         if genre:
             result = [
                 m
                 for m in result
-                if any(g.lower() == genre for g in m.get("genres", []))
+                if isinstance(genres := m.get("genres"), list)
+                and any(str(g).lower() == genre for g in genres)
             ]
         query = extras.get("search", "").strip().lower()
         if query:
@@ -590,7 +598,7 @@ def main(argv: list[str]) -> int:
         tmp_path.write_text(f"{bound_port}\n", encoding="utf-8")
         os.replace(tmp_path, args.port_file)
 
-    def _shutdown_handler(signum: int, _frame: Any) -> None:
+    def _shutdown_handler(signum: int, _frame: object) -> None:
         threading.Thread(target=server.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGTERM, _shutdown_handler)

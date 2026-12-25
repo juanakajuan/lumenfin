@@ -342,7 +342,7 @@ fn relays_loopback_stream_with_range_headers_to_lan_renderer() {
     let bytes = range_resp.bytes().unwrap();
     assert_eq!(&bytes[..], &payload[0..10]);
 
-    let mut bad_token_url = relayed_url.clone();
+    let mut bad_token_url = relayed_url;
     bad_token_url.set_path("/cast/deadbeef/media");
     let not_found = client.get(bad_token_url).send().unwrap();
     assert_eq!(not_found.status().as_u16(), 404);

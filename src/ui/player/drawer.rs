@@ -442,45 +442,16 @@ fn render_drawer_season_pills(
             format!("Season {season}")
         };
         season_pills = season_pills.child(
-            div()
-                .id(("drawer-season", idx))
-                .h(sp(32.))
-                .px(sp(12.))
-                .rounded_full()
-                .bg(if active { c(ACCENT) } else { ca(SURFACE) })
-                .border_1()
-                .border_color(if active { c(ACCENT) } else { ca(BORDER_SUBTLE) })
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_xs()
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .text_color(if active {
-                    ca(FG_PRIMARY)
-                } else {
-                    ca(FG_SECONDARY)
-                })
-                .whitespace_nowrap()
-                .flex_shrink_0()
-                .cursor_pointer()
-                .hover(move |s| {
-                    if active {
-                        s.bg(c(ACCENT_HOVER)).border_color(c(ACCENT_HOVER))
-                    } else {
-                        s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
-                    }
-                })
-                .child(label.clone())
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    cx.stop_propagation();
-                    s.screen.season = season;
-                    cx.notify();
-                }))
-                .tip(format!("Switch to {label}")),
+            super::popups::popup_choice_pill(
+                ("drawer-season", idx),
+                label.clone(),
+                active,
+                cx,
+                move |s| s.screen.season = season,
+            )
+            .px(sp(12.))
+            .flex_shrink_0()
+            .tip(format!("Switch to {label}")),
         );
     }
     season_pills

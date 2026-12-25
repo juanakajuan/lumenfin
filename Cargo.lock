@@ -3789,7 +3789,6 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "hex",
- "hmac",
  "image",
  "librqbit",
  "num-traits",

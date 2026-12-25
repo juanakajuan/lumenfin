@@ -186,7 +186,7 @@ fn smart_migration_routes_legacy_library_to_lists_and_local_files_and_is_idempot
         local_video.clone(),
         local_video,
         started_series.clone(),
-        notified_series.clone(),
+        notified_series,
         unwatched_series,
         watched_movie.clone(),
         unwatched_movie,
@@ -223,7 +223,7 @@ fn smart_migration_routes_legacy_library_to_lists_and_local_files_and_is_idempot
         updated_at: 6_000,
     });
 
-    assert!(data.migrate_legacy_library_to_lists(9_000));
+    assert!(data.active.migrate_legacy_library(9_000));
     assert!(data.library_migrated_v2);
     assert!(data.library.is_empty());
     assert!(data.library_updated_at.is_empty());
@@ -256,7 +256,7 @@ fn smart_migration_routes_legacy_library_to_lists_and_local_files_and_is_idempot
             .map(|m| m.added_at_ms),
         Some(9_000)
     );
-    assert!(!data.migrate_legacy_library_to_lists(10_000));
+    assert!(!data.active.migrate_legacy_library(10_000));
 
     let guest_id = data
         .create_profile("Guest", ProfileAvatarColor::Amber, false)
@@ -275,8 +275,26 @@ fn smart_migration_routes_legacy_library_to_lists_and_local_files_and_is_idempot
         name: "Guest Film".into(),
         ..Default::default()
     });
-    data.normalize_profiles();
+    guest_payload.library.push(Meta {
+        id: "local_guest".into(),
+        kind: "local".into(),
+        name: "Guest Local".into(),
+        ..Default::default()
+    });
+    guest_payload
+        .library_removed
+        .insert("movie:old".into(), 1_000);
+    let dir = tempfile::tempdir().unwrap();
+    data.write(dir.path()).unwrap();
+    let mut data = Data::read(dir.path()).unwrap();
     data.switch_profile(&guest_id).unwrap();
+    let payload = crate::sync::build_push_payload(&data);
+    assert!(payload.library.is_empty());
+    assert_eq!(payload.list_items.len(), 1);
+    assert_eq!(payload.list_items[0].meta_id, "tt_guest");
+    assert_eq!(payload.list_items[0].list_id, LIST_WATCH_LATER);
+    assert!(data.library_removed.is_empty());
+    assert_eq!(data.local_files.len(), 1);
     assert!(data.library_migrated_v2);
     assert!(data.library.is_empty());
     assert!(data.is_in_watch_later("movie", "tt_guest"));

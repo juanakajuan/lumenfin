@@ -313,6 +313,50 @@ fn skip_rust_char_or_lifetime(cursor: &mut Cursor<'_>) {
     }
 }
 
+fn nested_language_comment(cursor: &mut Cursor<'_>, rust: bool) -> Option<CommentSpan> {
+    let (start, line, column) = (cursor.pos, cursor.line, cursor.column);
+    let rest = cursor.rest();
+    let style = if rest.starts_with("//") {
+        cursor.consume_to_line_end();
+        if (rust && rest.starts_with("//!"))
+            || (rest.starts_with("///") && !rest.starts_with("////"))
+        {
+            CommentStyle::DocLine
+        } else {
+            CommentStyle::Line
+        }
+    } else if rest.starts_with("/*") {
+        cursor.bump_chars(2);
+        let mut depth = 1usize;
+        while depth > 0 && !cursor.is_eof() {
+            if cursor.rest().starts_with("/*") {
+                cursor.bump_chars(2);
+                depth += 1;
+            } else if cursor.rest().starts_with("*/") {
+                cursor.bump_chars(2);
+                depth -= 1;
+            } else {
+                cursor.bump_char();
+            }
+        }
+        if (rust && rest.starts_with("/*!"))
+            || (rest.starts_with("/**") && !rest.starts_with("/***") && !rest.starts_with("/**/"))
+        {
+            CommentStyle::DocBlock
+        } else {
+            CommentStyle::Block
+        }
+    } else {
+        return None;
+    };
+    Some(CommentSpan {
+        style,
+        line,
+        column,
+        raw: cursor.slice_from(start).trim_end_matches('\r').to_owned(),
+    })
+}
+
 fn scan_rust(source: &str) -> Vec<CommentSpan> {
     let mut cursor = Cursor::new(source);
     let mut comments = Vec::new();
@@ -330,57 +374,8 @@ fn scan_rust(source: &str) -> Vec<CommentSpan> {
             skip_rust_char_or_lifetime(&mut cursor);
             continue;
         }
-        if rest.starts_with("//") {
-            let start = cursor.pos;
-            let line = cursor.line;
-            let column = cursor.column;
-            cursor.consume_to_line_end();
-            let raw = cursor.slice_from(start).trim_end_matches('\r');
-            let style =
-                if raw.starts_with("//!") || (raw.starts_with("///") && !raw.starts_with("////")) {
-                    CommentStyle::DocLine
-                } else {
-                    CommentStyle::Line
-                };
-            comments.push(CommentSpan {
-                style,
-                line,
-                column,
-                raw: raw.to_owned(),
-            });
-            continue;
-        }
-        if rest.starts_with("/*") {
-            let start = cursor.pos;
-            let line = cursor.line;
-            let column = cursor.column;
-            cursor.bump_chars(2);
-            let mut depth = 1usize;
-            while depth > 0 && !cursor.is_eof() {
-                if cursor.rest().starts_with("/*") {
-                    cursor.bump_chars(2);
-                    depth += 1;
-                } else if cursor.rest().starts_with("*/") {
-                    cursor.bump_chars(2);
-                    depth -= 1;
-                } else {
-                    cursor.bump_char();
-                }
-            }
-            let raw = cursor.slice_from(start);
-            let style = if raw.starts_with("/*!")
-                || (raw.starts_with("/**") && !raw.starts_with("/***") && raw != "/**/")
-            {
-                CommentStyle::DocBlock
-            } else {
-                CommentStyle::Block
-            };
-            comments.push(CommentSpan {
-                style,
-                line,
-                column,
-                raw: raw.to_owned(),
-            });
+        if let Some(comment) = nested_language_comment(&mut cursor, true) {
+            comments.push(comment);
             continue;
         }
         cursor.bump_char();
@@ -966,54 +961,8 @@ fn scan_swift_segment(
             skip_swift_extended_regex(cursor, hashes);
             continue;
         }
-        if rest.starts_with("//") {
-            let start = cursor.pos;
-            let line = cursor.line;
-            let column = cursor.column;
-            cursor.consume_to_line_end();
-            let raw = cursor.slice_from(start).trim_end_matches('\r');
-            let style = if raw.starts_with("///") && !raw.starts_with("////") {
-                CommentStyle::DocLine
-            } else {
-                CommentStyle::Line
-            };
-            comments.push(CommentSpan {
-                style,
-                line,
-                column,
-                raw: raw.to_owned(),
-            });
-            continue;
-        }
-        if rest.starts_with("/*") {
-            let start = cursor.pos;
-            let line = cursor.line;
-            let column = cursor.column;
-            cursor.bump_chars(2);
-            let mut depth = 1usize;
-            while depth > 0 && !cursor.is_eof() {
-                if cursor.rest().starts_with("/*") {
-                    cursor.bump_chars(2);
-                    depth += 1;
-                } else if cursor.rest().starts_with("*/") {
-                    cursor.bump_chars(2);
-                    depth -= 1;
-                } else {
-                    cursor.bump_char();
-                }
-            }
-            let raw = cursor.slice_from(start);
-            let style = if raw.starts_with("/**") && !raw.starts_with("/***") && raw != "/**/" {
-                CommentStyle::DocBlock
-            } else {
-                CommentStyle::Block
-            };
-            comments.push(CommentSpan {
-                style,
-                line,
-                column,
-                raw: raw.to_owned(),
-            });
+        if let Some(comment) = nested_language_comment(cursor, false) {
+            comments.push(comment);
             continue;
         }
         if let Some(ch) = cursor.bump_char()

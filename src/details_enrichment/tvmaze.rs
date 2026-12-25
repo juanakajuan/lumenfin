@@ -262,10 +262,19 @@ fn lookup_single_cast_photo(
     None
 }
 
-pub(crate) fn fetch_cast_photos_with_bases(
+pub(crate) fn lookup_cast_photos(
     client: &Client,
     bases: &CastPhotoBases<'_>,
     names: &[String],
+) -> Vec<Option<String>> {
+    parallel_map_bounded(names, MAX_CAST_PHOTO_WORKERS, |name| {
+        lookup_single_cast_photo(client, bases, name)
+    })
+}
+
+pub(crate) fn resolve_cast(
+    names: &[String],
+    lookup: impl FnOnce(&[String]) -> Vec<Option<String>>,
 ) -> Vec<CastMember> {
     let targets: Vec<String> = names
         .iter()
@@ -273,95 +282,10 @@ pub(crate) fn fetch_cast_photos_with_bases(
         .filter(|name| !name.is_empty())
         .take(MAX_CAST_PHOTO_LOOKUPS)
         .collect();
-    if targets.is_empty() {
-        return Vec::new();
-    }
-
-    let resolved = parallel_map_bounded(&targets, MAX_CAST_PHOTO_WORKERS, |name| {
-        lookup_single_cast_photo(client, bases, name)
-    });
-    if !resolved.iter().any(Option::is_some) {
-        return Vec::new();
-    }
-
-    targets
-        .into_iter()
-        .zip(resolved)
-        .map(|(name, photo)| CastMember {
-            name,
-            role: None,
-            photo,
-        })
-        .collect()
-}
-
-pub fn fetch_cast_photos(names: &[String]) -> Vec<CastMember> {
-    let targets: Vec<String> = names
-        .iter()
-        .map(|name| name.trim().to_owned())
-        .filter(|name| !name.is_empty())
-        .take(MAX_CAST_PHOTO_LOOKUPS)
-        .collect();
-    if targets.is_empty() {
-        return Vec::new();
-    }
-
-    let mut photos: Vec<Option<String>> = vec![None; targets.len()];
-    let mut uncached_indices = Vec::new();
-    let mut uncached_names = Vec::new();
-
-    if let Ok(cache) = cast_photo_cache().lock() {
-        for (idx, name) in targets.iter().enumerate() {
-            let key = normalize_person_name(name);
-            if let Some(url) = cache.get(&key) {
-                photos[idx] = Some(url.clone());
-            } else {
-                uncached_indices.push(idx);
-                uncached_names.push(name.clone());
-            }
-        }
-    } else {
-        for (idx, name) in targets.iter().enumerate() {
-            uncached_indices.push(idx);
-            uncached_names.push(name.clone());
-        }
-    }
-
-    if !uncached_names.is_empty()
-        && let Some(client) = enrichment_client()
-    {
-        let bases = CastPhotoBases {
-            imdb_suggestion: DEFAULT_IMDB_SUGGESTION_BASE,
-            tvmaze: DEFAULT_TVMAZE_BASE,
-        };
-        let fetched = fetch_cast_photos_with_bases(client, &bases, &uncached_names);
-        if !fetched.is_empty() {
-            let mut cache_updates = Vec::new();
-            for (slot_idx, member) in uncached_indices.into_iter().zip(fetched) {
-                if let Some(url) = member.photo {
-                    cache_updates.push((normalize_person_name(&member.name), url.clone()));
-                    photos[slot_idx] = Some(url);
-                }
-            }
-            if !cache_updates.is_empty()
-                && let Ok(mut cache) = cast_photo_cache().lock()
-            {
-                if cache.len() + cache_updates.len() > MAX_CAST_PHOTO_CACHE_ENTRIES {
-                    cache.clear();
-                }
-                for (key, url) in cache_updates {
-                    if !key.is_empty() {
-                        cache.insert(key, url);
-                    }
-                }
-            }
-        }
-    }
-
+    let photos = lookup(&targets);
     if !photos.iter().any(Option::is_some) {
         return Vec::new();
     }
-
     targets
         .into_iter()
         .zip(photos)
@@ -371,6 +295,57 @@ pub fn fetch_cast_photos(names: &[String]) -> Vec<CastMember> {
             photo,
         })
         .collect()
+}
+
+pub fn fetch_cast_photos(names: &[String]) -> Vec<CastMember> {
+    resolve_cast(names, cached_cast_photos)
+}
+
+fn cached_cast_photos(names: &[String]) -> Vec<Option<String>> {
+    let mut photos: Vec<Option<String>> = match cast_photo_cache().lock() {
+        Ok(cache) => names
+            .iter()
+            .map(|name| cache.get(&normalize_person_name(name)).cloned())
+            .collect(),
+        Err(_) => vec![None; names.len()],
+    };
+    let (missing, missing_names): (Vec<usize>, Vec<String>) = names
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| photos[*idx].is_none())
+        .map(|(idx, name)| (idx, name.clone()))
+        .unzip();
+    if missing.is_empty() {
+        return photos;
+    }
+    let Some(client) = enrichment_client() else {
+        return photos;
+    };
+    let bases = CastPhotoBases {
+        imdb_suggestion: DEFAULT_IMDB_SUGGESTION_BASE,
+        tvmaze: DEFAULT_TVMAZE_BASE,
+    };
+    let fetched = lookup_cast_photos(client, &bases, &missing_names);
+    let found = fetched.iter().flatten().count();
+    if found > 0
+        && let Ok(mut cache) = cast_photo_cache().lock()
+    {
+        if cache.len() + found > MAX_CAST_PHOTO_CACHE_ENTRIES {
+            cache.clear();
+        }
+        for (name, url) in missing_names.iter().zip(&fetched) {
+            let key = normalize_person_name(name);
+            if let Some(url) = url
+                && !key.is_empty()
+            {
+                cache.insert(key, url.clone());
+            }
+        }
+    }
+    for (idx, photo) in missing.into_iter().zip(fetched) {
+        photos[idx] = photo;
+    }
+    photos
 }
 
 pub fn fetch_tvmaze_enrichment(imdb_id: &str) -> Option<DetailsEnrichment> {

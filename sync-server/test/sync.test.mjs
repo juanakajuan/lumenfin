@@ -2753,6 +2753,7 @@ test("pushBatch skips unchanged rows without bumping cursor or running redundant
   const { d1, close } = createSqliteD1(":memory:");
   t.after(() => close());
 
+  let progressRows = 0;
   let totalStatements = 0;
   const countedD1 = {
     prepare(query) {
@@ -2760,7 +2761,11 @@ test("pushBatch skips unchanged rows without bumping cursor or running redundant
     },
     async batch(statements) {
       totalStatements += statements.length;
-      return d1.batch(statements);
+      const results = await d1.batch(statements);
+      for (const result of results) {
+        progressRows += result.results.filter((row) => "video_id" in row).length;
+      }
+      return results;
     },
   };
   const db = new D1SyncDatabase(countedD1);
@@ -2815,11 +2820,28 @@ test("pushBatch skips unchanged rows without bumping cursor or running redundant
     `expected <= 8 D1 statements for 120 unchanged progress + 1 new list item, got ${totalStatements}`,
   );
 
+  progressRows = 0;
+  for (let i = 0; i < progressBatch.length; i += 20) {
+    const replay = await db.pushBatch("acc_noop", progressBatch.slice(i, i + 20), []);
+    assert.equal(replay.applied_progress, 0);
+    assert.equal(replay.cursor, 121);
+  }
+  assert.equal(progressRows, progressBatch.length);
+
   const delta = await db.pullSince("acc_noop", 120);
   assert.equal(delta.cursor, 121);
   assert.deepEqual(delta.progress, []);
   assert.equal(delta.list_items.length, 1);
   assert.equal(delta.list_items[0].meta_id, "tt999");
+
+  const original = progressBatch[0];
+  const renamed = { ...original, title: "Correction" };
+  const older = { ...original, updated_at_ms: original.updated_at_ms - 1 };
+  progressRows = 0;
+  const tied = await db.pushBatch("acc_noop", [original, renamed, renamed, older], []);
+  assert.equal(progressRows, 1);
+  assert.equal(tied.applied_progress, 1);
+  assert.deepEqual((await db.pullSince("acc_noop", 121)).progress, [renamed]);
 });
 
 test("release_notifications sync: enable, update, tombstone disable, re-enable, LWW, dedupe, delta pulls, and account isolation", async (t) => {
@@ -3038,126 +3060,31 @@ test("release_notifications backward compatibility, validation, clear-history pr
   assert.equal(legacyPush.json.applied_release_notifications, 0);
   assert.equal(legacyPush.json.cursor, 1);
 
-  const invalidPayloads = [
-    { progress: [], library: [], release_notifications: "not-array" },
-    { progress: [], library: [], release_notifications: {} },
-    { progress: [], library: [], release_notifications: [null] },
-    {
-      progress: [],
-      library: [],
-      release_notifications: [
-        {
-          kind: "",
-          meta_id: "tt1",
-          title: "Movie",
-          poster: null,
-          removed: false,
-          updated_at_ms: 1,
-        },
-      ],
-    },
-    {
-      progress: [],
-      library: [],
-      release_notifications: [
-        {
-          kind: "   ",
-          meta_id: "tt1",
-          title: "Movie",
-          poster: null,
-          removed: false,
-          updated_at_ms: 1,
-        },
-      ],
-    },
-    {
-      progress: [],
-      library: [],
-      release_notifications: [
-        {
-          kind: "movie",
-          meta_id: "",
-          title: "Movie",
-          poster: null,
-          removed: false,
-          updated_at_ms: 1,
-        },
-      ],
-    },
-    {
-      progress: [],
-      library: [],
-      release_notifications: [
-        {
-          kind: "movie",
-          meta_id: "tt1",
-          title: 123,
-          poster: null,
-          removed: false,
-          updated_at_ms: 1,
-        },
-      ],
-    },
-    {
-      progress: [],
-      library: [],
-      release_notifications: [
-        {
-          kind: "movie",
-          meta_id: "tt1",
-          title: "Movie",
-          poster: 42,
-          removed: false,
-          updated_at_ms: 1,
-        },
-      ],
-    },
-    {
-      progress: [],
-      library: [],
-      release_notifications: [
-        {
-          kind: "movie",
-          meta_id: "tt1",
-          title: "Movie",
-          poster: null,
-          removed: "false",
-          updated_at_ms: 1,
-        },
-      ],
-    },
-    {
-      progress: [],
-      library: [],
-      release_notifications: [
-        {
-          kind: "movie",
-          meta_id: "tt1",
-          title: "Movie",
-          poster: null,
-          removed: false,
-          updated_at_ms: -1,
-        },
-      ],
-    },
-    {
-      progress: [],
-      library: [],
-      release_notifications: [
-        {
-          kind: "movie",
-          meta_id: "tt1",
-          title: "Movie",
-          poster: null,
-          removed: false,
-          updated_at_ms: 1.5,
-        },
-      ],
-    },
-  ];
-  for (const body of invalidPayloads) {
+  const valid = {
+    kind: "movie",
+    meta_id: "tt1",
+    title: "Movie",
+    poster: null,
+    removed: false,
+    updated_at_ms: 1,
+  };
+  const invalid = {
+    string: "not-array",
+    object: {},
+    nullEntry: [null],
+    emptyKind: [{ ...valid, kind: "" }],
+    blankKind: [{ ...valid, kind: "   " }],
+    emptyId: [{ ...valid, meta_id: "" }],
+    numericTitle: [{ ...valid, title: 123 }],
+    numericPoster: [{ ...valid, poster: 42 }],
+    stringRemoved: [{ ...valid, removed: "false" }],
+    negativeTimestamp: [{ ...valid, updated_at_ms: -1 }],
+    fractionalTimestamp: [{ ...valid, updated_at_ms: 1.5 }],
+  };
+  for (const [name, release_notifications] of Object.entries(invalid)) {
+    const body = { progress: [], library: [], release_notifications };
     const res = await harness.request("POST", "/v1/sync/push", { token, body });
-    assert.equal(res.status, 400);
+    assert.equal(res.status, 400, name);
   }
 
   const firstSub = {

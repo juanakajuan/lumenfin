@@ -581,7 +581,7 @@ fn read_promotes_legacy_completed_history_entries_across_profiles_preserving_upd
     assert!(data.switch_profile(&guest_id).unwrap());
 
     data.record(Entry {
-        meta: series_meta.clone(),
+        meta: series_meta,
         video_id: "tt0944947:1:2".into(),
         position: 2450.0,
         duration: 2640.0,

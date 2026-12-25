@@ -308,21 +308,7 @@ impl Session {
                 cx,
             ));
         } else {
-            let mut missing_art = Vec::new();
-            for &hist_idx in &entry_indices {
-                let entry = &self.data.history[hist_idx];
-                let (_, _, ep_thumb) = continue_watching_episode_info(&entry.meta, &entry.video_id);
-                if let Some(url) = self.next_art_to_request(&[
-                    ep_thumb,
-                    entry.meta.background.as_ref(),
-                    entry.meta.poster.as_ref(),
-                ]) {
-                    missing_art.push(url.to_owned());
-                }
-            }
-            for url in missing_art {
-                self.request_art(&url);
-            }
+            self.request_continue_watching_art(&entry_indices);
 
             let mut grid = div()
                 .w_full()
@@ -354,11 +340,9 @@ impl Session {
         let spec = WatchlistViewSpec::for_view(&active_view, &self.data);
 
         let history_index = HistoryIndex::build(&self.data);
-        let watched_metas: Vec<Meta> = history_index.watched_metas(&self.data);
-        let watched_count = watched_metas.len();
 
         let view_metas: Vec<Meta> = match &active_view {
-            WatchlistView::Watched => watched_metas,
+            WatchlistView::Watched => history_index.watched_metas(&self.data),
             WatchlistView::Rated => self
                 .data
                 .rated_metas()
@@ -379,6 +363,11 @@ impl Session {
                 .unwrap_or_default(),
         };
 
+        let watched_count = if active_view == WatchlistView::Watched {
+            view_metas.len()
+        } else {
+            history_index.watched_count(&self.data)
+        };
         let mut kinds: Vec<String> = Vec::new();
         for m in &view_metas {
             if !kinds.contains(&m.kind) {
@@ -430,19 +419,7 @@ impl Session {
         }
 
         match sort {
-            LibrarySort::LastWatched => {
-                if active_view == WatchlistView::Watched {
-                    items.sort_by_key(|it| it.orig_idx);
-                } else {
-                    items.sort_by_key(|it| {
-                        (
-                            it.last_hist.is_none(),
-                            it.last_hist.unwrap_or(usize::MAX),
-                            it.orig_idx,
-                        )
-                    });
-                }
-            }
+            LibrarySort::LastWatched if active_view == WatchlistView::Watched => {}
             LibrarySort::Name => items.sort_by(|a, b| {
                 cmp_ignore_case(&view_metas[a.orig_idx].name, &view_metas[b.orig_idx].name)
                     .then_with(|| a.orig_idx.cmp(&b.orig_idx))
@@ -454,8 +431,10 @@ impl Session {
             LibrarySort::NotWatched => {
                 items.retain(|it| !it.watched);
             }
-            LibrarySort::Watched => {
-                items.retain(|it| it.watched);
+            LibrarySort::LastWatched | LibrarySort::Watched => {
+                if sort == LibrarySort::Watched {
+                    items.retain(|it| it.watched);
+                }
                 items.sort_by_key(|it| {
                     (
                         it.last_hist.is_none(),
@@ -639,7 +618,7 @@ impl Session {
 
         for (idx, (list_id, list_name, count)) in custom_tabs.into_iter().enumerate() {
             let is_active = *active_view == WatchlistView::Custom(list_id.clone());
-            let target_id = list_id.clone();
+            let target_id = list_id;
             switcher = switcher.child(
                 Self::watchlist_switcher_pill(
                     ("wl-tab-custom", idx),

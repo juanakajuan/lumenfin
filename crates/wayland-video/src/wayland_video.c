@@ -365,7 +365,7 @@ static EGLDisplay get_wayland_egl_display(struct wl_display *dpy) {
     return eglGetDisplay((EGLNativeDisplayType)dpy);
 }
 
-static void compute_window_telemetry_locked(LumenfinWaylandPlayer *p, uint64_t now_ns) {
+static void evict_old_samples_locked(LumenfinWaylandPlayer *p, uint64_t now_ns) {
     while (p->ring_len > 1u) {
         uint64_t oldest_ns = p->ring[p->ring_head].ts_ns;
         if (now_ns > oldest_ns && (now_ns - oldest_ns) > WINDOW_NS) {
@@ -375,6 +375,10 @@ static void compute_window_telemetry_locked(LumenfinWaylandPlayer *p, uint64_t n
             break;
         }
     }
+}
+
+static void compute_window_telemetry_locked(LumenfinWaylandPlayer *p, uint64_t now_ns) {
+    evict_old_samples_locked(p, now_ns);
 
     if (p->ring_len >= 2u) {
         TelemetrySample oldest = p->ring[p->ring_head];
@@ -448,15 +452,7 @@ static void record_swap_telemetry_locked(LumenfinWaylandPlayer *p, uint64_t now_
     p->ring[tail].late_total = p->telemetry.late_frames_total;
     p->ring_len += 1u;
 
-    while (p->ring_len > 1u) {
-        uint64_t oldest_ns = p->ring[p->ring_head].ts_ns;
-        if (now_ns > oldest_ns && (now_ns - oldest_ns) > WINDOW_NS) {
-            p->ring_head = (p->ring_head + 1u) % TELEMETRY_RING_CAP;
-            p->ring_len -= 1u;
-        } else {
-            break;
-        }
-    }
+    evict_old_samples_locked(p, now_ns);
 }
 
 static bool init_wayland_and_egl(LumenfinWaylandPlayer *p) {

@@ -48,6 +48,47 @@ fn bleeds_under_top_nav(page: Page, show_spotlight: bool) -> bool {
     page == Page::Details || (page == Page::Board && show_spotlight)
 }
 
+fn with_navigation(mut root: Stateful<Div>, cx: &Context<Session>) -> Stateful<Div> {
+    for direction in [NavigationDirection::Back, NavigationDirection::Forward] {
+        root = root.on_mouse_down(
+            MouseButton::Navigate(direction),
+            cx.listener(move |s, _, _, cx| {
+                if s.handle_nav_direction(direction) {
+                    cx.notify();
+                }
+            }),
+        );
+    }
+    root
+}
+
+impl Session {
+    fn render_toast(&self, toast_bottom: f32, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let toast_text = self
+            .toast
+            .as_ref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| (!self.status.is_empty()).then_some(&self.status))
+            .cloned();
+        toast_text.map(|msg| {
+            div()
+                .id("toast-banner")
+                .absolute()
+                .bottom(sp(toast_bottom))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(components::toast_banner_pill(
+                    "toast-pill",
+                    msg,
+                    cx,
+                    |s, _| s.dismiss_toast(),
+                ))
+        })
+    }
+}
+
 impl Render for Session {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.flush_stale_frames(cx);
@@ -59,28 +100,7 @@ impl Render for Session {
         window.set_rem_size(px(BASE_REM_PX * scale));
 
         if self.profile_lock.is_locked() {
-            let toast_text = self
-                .toast
-                .as_ref()
-                .filter(|s| !s.is_empty())
-                .or_else(|| (!self.status.is_empty()).then_some(&self.status))
-                .cloned();
-            let toast = toast_text.map(|msg| {
-                div()
-                    .id("toast-banner")
-                    .absolute()
-                    .bottom(sp(22.))
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .justify_center()
-                    .child(components::toast_banner_pill(
-                        "toast-pill",
-                        msg,
-                        cx,
-                        |s, _| s.dismiss_toast(),
-                    ))
-            });
+            let toast = self.render_toast(22., cx);
             return div()
                 .id("lock-gate-root")
                 .relative()
@@ -100,22 +120,7 @@ impl Render for Session {
                 .text_color(ca(FG_PRIMARY))
                 .track_focus(&self.focus)
                 .on_key_down(cx.listener(Self::key))
-                .on_mouse_down(
-                    MouseButton::Navigate(NavigationDirection::Back),
-                    cx.listener(|s, _, _, cx| {
-                        if s.handle_nav_direction(NavigationDirection::Back) {
-                            cx.notify();
-                        }
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Navigate(NavigationDirection::Forward),
-                    cx.listener(|s, _, _, cx| {
-                        if s.handle_nav_direction(NavigationDirection::Forward) {
-                            cx.notify();
-                        }
-                    }),
-                );
+                .map(|root| with_navigation(root, cx));
             let root = if self.native_video_ready {
                 root
             } else {
@@ -350,29 +355,7 @@ impl Render for Session {
         let toast_bottom = 22.
             + if ext_bar.is_some() { 70. } else { 0. }
             + if update_banner.is_some() { 64. } else { 0. };
-        let toast_text = self
-            .toast
-            .as_ref()
-            .filter(|s| !s.is_empty())
-            .or_else(|| (!self.status.is_empty()).then_some(&self.status))
-            .cloned();
-        let toast = toast_text.map(|msg| {
-            div()
-                .id("toast-banner")
-                .absolute()
-                .bottom(sp(toast_bottom))
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(components::toast_banner_pill(
-                    "toast-pill",
-                    msg,
-                    cx,
-                    |s, _| s.dismiss_toast(),
-                ))
-        });
-
+        let toast = self.render_toast(toast_bottom, cx);
         let modal = self.render_modal(cx);
 
         div()
@@ -392,22 +375,7 @@ impl Render for Session {
                     }
                 }),
             )
-            .on_mouse_down(
-                MouseButton::Navigate(NavigationDirection::Back),
-                cx.listener(|s, _, _, cx| {
-                    if s.handle_nav_direction(NavigationDirection::Back) {
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Navigate(NavigationDirection::Forward),
-                cx.listener(|s, _, _, cx| {
-                    if s.handle_nav_direction(NavigationDirection::Forward) {
-                        cx.notify();
-                    }
-                }),
-            )
+            .map(|root| with_navigation(root, cx))
             .on_click(cx.listener(|s, _, _, cx| {
                 s.record_profile_activity();
                 let mut changed = false;

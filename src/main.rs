@@ -73,7 +73,6 @@ fn main() {
                 WindowBounds::Windowed(rect)
             };
             let window_platform = platform.clone();
-            let mut loaded_data = Some(loaded_data);
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(window_bounds),
@@ -91,9 +90,8 @@ fn main() {
                     } else {
                         "Lumenfin"
                     });
-                    let data_result = loaded_data.take().unwrap_or_else(Data::load);
                     let entity = cx.new(|cx| {
-                        Session::new(window_platform.clone(), dev_launch, data_result, w, cx)
+                        Session::new(window_platform.clone(), dev_launch, loaded_data, w, cx)
                     });
                     let close_entity = entity.downgrade();
                     w.on_window_should_close(cx, move |w, cx| {

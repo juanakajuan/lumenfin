@@ -129,7 +129,7 @@ Init ==
 
 (*
  * Client cursor update for push responses:
- * Neither Desktop (src/main.rs: handle_progress_push) nor iOS
+ * Neither Desktop (src/app/sync.rs: handle_sync_push) nor iOS
  * (ios/Lumenfin/Core/AppStore.swift: pushProgressRecordInBackground,
  * pushProgressBatchInBackground, pushLibraryRecordsInBackground) advances
  * its sync cursor from a push response. Only pulls advance devCursor.
@@ -300,7 +300,7 @@ DeliverPullResp(d) ==
                    clearState, clearGen, clearSeq>>
 
 (*
- * Step 1 of ClearCloudHistory (Desktop src/main.rs: confirm_clear_cloud_history,
+ * Step 1 of ClearCloudHistory (Desktop src/app/sync.rs: confirm_clear_cloud_history,
  * iOS ios/Lumenfin/Core/AppStore.swift: clearCloudHistory):
  * Bumps devGen and sets devBusy BEFORE sending POST /v1/sync/history/clear,
  * invalidating any prior in-flight pull/push and blocking new pulls until clear completes.

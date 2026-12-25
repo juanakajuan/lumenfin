@@ -107,10 +107,6 @@ impl ProfilePayload {
 }
 
 impl Data {
-    pub fn migrate_legacy_library_to_lists(&mut self, now_ms: i64) -> bool {
-        self.active.migrate_legacy_library(now_ms)
-    }
-
     pub fn is_in_list(&self, list_id: &str, kind: &str, id: &str) -> bool {
         if !is_active_list_id(&self.custom_lists, list_id) {
             return false;

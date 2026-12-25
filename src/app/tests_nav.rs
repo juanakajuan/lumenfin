@@ -127,101 +127,45 @@ fn navigation_history_enforces_max_depth() {
 
 #[test]
 fn resolve_nav_button_action_handles_lock_player_modal_and_pages() {
-    assert_eq!(
-        resolve_nav_button_action(NavigationDirection::Back, true, false, false, false, false),
-        NavButtonAction::Ignore
-    );
-    assert_eq!(
-        resolve_nav_button_action(
-            NavigationDirection::Forward,
-            true,
-            false,
-            false,
-            false,
-            false
+    use NavButtonAction::*;
+    for (case, [locked, external, pending, playing, modal], back, forward) in [
+        ("locked", [true, false, false, false, false], Ignore, Ignore),
+        (
+            "pending",
+            [false, false, true, false, false],
+            CancelPendingEpisode,
+            Ignore,
         ),
-        NavButtonAction::Ignore
-    );
-
-    assert_eq!(
-        resolve_nav_button_action(NavigationDirection::Back, false, false, true, false, false),
-        NavButtonAction::CancelPendingEpisode
-    );
-    assert_eq!(
-        resolve_nav_button_action(
-            NavigationDirection::Forward,
-            false,
-            false,
-            true,
-            false,
-            false
+        (
+            "playing",
+            [false, false, false, true, false],
+            StopPlayback,
+            Ignore,
         ),
-        NavButtonAction::Ignore
-    );
-
-    assert_eq!(
-        resolve_nav_button_action(NavigationDirection::Back, false, false, false, true, false),
-        NavButtonAction::StopPlayback
-    );
-    assert_eq!(
-        resolve_nav_button_action(
-            NavigationDirection::Forward,
-            false,
-            false,
-            false,
-            true,
-            false
+        (
+            "external",
+            [false, true, false, true, false],
+            GoBack,
+            GoForward,
         ),
-        NavButtonAction::Ignore
-    );
-
-    assert_eq!(
-        resolve_nav_button_action(NavigationDirection::Back, false, true, false, true, false),
-        NavButtonAction::GoBack
-    );
-    assert_eq!(
-        resolve_nav_button_action(
-            NavigationDirection::Forward,
-            false,
-            true,
-            false,
-            true,
-            false
+        (
+            "modal",
+            [false, false, false, false, true],
+            CloseModal,
+            Ignore,
         ),
-        NavButtonAction::GoForward
-    );
-
-    assert_eq!(
-        resolve_nav_button_action(NavigationDirection::Back, false, false, false, false, true),
-        NavButtonAction::CloseModal
-    );
-    assert_eq!(
-        resolve_nav_button_action(
-            NavigationDirection::Forward,
-            false,
-            false,
-            false,
-            false,
-            true
-        ),
-        NavButtonAction::Ignore
-    );
-
-    assert_eq!(
-        resolve_nav_button_action(NavigationDirection::Back, false, false, false, false, false),
-        NavButtonAction::GoBack
-    );
-    assert_eq!(
-        resolve_nav_button_action(
-            NavigationDirection::Forward,
-            false,
-            false,
-            false,
-            false,
-            false
-        ),
-        NavButtonAction::GoForward
-    );
+        ("page", [false; 5], GoBack, GoForward),
+    ] {
+        let action = |direction| {
+            resolve_nav_button_action(direction, locked, external, pending, playing, modal)
+        };
+        assert_eq!(action(NavigationDirection::Back), back, "{case} back");
+        assert_eq!(
+            action(NavigationDirection::Forward),
+            forward,
+            "{case} forward"
+        );
+    }
 }
 
 #[test]
@@ -433,8 +377,7 @@ fn create_list_modal_action_validates_and_attaches_meta() {
         ..Default::default()
     };
     let (list, attached) =
-        submit_create_list_action(&mut data, "  Weekend Movies ", Some(movie.clone()), 2_000)
-            .unwrap();
+        submit_create_list_action(&mut data, "  Weekend Movies ", Some(movie), 2_000).unwrap();
     assert_eq!(list.name, "Weekend Movies");
     assert!(attached);
     assert!(data.is_in_list(&list.id, "movie", "tt0133093"));

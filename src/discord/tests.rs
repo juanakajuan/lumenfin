@@ -427,7 +427,7 @@ fn activity_payload_formats_movies_series_paused_short_and_long_utf8_titles() {
         );
     }
 
-    let mut ep_special = series_playing.clone();
+    let mut ep_special = series_playing;
     ep_special.episode = Some(EpisodeInfo {
         season: 0,
         episode: 1,
@@ -517,7 +517,7 @@ fn activity_payload_formats_movies_series_paused_short_and_long_utf8_titles() {
     );
     let series_no_ep_no_genres = WatchingMedia {
         genres: Vec::new(),
-        ..series_no_ep.clone()
+        ..series_no_ep
     };
     assert_eq!(
         build_activity_payload(&series_no_ep_no_genres, 1_700_000_100, 7, "n5s2")["args"]["activity"]

@@ -168,7 +168,7 @@ fn snapshot_for_series_episode_populates_metadata_and_nav_flags() {
 fn snapshot_for_series_episode_handles_empty_or_redundant_title_and_video_id_fallback() {
     let mut meta = sample_meta("series", "Andor");
     meta.videos = vec![sample_video("tt9253284:1:4", 1, 4, "S01E04")];
-    let entry = sample_entry(meta.clone(), "tt9253284:1:4", 10.0, 0.0);
+    let entry = sample_entry(meta, "tt9253284:1:4", 10.0, 0.0);
     let snap = MprisSnapshot::from_session(Some(&entry), false, &PlaybackState::default());
     let MprisSnapshot::Active(media) = snap else {
         panic!("expected Active snapshot");
@@ -618,7 +618,7 @@ fn live_session_dbus_mpris_roundtrip() {
             MprisCommand::Previous,
             MprisCommand::Seek { offset_secs: 10.0 },
             MprisCommand::SetPosition {
-                track_id: track_id.clone(),
+                track_id,
                 position_secs: 120.0,
             },
             MprisCommand::SetVolume(0.65),
@@ -654,7 +654,7 @@ fn live_session_dbus_mpris_roundtrip() {
         (props, seeked)
     });
 
-    let mut seeked_entry = entry.clone();
+    let mut seeked_entry = entry;
     seeked_entry.position = 300.0;
     let paused_snap = MprisSnapshot::from_session(
         Some(&seeked_entry),

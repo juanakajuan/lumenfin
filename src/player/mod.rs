@@ -359,7 +359,11 @@ fn run(
         }
         headers.push(format!("{key}: {value}"));
     }
-    let prefs = config.prefs.sanitized();
+    let config = &PlaybackConfig {
+        prefs: config.prefs.sanitized(),
+        ..config.clone()
+    };
+    let prefs = &config.prefs;
     let custom_config = resolve_custom_mpv_config_path(
         prefs.custom_mpv_config,
         config

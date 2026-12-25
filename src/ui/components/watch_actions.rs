@@ -58,6 +58,20 @@ fn is_meta_watched_canonical<'s>(
     is_video_watched(&meta.kind, meta.video_id())
 }
 
+struct WatchedCandidate<'a> {
+    best_meta: &'a Meta,
+    fallback_name: Option<&'a str>,
+    fallback_poster: Option<&'a str>,
+    fallback_background: Option<&'a str>,
+    has_watched: bool,
+    last_watched_at: i64,
+    first_watched_idx: usize,
+}
+
+fn non_blank(s: Option<&str>) -> Option<&str> {
+    s.filter(|v| !v.trim().is_empty())
+}
+
 pub struct HistoryIndex<'a> {
     watched_videos: HashSet<(&'a str, &'a str)>,
     in_progress_videos: HashSet<(&'a str, &'a str)>,
@@ -109,41 +123,17 @@ impl<'a> HistoryIndex<'a> {
         }
     }
 
-    pub fn watched_metas(&self, data: &'a Data) -> Vec<Meta> {
-        struct Candidate<'a> {
-            best_meta: &'a Meta,
-            fallback_name: Option<&'a str>,
-            fallback_poster: Option<&'a str>,
-            fallback_background: Option<&'a str>,
-            has_watched: bool,
-            last_watched_at: i64,
-            first_watched_idx: usize,
-        }
-
-        fn non_blank(s: Option<&str>) -> Option<&str> {
-            s.filter(|v| !v.trim().is_empty())
-        }
-
-        let mut by_title: HashMap<(&'a str, &'a str), Candidate<'a>> = HashMap::new();
+    fn watched_candidates(&self, data: &'a Data) -> impl Iterator<Item = WatchedCandidate<'a>> {
+        let mut by_title: HashMap<(&'a str, &'a str), WatchedCandidate<'a>> = HashMap::new();
         for (idx, entry) in data.history.iter().enumerate() {
             let key = (entry.meta.kind.as_str(), entry.meta.id.as_str());
             let cand = by_title.entry(key).or_insert_with(|| {
                 let saved = data.saved_meta(key.0, key.1);
-                let best_meta = saved.unwrap_or(&entry.meta);
-                let fallback_name = saved
-                    .and_then(|m| non_blank(Some(m.name.as_str())))
-                    .or_else(|| non_blank(Some(entry.meta.name.as_str())));
-                let fallback_poster = saved
-                    .and_then(|m| non_blank(m.poster.as_deref()))
-                    .or_else(|| non_blank(entry.meta.poster.as_deref()));
-                let fallback_background = saved
-                    .and_then(|m| non_blank(m.background.as_deref()))
-                    .or_else(|| non_blank(entry.meta.background.as_deref()));
-                Candidate {
-                    best_meta,
-                    fallback_name,
-                    fallback_poster,
-                    fallback_background,
+                WatchedCandidate {
+                    best_meta: saved.unwrap_or(&entry.meta),
+                    fallback_name: saved.and_then(|m| non_blank(Some(&m.name))),
+                    fallback_poster: saved.and_then(|m| non_blank(m.poster.as_deref())),
+                    fallback_background: saved.and_then(|m| non_blank(m.background.as_deref())),
                     has_watched: false,
                     last_watched_at: i64::MIN,
                     first_watched_idx: usize::MAX,
@@ -172,16 +162,22 @@ impl<'a> HistoryIndex<'a> {
             }
         }
 
-        let mut watched: Vec<(i64, usize, Meta)> = by_title
-            .into_iter()
-            .filter_map(|(key, cand)| {
-                if !cand.has_watched {
-                    return None;
-                }
-                let agg = self.title_agg(key.0, key.1);
-                if agg.progress.is_some() || !self.is_meta_watched(cand.best_meta) {
-                    return None;
-                }
+        by_title.into_iter().filter_map(|((kind, id), cand)| {
+            (cand.has_watched
+                && self.title_agg(kind, id).progress.is_none()
+                && self.is_meta_watched(cand.best_meta))
+            .then_some(cand)
+        })
+    }
+
+    pub fn watched_count(&self, data: &'a Data) -> usize {
+        self.watched_candidates(data).count()
+    }
+
+    pub fn watched_metas(&self, data: &'a Data) -> Vec<Meta> {
+        let mut watched: Vec<_> = self
+            .watched_candidates(data)
+            .map(|cand| {
                 let mut meta = cand.best_meta.clone();
                 if meta.name.trim().is_empty()
                     && let Some(name) = cand.fallback_name
@@ -198,7 +194,7 @@ impl<'a> HistoryIndex<'a> {
                 {
                     meta.background = Some(bg.to_owned());
                 }
-                Some((cand.last_watched_at, cand.first_watched_idx, meta))
+                (cand.last_watched_at, cand.first_watched_idx, meta)
             })
             .collect();
 
@@ -457,6 +453,12 @@ mod tests {
     use chrono::NaiveDate;
     use std::path::PathBuf;
 
+    fn watched_with_count_check<'a>(idx: &HistoryIndex<'a>, data: &'a Data) -> Vec<Meta> {
+        let metas = idx.watched_metas(data);
+        assert_eq!(idx.watched_count(data), metas.len());
+        metas
+    }
+
     fn make_entry(
         meta: Meta,
         video_id: &str,
@@ -521,12 +523,15 @@ mod tests {
             .push(make_entry(unwatched, "tt_un", false, 0.0, 5400.0, 400));
 
         let idx = HistoryIndex::build_on(&data, today);
-        let ids: Vec<String> = idx.watched_metas(&data).into_iter().map(|m| m.id).collect();
+        let ids: Vec<String> = watched_with_count_check(&idx, &data)
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
         assert_eq!(ids, vec!["tt_done"]);
 
         data.history.clear();
         let idx = HistoryIndex::build_on(&data, today);
-        assert!(idx.watched_metas(&data).is_empty());
+        assert!(watched_with_count_check(&idx, &data).is_empty());
     }
 
     #[test]
@@ -542,7 +547,7 @@ mod tests {
             id: "tt_s1".into(),
             kind: "series".into(),
             name: "History Only Series".into(),
-            videos: vec![ep1.clone(), ep2.clone(), ep3_future],
+            videos: vec![ep1, ep2, ep3_future],
             ..Default::default()
         };
         data.history.push(make_entry(
@@ -567,11 +572,14 @@ mod tests {
         ));
 
         let idx = HistoryIndex::build_on(&data, today);
-        let ids: Vec<String> = idx.watched_metas(&data).into_iter().map(|m| m.id).collect();
+        let ids: Vec<String> = watched_with_count_check(&idx, &data)
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
         assert_eq!(ids, vec!["tt_s1"]);
 
         let idx_later = HistoryIndex::build_on(&data, future_today);
-        assert!(idx_later.watched_metas(&data).is_empty());
+        assert!(watched_with_count_check(&idx_later, &data).is_empty());
 
         let mut incomplete = Data::default();
         let s2 = Meta {
@@ -589,7 +597,7 @@ mod tests {
             .history
             .push(make_entry(s2, "tt_s2:1:1", true, 0.0, 1800.0, 100));
         let idx = HistoryIndex::build_on(&incomplete, today);
-        assert!(idx.watched_metas(&incomplete).is_empty());
+        assert!(watched_with_count_check(&idx, &incomplete).is_empty());
 
         let mut with_prog = incomplete;
         let s2_ep2 = with_prog.saved_meta("series", "tt_s2").unwrap().clone();
@@ -597,7 +605,7 @@ mod tests {
             .history
             .push(make_entry(s2_ep2, "tt_s2:1:2", false, 120.0, 1800.0, 200));
         let idx = HistoryIndex::build_on(&with_prog, today);
-        assert!(idx.watched_metas(&with_prog).is_empty());
+        assert!(watched_with_count_check(&idx, &with_prog).is_empty());
 
         let mut done_with_in_prog_future = Data::default();
         let s3 = Meta {
@@ -627,7 +635,7 @@ mod tests {
             150,
         ));
         let idx = HistoryIndex::build_on(&done_with_in_prog_future, today);
-        assert!(idx.watched_metas(&done_with_in_prog_future).is_empty());
+        assert!(watched_with_count_check(&idx, &done_with_in_prog_future).is_empty());
     }
 
     #[test]
@@ -675,7 +683,10 @@ mod tests {
         ));
 
         let idx = HistoryIndex::build_on(&data, today);
-        let ids: Vec<String> = idx.watched_metas(&data).into_iter().map(|m| m.id).collect();
+        let ids: Vec<String> = watched_with_count_check(&idx, &data)
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
         assert_eq!(
             ids,
             vec![
@@ -759,7 +770,7 @@ mod tests {
         ));
 
         let idx = HistoryIndex::build_on(&data, today);
-        let metas = idx.watched_metas(&data);
+        let metas = watched_with_count_check(&idx, &data);
         assert_eq!(metas.len(), 3);
         assert_eq!(metas[0].id, "tt_saved");
         assert_eq!(metas[0].name, "From Saved");

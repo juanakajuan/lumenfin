@@ -364,12 +364,12 @@ mod tests {
         assert!(aio_by_host.is_aiostreams());
         assert!(aio_by_path.is_aiostreams());
 
-        let addons_with_aio = vec![scraper.clone(), aio_by_name.clone()];
+        let addons_with_aio = vec![scraper.clone(), aio_by_name];
         let selected = select_release_check_addons(&addons_with_aio, "movie", "tt1234567");
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].name, "AIOStreams Nightly");
 
-        let addons_without_aio = vec![scraper.clone()];
+        let addons_without_aio = vec![scraper];
         let fallback = select_release_check_addons(&addons_without_aio, "movie", "tt1234567");
         assert_eq!(fallback.len(), 1);
         assert_eq!(fallback[0].name, "Torrentio");

@@ -168,7 +168,7 @@ impl Session {
 
         let pin_actions = if has_pin {
             let change_id = active_id.clone();
-            let remove_id = active_id.clone();
+            let remove_id = active_id;
             row()
                 .flex_wrap()
                 .gap(sp(8.))
@@ -199,7 +199,7 @@ impl Session {
                     .tip("Remove PIN protection from the active profile"),
                 )
         } else {
-            let set_id = active_id.clone();
+            let set_id = active_id;
             row().flex_wrap().gap(sp(8.)).child(pin_badge).child(
                 surface_pill_btn(
                     "profile-pin-set",

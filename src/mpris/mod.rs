@@ -3,19 +3,8 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "Preserves crate::mpris::MprisDiff public export."
-    )
-)]
+#[cfg(test)]
 pub use state::MprisDiff;
-#[expect(
-    unused_imports,
-    reason = "Preserves crate::mpris::MprisMedia public export."
-)]
-pub use state::MprisMedia;
 pub use state::{MprisSnapshot, track_id_for_entry};
 
 use dbus::{acquire_bus_name, emit_player_diff, setup_connection};

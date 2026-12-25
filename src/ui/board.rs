@@ -327,6 +327,24 @@ impl Session {
             )
     }
 
+    pub(super) fn request_continue_watching_art(&mut self, entry_indices: &[usize]) {
+        let mut missing_art = Vec::new();
+        for &hist_idx in entry_indices {
+            let entry = &self.data.history[hist_idx];
+            let (_, _, ep_thumb) = continue_watching_episode_info(&entry.meta, &entry.video_id);
+            if let Some(url) = self.next_art_to_request(&[
+                ep_thumb,
+                entry.meta.background.as_ref(),
+                entry.meta.poster.as_ref(),
+            ]) {
+                missing_art.push(url.to_owned());
+            }
+        }
+        for url in missing_art {
+            self.request_art(&url);
+        }
+    }
+
     fn render_continue_watching_row(
         &mut self,
         cw_cols: usize,
@@ -345,21 +363,7 @@ impl Session {
             .take(cw_cols)
             .collect();
 
-        let mut missing_art = Vec::new();
-        for &hist_idx in &entry_indices {
-            let entry = &self.data.history[hist_idx];
-            let (_, _, ep_thumb) = continue_watching_episode_info(&entry.meta, &entry.video_id);
-            if let Some(url) = self.next_art_to_request(&[
-                ep_thumb,
-                entry.meta.background.as_ref(),
-                entry.meta.poster.as_ref(),
-            ]) {
-                missing_art.push(url.to_owned());
-            }
-        }
-        for url in missing_art {
-            self.request_art(&url);
-        }
+        self.request_continue_watching_art(&entry_indices);
 
         let header = row()
             .w_full()

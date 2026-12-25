@@ -9,23 +9,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "Preserves crate::skip_segments::classify_chapter_title public export."
-    )
-)]
+#[cfg(test)]
 pub use chapters::classify_chapter_title;
 pub use chapters::segments_from_chapters;
 pub use providers::fetch_segments;
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "Preserves crate::skip_segments provider parser and base exports."
-    )
-)]
+#[cfg(test)]
 pub use providers::{
     SkipApiBases, fetch_segments_with_bases, parse_ani_skip, parse_intro_db, parse_the_intro_db,
 };

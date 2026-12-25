@@ -105,26 +105,16 @@ impl LibrarySort {
         }
     }
 
-    pub fn requires_watch_history(self) -> bool {
-        matches!(self, Self::LastWatched | Self::NotWatched | Self::Watched)
-    }
-
     pub fn is_watch_filter(self) -> bool {
         matches!(self, Self::NotWatched | Self::Watched)
     }
 
-    pub fn is_rating_sort(self) -> bool {
-        matches!(self, Self::HighestRated | Self::LastRated)
-    }
-
     pub fn resolve_for(self, view: &WatchlistView) -> Self {
-        match view {
-            WatchlistView::Rated if !Self::RATED.contains(&self) => Self::HighestRated,
-            WatchlistView::Rated => self,
-            WatchlistView::Watched if !Self::WATCHED.contains(&self) => Self::LastWatched,
-            _ if self.is_rating_sort() => Self::LastAdded,
-            WatchlistView::WatchLater if self.requires_watch_history() => Self::LastAdded,
-            _ => self,
+        let available = Self::available_for(view);
+        if available.contains(&self) {
+            self
+        } else {
+            available[0]
         }
     }
 
@@ -687,12 +677,10 @@ pub enum Message {
     SyncFull(
         u64,
         bool,
-        Result<(sync::SyncPullResponse, usize, usize, bool), String>,
+        Result<(sync::SyncPullResponse, usize, bool), String>,
     ),
     SyncPull(u64, Result<sync::SyncPullResponse, String>),
-    SyncProgressPushed(u64, Result<sync::ProgressPutResponse, String>),
-    SyncListsPushed(u64, Result<sync::SyncPushResponse, String>),
-    SyncLoggedOut(u64),
+    SyncPushed(u64, Result<(), String>),
     SyncPasswordChanged(u64, Result<sync::ChangePasswordResponse, String>),
     SyncSessionsLoaded(u64, Result<Vec<sync::SessionInfo>, String>),
     SyncOtherSessionsRevoked(u64, Result<sync::RevokeSessionsResponse, String>),
@@ -739,19 +727,7 @@ pub(super) fn classify_message_for_notify(msg: &Message) -> PlaybackMsgNotifyKin
     match msg {
         Message::Playback(_, player::Event::Progress(..) | player::Event::Stats(..))
         | Message::EngineStats(_) => PlaybackMsgNotifyKind::TelemetryOrHud,
-        Message::Playback(
-            _,
-            player::Event::State(_)
-            | player::Event::VideoReady
-            | player::Event::Ended
-            | player::Event::Stopped
-            | player::Event::Error(_),
-        )
-        | Message::SkipSegments(..)
-        | Message::Mpris(_)
-        | Message::SaveError(_) => PlaybackMsgNotifyKind::AlwaysNotify,
-        Message::SyncProgressPushed(..)
-        | Message::SyncListsPushed(..)
+        Message::SyncPushed(..)
         | Message::DiscordStatus(_)
         | Message::Art(..)
         | Message::HistoryMeta(..) => PlaybackMsgNotifyKind::BackgroundQuiet,

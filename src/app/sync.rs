@@ -6,6 +6,18 @@ use crate::{
 };
 use std::time::Instant;
 
+pub(super) fn pull_requires_save(data: &Data, pulled: &sync::SyncPullResponse) -> bool {
+    data.sync_account
+        .as_ref()
+        .is_some_and(|account| !account.ratings_backfilled || pulled.cursor > account.cursor)
+        || !pulled.progress.is_empty()
+        || !pulled.library.is_empty()
+        || !pulled.lists.is_empty()
+        || !pulled.list_items.is_empty()
+        || !pulled.release_notifications.is_empty()
+        || !pulled.ratings.is_empty()
+}
+
 pub(super) fn apply_sync_pull(
     data: &mut Data,
     pulled: sync::SyncPullResponse,
@@ -27,10 +39,7 @@ pub(super) fn apply_sync_pull(
     summary
 }
 
-pub(super) fn handle_progress_push(
-    data: &mut Data,
-    result: Result<sync::ProgressPutResponse, String>,
-) -> String {
+pub(super) fn handle_sync_push(data: &mut Data, result: Result<(), String>) -> String {
     match result {
         Ok(_) => {
             if let Some(account) = &mut data.sync_account {
@@ -267,60 +276,35 @@ impl Session {
         self.sync_pending_silent = true;
         self.sync_status_text = Some("Syncing…".into());
         self.task(move || {
-            let result = (|| -> Result<(sync::SyncPullResponse, usize, usize, bool), String> {
+            let result = (|| {
                 if cursor == 0 {
-                    let initial_pull = sync::pull_since(&account, 0)?;
-                    if initial_pull.cursor == 0 && !payload.is_empty() {
-                        let pushed = sync::push_batch(
-                            &account,
-                            &payload.progress,
-                            &payload.library,
-                            &payload.lists,
-                            &payload.list_items,
-                            &payload.release_notifications,
-                            &payload.ratings,
-                        )?;
-                        let pulled = sync::pull_since(&account, 0)?;
-                        let pushed_lists = pushed.applied_library
-                            + pushed.applied_lists
-                            + pushed.applied_list_items
-                            + pushed.applied_release_notifications
-                            + pushed.applied_ratings;
-                        return Ok((pulled, pushed.applied_progress, pushed_lists, false));
+                    let initial = sync::pull_since(&account, 0)?;
+                    if initial.cursor != 0 || payload.is_empty() {
+                        let followup = !payload.is_empty()
+                            || (initial.lists.is_empty()
+                                && initial.list_items.is_empty()
+                                && !initial.library.is_empty());
+                        return Ok((initial, 0, followup));
                     }
-                    let needs_followup_push = !payload.is_empty()
-                        || (initial_pull.lists.is_empty()
-                            && initial_pull.list_items.is_empty()
-                            && !initial_pull.library.is_empty());
-                    return Ok((initial_pull, 0, 0, needs_followup_push));
                 }
-                let mut pushed_progress = 0usize;
-                let mut pushed_lists = 0usize;
-                if !payload.is_empty() {
-                    let pushed = sync::push_batch(
-                        &account,
-                        &payload.progress,
-                        &payload.library,
-                        &payload.lists,
-                        &payload.list_items,
-                        &payload.release_notifications,
-                        &payload.ratings,
-                    )?;
-                    pushed_progress = pushed.applied_progress;
-                    pushed_lists = pushed.applied_library
-                        + pushed.applied_lists
-                        + pushed.applied_list_items
-                        + pushed.applied_release_notifications
-                        + pushed.applied_ratings;
-                }
-                let pulled = sync::pull_since(&account, cursor)?;
-                Ok((pulled, pushed_progress, pushed_lists, false))
+                let pushed = if payload.is_empty() {
+                    0
+                } else {
+                    let result = sync::push_batch(&account, &payload)?;
+                    result.applied_progress
+                        + result.applied_library
+                        + result.applied_lists
+                        + result.applied_list_items
+                        + result.applied_release_notifications
+                        + result.applied_ratings
+                };
+                Ok((sync::pull_since(&account, cursor)?, pushed, false))
             })();
             Message::SyncFull(g, silent, result)
         });
     }
 
-    pub fn sync_lists_now(&mut self) {
+    fn push_changes(&mut self, build: impl FnOnce(&Data) -> sync::PushPayload) {
         let Some(account) = self.data.sync_account.clone() else {
             return;
         };
@@ -328,71 +312,45 @@ impl Session {
             self.sync_now(true);
             return;
         }
-        let (lists, list_items) = sync::build_lists_push_payload(&self.data);
-        if lists.is_empty() && list_items.is_empty() {
-            return;
+        let payload = build(&self.data);
+        if !payload.is_empty() {
+            self.send_batch(account, payload);
         }
+    }
+
+    fn send_batch(&self, account: sync::SyncAccount, payload: sync::PushPayload) {
         let g = self.sync_generation;
-        self.task(move || {
-            Message::SyncListsPushed(
-                g,
-                sync::push_batch(&account, &[], &[], &lists, &list_items, &[], &[]),
-            )
+        self.task(move || Message::SyncPushed(g, sync::push_batch(&account, &payload).map(drop)));
+    }
+
+    pub fn sync_lists_now(&mut self) {
+        self.push_changes(|data| {
+            let (lists, list_items) = sync::build_lists_push_payload(data);
+            sync::PushPayload {
+                lists,
+                list_items,
+                ..Default::default()
+            }
         });
     }
 
     pub fn sync_release_notifications_now(&mut self, include_lists: bool) {
-        let Some(account) = self.data.sync_account.clone() else {
-            return;
-        };
-        if account.cursor == 0 {
-            self.sync_now(true);
-            return;
-        }
-        let release_notifications = sync::build_release_notifications_push_payload(&self.data);
-        let (lists, list_items) = if include_lists {
-            sync::build_lists_push_payload(&self.data)
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        if lists.is_empty() && list_items.is_empty() && release_notifications.is_empty() {
-            return;
-        }
-        let g = self.sync_generation;
-        self.task(move || {
-            Message::SyncListsPushed(
-                g,
-                sync::push_batch(
-                    &account,
-                    &[],
-                    &[],
-                    &lists,
-                    &list_items,
-                    &release_notifications,
-                    &[],
-                ),
-            )
+        self.push_changes(|data| {
+            let mut payload = sync::PushPayload {
+                release_notifications: sync::build_release_notifications_push_payload(data),
+                ..Default::default()
+            };
+            if include_lists {
+                (payload.lists, payload.list_items) = sync::build_lists_push_payload(data);
+            }
+            payload
         });
     }
 
     pub fn sync_ratings_now(&mut self) {
-        let Some(account) = self.data.sync_account.clone() else {
-            return;
-        };
-        if account.cursor == 0 {
-            self.sync_now(true);
-            return;
-        }
-        let ratings = sync::build_ratings_push_payload(&self.data);
-        if ratings.is_empty() {
-            return;
-        }
-        let g = self.sync_generation;
-        self.task(move || {
-            Message::SyncListsPushed(
-                g,
-                sync::push_batch(&account, &[], &[], &[], &[], &[], &ratings),
-            )
+        self.push_changes(|data| sync::PushPayload {
+            ratings: sync::build_ratings_push_payload(data),
+            ..Default::default()
         });
     }
 
@@ -423,7 +381,7 @@ impl Session {
         };
         let g = self.sync_generation;
         self.last_sync_push_at = Some(Instant::now());
-        self.task(move || Message::SyncProgressPushed(g, sync::push_progress(&account, &record)));
+        self.task(move || Message::SyncPushed(g, sync::push_progress(&account, &record).map(drop)));
     }
 
     pub fn push_records_to_sync(&mut self, records: Vec<sync::ProgressRecord>) {
@@ -439,24 +397,19 @@ impl Session {
         let Some(account) = self.data.sync_account.clone() else {
             return;
         };
-        let g = self.sync_generation;
         self.last_sync_push_at = Some(Instant::now());
-        self.task(move || {
-            let res = sync::push_batch(&account, &records, &[], &[], &[], &[], &[]).map(|resp| {
-                sync::ProgressPutResponse {
-                    cursor: resp.cursor,
-                    applied: resp.applied_progress > 0,
-                    record: None,
-                }
-            });
-            Message::SyncProgressPushed(g, res)
-        });
+        self.send_batch(
+            account,
+            sync::PushPayload {
+                progress: records,
+                ..Default::default()
+            },
+        );
     }
 
     pub fn sign_out_sync(&mut self) {
         let old = self.data.sync_account.take();
         self.sync_generation = self.sync_generation.wrapping_add(1);
-        let g = self.sync_generation;
         self.sync_busy = false;
         self.sync_pending = false;
         self.sync_pending_silent = true;
@@ -467,9 +420,8 @@ impl Session {
         self.save();
         self.show_toast("Signed out of Lumenfin Sync.");
         if let Some(acc) = old {
-            self.task(move || {
+            std::thread::spawn(move || {
                 let _ = sync::logout(&acc);
-                Message::SyncLoggedOut(g)
             });
         }
     }

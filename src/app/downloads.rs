@@ -96,7 +96,7 @@ impl Session {
             meta_id: entry.meta.id.clone(),
             meta_kind: entry.meta.kind.clone(),
             video_id: entry.video_id.clone(),
-            poster: entry.meta.poster.clone(),
+            poster: entry.meta.poster,
             source_url: url,
             headers: self.playing_stream_headers.clone(),
             file_path: dest,
@@ -208,7 +208,7 @@ impl Session {
                 title,
                 entry.meta.id.clone(),
                 entry.meta.kind.clone(),
-                entry.meta.poster.clone(),
+                entry.meta.poster,
                 sub,
             );
             return;
@@ -228,7 +228,7 @@ impl Session {
         let kind = entry.meta.kind.clone();
         let vid = entry.video_id.clone();
         let meta_id = entry.meta.id.clone();
-        let poster = entry.meta.poster.clone();
+        let poster = entry.meta.poster;
         self.task(move || {
             let mut found = Vec::new();
             for addon in addons {
@@ -265,13 +265,18 @@ impl Session {
     }
 
     pub fn remove_download(&mut self, id: &str, delete_file: bool) {
-        self.cancel_download(id);
-        self.download_cancels.remove(id);
+        if self.download_cancels.contains_key(id) {
+            self.cancel_download(id);
+            return;
+        }
         if let Some(pos) = self.data.downloads.iter().position(|d| d.id == id) {
-            let removed = self.data.downloads.remove(pos);
-            if delete_file && removed.file_path.exists() {
-                let _ = std::fs::remove_file(&removed.file_path);
+            if delete_file
+                && let Err(error) = downloads::delete_file(&self.data.downloads[pos].file_path)
+            {
+                self.show_toast(format!("Could not delete downloaded file: {error}"));
+                return;
             }
+            self.data.downloads.remove(pos);
             self.save();
             self.show_toast(if delete_file {
                 "Deleted downloaded file."

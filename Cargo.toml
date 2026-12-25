@@ -26,7 +26,6 @@ regex = "1"
 unicode-segmentation = "1"
 zbus = { version = "6", default-features = false, features = ["service", "tokio"] }
 sha2 = "0.11.3"
-hmac = "0.13.0"
 pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
 subtle = "2.6.1"
 hex = "0.4.3"

@@ -1,9 +1,10 @@
 use super::{
-    CastPhotoBases, CertificationQuery, DetailsEnrichment, fetch_cast_photos_with_bases,
-    fetch_certification, fetch_certification_with_url,
+    CastPhotoBases, CertificationQuery, DetailsEnrichment, fetch_certification,
+    fetch_certification_with_url,
     justwatch::{CertificationMatch, match_justwatch_certification},
-    missing_cast_photo_names, parse_imdb_person_photo, parse_justwatch_certification,
-    parse_tvmaze_person_photo, parse_tvmaze_show, resolve_imdb_id,
+    lookup_cast_photos, missing_cast_photo_names, parse_imdb_person_photo,
+    parse_justwatch_certification, parse_tvmaze_person_photo, parse_tvmaze_show, resolve_cast,
+    resolve_imdb_id,
 };
 use crate::addon::{CastMember, Meta, Video};
 use serde_json::{Value, json};
@@ -323,7 +324,7 @@ fn missing_cast_photo_names_skips_photographed_and_requested_actors() {
 }
 
 #[test]
-fn fetch_cast_photos_with_bases_uses_imdb_then_tvmaze_fallback_preserving_order() {
+fn cast_photo_lookup_uses_imdb_then_tvmaze_fallback_preserving_order() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
 
@@ -393,7 +394,9 @@ fn fetch_cast_photos_with_bases_uses_imdb_then_tvmaze_fallback_preserving_order(
         "Ken Watanabe".to_owned(),
     ];
 
-    let members = fetch_cast_photos_with_bases(&client, &bases, &names);
+    let members = resolve_cast(&names, |targets| {
+        lookup_cast_photos(&client, &bases, targets)
+    });
     server.join().unwrap();
 
     assert_eq!(members.len(), 3);
@@ -727,4 +730,23 @@ fn live_justwatch_certification() {
         release_year: Some(2008),
     };
     assert_eq!(fetch_certification(&breaking_bad).as_deref(), Some("TV-MA"));
+}
+
+#[test]
+fn resolve_cast_skips_blank_names_and_drops_an_all_missing_cast() {
+    let names = [" Ann ".to_owned(), "  ".to_owned(), "Bo".to_owned()];
+    let members = resolve_cast(&names, |targets| {
+        assert_eq!(targets, ["Ann", "Bo"]);
+        vec![None, Some("https://img.example/bo.jpg".into())]
+    });
+    assert_eq!(members.len(), 2);
+    assert_eq!(
+        (members[0].name.as_str(), &members[0].photo),
+        ("Ann", &None)
+    );
+    assert_eq!(
+        members[1].photo.as_deref(),
+        Some("https://img.example/bo.jpg")
+    );
+    assert!(resolve_cast(&names, |targets| vec![None; targets.len()]).is_empty());
 }

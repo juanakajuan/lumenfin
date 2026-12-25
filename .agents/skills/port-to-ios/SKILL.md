@@ -41,13 +41,13 @@ Use this skill whenever the user says "port to ios" or asks to port a desktop co
 
 | Desktop (`src/`) | iOS (`ios/Lumenfin/`) |
 |---|---|
-| `src/addon.rs` | `Core/AddonClient.swift`, `Core/Models.swift` |
-| `src/details_enrichment.rs` | `Core/DetailsEnrichmentService.swift` |
-| `src/ui/details.rs` | `Views/DetailView.swift` |
-| `src/main.rs`, `src/store.rs` | `Core/AppStore.swift`, `Core/Models.swift` |
+| `src/addon/` | `Core/AddonClient.swift`, `Core/Models.swift` |
+| `src/details_enrichment/` | `Core/DetailsEnrichmentService.swift` |
+| `src/ui/details/` | `Views/DetailView.swift` |
+| `src/app/`, `src/store/` | `Core/AppStore.swift`, `Core/Models.swift` |
 | `src/i18n.rs` | `Core/LumenfinI18n.swift` |
 | `src/calendar.rs`, `src/downloads.rs` | `Views/CalendarView.swift`, `Core/DownloadManager.swift`, `Views/DownloadsView.swift` |
-| `src/player.rs`, `src/ui/player.rs` | `Player/` |
+| `src/player/`, `src/ui/player/` | `Player/` |
 
    Search `ios/Lumenfin/` when a feature spans additional views or services.
 3. **Implement idiomatic Swift 6 + SwiftUI:**

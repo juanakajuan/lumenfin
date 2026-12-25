@@ -22,15 +22,43 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
 
 BUNDLE_ID = "com.juanix.lumenfin"
 DEFAULT_SIM_NAME = "iPhone 18 Pro"
 DEFAULT_DERIVED_DATA = Path.home() / "lumenfin-ios" / "DerivedData"
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 BUILD_TIMEOUT_SECONDS = 900
+
+
+def read_text(data: Mapping[str, object], key: str) -> str:
+    value = data.get(key)
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{key} must be a non-empty string")
+    return value
+
+
+def read_absolute_path(data: Mapping[str, object], key: str) -> str:
+    value = read_text(data, key)
+    if not Path(value).is_absolute():
+        raise ValueError(f"{key} must be an absolute path")
+    return value
+
+
+def read_positive_int(data: Mapping[str, object], key: str, maximum: int) -> int:
+    value = data.get(key)
+    if not isinstance(value, int) or isinstance(value, bool) or not 0 < value <= maximum:
+        raise ValueError(f"{key} must be an integer from 1 to {maximum}")
+    return value
+
+
+@dataclass(frozen=True)
+class Simulator:
+    udid: str
+    name: str
+    state: str
 
 
 @dataclass(frozen=True)
@@ -53,47 +81,30 @@ class RunState:
     clip_format: str
     launched_at: str
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "run_id": self.run_id,
-            "sim_id": self.sim_id,
-            "sim_name": self.sim_name,
-            "bundle_id": self.bundle_id,
-            "work_dir": self.work_dir,
-            "derived_data": self.derived_data,
-            "app_path": self.app_path,
-            "evidence_dir": self.evidence_dir,
-            "fixture_port": self.fixture_port,
-            "fixture_pid": self.fixture_pid,
-            "fixture_url": self.fixture_url,
-            "clip_url": self.clip_url,
-            "hdr_mkv_url": self.hdr_mkv_url,
-            "subtitles_url": self.subtitles_url,
-            "manifest_url": self.manifest_url,
-            "clip_format": self.clip_format,
-            "launched_at": self.launched_at,
-        }
-
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> RunState:
+    def from_json(cls, data: object) -> RunState:
+        if not isinstance(data, dict):
+            raise ValueError("state must be a JSON object")
         return cls(
-            run_id=str(data["run_id"]),
-            sim_id=str(data["sim_id"]),
-            sim_name=str(data.get("sim_name", "")),
-            bundle_id=str(data["bundle_id"]),
-            work_dir=str(data["work_dir"]),
-            derived_data=str(data["derived_data"]),
-            app_path=str(data["app_path"]),
-            evidence_dir=str(data["evidence_dir"]),
-            fixture_port=int(data["fixture_port"]),
-            fixture_pid=int(data["fixture_pid"]),
-            fixture_url=str(data["fixture_url"]),
-            clip_url=str(data["clip_url"]),
-            hdr_mkv_url=str(data["hdr_mkv_url"]) if data.get("hdr_mkv_url") else None,
-            subtitles_url=str(data["subtitles_url"]),
-            manifest_url=str(data["manifest_url"]),
-            clip_format=str(data.get("clip_format", "mp4")),
-            launched_at=str(data["launched_at"]),
+            run_id=read_text(data, "run_id"),
+            sim_id=read_text(data, "sim_id"),
+            sim_name=read_text(data, "sim_name"),
+            bundle_id=read_text(data, "bundle_id"),
+            work_dir=read_absolute_path(data, "work_dir"),
+            derived_data=read_absolute_path(data, "derived_data"),
+            app_path=read_absolute_path(data, "app_path"),
+            evidence_dir=read_absolute_path(data, "evidence_dir"),
+            fixture_port=read_positive_int(data, "fixture_port", 65535),
+            fixture_pid=read_positive_int(data, "fixture_pid", 2**31 - 1),
+            fixture_url=read_text(data, "fixture_url"),
+            clip_url=read_text(data, "clip_url"),
+            hdr_mkv_url=(
+                read_text(data, "hdr_mkv_url") if data.get("hdr_mkv_url") is not None else None
+            ),
+            subtitles_url=read_text(data, "subtitles_url"),
+            manifest_url=read_text(data, "manifest_url"),
+            clip_format=read_text(data, "clip_format"),
+            launched_at=read_text(data, "launched_at"),
         )
 
 
@@ -152,16 +163,15 @@ def load_state(run_id: str) -> RunState:
             f"error: state file not found for run '{run_id}': {path} (run 'launch' first)"
         )
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        return RunState.from_dict(raw)
-    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+        return RunState.from_json(json.loads(path.read_text(encoding="utf-8")))
+    except ValueError as exc:
         raise SystemExit(f"error: corrupt state file {path}: {exc}") from exc
 
 
 def save_state(state: RunState) -> Path:
     path = state_file_path(state.run_id)
     tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(state.to_dict(), indent=2) + "\n", encoding="utf-8")
+    tmp.write_text(json.dumps(asdict(state), indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, path)
 
     marker = current_run_file()
@@ -196,41 +206,43 @@ def run_cmd(
     )
 
 
-def list_simulators() -> list[dict[str, Any]]:
+def list_simulators() -> list[Simulator]:
     proc = run_cmd(["xcrun", "simctl", "list", "devices", "-j"], check=True)
-    data = json.loads(proc.stdout)
-    devices: list[dict[str, Any]] = []
-    for runtime, entries in data.get("devices", {}).items():
-        if "iOS" not in runtime:
-            continue
-        for dev in entries:
-            if dev.get("isAvailable", True):
-                devices.append({**dev, "runtime": runtime})
-    return devices
+    data: object = json.loads(proc.stdout)
+    runtimes = data.get("devices") if isinstance(data, dict) else None
+    if not isinstance(runtimes, dict):
+        raise SystemExit("error: unexpected `xcrun simctl list devices` output")
+    return [
+        Simulator(
+            udid=read_text(dev, "udid"),
+            name=read_text(dev, "name"),
+            state=read_text(dev, "state"),
+        )
+        for runtime, entries in runtimes.items()
+        if "iOS" in runtime
+        for dev in entries
+        if dev.get("isAvailable", True)
+    ]
 
 
 def resolve_simulator(explicit_udid: str | None) -> tuple[str, str]:
     devices = list_simulators()
     requested = explicit_udid or os.environ.get("LUMENFIN_VERIFY_IOS_SIM")
     if requested:
-        for dev in devices:
-            if dev.get("udid") == requested:
-                return str(dev["udid"]), str(dev.get("name", ""))
-        raise SystemExit(f"error: iOS simulator UDID not found: {requested}")
-
-    for dev in devices:
-        if dev.get("state") == "Booted":
-            return str(dev["udid"]), str(dev.get("name", ""))
-
-    for dev in devices:
-        if dev.get("name") == DEFAULT_SIM_NAME:
-            return str(dev["udid"]), str(dev["name"])
-
-    for dev in devices:
-        if "iPhone" in str(dev.get("name", "")):
-            return str(dev["udid"]), str(dev["name"])
-
-    raise SystemExit("error: no available iOS Simulator found (check `xcrun simctl list devices`)")
+        candidates = [dev for dev in devices if dev.udid == requested]
+        if not candidates:
+            raise SystemExit(f"error: iOS simulator UDID not found: {requested}")
+    else:
+        candidates = (
+            [dev for dev in devices if dev.state == "Booted"]
+            or [dev for dev in devices if dev.name == DEFAULT_SIM_NAME]
+            or [dev for dev in devices if "iPhone" in dev.name]
+        )
+    if not candidates:
+        raise SystemExit(
+            "error: no available iOS Simulator found (check `xcrun simctl list devices`)"
+        )
+    return candidates[0].udid, candidates[0].name
 
 
 def pid_alive(pid: int) -> bool:
@@ -243,7 +255,7 @@ def pid_alive(pid: int) -> bool:
         return False
 
 
-def http_get_json(url: str, timeout: float = 3.0) -> Any | None:
+def http_get_json(url: str, timeout: float = 3.0) -> object:
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
             if resp.status != 200:
@@ -468,7 +480,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
         launched_at=dt.datetime.now(dt.timezone.utc).isoformat(),
     )
     save_state(state)
-    print(json.dumps(state.to_dict(), indent=2))
+    print(json.dumps(asdict(state), indent=2))
     return 0
 
 
@@ -476,7 +488,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     run_id = resolve_run_id(args.run_id)
     state = load_state(run_id)
 
-    checks: dict[str, Any] = {
+    checks: dict[str, object] = {
         "run_id": state.run_id,
         "sim_id": state.sim_id,
         "sim_name": state.sim_name,
@@ -493,9 +505,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     }
 
     for dev in list_simulators():
-        if dev.get("udid") == state.sim_id:
-            checks["simulator_state"] = dev.get("state")
-            checks["simulator_booted"] = dev.get("state") == "Booted"
+        if dev.udid == state.sim_id:
+            checks["simulator_state"] = dev.state
+            checks["simulator_booted"] = dev.state == "Booted"
             break
 
     container_proc = run_cmd(
@@ -514,12 +526,15 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         isinstance(manifest, dict) and manifest.get("id") == "org.lumenfin.ios.fixture"
     )
 
-    all_ok = (
-        checks["simulator_booted"]
-        and checks["app_installed"]
-        and checks["fixture_pid_alive"]
-        and checks["fixture_health"]
-        and checks["fixture_manifest_ok"]
+    all_ok = all(
+        checks[key] is True
+        for key in (
+            "simulator_booted",
+            "app_installed",
+            "fixture_pid_alive",
+            "fixture_health",
+            "fixture_manifest_ok",
+        )
     )
     checks["ok"] = all_ok
     print(json.dumps(checks, indent=2))

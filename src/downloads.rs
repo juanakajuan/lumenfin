@@ -389,6 +389,13 @@ where
     Ok((downloaded, dest.to_path_buf()))
 }
 
+pub fn delete_file(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
 pub fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
     let target = path.parent().filter(|p| p.exists()).unwrap_or(path);
     Command::new("xdg-open")
@@ -407,6 +414,17 @@ mod tests {
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
     use std::sync::Arc;
+
+    #[test]
+    fn deletion_accepts_missing_files_but_reports_other_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("download");
+        fs::write(&file, b"data").unwrap();
+        delete_file(&file).unwrap();
+        assert!(!file.exists());
+        delete_file(&file).unwrap();
+        assert!(delete_file(dir.path()).is_err());
+    }
 
     #[test]
     fn filename_sanitization_extension_and_collision_avoidance() {

@@ -55,6 +55,21 @@ pub struct EpisodeInfo {
     pub title: String,
 }
 
+pub fn episode_info(
+    matched_video: Option<&crate::addon::Video>,
+    video_id: &str,
+) -> Option<EpisodeInfo> {
+    matched_video
+        .and_then(|v| {
+            (v.season > 0 || v.episode > 0).then(|| EpisodeInfo {
+                season: v.season,
+                episode: v.episode,
+                title: v.title.trim().to_owned(),
+            })
+        })
+        .or_else(|| parse_episode_from_video_id(video_id))
+}
+
 pub fn parse_episode_from_video_id(video_id: &str) -> Option<EpisodeInfo> {
     let (rest, ep_str) = video_id.rsplit_once(':')?;
     let (prefix, season_str) = rest.rsplit_once(':')?;
@@ -124,29 +139,14 @@ pub fn sanitize_http_url(raw: &str, max_bytes: usize) -> Option<String> {
 
 pub fn cmp_ignore_case(a: &str, b: &str) -> Ordering {
     if a.is_ascii() && b.is_ascii() {
-        for (ba, bb) in a.bytes().zip(b.bytes()) {
-            let ord = ba.to_ascii_lowercase().cmp(&bb.to_ascii_lowercase());
-            if ord != Ordering::Equal {
-                return ord;
-            }
-        }
-        return a.len().cmp(&b.len());
+        return a
+            .bytes()
+            .map(|x| x.to_ascii_lowercase())
+            .cmp(b.bytes().map(|x| x.to_ascii_lowercase()));
     }
-    let mut ca = a.chars().flat_map(char::to_lowercase);
-    let mut cb = b.chars().flat_map(char::to_lowercase);
-    loop {
-        match (ca.next(), cb.next()) {
-            (Some(x), Some(y)) => {
-                let ord = x.cmp(&y);
-                if ord != Ordering::Equal {
-                    return ord;
-                }
-            }
-            (None, None) => return Ordering::Equal,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-        }
-    }
+    a.chars()
+        .flat_map(char::to_lowercase)
+        .cmp(b.chars().flat_map(char::to_lowercase))
 }
 
 pub fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {

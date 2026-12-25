@@ -459,12 +459,14 @@ fn http_register_login_push_progress_pull_and_errors() {
     };
     let batch_res = push_batch(
         &batch_acc,
-        &[rec],
-        &[lib_rec],
-        &[list_rec],
-        &[item_rec],
-        &[release_rec],
-        &[],
+        &PushPayload {
+            progress: vec![rec],
+            library: vec![lib_rec],
+            lists: vec![list_rec],
+            list_items: vec![item_rec],
+            release_notifications: vec![release_rec],
+            ..Default::default()
+        },
     )
     .unwrap();
     let (_, auth, body) = handle.join().unwrap();
@@ -924,13 +926,17 @@ fn lists_and_list_items_lww_roundtrip_and_legacy_library_fallback() {
     assert!(fresh_watched.is_following("anime", "kitsu:99"));
 }
 
-#[test]
-fn push_batch_chunks_large_payloads_lists_first() {
+type ChunkSizes = (usize, usize, usize, usize, usize);
+
+fn spawn_push_server(
+    requests: usize,
+    fail_last: bool,
+) -> (SyncAccount, thread::JoinHandle<Vec<ChunkSizes>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = thread::spawn(move || {
         let mut seen = Vec::new();
-        for chunk_idx in 0..2 {
+        for chunk_idx in 0..requests {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buf = vec![0u8; 65536];
             let mut total = 0usize;
@@ -970,8 +976,13 @@ fn push_batch_chunks_large_payloads_lists_first() {
                             "applied_release_notifications": rn,
                         }))
                         .unwrap();
+                        let status = if fail_last && chunk_idx + 1 == requests {
+                            "500 Internal Server Error"
+                        } else {
+                            "200 OK"
+                        };
                         let resp = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                             resp_body.len(),
                             resp_body
                         );
@@ -983,7 +994,6 @@ fn push_batch_chunks_large_payloads_lists_first() {
         }
         seen
     });
-
     let account = SyncAccount {
         server_url: format!("http://{addr}"),
         account_id: "acc_chunk".into(),
@@ -993,7 +1003,11 @@ fn push_batch_chunks_large_payloads_lists_first() {
         last_synced_at_ms: 0,
         ratings_backfilled: true,
     };
-    let progress: Vec<ProgressRecord> = (0..25)
+    (account, handle)
+}
+
+fn progress_records(count: usize) -> Vec<ProgressRecord> {
+    (0..count)
         .map(|i| ProgressRecord {
             kind: "series".into(),
             meta_id: "tt1".into(),
@@ -1008,7 +1022,36 @@ fn push_batch_chunks_large_payloads_lists_first() {
             updated_at_ms: 1_000 + i as i64,
             removed: false,
         })
-        .collect();
+        .collect()
+}
+
+#[test]
+fn push_batch_splits_at_twenty_records_and_stops_on_failure() {
+    for (count, chunks) in [(0, vec![]), (1, vec![1]), (20, vec![20]), (21, vec![20, 1])] {
+        let (account, handle) = spawn_push_server(chunks.len(), false);
+        let payload = PushPayload {
+            progress: progress_records(count),
+            ..Default::default()
+        };
+        let resp = push_batch(&account, &payload).unwrap();
+        let sizes: Vec<usize> = handle.join().unwrap().iter().map(|seen| seen.4).collect();
+        assert_eq!(sizes, chunks, "{count} records");
+        assert_eq!(resp.applied_progress, count);
+    }
+
+    let (account, handle) = spawn_push_server(2, true);
+    let payload = PushPayload {
+        progress: progress_records(60),
+        ..Default::default()
+    };
+    assert!(push_batch(&account, &payload).is_err());
+    assert_eq!(handle.join().unwrap().len(), 2);
+}
+
+#[test]
+fn push_batch_chunks_large_payloads_lists_first() {
+    let (account, handle) = spawn_push_server(2, false);
+    let progress = progress_records(25);
     let lists = vec![ListRecord {
         id: "list_a".into(),
         name: "Sci-Fi".into(),
@@ -1040,12 +1083,13 @@ fn push_batch_chunks_large_payloads_lists_first() {
 
     let resp = push_batch(
         &account,
-        &progress,
-        &[],
-        &lists,
-        &list_items,
-        &release_notifications,
-        &[],
+        &PushPayload {
+            progress,
+            lists,
+            list_items,
+            release_notifications,
+            ..Default::default()
+        },
     )
     .unwrap();
     let seen = handle.join().unwrap();

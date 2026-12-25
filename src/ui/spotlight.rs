@@ -447,28 +447,14 @@ impl SpotlightState {
         {
             return false;
         }
-        let outgoing_scale = self.current_scale(now);
-        let outgoing_frame =
-            self.capture_outgoing_frame(outgoing_backdrop_url.as_deref(), outgoing_scale);
-        self.index = (self.active_index(count) + 1) % count;
-        self.seq = self.seq.wrapping_add(1);
-        self.slide_seq = self.slide_seq.wrapping_add(1);
-        if let Some(old) = self.transition.replace(SlideTransition {
-            seq: self.seq,
+        self.select(
+            self.active_index(count) + 1,
+            count,
             outgoing_backdrop_url,
-            outgoing_scale,
-            started_at: now,
-            outgoing_frame,
-        }) {
-            self.retire_transition(old);
-        }
-        self.timer = None;
-        self.stop_zoom_task();
-        self.run_initial_elapsed = Duration::ZERO;
-        self.playback = AutoplayPlayback::Running {
-            slide_started_at: now,
-            armed_seq: None,
-        };
+            autoplay_enabled,
+            can_run,
+            now,
+        );
         true
     }
 
@@ -2239,7 +2225,7 @@ mod tests {
             Some(OutgoingFrame::Prepared { .. })
         ));
 
-        let removed = state.backdrops.remove(&(url.clone(), bucket));
+        let removed = state.backdrops.remove(&(url, bucket));
         if let Some(BackdropEntry::Ready(old)) = removed {
             state.retire_backdrop(old);
         }

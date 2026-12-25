@@ -205,7 +205,7 @@ pub struct PlaybackConfig {
 
 impl PlaybackConfig {
     pub(super) fn startup_commands(&self) -> Vec<serde_json::Value> {
-        let prefs = self.prefs.sanitized();
+        let prefs = &self.prefs;
         let mut cmds = Vec::with_capacity(13);
         let slang = prefs.mpv_slang(&self.language);
         if !slang.is_empty() {

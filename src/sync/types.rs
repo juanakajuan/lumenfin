@@ -268,8 +268,6 @@ pub struct CloudAccountExport {
 pub struct MergeSummary {
     pub progress_updated: usize,
     pub progress_removed: usize,
-    pub library_added: usize,
-    pub library_removed: usize,
     pub lists_updated: usize,
     pub list_items_added: usize,
     pub list_items_removed: usize,
@@ -277,6 +275,25 @@ pub struct MergeSummary {
     pub release_notifications_rearmed: usize,
     pub release_notifications_removed: usize,
     pub ratings_updated: usize,
+}
+
+impl MergeSummary {
+    pub fn progress_changes(self) -> usize {
+        self.progress_updated + self.progress_removed
+    }
+
+    pub fn list_changes(self) -> usize {
+        self.lists_updated + self.list_items_added + self.list_items_removed
+    }
+
+    pub fn total_changes(self) -> usize {
+        self.progress_changes()
+            + self.list_changes()
+            + self.ratings_updated
+            + self.release_notifications_added
+            + self.release_notifications_removed
+            + self.release_notifications_rearmed
+    }
 }
 
 pub fn normalize_server_url(raw: &str) -> Result<String, String> {

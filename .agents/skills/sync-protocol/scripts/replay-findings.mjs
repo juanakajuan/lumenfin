@@ -12,58 +12,8 @@ const { D1SyncDatabase } = await import(
   path.join(repoRoot, "sync-server/src/db.ts")
 );
 
-function createHookedD1() {
+async function fixture() {
   const { d1, close } = createSqliteD1(":memory:");
-  const hooks = [];
-  const wrapStatement = (query, inner) => {
-    const wrapMethod = (method) => async () => {
-      for (let i = 0; i < hooks.length; i++) {
-        if (hooks[i].match(query, method)) {
-          const hook = hooks.splice(i, 1)[0];
-          await hook.before();
-          break;
-        }
-      }
-      return inner[method]();
-    };
-    return {
-      bind(...vals) {
-        return wrapStatement(query, inner.bind(...vals));
-      },
-      first: wrapMethod("first"),
-      all: wrapMethod("all"),
-      run: wrapMethod("run"),
-      _inner: inner,
-    };
-  };
-  const wrapped = {
-    prepare(query) {
-      return wrapStatement(query, d1.prepare(query));
-    },
-    async batch(statements) {
-      return d1.batch(statements.map((s) => s._inner ?? s));
-    },
-  };
-  return { d1: wrapped, hooks, close };
-}
-
-function gate() {
-  let release;
-  const wait = new Promise((resolve) => {
-    release = resolve;
-  });
-  return {
-    before: async () => {
-      await wait;
-    },
-    release,
-  };
-}
-
-const results = [];
-
-{
-  const { d1, hooks, close } = createHookedD1();
   const db = new D1SyncDatabase(d1);
   await db.createAccount({
     id: "acc1",
@@ -71,14 +21,43 @@ const results = [];
     passwordHash: "h",
     createdAtMs: 1,
   });
+  return { db, d1, close };
+}
 
-  const pauseBeforeInsert = gate();
-  hooks.push({
-    match: (q, m) => m === "run" && q.includes("INSERT INTO progress"),
-    before: pauseBeforeInsert.before,
+function pauseWrite(d1, point = "before") {
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const writer = new D1SyncDatabase({
+    prepare: (query) => d1.prepare(query),
+    async batch(statements) {
+      const committed = point === "after" ? await d1.batch(statements) : undefined;
+      entered.resolve();
+      await resume.promise;
+      return committed ?? d1.batch(statements);
+    },
   });
+  return {
+    writer,
+    async during(operation) {
+      const timeout = setTimeout(() => entered.reject(new Error("Write batch never reached")), 2000);
+      try {
+        await entered.promise;
+        return await operation();
+      } finally {
+        clearTimeout(timeout);
+        resume.resolve();
+      }
+    },
+  };
+}
 
-  const pushA = db.upsertProgress("acc1", {
+const results = [];
+
+for (const point of ["before", "after"]) {
+  const { db, d1, close } = await fixture();
+  const { writer, during } = pauseWrite(d1, point);
+
+  const pushA = writer.upsertProgress("acc1", {
     kind: "series",
     meta_id: "tt1",
     video_id: "tt1:1:1",
@@ -91,18 +70,17 @@ const results = [];
     updated_at_ms: 1000,
     removed: false,
   });
-  const pullB1 = await db.pullSince("acc1", 0);
-  pauseBeforeInsert.release();
+  const pullB1 = await during(() => db.pullSince("acc1", 0));
   const pushARes = await pushA;
   const pullB2 = await db.pullSince("acc1", pullB1.cursor);
 
-  const missed =
-    pushARes.cursor === 1 &&
-    pullB1.cursor === 1 &&
-    pullB1.progress.length === 0 &&
-    pullB2.progress.length === 0;
+  const delivered = [...pullB1.progress, ...pullB2.progress]
+    .some((row) => row.video_id === "tt1:1:1");
+  const visibleEarly = point === "before" &&
+    (pullB1.cursor !== 0 || pullB1.progress.length !== 0);
+  const missed = visibleEarly || pullB2.cursor !== pushARes.cursor || !delivered;
   results.push({
-    finding: "PullNeverSkipsInFlightWrite",
+    finding: `PullNeverSkipsInFlightWrite (pull ${point} write commits)`,
     reproduced: missed,
     detail: `pushA cursor=${pushARes.cursor}, pullB1=(cursor=${pullB1.cursor}, rows=${pullB1.progress.length}), pullB2=(rows=${pullB2.progress.length})`,
   });
@@ -110,50 +88,29 @@ const results = [];
 }
 
 {
-  const { d1, hooks, close } = createHookedD1();
-  const db = new D1SyncDatabase(d1);
-  await db.createAccount({
-    id: "acc1",
-    email: "a@example.com",
-    passwordHash: "h",
-    createdAtMs: 1,
-  });
+  const { db, d1, close } = await fixture();
+  const { writer, during } = pauseWrite(d1);
 
-  const pauseStaleBeforeAlloc = gate();
-  hooks.push({
-    match: (q, m) => m === "first" && q.includes("SET sync_cursor = sync_cursor + 1"),
-    before: pauseStaleBeforeAlloc.before,
-  });
-
-  const [newerRes, staleRes] = await Promise.all([
-    db.upsertProgress("acc1", {
-      kind: "movie",
-      meta_id: "tt1",
-      video_id: "tt1",
-      title: "Movie",
-      poster: null,
-      position_ms: 900_000,
-      duration_ms: 1_800_000,
-      watched: false,
-      times_watched: 0,
-      updated_at_ms: 2000,
-      removed: false,
-    }),
-    db.upsertProgress("acc1", {
-      kind: "movie",
-      meta_id: "tt1",
-      video_id: "tt1",
-      title: "Movie",
-      poster: null,
-      position_ms: 100_000,
-      duration_ms: 1_800_000,
-      watched: false,
-      times_watched: 0,
-      updated_at_ms: 1000,
-      removed: false,
-    }),
-  ]);
-  pauseStaleBeforeAlloc.release();
+  const record = {
+    kind: "movie",
+    meta_id: "tt1",
+    video_id: "tt1",
+    title: "Movie",
+    poster: null,
+    position_ms: 100_000,
+    duration_ms: 1_800_000,
+    watched: false,
+    times_watched: 0,
+    updated_at_ms: 1000,
+    removed: false,
+  };
+  const stale = writer.upsertProgress("acc1", record);
+  const newerRes = await during(() => db.upsertProgress("acc1", {
+    ...record,
+    position_ms: 900_000,
+    updated_at_ms: 2000,
+  }));
+  const staleRes = await stale;
   const finalPull = await db.pullSince("acc1", 0);
   const stored = finalPull.progress[0];
 
@@ -170,14 +127,7 @@ const results = [];
 }
 
 {
-  const { d1, close } = createHookedD1();
-  const db = new D1SyncDatabase(d1);
-  await db.createAccount({
-    id: "acc1",
-    email: "a@example.com",
-    passwordHash: "h",
-    createdAtMs: 1,
-  });
+  const { db, close } = await fixture();
 
   const devACursor = 0;
   await db.pushBatch("acc1", [], [
@@ -204,14 +154,7 @@ const results = [];
 }
 
 {
-  const { d1, close } = createHookedD1();
-  const db = new D1SyncDatabase(d1);
-  await db.createAccount({
-    id: "acc1",
-    email: "a@example.com",
-    passwordHash: "h",
-    createdAtMs: 1,
-  });
+  const { db, close } = await fixture();
 
   await db.upsertProgress("acc1", {
     kind: "movie",
@@ -264,14 +207,7 @@ const results = [];
 }
 
 {
-  const { d1, close } = createHookedD1();
-  const db = new D1SyncDatabase(d1);
-  await db.createAccount({
-    id: "acc1",
-    email: "a@example.com",
-    passwordHash: "h",
-    createdAtMs: 1,
-  });
+  const { db, close } = await fixture();
 
   const [newerListRes, staleListRes, newerItemRes, staleItemRes] =
     await Promise.all([
@@ -361,14 +297,7 @@ const results = [];
 }
 
 {
-  const { d1, close } = createHookedD1();
-  const db = new D1SyncDatabase(d1);
-  await db.createAccount({
-    id: "acc1",
-    email: "a@example.com",
-    passwordHash: "h",
-    createdAtMs: 1,
-  });
+  const { db, close } = await fixture();
 
   const [newerRelRes, staleRelRes] = await Promise.all([
     db.pushBatch(

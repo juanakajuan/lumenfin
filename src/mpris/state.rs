@@ -1,6 +1,5 @@
 use crate::media_id::{
-    EpisodeInfo, format_episode_code, is_redundant_episode_title, parse_episode_from_video_id,
-    sanitize_http_url,
+    episode_info, format_episode_code, is_redundant_episode_title, sanitize_http_url,
 };
 use std::{collections::HashMap, time::Instant};
 use zbus::wire::{ObjectPath, OwnedObjectPath, OwnedVariant, Str, Variant};
@@ -108,15 +107,7 @@ impl MprisSnapshot {
         };
 
         let matched_video = entry.meta.videos.iter().find(|v| v.id == entry.video_id);
-        let episode = matched_video
-            .and_then(|v| {
-                (v.season > 0 || v.episode > 0).then(|| EpisodeInfo {
-                    season: v.season,
-                    episode: v.episode,
-                    title: v.title.trim().to_owned(),
-                })
-            })
-            .or_else(|| parse_episode_from_video_id(&entry.video_id));
+        let episode = episode_info(matched_video, &entry.video_id);
 
         let show_name = entry.meta.name.trim();
         let (title, artist, album) = match episode {

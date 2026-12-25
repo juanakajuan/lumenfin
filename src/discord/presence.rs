@@ -1,6 +1,6 @@
 use crate::media_id::{
-    EpisodeInfo, ImdbId, format_episode_code, is_redundant_episode_title,
-    parse_episode_from_video_id, sanitize_http_url,
+    EpisodeInfo, ImdbId, episode_info, format_episode_code, is_redundant_episode_title,
+    sanitize_http_url,
 };
 use serde_json::{Map, Value, json};
 use std::time::Duration;
@@ -113,15 +113,7 @@ impl PresenceSnapshot {
             raw_position
         };
         let matched_video = entry.meta.videos.iter().find(|v| v.id == entry.video_id);
-        let episode = matched_video
-            .and_then(|v| {
-                (v.season > 0 || v.episode > 0).then(|| EpisodeInfo {
-                    season: v.season,
-                    episode: v.episode,
-                    title: v.title.trim().to_owned(),
-                })
-            })
-            .or_else(|| parse_episode_from_video_id(&entry.video_id));
+        let episode = episode_info(matched_video, &entry.video_id);
         let imdb_id = entry.meta.imdb_id().map(ImdbId::into_inner);
         let year = entry
             .meta

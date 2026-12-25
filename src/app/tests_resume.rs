@@ -146,7 +146,7 @@ fn resolve_continue_watching_resume_handles_saved_local_fallback_and_unwatched_p
         } => {
             assert_eq!(video_id, "tt100:1:2");
             assert_eq!(stream.direct_url(), Some(&stream_url));
-            assert_eq!(got_provider, Some(provider_url.clone()));
+            assert_eq!(got_provider, Some(provider_url));
             assert_eq!(autoplay_group, Some((0, "binge-1".into())));
         }
         other => panic!("expected StartSavedStream, got {other:?}"),
@@ -171,7 +171,7 @@ fn resolve_continue_watching_resume_handles_saved_local_fallback_and_unwatched_p
     }
 
     let no_stream_entry = Entry {
-        meta: series_meta.clone(),
+        meta: series_meta,
         video_id: "tt100:1:2".into(),
         position: 100.0,
         duration: 2400.0,
@@ -206,7 +206,7 @@ fn resolve_continue_watching_resume_handles_saved_local_fallback_and_unwatched_p
             id: "local-1".into(),
             kind: "local".into(),
             name: "Local Clip".into(),
-            local: Some(missing_path.clone()),
+            local: Some(missing_path),
             ..Default::default()
         },
         video_id: "local-1".into(),

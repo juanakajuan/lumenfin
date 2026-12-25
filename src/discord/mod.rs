@@ -3,35 +3,12 @@ mod presence;
 #[cfg(test)]
 mod tests;
 
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "Preserves crate::discord::EpisodeInfo re-export."
-    )
-)]
+#[cfg(test)]
 pub use crate::media_id::EpisodeInfo;
-#[expect(
-    unused_imports,
-    reason = "Preserves crate::discord::ENV_IPC_SOCKET public constant export."
-)]
-pub use ipc::ENV_IPC_SOCKET;
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "Preserves crate::discord::Opcode public export."
-    )
-)]
+#[cfg(test)]
 pub use ipc::Opcode;
 pub use ipc::discover_socket_paths;
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "Preserves crate::discord::MediaKind and WatchingMedia public exports."
-    )
-)]
+#[cfg(test)]
 pub use presence::{MediaKind, WatchingMedia};
 pub use presence::{
     PresenceSnapshot, PublishedPresence, build_activity_payload, build_clear_payload,

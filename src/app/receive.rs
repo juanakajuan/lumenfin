@@ -1,9 +1,10 @@
 use super::{
     ART_NOT_FOUND_RETRY_COOLDOWN, ART_RETRY_COOLDOWN, AccountSecurityFormState, ActiveInput,
     ArtEntry, ArtFetchResult, Message, Page, PlaybackMsgNotifyKind, PlayerMenu, ReceiveNotifyCheck,
-    Session, apply_sync_pull, enrich_stored_meta, handle_progress_push, should_notify_for_receive,
+    Session, apply_sync_pull, enrich_stored_meta, handle_sync_push, pull_requires_save,
+    should_notify_for_receive,
 };
-use crate::{calendar, details_enrichment, downloads, engine, release_notifications};
+use crate::{calendar, details_enrichment, downloads, engine, release_notifications, sync};
 use std::{sync::Arc, thread, time::Instant};
 
 impl Session {
@@ -48,9 +49,7 @@ impl Session {
             Message::SyncAuth(..)
             | Message::SyncFull(..)
             | Message::SyncPull(..)
-            | Message::SyncProgressPushed(..)
-            | Message::SyncListsPushed(..)
-            | Message::SyncLoggedOut(_)
+            | Message::SyncPushed(..)
             | Message::SyncPasswordChanged(..)
             | Message::SyncSessionsLoaded(..)
             | Message::SyncOtherSessionsRevoked(..)
@@ -255,6 +254,23 @@ impl Session {
         }
     }
 
+    fn merge_pull(&mut self, pulled: sync::SyncPullResponse) -> sync::MergeSummary {
+        let summary = apply_sync_pull(&mut self.data, pulled);
+        if summary.list_changes() > 0 {
+            self.calendar_fetched = false;
+        }
+        self.save();
+        if summary.progress_changes() > 0 || summary.list_changes() > 0 {
+            self.hydrated_cw_meta.clear();
+            self.hydrated_watched_meta.clear();
+            self.hydrate_continue_watching_meta_if_needed();
+        }
+        if summary.release_notifications_added > 0 || summary.release_notifications_rearmed > 0 {
+            self.check_release_notifications(None);
+        }
+        summary
+    }
+
     fn receive_sync(&mut self, msg: Message) {
         match msg {
             Message::SyncAuth(g, result) if g == self.sync_generation => {
@@ -283,45 +299,14 @@ impl Session {
                 self.sync_busy = false;
                 let mut followup_needed = false;
                 match result {
-                    Ok((pulled, pushed_progress, pushed_lists, needs_followup_push)) => {
-                        let summary = apply_sync_pull(&mut self.data, pulled);
-                        let lists_changed = summary.lists_updated > 0
-                            || summary.list_items_added > 0
-                            || summary.list_items_removed > 0
-                            || summary.library_added > 0
-                            || summary.library_removed > 0;
-                        let list_items_pulled = summary.list_items_added
-                            + summary.lists_updated
-                            + summary.library_added;
-                        if lists_changed {
-                            self.calendar_fetched = false;
-                        }
-                        if summary.progress_updated > 0 || list_items_pulled > 0 {
-                            self.hydrated_cw_meta.clear();
-                            self.hydrated_watched_meta.clear();
-                        }
-                        self.save();
-                        if summary.progress_updated > 0 || list_items_pulled > 0 {
-                            self.hydrate_continue_watching_meta_if_needed();
-                        }
-                        if summary.release_notifications_added > 0
-                            || summary.release_notifications_rearmed > 0
-                        {
-                            self.check_release_notifications(None);
-                        }
-                        let updated = summary.progress_updated
-                            + list_items_pulled
-                            + summary.release_notifications_added
-                            + summary.ratings_updated;
-                        self.sync_status_text = Some(format!(
-                            "Synced ({} pulled, {} pushed)",
-                            updated,
-                            pushed_progress + pushed_lists
-                        ));
+                    Ok((pulled, pushed, needs_followup_push)) => {
+                        let summary = self.merge_pull(pulled);
+                        let updated = summary.total_changes();
+                        self.sync_status_text =
+                            Some(format!("Synced ({updated} pulled, {pushed} pushed)"));
                         if !silent {
                             self.show_toast(format!(
-                                "Sync complete: {} progress, {} list items updated.",
-                                summary.progress_updated, list_items_pulled
+                                "Sync complete: {updated} pulled, {pushed} pushed."
                             ));
                         }
                         followup_needed = needs_followup_push;
@@ -347,32 +332,11 @@ impl Session {
             Message::SyncPull(g, result) if g == self.sync_generation => {
                 self.sync_busy = false;
                 if let Ok(pulled) = result {
-                    let changed = !pulled.progress.is_empty()
-                        || !pulled.library.is_empty()
-                        || !pulled.lists.is_empty()
-                        || !pulled.list_items.is_empty()
-                        || !pulled.release_notifications.is_empty()
-                        || !pulled.ratings.is_empty();
-                    let summary = apply_sync_pull(&mut self.data, pulled);
-                    if changed {
-                        if summary.lists_updated > 0
-                            || summary.list_items_added > 0
-                            || summary.list_items_removed > 0
-                            || summary.library_added > 0
-                            || summary.library_removed > 0
-                        {
-                            self.calendar_fetched = false;
-                        }
-                        self.hydrated_cw_meta.clear();
-                        self.hydrated_watched_meta.clear();
-                        self.save();
-                        self.hydrate_continue_watching_meta_if_needed();
-                        if summary.release_notifications_added > 0
-                            || summary.release_notifications_rearmed > 0
-                        {
-                            self.check_release_notifications(None);
-                        }
+                    if pull_requires_save(&self.data, &pulled) {
+                        self.merge_pull(pulled);
                         self.sync_status_text = Some("Synced".into());
+                    } else {
+                        apply_sync_pull(&mut self.data, pulled);
                     }
                 }
                 if self.sync_pending {
@@ -382,21 +346,9 @@ impl Session {
                     self.sync_now(next_silent);
                 }
             }
-            Message::SyncProgressPushed(g, result) if g == self.sync_generation => {
-                self.sync_status_text = Some(handle_progress_push(&mut self.data, result));
+            Message::SyncPushed(g, result) if g == self.sync_generation => {
+                self.sync_status_text = Some(handle_sync_push(&mut self.data, result));
             }
-            Message::SyncListsPushed(g, result) if g == self.sync_generation => match result {
-                Ok(_) => {
-                    if let Some(acc) = self.data.sync_account.as_mut() {
-                        acc.last_synced_at_ms = chrono::Utc::now().timestamp_millis();
-                    }
-                    self.sync_status_text = Some("Synced".into());
-                }
-                Err(err) => {
-                    self.sync_status_text = Some(err);
-                }
-            },
-            Message::SyncLoggedOut(_) => {}
             Message::SyncPasswordChanged(g, result) if g == self.sync_generation => {
                 self.account_security_form.busy = false;
                 match result {

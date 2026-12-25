@@ -3,39 +3,15 @@ mod justwatch;
 mod tests;
 mod tvmaze;
 
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "Preserves crate::details_enrichment::fetch_certification_with_url crate export."
-    )
-)]
+#[cfg(test)]
 pub(crate) use justwatch::fetch_certification_with_url;
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "Preserves crate::details_enrichment JustWatch parser and test-endpoint exports."
-    )
-)]
+#[cfg(test)]
 pub use justwatch::parse_justwatch_certification;
 pub use justwatch::{CertificationQuery, fetch_certification};
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "Preserves crate::details_enrichment cast photo test-base crate exports."
-    )
-)]
-pub(crate) use tvmaze::{CastPhotoBases, fetch_cast_photos_with_bases};
+#[cfg(test)]
+pub(crate) use tvmaze::{CastPhotoBases, lookup_cast_photos, resolve_cast};
 pub use tvmaze::{fetch_cast_photos, fetch_tvmaze_enrichment, missing_cast_photo_names};
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "Preserves crate::details_enrichment TVMaze and IMDb parser exports."
-    )
-)]
+#[cfg(test)]
 pub use tvmaze::{parse_imdb_person_photo, parse_tvmaze_person_photo, parse_tvmaze_show};
 
 use crate::{

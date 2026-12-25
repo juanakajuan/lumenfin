@@ -83,14 +83,7 @@ fn safe_redirect_policy() -> reqwest::redirect::Policy {
 }
 
 pub fn external(timeout: Duration) -> Result<Client, String> {
-    Client::builder()
-        .connect_timeout(timeout.min(DEFAULT_CONNECT_TIMEOUT))
-        .timeout(timeout)
-        .redirect(safe_redirect_policy())
-        .referer(false)
-        .user_agent(USER_AGENT)
-        .build()
-        .map_err(|e| format!("Cannot start HTTP client: {e}"))
+    external_with_headers(timeout, reqwest::header::HeaderMap::new())
 }
 
 pub fn external_with_headers(

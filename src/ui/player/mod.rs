@@ -307,7 +307,7 @@ impl Session {
         let mouse_exit_watcher = canvas(
             |_, _, _| (),
             move |_, _, window, _| {
-                let entity = mouse_exit_entity.clone();
+                let entity = mouse_exit_entity;
                 window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
                     if phase == DispatchPhase::Bubble {
                         let _ = entity.update(cx, |s, cx| {

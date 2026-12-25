@@ -37,6 +37,31 @@ fn select_season(s: &mut Session, sec: u32) {
     s.screen.details_episodes_auto_scrolled_season = None;
 }
 
+fn season_actions(
+    button: Stateful<Div>,
+    meta_right: Arc<Meta>,
+    sec: u32,
+    cx: &Context<Session>,
+) -> Stateful<Div> {
+    button
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |s, _, _, cx| {
+                cx.stop_propagation();
+                s.toggle_season_watched((*meta_right).clone(), sec);
+                cx.notify();
+            }),
+        )
+        .on_click(cx.listener(move |s, _, _, cx| {
+            select_season(s, sec);
+            cx.notify();
+        }))
+        .tip(format!(
+            "{} · Right-click to toggle season watched",
+            season_label(sec)
+        ))
+}
+
 impl Session {
     pub(super) fn render_details_series_section(
         &mut self,
@@ -245,8 +270,7 @@ impl Session {
                 base_frame.into_any_element()
             };
 
-            let meta_right = meta.clone();
-            posters_row = posters_row.child(
+            posters_row = posters_row.child(season_actions(
                 div()
                     .id(("details-season-poster", sec))
                     .w(sp(124.))
@@ -293,24 +317,11 @@ impl Session {
                             s.screen.details_hovered_season = None;
                             cx.notify();
                         }
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |s, _, _, cx| {
-                            cx.stop_propagation();
-                            s.toggle_season_watched((*meta_right).clone(), sec);
-                            cx.notify();
-                        }),
-                    )
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        select_season(s, sec);
-                        cx.notify();
-                    }))
-                    .tip(format!(
-                        "{} · Right-click to toggle season watched",
-                        season_label(sec)
-                    )),
-            );
+                    })),
+                meta.clone(),
+                sec,
+                cx,
+            ));
         }
 
         wrap_horizontal_rail(
@@ -344,8 +355,7 @@ impl Session {
                 .data
                 .season_watch_summary(&meta, sec, utc_today)
                 .all_watched();
-            let meta_right = meta.clone();
-            chips_row = chips_row.child(
+            chips_row = chips_row.child(season_actions(
                 div()
                     .id(("details-season-chip", sec))
                     .h(sp(34.))
@@ -381,24 +391,11 @@ impl Session {
                                 ch(ACTION)
                             },
                         ))
-                    })
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |s, _, _, cx| {
-                            cx.stop_propagation();
-                            s.toggle_season_watched((*meta_right).clone(), sec);
-                            cx.notify();
-                        }),
-                    )
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        select_season(s, sec);
-                        cx.notify();
-                    }))
-                    .tip(format!(
-                        "{} · Right-click to toggle season watched",
-                        season_label(sec)
-                    )),
-            );
+                    }),
+                meta.clone(),
+                sec,
+                cx,
+            ));
         }
         chips_row
     }

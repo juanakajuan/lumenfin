@@ -6,6 +6,8 @@ import {
   type ClearHistoryResponse,
   type D1BindValue,
   type D1DatabaseLike,
+  type D1ResultLike,
+  type PushRequest,
   type D1PreparedStatementLike,
   type LibraryRecord,
   type ListItemRecord,
@@ -85,6 +87,7 @@ export interface SyncDatabase {
 }
 
 const MAX_ITEMS_PER_BATCH_CHUNK = 40;
+const D1_MAX_BOUND_PARAMETERS = 100;
 
 type SyncTableName =
   | "progress"
@@ -281,9 +284,9 @@ function decodeProgressRow(raw: unknown): ProgressRecord {
   };
 }
 
-function decodeLibraryRow(raw: unknown): LibraryRecord {
+function decodeLibraryRow(raw: unknown, label: string): LibraryRecord {
   if (!isRecord(raw)) {
-    throw new Error("Expected library row object");
+    throw new Error(`Expected ${label} row object`);
   }
   return {
     kind: readString(raw, "kind"),
@@ -314,26 +317,7 @@ function decodeListItemRow(raw: unknown): ListItemRecord {
   }
   return {
     list_id: readString(raw, "list_id"),
-    kind: readString(raw, "kind"),
-    meta_id: readString(raw, "meta_id"),
-    title: readString(raw, "title"),
-    poster: readNullableString(raw, "poster"),
-    removed: readBoolInt(raw, "removed"),
-    updated_at_ms: readNumber(raw, "updated_at_ms"),
-  };
-}
-
-function decodeReleaseNotificationRow(raw: unknown): ReleaseNotificationRecord {
-  if (!isRecord(raw)) {
-    throw new Error("Expected release notification row object");
-  }
-  return {
-    kind: readString(raw, "kind"),
-    meta_id: readString(raw, "meta_id"),
-    title: readString(raw, "title"),
-    poster: readNullableString(raw, "poster"),
-    removed: readBoolInt(raw, "removed"),
-    updated_at_ms: readNumber(raw, "updated_at_ms"),
+    ...decodeLibraryRow(raw, "list item"),
   };
 }
 
@@ -404,9 +388,12 @@ const PROGRESS_SPEC: CompiledSyncTableSpec<ProgressRecord> =
     decode: decodeProgressRow,
   });
 
-const LIBRARY_SPEC: CompiledSyncTableSpec<LibraryRecord> = compileSyncTableSpec(
-  {
-    table: "library",
+function mediaTable(
+  table: "library" | "release_notifications",
+  label: string,
+): CompiledSyncTableSpec<LibraryRecord> {
+  return compileSyncTableSpec({
+    table,
     keyColumns: ["kind", "meta_id"],
     columns: ["kind", "meta_id", "title", "poster", "removed", "updated_at_ms"],
     keyValues: (record) => [record.kind, record.meta_id],
@@ -418,8 +405,14 @@ const LIBRARY_SPEC: CompiledSyncTableSpec<LibraryRecord> = compileSyncTableSpec(
       record.removed ? 1 : 0,
       record.updated_at_ms,
     ],
-    decode: decodeLibraryRow,
-  },
+    decode: (raw) => decodeLibraryRow(raw, label),
+  });
+}
+
+const LIBRARY_SPEC = mediaTable("library", "library");
+const RELEASE_NOTIFICATIONS_SPEC = mediaTable(
+  "release_notifications",
+  "release notification",
 );
 
 const LISTS_SPEC: CompiledSyncTableSpec<ListRecord> = compileSyncTableSpec({
@@ -461,23 +454,6 @@ const LIST_ITEMS_SPEC: CompiledSyncTableSpec<ListItemRecord> =
       record.updated_at_ms,
     ],
     decode: decodeListItemRow,
-  });
-
-const RELEASE_NOTIFICATIONS_SPEC: CompiledSyncTableSpec<ReleaseNotificationRecord> =
-  compileSyncTableSpec({
-    table: "release_notifications",
-    keyColumns: ["kind", "meta_id"],
-    columns: ["kind", "meta_id", "title", "poster", "removed", "updated_at_ms"],
-    keyValues: (record) => [record.kind, record.meta_id],
-    columnValues: (record) => [
-      record.kind,
-      record.meta_id,
-      record.title,
-      record.poster,
-      record.removed ? 1 : 0,
-      record.updated_at_ms,
-    ],
-    decode: decodeReleaseNotificationRow,
   });
 
 const RATINGS_SPEC: CompiledSyncTableSpec<RatingRecord> = compileSyncTableSpec({
@@ -602,16 +578,37 @@ function filterAndPrepareTablePushItems<TRecord extends TimestampedRecord>(
   return prepareTablePushItems(db, spec, accountId, toWrite);
 }
 
-function buildSelectStatement<TRecord extends TimestampedRecord>(
+function snapshotStatements(
   db: D1DatabaseLike,
-  spec: CompiledSyncTableSpec<TRecord>,
   accountId: string,
   since?: number,
-): D1PreparedStatementLike {
-  if (since === undefined) {
-    return db.prepare(spec.selectAllSql).bind(accountId);
+): D1PreparedStatementLike[] {
+  return [
+    PROGRESS_SPEC,
+    LIBRARY_SPEC,
+    LISTS_SPEC,
+    LIST_ITEMS_SPEC,
+    RELEASE_NOTIFICATIONS_SPEC,
+    RATINGS_SPEC,
+  ].map((spec) => since === undefined
+    ? db.prepare(spec.selectAllSql).bind(accountId)
+    : db.prepare(spec.selectSinceSql).bind(accountId, since)
+  );
+}
+
+function decodeSnapshot(results: readonly D1ResultLike[]): PushRequest {
+  const [progress, library, lists, items, notifications, ratings] = results;
+  if (!progress || !library || !lists || !items || !notifications || !ratings) {
+    throw new Error("Incomplete sync snapshot");
   }
-  return db.prepare(spec.selectSinceSql).bind(accountId, since);
+  return {
+    progress: progress.results.map(PROGRESS_SPEC.decode),
+    library: library.results.map(LIBRARY_SPEC.decode),
+    lists: lists.results.map(LISTS_SPEC.decode),
+    list_items: items.results.map(LIST_ITEMS_SPEC.decode),
+    release_notifications: notifications.results.map(RELEASE_NOTIFICATIONS_SPEC.decode),
+    ratings: ratings.results.map(RATINGS_SPEC.decode),
+  };
 }
 
 function buildSelectByKeyStatement<TRecord extends TimestampedRecord>(
@@ -943,107 +940,71 @@ export class D1SyncDatabase implements SyncDatabase {
     const queueRead = <TRecord extends TimestampedRecord>(
       spec: CompiledSyncTableSpec<TRecord>,
       records: readonly TRecord[],
-    ): number => {
-      if (records.length === 0) {
-        return -1;
+    ): ((results: readonly D1ResultLike[]) => PreparedPushItem[]) => {
+      if (records.length === 0) return () => [];
+      const start = readStmts.length;
+      const unique = new Map<string, readonly D1BindValue[]>();
+      for (const record of records) {
+        const values = spec.keyValues(record);
+        unique.set(JSON.stringify(values), values);
       }
-      const index = readStmts.length;
-      readStmts.push(buildSelectStatement(this.#db, spec, accountId));
-      return index;
+      const keys = [...unique.values()];
+      const { keyColumns } = spec;
+      const maxKeys = Math.floor((D1_MAX_BOUND_PARAMETERS - 1) / keyColumns.length);
+      const tuple = `(${keyColumns.map(() => "?").join(", ")})`;
+      const columns = spec.columns.map((col) => `stored.${col}`).join(", ");
+      const match = keyColumns
+        .map((col) => `stored.${col} = incoming.${col}`)
+        .join(" AND ");
+      for (let offset = 0; offset < keys.length; offset += maxKeys) {
+        const chunk = keys.slice(offset, offset + maxKeys);
+        const placeholders = chunk.map(() => tuple).join(", ");
+        const sql = `WITH incoming (${keyColumns.join(", ")}) AS (VALUES ${placeholders})
+          SELECT ${columns}
+          FROM incoming CROSS JOIN ${spec.table} AS stored
+          WHERE stored.account_id = ? AND ${match}`;
+        readStmts.push(this.#db.prepare(sql).bind(...chunk.flat(), accountId));
+      }
+      const end = readStmts.length;
+      return (results: readonly D1ResultLike[]): PreparedPushItem[] =>
+        filterAndPrepareTablePushItems(
+          this.#db,
+          spec,
+          accountId,
+          records,
+          results.slice(start, end).flatMap((result) => result.results),
+        );
     };
 
-    const progressIdx = queueRead(PROGRESS_SPEC, progress);
-    const libraryIdx = queueRead(LIBRARY_SPEC, library);
-    const listsIdx = queueRead(LISTS_SPEC, lists);
-    const listItemsIdx = queueRead(LIST_ITEMS_SPEC, listItems);
-    const releaseNotificationsIdx = queueRead(
-      RELEASE_NOTIFICATIONS_SPEC,
-      releaseNotifications,
-    );
-    const ratingsIdx = queueRead(RATINGS_SPEC, ratings);
+    const prepareWrites = [
+      queueRead(PROGRESS_SPEC, progress),
+      queueRead(LIBRARY_SPEC, library),
+      queueRead(LISTS_SPEC, lists),
+      queueRead(LIST_ITEMS_SPEC, listItems),
+      queueRead(RELEASE_NOTIFICATIONS_SPEC, releaseNotifications),
+      queueRead(RATINGS_SPEC, ratings),
+    ];
 
     const readResults = await this.#db.batch(readStmts);
+    if (readResults.length !== readStmts.length || readResults.some((r) => !r.success)) {
+      throw new Error("Incomplete sync read");
+    }
     const cursorRow = readResults[0]?.results[0];
     if (cursorRow === undefined || !isRecord(cursorRow)) {
       throw new Error("Account not found");
     }
     const initialCursor = readNumber(cursorRow, "sync_cursor");
 
-    const rowsAt = (index: number): readonly unknown[] =>
-      index >= 0 ? (readResults[index]?.results ?? []) : [];
-
-    const items: PreparedPushItem[] = [
-      ...filterAndPrepareTablePushItems(
-        this.#db,
-        PROGRESS_SPEC,
-        accountId,
-        progress,
-        rowsAt(progressIdx),
-      ),
-      ...filterAndPrepareTablePushItems(
-        this.#db,
-        LIBRARY_SPEC,
-        accountId,
-        library,
-        rowsAt(libraryIdx),
-      ),
-      ...filterAndPrepareTablePushItems(
-        this.#db,
-        LISTS_SPEC,
-        accountId,
-        lists,
-        rowsAt(listsIdx),
-      ),
-      ...filterAndPrepareTablePushItems(
-        this.#db,
-        LIST_ITEMS_SPEC,
-        accountId,
-        listItems,
-        rowsAt(listItemsIdx),
-      ),
-      ...filterAndPrepareTablePushItems(
-        this.#db,
-        RELEASE_NOTIFICATIONS_SPEC,
-        accountId,
-        releaseNotifications,
-        rowsAt(releaseNotificationsIdx),
-      ),
-      ...filterAndPrepareTablePushItems(
-        this.#db,
-        RATINGS_SPEC,
-        accountId,
-        ratings,
-        rowsAt(ratingsIdx),
-      ),
-    ];
-
+    const items = prepareWrites.flatMap((prepare) => prepare(readResults));
     return runBatchPush(this.#db, accountId, items, initialCursor);
   }
 
   async pullSince(accountId: string, since: number): Promise<PullResponse> {
-    const [
-      cursorResult,
-      progressResult,
-      libraryResult,
-      listsResult,
-      listItemsResult,
-      releaseNotificationsResult,
-      ratingsResult,
-    ] = await this.#db.batch([
+    const [cursorResult, ...snapshot] = await this.#db.batch([
       this.#db
         .prepare(`SELECT sync_cursor FROM accounts WHERE id = ?`)
         .bind(accountId),
-      buildSelectStatement(this.#db, PROGRESS_SPEC, accountId, since),
-      buildSelectStatement(this.#db, LIBRARY_SPEC, accountId, since),
-      buildSelectStatement(this.#db, LISTS_SPEC, accountId, since),
-      buildSelectStatement(this.#db, LIST_ITEMS_SPEC, accountId, since),
-      buildSelectStatement(
-        this.#db,
-        RELEASE_NOTIFICATIONS_SPEC,
-        accountId,
-        since,
-      ),
-      buildSelectStatement(this.#db, RATINGS_SPEC, accountId, since),
+      ...snapshotStatements(this.#db, accountId, since),
     ]);
 
     const cursorRow = cursorResult?.results[0];
@@ -1053,14 +1014,7 @@ export class D1SyncDatabase implements SyncDatabase {
 
     return {
       cursor: readNumber(cursorRow, "sync_cursor"),
-      progress: (progressResult?.results ?? []).map(PROGRESS_SPEC.decode),
-      library: (libraryResult?.results ?? []).map(LIBRARY_SPEC.decode),
-      lists: (listsResult?.results ?? []).map(LISTS_SPEC.decode),
-      list_items: (listItemsResult?.results ?? []).map(LIST_ITEMS_SPEC.decode),
-      release_notifications: (
-        releaseNotificationsResult?.results ?? []
-      ).map(RELEASE_NOTIFICATIONS_SPEC.decode),
-      ratings: (ratingsResult?.results ?? []).map(RATINGS_SPEC.decode),
+      ...decodeSnapshot(snapshot),
     };
   }
 
@@ -1133,16 +1087,7 @@ export class D1SyncDatabase implements SyncDatabase {
     accountId: string,
     nowMs: number,
   ): Promise<AccountExportResponse> {
-    const [
-      accountResult,
-      sessionCountResult,
-      progressResult,
-      libraryResult,
-      listsResult,
-      listItemsResult,
-      releaseNotificationsResult,
-      ratingsResult,
-    ] = await this.#db.batch([
+    const [accountResult, sessionCountResult, ...snapshot] = await this.#db.batch([
       this.#db
         .prepare(
           `SELECT id, email, created_at_ms, sync_cursor
@@ -1157,12 +1102,7 @@ export class D1SyncDatabase implements SyncDatabase {
            WHERE account_id = ? AND expires_at_ms > ?`,
         )
         .bind(accountId, nowMs),
-      buildSelectStatement(this.#db, PROGRESS_SPEC, accountId),
-      buildSelectStatement(this.#db, LIBRARY_SPEC, accountId),
-      buildSelectStatement(this.#db, LISTS_SPEC, accountId),
-      buildSelectStatement(this.#db, LIST_ITEMS_SPEC, accountId),
-      buildSelectStatement(this.#db, RELEASE_NOTIFICATIONS_SPEC, accountId),
-      buildSelectStatement(this.#db, RATINGS_SPEC, accountId),
+      ...snapshotStatements(this.#db, accountId),
     ]);
 
     const accountRow = accountResult?.results[0];
@@ -1179,14 +1119,7 @@ export class D1SyncDatabase implements SyncDatabase {
       account: decodeAccountPublic(accountRow),
       cursor: readNumber(accountRow, "sync_cursor"),
       active_sessions: readNumber(sessionCountRow, "active_sessions"),
-      progress: (progressResult?.results ?? []).map(PROGRESS_SPEC.decode),
-      library: (libraryResult?.results ?? []).map(LIBRARY_SPEC.decode),
-      lists: (listsResult?.results ?? []).map(LISTS_SPEC.decode),
-      list_items: (listItemsResult?.results ?? []).map(LIST_ITEMS_SPEC.decode),
-      release_notifications: (
-        releaseNotificationsResult?.results ?? []
-      ).map(RELEASE_NOTIFICATIONS_SPEC.decode),
-      ratings: (ratingsResult?.results ?? []).map(RATINGS_SPEC.decode),
+      ...decodeSnapshot(snapshot),
     };
   }
 

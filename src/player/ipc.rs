@@ -321,7 +321,7 @@ impl SessionTracker {
         counters: Arc<PipeCounters>,
         native_handle: Option<wayland_video::WaylandVideoHandle>,
     ) -> Self {
-        let prefs = config.prefs.sanitized();
+        let prefs = &config.prefs;
         let last_shm = counters.shm.load(Ordering::Relaxed);
         let mut tracker = Self {
             duration: 0.0,
@@ -603,7 +603,7 @@ pub(super) fn session(
 
     spawn_control_forwarder(controls, Arc::clone(&ipc_writer), Arc::clone(&session_done));
 
-    let prefs = config.prefs.sanitized();
+    let prefs = &config.prefs;
     let mut tracker = SessionTracker::new(config, embedded, counters, native_handle);
     let mut reader = BufReader::new(ipc_reader);
     let mut line = String::with_capacity(512);

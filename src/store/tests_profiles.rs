@@ -147,8 +147,8 @@ fn multi_profile_lifecycle_isolates_per_profile_data_and_preserves_device_settin
     let mut data = Data::default();
     let cinemeta = sample_addon("Cinemeta", crate::CINEMA);
     let extra = sample_addon("Custom Addon", "https://addons.example/manifest.json");
-    data.install(cinemeta.clone());
-    data.install(extra.clone());
+    data.install(cinemeta);
+    data.install(extra);
     let sci_fi = data.create_custom_list("Sci-Fi", 1_000).unwrap();
     let main_movie = Meta {
         id: "tt1".into(),
@@ -374,7 +374,7 @@ fn clone_addons_supports_merge_and_replace_across_active_and_inactive() {
     let addon_b = sample_addon("Addon B", "https://b.example/manifest.json");
     let addon_c = sample_addon("Addon C", "https://c.example/manifest.json");
 
-    data.addons = vec![addon_a_v2.clone(), addon_b.clone()];
+    data.addons = vec![addon_a_v2, addon_b];
     let target = data
         .create_profile("Target", ProfileAvatarColor::Indigo, false)
         .unwrap();
@@ -383,7 +383,7 @@ fn clone_addons_supports_merge_and_replace_across_active_and_inactive() {
         .unwrap();
 
     data.switch_profile(&target.id).unwrap();
-    data.addons = vec![addon_a_v1.clone(), addon_c.clone()];
+    data.addons = vec![addon_a_v1, addon_c];
     data.switch_profile(&main_id).unwrap();
 
     assert!(
