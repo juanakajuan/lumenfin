@@ -106,14 +106,7 @@ pub(super) fn fetch_meta_from_addons(
     kind: &str,
     id: &str,
 ) -> Result<Meta, String> {
-    let mut result = Err("No metadata provider for this title.".into());
-    for a in addons.iter().filter(|a| a.supports("meta", kind, id)) {
-        result = a.meta(kind, id);
-        if result.is_ok() {
-            break;
-        }
-    }
-    result
+    addon::fetch_meta_from_addons(addons, kind, id)
 }
 
 pub(super) fn auto_prefetch_details_video(meta: &Meta) -> Option<String> {

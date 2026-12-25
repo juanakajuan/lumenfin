@@ -1041,14 +1041,16 @@ fn spotlight_backdrop_url(item: &Meta) -> Option<&String> {
     item.background.as_ref().or(item.poster.as_ref())
 }
 
+pub(crate) fn select_spotlight_shelf(shelves: &[crate::Shelf]) -> Option<&crate::Shelf> {
+    shelves.iter().find(|s| !s.items.is_empty())
+}
+
 impl Session {
-    fn spotlight_items_slice(&self) -> &[Meta] {
+    pub(crate) fn spotlight_items_slice(&self) -> &[Meta] {
         if self.screen.page != Page::Board || !self.data.show_spotlight {
             return &[];
         }
-        self.screen
-            .shelves
-            .first()
+        select_spotlight_shelf(&self.screen.shelves)
             .map(|s| {
                 let len = s.items.len().min(SPOTLIGHT_MAX_ITEMS);
                 &s.items[..len]
@@ -2265,5 +2267,77 @@ mod tests {
         );
         let owned_reaped = state.reap_resources(t1 + SPOTLIGHT_FADE_DURATION);
         assert_eq!(owned_reaped.len(), 1);
+    }
+
+    #[test]
+    fn select_spotlight_shelf_falls_back_when_first_shelf_loading_or_errored() {
+        use super::select_spotlight_shelf;
+        use crate::{
+            Shelf,
+            addon::{Catalog, Meta},
+        };
+
+        let make_shelf = |id: &str, loading: bool, error: Option<&str>, items: Vec<Meta>| Shelf {
+            addon: 0,
+            catalog: Catalog {
+                id: id.into(),
+                kind: "movie".into(),
+                name: id.into(),
+                genres: vec![],
+                search: false,
+                required: vec![],
+                paginate: false,
+            },
+            items,
+            error: error.map(str::to_owned),
+            loading,
+            more: false,
+        };
+
+        let m0 = Meta {
+            id: "tt0".into(),
+            kind: "movie".into(),
+            name: "Primary".into(),
+            ..Default::default()
+        };
+        let m1 = Meta {
+            id: "tt1".into(),
+            kind: "movie".into(),
+            name: "Fallback".into(),
+            ..Default::default()
+        };
+
+        let loading_first = vec![
+            make_shelf("c0", true, None, vec![]),
+            make_shelf("c1", false, None, vec![m1.clone()]),
+        ];
+        assert_eq!(
+            select_spotlight_shelf(&loading_first).map(|s| s.catalog.id.as_str()),
+            Some("c1")
+        );
+
+        let errored_first = vec![
+            make_shelf("c0", false, Some("Add-on timed out"), vec![]),
+            make_shelf("c1", false, None, vec![m1.clone()]),
+        ];
+        assert_eq!(
+            select_spotlight_shelf(&errored_first).map(|s| s.catalog.id.as_str()),
+            Some("c1")
+        );
+
+        let both_loaded = vec![
+            make_shelf("c0", false, None, vec![m0]),
+            make_shelf("c1", false, None, vec![m1]),
+        ];
+        assert_eq!(
+            select_spotlight_shelf(&both_loaded).map(|s| s.catalog.id.as_str()),
+            Some("c0")
+        );
+
+        let all_empty = vec![
+            make_shelf("c0", true, None, vec![]),
+            make_shelf("c1", false, Some("err"), vec![]),
+        ];
+        assert!(select_spotlight_shelf(&all_empty).is_none());
     }
 }

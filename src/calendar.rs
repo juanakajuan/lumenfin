@@ -12,7 +12,7 @@ use std::{
 };
 
 const MAX_SERIES_FETCH: usize = 40;
-const FETCH_WORKERS: usize = 4;
+const FETCH_WORKERS: usize = 16;
 
 #[derive(Clone, Default)]
 pub struct CalendarFetchReport {
@@ -242,11 +242,8 @@ pub fn send_desktop_notification(summary: &str, body: &str) {
 }
 
 fn fetch_series_meta(addons: &[Addon], kind: &str, id: &str) -> Option<Meta> {
-    addons
-        .iter()
-        .filter(|addon| addon.supports("meta", kind, id))
-        .find_map(|addon| addon.meta(kind, id).ok())
-        .filter(|meta| meta.kind == kind && meta.id == id)
+    crate::addon::fetch_meta_matching(addons, kind, id, |meta| meta.kind == kind && meta.id == id)
+        .ok()
 }
 
 pub fn fetch_library_series_metas_report(

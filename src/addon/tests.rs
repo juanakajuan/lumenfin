@@ -581,3 +581,240 @@ fn parses_app_extras_certification_fallback() {
     .unwrap();
     assert_eq!(top_level_wins.certification.as_deref(), Some("PG-13"));
 }
+
+#[test]
+fn addon_fetch_reuses_keep_alive_after_non_2xx_error_body() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
+
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = server.local_addr().unwrap();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let handled = Arc::new(AtomicUsize::new(0));
+    let accepts_srv = Arc::clone(&accepts);
+    let handled_srv = Arc::clone(&handled);
+
+    let serve = std::thread::spawn(move || {
+        while handled_srv.load(Ordering::Acquire) < 11 {
+            let (mut conn, _) = server.accept().unwrap();
+            accepts_srv.fetch_add(1, Ordering::AcqRel);
+            let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            loop {
+                let mut req_line = String::new();
+                match reader.read_line(&mut req_line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                loop {
+                    let mut hdr = String::new();
+                    match reader.read_line(&mut hdr) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) if hdr == "\r\n" || hdr == "\n" => break,
+                        Ok(_) => {}
+                    }
+                }
+                let count = handled_srv.fetch_add(1, Ordering::AcqRel) + 1;
+                if req_line.contains("manifest.json") {
+                    let body = json!({
+                        "id": "ka.test",
+                        "name": "KeepAlive Test",
+                        "resources": [{"name": "meta", "types": ["movie"], "idPrefixes": ["tt"]}],
+                        "types": ["movie"],
+                        "catalogs": []
+                    })
+                    .to_string();
+                    write!(
+                        conn,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                } else if req_line.contains("tt404") {
+                    let body = r#"{"error":"not found"}"#;
+                    write!(
+                        conn,
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                } else {
+                    let body = json!({
+                        "meta": {"id": "tt200", "type": "movie", "name": "Found Movie"}
+                    })
+                    .to_string();
+                    write!(
+                        conn,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                }
+                let _ = conn.flush();
+                if count >= 11 {
+                    return;
+                }
+            }
+        }
+    });
+
+    let addon = Addon::install(&format!("http://{addr}/manifest.json")).unwrap();
+    for _ in 0..5 {
+        assert!(addon.meta("movie", "tt404").is_err());
+        assert!(!super::client::is_addon_deprioritized(&addon.url, "meta"));
+        assert!(!super::client::is_addon_in_failure_cooldown(
+            &addon.url, "meta"
+        ));
+        let meta = addon.meta("movie", "tt200").unwrap();
+        assert_eq!(meta.name, "Found Movie");
+    }
+    serve.join().unwrap();
+    assert_eq!(accepts.load(Ordering::Acquire), 1);
+}
+
+#[test]
+fn hedged_meta_preserves_primary_when_fast_and_falls_back_when_stalled() {
+    use super::client::fetch_meta_matching_with_hedge_delay;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::{Duration, Instant};
+
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = server.local_addr().unwrap();
+    let fast_primary_hits = Arc::new(AtomicUsize::new(0));
+    let fast_secondary_hits = Arc::new(AtomicUsize::new(0));
+    let slow_primary_hits = Arc::new(AtomicUsize::new(0));
+    let healthy_secondary_hits = Arc::new(AtomicUsize::new(0));
+
+    let fp = Arc::clone(&fast_primary_hits);
+    let fs = Arc::clone(&fast_secondary_hits);
+    let sp = Arc::clone(&slow_primary_hits);
+    let hs = Arc::clone(&healthy_secondary_hits);
+
+    std::thread::spawn(move || {
+        while let Ok((mut conn, _)) = server.accept() {
+            let fp = Arc::clone(&fp);
+            let fs = Arc::clone(&fs);
+            let sp = Arc::clone(&sp);
+            let hs = Arc::clone(&hs);
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(conn.try_clone().unwrap());
+                let mut req_line = String::new();
+                if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                    return;
+                }
+                for line in reader.lines() {
+                    if line.unwrap_or_default().is_empty() {
+                        break;
+                    }
+                }
+                let (status, body) = if req_line.contains("/fast-p/meta/") {
+                    fp.fetch_add(1, Ordering::AcqRel);
+                    (
+                        "200 OK",
+                        json!({"meta": {"id": "tt1", "type": "movie", "name": "From Fast Primary"}})
+                            .to_string(),
+                    )
+                } else if req_line.contains("/fast-s/meta/") {
+                    fs.fetch_add(1, Ordering::AcqRel);
+                    (
+                        "200 OK",
+                        json!({"meta": {"id": "tt1", "type": "movie", "name": "From Fast Secondary"}})
+                            .to_string(),
+                    )
+                } else if req_line.contains("/slow-p/meta/") {
+                    sp.fetch_add(1, Ordering::AcqRel);
+                    std::thread::sleep(Duration::from_millis(350));
+                    ("504 Gateway Timeout", r#"{"error":"timeout"}"#.to_owned())
+                } else if req_line.contains("/healthy-s/meta/") {
+                    hs.fetch_add(1, Ordering::AcqRel);
+                    (
+                        "200 OK",
+                        json!({"meta": {"id": "tt2", "type": "movie", "name": "From Healthy Fallback"}})
+                            .to_string(),
+                    )
+                } else {
+                    ("404 Not Found", "{}".to_owned())
+                };
+                let _ = write!(
+                    conn,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+
+    let make_addon = |path: &str, name: &str| Addon {
+        name: name.into(),
+        url: Url::parse(&format!("http://{addr}/{path}/manifest.json")).unwrap(),
+        version: None,
+        description: None,
+        logo: None,
+        types: vec!["movie".into()],
+        configurable: false,
+        catalogs: vec![],
+        resources: vec![super::Resource {
+            name: "meta".into(),
+            types: vec!["movie".into()],
+            prefixes: vec!["tt".into()],
+        }],
+    };
+
+    let fast_pair = vec![
+        make_addon("fast-p", "Fast Primary"),
+        make_addon("fast-s", "Fast Secondary"),
+    ];
+    let meta = fetch_meta_matching_with_hedge_delay(
+        &fast_pair,
+        "movie",
+        "tt1",
+        Duration::from_millis(120),
+        |_| true,
+    )
+    .unwrap();
+    assert_eq!(meta.name, "From Fast Primary");
+    assert_eq!(fast_primary_hits.load(Ordering::Acquire), 1);
+    assert_eq!(fast_secondary_hits.load(Ordering::Acquire), 0);
+
+    let degraded_pair = vec![
+        make_addon("slow-p", "Slow Primary"),
+        make_addon("healthy-s", "Healthy Secondary"),
+    ];
+    let started = Instant::now();
+    let first = fetch_meta_matching_with_hedge_delay(
+        &degraded_pair,
+        "movie",
+        "tt2",
+        Duration::from_millis(40),
+        |_| true,
+    )
+    .unwrap();
+    assert_eq!(first.name, "From Healthy Fallback");
+    assert!(started.elapsed() < Duration::from_millis(250));
+    assert!(super::client::is_addon_deprioritized(
+        &degraded_pair[0].url,
+        "meta"
+    ));
+    assert!(!super::client::is_addon_deprioritized(
+        &degraded_pair[0].url,
+        "catalog"
+    ));
+
+    let second = fetch_meta_matching_with_hedge_delay(
+        &degraded_pair,
+        "movie",
+        "tt2",
+        Duration::from_millis(40),
+        |_| true,
+    )
+    .unwrap();
+    assert_eq!(second.name, "From Healthy Fallback");
+    assert_eq!(slow_primary_hits.load(Ordering::Acquire), 1);
+    assert_eq!(healthy_secondary_hits.load(Ordering::Acquire), 2);
+}

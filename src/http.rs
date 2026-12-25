@@ -1,7 +1,7 @@
-use reqwest::blocking::Client;
+use reqwest::blocking::{Client, Response};
 use serde_json::Value;
 use std::{
-    io::Read,
+    io::{self, Read},
     net::IpAddr,
     sync::{
         Mutex,
@@ -15,6 +15,7 @@ use url::{Host, Url};
 pub const USER_AGENT: &str = "Lumenfin/0.1";
 const MAX_REDIRECTS: usize = 5;
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_DRAIN_ERROR_BYTES: u64 = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadBoundedError {
@@ -165,9 +166,23 @@ pub fn read_bounded_bytes(reader: impl Read, max_bytes: u64) -> Result<Vec<u8>, 
     Ok(buf)
 }
 
+pub fn drain_error_response(response: Response) {
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_DRAIN_ERROR_BYTES)
+    {
+        return;
+    }
+    let _ = io::copy(
+        &mut response.take(MAX_DRAIN_ERROR_BYTES.saturating_add(1)),
+        &mut io::sink(),
+    );
+}
+
 pub fn get_json(client: &Client, url: &Url, max_bytes: u64) -> Option<Value> {
     let response = client.get(url.clone()).send().ok()?;
     if !response.status().is_success() {
+        drain_error_response(response);
         return None;
     }
     let buf = read_bounded_bytes(response, max_bytes).ok()?;
@@ -183,6 +198,7 @@ pub fn post_json(client: &Client, url: &Url, body: &Value, max_bytes: u64) -> Op
         .send()
         .ok()?;
     if !response.status().is_success() {
+        drain_error_response(response);
         return None;
     }
     let buf = read_bounded_bytes(response, max_bytes).ok()?;
@@ -297,5 +313,81 @@ mod tests {
         assert_eq!(doubled, expected);
         assert!(parallel_map_bounded::<usize, usize>(&[], 4, |&n| n).is_empty());
         assert_eq!(parallel_map_bounded(&[7], 4, |&n| n + 1), vec![8]);
+    }
+
+    #[test]
+    fn get_json_reuses_keep_alive_connection_after_non_2xx_response() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            sync::{Arc, atomic::AtomicUsize},
+        };
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let handled = Arc::new(AtomicUsize::new(0));
+        let accepts_srv = Arc::clone(&accepts);
+        let handled_srv = Arc::clone(&handled);
+
+        let serve = thread::spawn(move || {
+            server.set_nonblocking(false).unwrap();
+            while handled_srv.load(Ordering::Acquire) < 12 {
+                let (mut conn, _) = server.accept().unwrap();
+                accepts_srv.fetch_add(1, Ordering::AcqRel);
+                let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut reader = BufReader::new(conn.try_clone().unwrap());
+                loop {
+                    let mut req_line = String::new();
+                    match reader.read_line(&mut req_line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    loop {
+                        let mut hdr = String::new();
+                        match reader.read_line(&mut hdr) {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) if hdr == "\r\n" || hdr == "\n" => break,
+                            Ok(_) => {}
+                        }
+                    }
+                    let count = handled_srv.fetch_add(1, Ordering::AcqRel) + 1;
+                    if req_line.contains("/missing") {
+                        let body = r#"{"error":"not found"}"#;
+                        write!(
+                            conn,
+                            "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .unwrap();
+                    } else {
+                        let body = r#"{"ok":true}"#;
+                        write!(
+                            conn,
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .unwrap();
+                    }
+                    let _ = conn.flush();
+                    if count >= 12 {
+                        return;
+                    }
+                }
+            }
+        });
+
+        let client = external(Duration::from_secs(5)).unwrap();
+        let missing = Url::parse(&format!("http://{addr}/missing")).unwrap();
+        let ok = Url::parse(&format!("http://{addr}/ok")).unwrap();
+        for _ in 0..6 {
+            assert!(get_json(&client, &missing, 1024).is_none());
+            assert_eq!(
+                get_json(&client, &ok, 1024).and_then(|v| v["ok"].as_bool()),
+                Some(true)
+            );
+        }
+        serve.join().unwrap();
+        assert_eq!(accepts.load(Ordering::Acquire), 1);
     }
 }

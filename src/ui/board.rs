@@ -1,7 +1,7 @@
 use crate::{
     CINEMA, ContinueWatchingDismissScope, Page, Session, SettingsSection,
     addon::Meta,
-    ui::{GridLayout, components::*, icons, spotlight::SPOTLIGHT_MAX_ITEMS, theme::*},
+    ui::{GridLayout, components::*, icons, theme::*},
 };
 use gpui::{prelude::*, *};
 use std::collections::HashSet;
@@ -114,24 +114,16 @@ impl Session {
             .flex()
             .flex_col();
 
-        let spotlight_items: Vec<Meta> = if self.data.show_spotlight {
-            self.screen
-                .shelves
-                .first()
-                .map(|s| s.items.iter().take(SPOTLIGHT_MAX_ITEMS).cloned().collect())
-                .unwrap_or_default()
-        } else {
-            vec![]
-        };
+        let spotlight_items: Vec<Meta> = self.spotlight_items_slice().to_vec();
 
-        let first_loading = self.data.show_spotlight
-            && (self.screen.shelves.first().is_some_and(|s| s.loading)
+        let any_shelf_loading = self.data.show_spotlight
+            && (self.screen.shelves.iter().any(|s| s.loading)
                 || (self.screen.shelves.is_empty() && self.installing));
 
         let has_spotlight = if !spotlight_items.is_empty() {
             scroll = scroll.child(self.render_spotlight_hero(&spotlight_items, hero_width, cx));
             true
-        } else if first_loading {
+        } else if any_shelf_loading {
             scroll = scroll.child(self.render_spotlight_skeleton());
             true
         } else {

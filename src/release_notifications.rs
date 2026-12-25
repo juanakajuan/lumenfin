@@ -1,11 +1,12 @@
 use crate::{
-    addon::{Addon, Meta, Stream},
-    http::parallel_map_bounded,
+    addon::{Addon, Meta, Stream, is_addon_in_failure_cooldown},
     media_id::contains_ascii_ignore_case,
     store::{Entry, library_key},
 };
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashSet, VecDeque},
+    sync::{Condvar, Mutex},
+    thread,
     time::Duration,
 };
 
@@ -13,7 +14,8 @@ pub const MAX_RELEASE_CHECKS: usize = 20;
 pub const RELEASE_POLL_INTERVAL: Duration = Duration::from_secs(30 * 60);
 pub const RELEASE_STARTUP_DELAY: Duration = Duration::from_secs(10);
 
-const RELEASE_CHECK_WORKERS: usize = 4;
+const RELEASE_CHECK_WORKERS: usize = 24;
+const MAX_IN_FLIGHT_PER_ADDON: usize = 4;
 
 #[derive(Clone, Debug)]
 pub struct ReleaseTarget {
@@ -45,25 +47,34 @@ pub fn is_movie_release_candidate(meta: &Meta) -> bool {
     meta.is_movie_candidate()
 }
 
-pub fn select_release_check_addons<'a>(
-    addons: &'a [Addon],
-    kind: &str,
-    video_id: &str,
-) -> Vec<&'a Addon> {
-    let capable: Vec<&'a Addon> = addons
+fn select_release_check_addon_indices(addons: &[Addon], kind: &str, video_id: &str) -> Vec<usize> {
+    let capable: Vec<usize> = addons
         .iter()
-        .filter(|addon| addon.supports("stream", kind, video_id))
+        .enumerate()
+        .filter_map(|(idx, addon)| addon.supports("stream", kind, video_id).then_some(idx))
         .collect();
-    let aiostreams: Vec<&'a Addon> = capable
+    let aiostreams: Vec<usize> = capable
         .iter()
         .copied()
-        .filter(|addon| addon.is_aiostreams())
+        .filter(|&idx| addons[idx].is_aiostreams())
         .collect();
     if !aiostreams.is_empty() {
         aiostreams
     } else {
         capable
     }
+}
+
+#[cfg(test)]
+pub fn select_release_check_addons<'a>(
+    addons: &'a [Addon],
+    kind: &str,
+    video_id: &str,
+) -> Vec<&'a Addon> {
+    select_release_check_addon_indices(addons, kind, video_id)
+        .into_iter()
+        .map(|idx| &addons[idx])
+        .collect()
 }
 
 pub fn collect_pending_release_targets(
@@ -230,6 +241,44 @@ pub fn notification_text(available: &[ReleaseAvailability]) -> Option<(String, S
     }
 }
 
+#[derive(Clone, Copy)]
+struct ReleaseFetchTask {
+    target_idx: usize,
+    slot_idx: usize,
+    addon_idx: usize,
+}
+
+struct ReleaseSchedulerState {
+    pending: VecDeque<ReleaseFetchTask>,
+    in_flight_per_addon: Vec<usize>,
+}
+
+struct InFlightGuard<'a> {
+    scheduler: &'a (Mutex<ReleaseSchedulerState>, Condvar),
+    addon_idx: usize,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        let (lock, cvar) = self.scheduler;
+        if let Ok(mut state) = lock.lock() {
+            state.in_flight_per_addon[self.addon_idx] =
+                state.in_flight_per_addon[self.addon_idx].saturating_sub(1);
+            cvar.notify_all();
+        }
+    }
+}
+
+fn target_has_other_healthy_addon(
+    selected_for_target: &[usize],
+    addon_idx: usize,
+    addons: &[Addon],
+) -> bool {
+    selected_for_target.iter().any(|&other| {
+        other != addon_idx && !is_addon_in_failure_cooldown(&addons[other].url, "stream")
+    })
+}
+
 pub fn check_release_availability(
     targets: Vec<ReleaseTarget>,
     addons: &[Addon],
@@ -246,34 +295,140 @@ pub fn check_release_availability(
         };
     }
 
-    let outcomes = parallel_map_bounded(&targets, RELEASE_CHECK_WORKERS, |target| {
-        let selected = select_release_check_addons(addons, &target.meta.kind, &target.video_id);
-        if selected.is_empty() {
-            return Err(());
+    let selected_by_target: Vec<Vec<usize>> = targets
+        .iter()
+        .map(|target| {
+            select_release_check_addon_indices(addons, &target.meta.kind, &target.video_id)
+        })
+        .collect();
+
+    let mut pending = VecDeque::new();
+    let mut slot_results: Vec<Vec<Mutex<Option<Vec<Stream>>>>> =
+        Vec::with_capacity(targets.len());
+    for (target_idx, selected) in selected_by_target.iter().enumerate() {
+        let mut target_slots = Vec::with_capacity(selected.len());
+        for (slot_idx, &addon_idx) in selected.iter().enumerate() {
+            target_slots.push(Mutex::new(None));
+            pending.push_back(ReleaseFetchTask {
+                target_idx,
+                slot_idx,
+                addon_idx,
+            });
         }
-        let mut batches = Vec::new();
-        let mut succeeded = 0usize;
-        for addon in selected {
-            if let Ok(streams) = addon.streams(&target.meta.kind, &target.video_id) {
-                succeeded += 1;
-                batches.push((addon.name.clone(), streams));
+        slot_results.push(target_slots);
+    }
+
+    let total_tasks = pending.len();
+    if total_tasks > 0 {
+        let worker_count = total_tasks.min(RELEASE_CHECK_WORKERS);
+        let scheduler = (
+            Mutex::new(ReleaseSchedulerState {
+                pending,
+                in_flight_per_addon: vec![0; addons.len()],
+            }),
+            Condvar::new(),
+        );
+
+        thread::scope(|scope| {
+            for _ in 0..worker_count {
+                let scheduler = &scheduler;
+                let targets = &targets;
+                let selected_by_target = &selected_by_target;
+                let slot_results = &slot_results;
+                scope.spawn(move || {
+                    loop {
+                        let next_task = {
+                            let (lock, cvar) = scheduler;
+                            let Ok(mut state) = lock.lock() else {
+                                break;
+                            };
+                            loop {
+                                let mut picked = None;
+                                let mut idx = 0usize;
+                                while idx < state.pending.len() {
+                                    let task = state.pending[idx];
+                                    if is_addon_in_failure_cooldown(
+                                        &addons[task.addon_idx].url,
+                                        "stream",
+                                    ) && target_has_other_healthy_addon(
+                                            &selected_by_target[task.target_idx],
+                                            task.addon_idx,
+                                            addons,
+                                        )
+                                    {
+                                        state.pending.remove(idx);
+                                        continue;
+                                    }
+                                    if state.in_flight_per_addon[task.addon_idx]
+                                        < MAX_IN_FLIGHT_PER_ADDON
+                                    {
+                                        state.pending.remove(idx);
+                                        state.in_flight_per_addon[task.addon_idx] += 1;
+                                        picked = Some(task);
+                                        break;
+                                    }
+                                    idx += 1;
+                                }
+                                if picked.is_some() || state.pending.is_empty() {
+                                    break picked;
+                                }
+                                let Ok(guard) = cvar.wait(state) else {
+                                    break None;
+                                };
+                                state = guard;
+                            }
+                        };
+
+                        let Some(task) = next_task else {
+                            break;
+                        };
+                        let _guard = InFlightGuard {
+                            scheduler,
+                            addon_idx: task.addon_idx,
+                        };
+                        let target = &targets[task.target_idx];
+                        let addon = &addons[task.addon_idx];
+                        if let Ok(streams) =
+                            addon.streams_for_release_check(&target.meta.kind, &target.video_id)
+                            && let Ok(mut slot) = slot_results[task.target_idx][task.slot_idx].lock()
+                        {
+                            *slot = Some(streams);
+                        }
+                    }
+                });
             }
-        }
-        if succeeded == 0 {
-            return Err(());
-        }
-        Ok(evaluate_release_streams(target, &batches))
-    });
+        });
+    }
 
     let mut available = Vec::new();
     let mut failed = 0usize;
-    for outcome in outcomes {
-        match outcome {
-            Ok(Some(item)) => available.push(item),
-            Ok(None) => {}
-            Err(()) => failed += 1,
+    for (target_idx, target) in targets.iter().enumerate() {
+        let selected = &selected_by_target[target_idx];
+        if selected.is_empty() {
+            failed += 1;
+            continue;
+        }
+        let mut batches = Vec::new();
+        let mut succeeded = 0usize;
+        for (slot_idx, &addon_idx) in selected.iter().enumerate() {
+            let streams = slot_results[target_idx][slot_idx]
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.take());
+            if let Some(streams) = streams {
+                succeeded += 1;
+                batches.push((addons[addon_idx].name.clone(), streams));
+            }
+        }
+        if succeeded == 0 {
+            failed += 1;
+            continue;
+        }
+        if let Some(item) = evaluate_release_streams(target, &batches) {
+            available.push(item);
         }
     }
+
     ReleaseCheckReport {
         available,
         checked,
@@ -664,5 +819,81 @@ mod tests {
         assert_eq!(avail.torbox_count, 1);
         assert_eq!(avail.best_quality.as_deref(), Some("4K"));
         assert_eq!(avail.addon_names, vec!["AIOStreams"]);
+    }
+
+    #[test]
+    fn flattens_release_checks_and_skips_failed_addon_after_cooldown() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let bad_hits = Arc::new(AtomicUsize::new(0));
+        let good_hits = Arc::new(AtomicUsize::new(0));
+        let bad_srv = Arc::clone(&bad_hits);
+        let good_srv = Arc::clone(&good_hits);
+
+        thread::spawn(move || {
+            while let Ok((mut conn, _)) = server.accept() {
+                let bad_srv = Arc::clone(&bad_srv);
+                let good_srv = Arc::clone(&good_srv);
+                thread::spawn(move || {
+                    let mut reader = BufReader::new(conn.try_clone().unwrap());
+                    let mut req_line = String::new();
+                    if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    for line in reader.lines() {
+                        if line.unwrap_or_default().is_empty() {
+                            break;
+                        }
+                    }
+                    let (status, body) = if req_line.contains("/bad/stream/") {
+                        bad_srv.fetch_add(1, Ordering::AcqRel);
+                        thread::sleep(Duration::from_millis(120));
+                        ("504 Gateway Timeout", r#"{"error":"timeout"}"#.to_owned())
+                    } else {
+                        good_srv.fetch_add(1, Ordering::AcqRel);
+                        thread::sleep(Duration::from_millis(15));
+                        (
+                            "200 OK",
+                            json!({
+                                "streams": [{
+                                    "name": "1080p WEB-DL",
+                                    "url": "https://cdn.example/movie.mkv"
+                                }]
+                            })
+                            .to_string(),
+                        )
+                    };
+                    let _ = write!(
+                        conn,
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                });
+            }
+        });
+
+        let addons = vec![
+            sample_stream_addon("Bad Addon", &format!("http://{addr}/bad/manifest.json")),
+            sample_stream_addon("Good One", &format!("http://{addr}/good1/manifest.json")),
+            sample_stream_addon("Good Two", &format!("http://{addr}/good2/manifest.json")),
+        ];
+        let targets: Vec<ReleaseTarget> = (0..10)
+            .map(|i| {
+                let movie = sample_movie(&format!("tt8800{i:02}"), &format!("Movie {i:02}"));
+                ReleaseTarget {
+                    key: library_key(&movie.kind, &movie.id),
+                    video_id: movie.video_id().to_owned(),
+                    meta: movie,
+                }
+            })
+            .collect();
+
+        let report = check_release_availability(targets, &addons);
+        assert_eq!(report.checked, 10);
+        assert_eq!(report.failed, 0);
+        assert_eq!(report.available.len(), 10);
+        assert_eq!(report.available[0].addon_names, vec!["Good One", "Good Two"]);
+        assert_eq!(good_hits.load(Ordering::Acquire), 20);
+        assert!(bad_hits.load(Ordering::Acquire) <= MAX_IN_FLIGHT_PER_ADDON);
     }
 }

@@ -1,41 +1,309 @@
 use super::models::{Addon, Catalog, Meta, Resource, Stream, Subtitle, http, items, strings, text};
 use crate::{
-    http::{ReadBoundedError, is_loopback_url, read_bounded_bytes},
+    http::{ReadBoundedError, drain_error_response, is_loopback_url, read_bounded_bytes},
     media_id::contains_ascii_ignore_case,
 };
-use reqwest::blocking::Client;
+use reqwest::{StatusCode, blocking::Client};
 use serde_json::Value;
-use std::{sync::OnceLock, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{
+        Mutex, OnceLock,
+        mpsc::{self, RecvTimeoutError},
+    },
+    thread,
+    time::{Duration, Instant},
+};
 use url::Url;
 
-pub(super) fn fetch(url: &Url) -> Result<Value, String> {
+const METADATA_REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
+const STREAM_REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
+const RELEASE_STREAM_TIMEOUT: Duration = Duration::from_secs(15);
+const META_HEDGE_DELAY: Duration = Duration::from_millis(350);
+const ADDON_FAILURE_COOLDOWN: Duration = Duration::from_secs(45);
+const ADDON_SLOW_BYPASS_COOLDOWN: Duration = Duration::from_secs(30);
+const MAX_HEALTH_ENTRIES: usize = 128;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CooldownKind {
+    Failed,
+    SlowBypass,
+}
+
+#[derive(Clone, Copy)]
+struct AddonCooldown {
+    until: Instant,
+    kind: CooldownKind,
+}
+
+fn addon_health_map() -> &'static Mutex<HashMap<(String, &'static str), AddonCooldown>> {
+    static HEALTH: OnceLock<Mutex<HashMap<(String, &'static str), AddonCooldown>>> = OnceLock::new();
+    HEALTH.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn active_cooldown(url: &Url, resource: &'static str) -> Option<CooldownKind> {
+    let now = Instant::now();
+    let mut guard = addon_health_map().lock().ok()?;
+    let key = (url.as_str().to_owned(), resource);
+    match guard.get(&key).copied() {
+        Some(entry) if entry.until > now => Some(entry.kind),
+        Some(_) => {
+            guard.remove(&key);
+            None
+        }
+        None => None,
+    }
+}
+
+pub(crate) fn is_addon_deprioritized(url: &Url, resource: &'static str) -> bool {
+    active_cooldown(url, resource).is_some()
+}
+
+pub(crate) fn is_addon_in_failure_cooldown(url: &Url, resource: &'static str) -> bool {
+    active_cooldown(url, resource) == Some(CooldownKind::Failed)
+}
+
+fn record_addon_cooldown(
+    url: &Url,
+    resource: &'static str,
+    kind: CooldownKind,
+    duration: Duration,
+) {
+    let Ok(mut guard) = addon_health_map().lock() else {
+        return;
+    };
+    let now = Instant::now();
+    if guard.len() >= MAX_HEALTH_ENTRIES {
+        guard.retain(|_, entry| entry.until > now);
+    }
+    let Some(until) = now.checked_add(duration) else {
+        return;
+    };
+    let key = (url.as_str().to_owned(), resource);
+    let keep_existing = guard.get(&key).is_some_and(|existing| {
+        existing.until > now
+            && ((existing.kind == CooldownKind::Failed && kind == CooldownKind::SlowBypass)
+                || (existing.kind == kind && existing.until >= until))
+    });
+    if !keep_existing {
+        guard.insert(key, AddonCooldown { until, kind });
+    }
+}
+
+fn record_addon_success(url: &Url, resource: &'static str, elapsed: Duration) {
+    let Ok(mut guard) = addon_health_map().lock() else {
+        return;
+    };
+    let key = (url.as_str().to_owned(), resource);
+    let should_remove = guard.get(&key).is_some_and(|entry| match entry.kind {
+        CooldownKind::Failed => true,
+        CooldownKind::SlowBypass => elapsed < META_HEDGE_DELAY,
+    });
+    if should_remove {
+        guard.remove(&key);
+    }
+}
+
+fn shared_client() -> Result<&'static Client, String> {
     static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
-    let client = CLIENT
+    CLIENT
         .get_or_init(|| {
-            crate::http::external(Duration::from_secs(90))
+            crate::http::external(STREAM_REQUEST_TIMEOUT)
                 .map_err(|_| "Cannot start HTTP client".to_owned())
         })
         .as_ref()
-        .map_err(Clone::clone)?;
-    let response = client.get(url.clone()).send().map_err(|e| {
-        if e.is_timeout() {
-            "Add-on timed out"
-        } else {
-            "Cannot reach add-on"
-        }
-    })?;
+        .map_err(Clone::clone)
+}
+
+fn fetch_with_timeout(
+    url: &Url,
+    timeout: Duration,
+    health_key: Option<(&Url, &'static str)>,
+) -> Result<Value, String> {
+    let client = shared_client()?;
+    let started = Instant::now();
+    let response = client
+        .get(url.clone())
+        .timeout(timeout)
+        .send()
+        .map_err(|e| {
+            if let Some((addon_url, resource)) = health_key {
+                record_addon_cooldown(
+                    addon_url,
+                    resource,
+                    CooldownKind::Failed,
+                    ADDON_FAILURE_COOLDOWN,
+                );
+            }
+            if e.is_timeout() {
+                "Add-on timed out"
+            } else {
+                "Cannot reach add-on"
+            }
+        })?;
     if !response.status().is_success() {
-        return Err(format!(
-            "Add-on returned HTTP {}",
-            response.status().as_u16()
-        ));
+        let status = response.status();
+        drain_error_response(response);
+        if let Some((addon_url, resource)) = health_key
+            && (status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS)
+        {
+            record_addon_cooldown(
+                addon_url,
+                resource,
+                CooldownKind::Failed,
+                ADDON_FAILURE_COOLDOWN,
+            );
+        }
+        return Err(format!("Add-on returned HTTP {}", status.as_u16()));
     }
     const MAX: u64 = 16 * 1024 * 1024;
     let buf = read_bounded_bytes(response, MAX).map_err(|err| match err {
-        ReadBoundedError::Io => "Cannot read add-on response".to_owned(),
+        ReadBoundedError::Io => {
+            if let Some((addon_url, resource)) = health_key {
+                record_addon_cooldown(
+                    addon_url,
+                    resource,
+                    CooldownKind::Failed,
+                    ADDON_FAILURE_COOLDOWN,
+                );
+            }
+            "Cannot read add-on response".to_owned()
+        }
         ReadBoundedError::TooLarge => "Add-on response too large".to_owned(),
     })?;
-    serde_json::from_slice(&buf).map_err(|_| "Invalid add-on response".into())
+    let parsed = serde_json::from_slice(&buf).map_err(|_| "Invalid add-on response".to_owned())?;
+    if let Some((addon_url, resource)) = health_key {
+        record_addon_success(addon_url, resource, started.elapsed());
+    }
+    Ok(parsed)
+}
+
+pub(super) fn fetch(url: &Url) -> Result<Value, String> {
+    fetch_with_timeout(url, METADATA_REQUEST_TIMEOUT, None)
+}
+
+pub(super) fn fetch_meta_matching_with_hedge_delay(
+    addons: &[Addon],
+    kind: &str,
+    id: &str,
+    hedge_delay: Duration,
+    accept: impl Fn(&Meta) -> bool,
+) -> Result<Meta, String> {
+    let mut healthy = Vec::new();
+    let mut degraded = Vec::new();
+    for addon in addons.iter().filter(|a| a.supports("meta", kind, id)) {
+        if is_addon_deprioritized(&addon.url, "meta") {
+            degraded.push(addon.clone());
+        } else {
+            healthy.push(addon.clone());
+        }
+    }
+    healthy.extend(degraded);
+    let candidates = healthy;
+
+    if candidates.is_empty() {
+        return Err("No metadata provider for this title.".into());
+    }
+    if candidates.len() == 1 {
+        let meta = candidates[0].meta(kind, id)?;
+        return if accept(&meta) {
+            Ok(meta)
+        } else {
+            Err("Missing title details".into())
+        };
+    }
+
+    let (tx, rx) = mpsc::channel::<(usize, Result<Meta, String>)>();
+    let mut still_pending = vec![false; candidates.len()];
+    let mut launched = 0usize;
+    let mut completed = 0usize;
+    let mut last_err = Err("No metadata provider for this title.".into());
+
+    let spawn_candidate = |idx: usize, still_pending: &mut [bool]| {
+        still_pending[idx] = true;
+        let addon = candidates[idx].clone();
+        let kind = kind.to_owned();
+        let id = id.to_owned();
+        let tx = tx.clone();
+        thread::spawn(move || {
+            let result = addon.meta(&kind, &id);
+            let _ = tx.send((idx, result));
+        });
+    };
+
+    spawn_candidate(0, &mut still_pending);
+    launched += 1;
+    let mut next_hedge_at = Instant::now() + hedge_delay;
+
+    while completed < candidates.len() {
+        let received = if launched < candidates.len() {
+            let wait = next_hedge_at.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(wait) {
+                Ok(msg) => Some(msg),
+                Err(RecvTimeoutError::Timeout) => {
+                    spawn_candidate(launched, &mut still_pending);
+                    launched += 1;
+                    next_hedge_at = Instant::now() + hedge_delay;
+                    None
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match rx.recv() {
+                Ok(msg) => Some(msg),
+                Err(_) => break,
+            }
+        };
+
+        let Some((idx, res)) = received else {
+            continue;
+        };
+        still_pending[idx] = false;
+        completed += 1;
+
+        match res {
+            Ok(meta) if accept(&meta) => {
+                for (earlier, pending) in still_pending.iter().enumerate().take(idx) {
+                    if *pending {
+                        record_addon_cooldown(
+                            &candidates[earlier].url,
+                            "meta",
+                            CooldownKind::SlowBypass,
+                            ADDON_SLOW_BYPASS_COOLDOWN,
+                        );
+                    }
+                }
+                return Ok(meta);
+            }
+            Ok(_) => {
+                last_err = Err("Missing title details".into());
+            }
+            Err(err) => {
+                last_err = Err(err);
+            }
+        }
+
+        if completed == launched && launched < candidates.len() {
+            spawn_candidate(launched, &mut still_pending);
+            launched += 1;
+            next_hedge_at = Instant::now() + hedge_delay;
+        }
+    }
+
+    last_err
+}
+
+pub fn fetch_meta_matching(
+    addons: &[Addon],
+    kind: &str,
+    id: &str,
+    accept: impl Fn(&Meta) -> bool,
+) -> Result<Meta, String> {
+    fetch_meta_matching_with_hedge_delay(addons, kind, id, META_HEDGE_DELAY, accept)
+}
+
+pub fn fetch_meta_from_addons(addons: &[Addon], kind: &str, id: &str) -> Result<Meta, String> {
+    fetch_meta_matching(addons, kind, id, |_| true)
 }
 
 pub(super) fn manifest(input: &str) -> Result<Url, String> {
@@ -204,7 +472,12 @@ impl Addon {
         if skip > 0 {
             extra.push(("skip", &offset))
         }
-        let result = fetch(&self.endpoint("catalog", &c.kind, &c.id, &extra)?)?;
+        let endpoint = self.endpoint("catalog", &c.kind, &c.id, &extra)?;
+        let result = fetch_with_timeout(
+            &endpoint,
+            METADATA_REQUEST_TIMEOUT,
+            Some((&self.url, "catalog")),
+        )?;
         let metas = result["metas"]
             .as_array()
             .or_else(|| result["metasDetailed"].as_array())
@@ -216,12 +489,23 @@ impl Addon {
     }
 
     pub fn meta(&self, kind: &str, id: &str) -> Result<Meta, String> {
-        let result = fetch(&self.endpoint("meta", kind, id, &[])?)?;
+        let endpoint = self.endpoint("meta", kind, id, &[])?;
+        let result = fetch_with_timeout(
+            &endpoint,
+            METADATA_REQUEST_TIMEOUT,
+            Some((&self.url, "meta")),
+        )?;
         Meta::parse(&result["meta"], kind).ok_or_else(|| "Missing title details".into())
     }
 
-    pub fn streams(&self, kind: &str, id: &str) -> Result<Vec<Stream>, String> {
-        let result = fetch(&self.endpoint("stream", kind, id, &[])?)?;
+    fn fetch_streams_with_timeout(
+        &self,
+        kind: &str,
+        id: &str,
+        timeout: Duration,
+    ) -> Result<Vec<Stream>, String> {
+        let endpoint = self.endpoint("stream", kind, id, &[])?;
+        let result = fetch_with_timeout(&endpoint, timeout, Some((&self.url, "stream")))?;
         let entries = result["streams"].as_array().ok_or("Missing stream list")?;
         let streams: Vec<_> = entries.iter().filter_map(Stream::parse).collect();
         if !entries.is_empty() && streams.is_empty() {
@@ -230,8 +514,21 @@ impl Addon {
         Ok(streams)
     }
 
+    pub fn streams(&self, kind: &str, id: &str) -> Result<Vec<Stream>, String> {
+        self.fetch_streams_with_timeout(kind, id, STREAM_REQUEST_TIMEOUT)
+    }
+
+    pub fn streams_for_release_check(&self, kind: &str, id: &str) -> Result<Vec<Stream>, String> {
+        self.fetch_streams_with_timeout(kind, id, RELEASE_STREAM_TIMEOUT)
+    }
+
     pub fn subtitles(&self, kind: &str, id: &str) -> Result<Vec<Subtitle>, String> {
-        let result = fetch(&self.endpoint("subtitles", kind, id, &[])?)?;
+        let endpoint = self.endpoint("subtitles", kind, id, &[])?;
+        let result = fetch_with_timeout(
+            &endpoint,
+            METADATA_REQUEST_TIMEOUT,
+            Some((&self.url, "subtitles")),
+        )?;
         Ok(result["subtitles"]
             .as_array()
             .ok_or("Missing subtitle list")?
