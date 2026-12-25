@@ -143,6 +143,7 @@ impl Data {
         for payload in self.all_payloads_mut() {
             payload.migrate_legacy_library(migration_now_ms);
             payload.sanitize();
+            payload.normalize_history_metas();
         }
     }
 

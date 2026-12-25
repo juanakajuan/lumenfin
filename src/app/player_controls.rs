@@ -252,6 +252,7 @@ impl Session {
     pub fn shutdown_player(&mut self) {
         self.stop_playback();
         self.flush_volume_save();
+        self.flush_deferred_save();
         self.shutdown_native_video();
         if let Some(handle) = self.player_thread.take() {
             let deadline = Instant::now() + Duration::from_millis(500);
@@ -265,6 +266,15 @@ impl Session {
     }
 
     pub fn send_control(&self, control: player::Control) {
+        if matches!(
+            control,
+            player::Control::Seek(_)
+                | player::Control::SeekRelative(_)
+                | player::Control::SeekAbsolute(_)
+        ) {
+            self.playback_seek_pending_save
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         if let Some(tx) = &self.controls {
             let _ = tx.send(control);
         }

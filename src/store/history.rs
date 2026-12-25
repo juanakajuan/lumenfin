@@ -1,4 +1,7 @@
-use super::model::Data;
+use super::model::{
+    Data, library_key, meta_has_richer_fields, slim_history_meta_in_place, slim_history_meta_ref,
+    stores_meta, upsert_meta_into_map,
+};
 use crate::addon::{Addon, Meta, Stream, StreamSource, Video};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -259,6 +262,18 @@ impl WatchCompletionPolicy {
 }
 
 impl Entry {
+    pub(crate) fn should_keep_matching_video(&self, meta: &Meta) -> bool {
+        if !self.watched {
+            return true;
+        }
+        self.duration <= 0.0
+            && meta
+                .videos
+                .iter()
+                .find(|v| v.id == self.video_id)
+                .is_some_and(|v| v.runtime.is_some())
+    }
+
     pub fn is_series_episode(&self) -> bool {
         self.meta.kind == "series"
             || self
@@ -541,6 +556,7 @@ impl Data {
                     } else {
                         meta.id.clone()
                     };
+                    self.prune_saved_meta_if_orphaned(&meta.kind, &meta_id);
                     records.push(crate::sync::ProgressRecord {
                         kind: meta.kind.clone(),
                         meta_id,
@@ -587,6 +603,21 @@ impl Data {
             prev_times.max(entry.times_watched)
         };
         entry.update_watch_periods(previous);
+        if stores_meta(&entry.meta) {
+            let keep_video = entry.should_keep_matching_video(&entry.meta);
+            let key = library_key(&entry.meta.kind, &entry.meta.id);
+            let needs_upsert = match self.saved_metas.get(&key) {
+                None => true,
+                Some(existing) => meta_has_richer_fields(existing, &entry.meta),
+            };
+            if needs_upsert {
+                let slim = slim_history_meta_ref(&entry.meta, &entry.video_id, keep_video);
+                let full = std::mem::replace(&mut entry.meta, slim);
+                upsert_meta_into_map(&mut self.saved_metas, full);
+            } else {
+                slim_history_meta_in_place(&mut entry.meta, &entry.video_id, keep_video);
+            }
+        }
         self.history
             .retain(|old| old.meta.kind != entry.meta.kind || old.video_id != entry.video_id);
         self.history.insert(0, entry);

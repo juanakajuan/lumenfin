@@ -4,7 +4,7 @@ use super::{
     Session, apply_sync_pull, enrich_stored_meta, handle_sync_push, pull_requires_save,
     should_notify_for_receive,
 };
-use crate::{calendar, details_enrichment, downloads, engine, release_notifications, sync};
+use crate::{calendar, details_enrichment, downloads, engine, release_notifications, store, sync};
 use std::{sync::Arc, thread, time::Instant};
 
 impl Session {
@@ -225,10 +225,31 @@ impl Session {
                     if let Some(old) = self.data.saved_meta_mut(&kind, &id) {
                         old.videos = videos.clone();
                         updated_any = true;
+                    } else if let Some(base) = self
+                        .data
+                        .history
+                        .iter()
+                        .find(|entry| entry.meta.kind == kind && entry.meta.id == id)
+                        .map(|entry| entry.meta.clone())
+                    {
+                        let mut full = base;
+                        full.videos = videos.clone();
+                        self.data.upsert_saved_meta(full);
+                        updated_any = true;
                     }
                     for entry in &mut self.data.history {
                         if entry.meta.kind == kind && entry.meta.id == id {
-                            entry.meta.videos = videos.clone();
+                            let matched = videos.iter().find(|v| v.id == entry.video_id);
+                            let keep_video = !entry.watched
+                                || (entry.duration <= 0.0
+                                    && matched.is_some_and(|v| v.runtime.is_some()));
+                            if keep_video {
+                                if let Some(video) = matched {
+                                    entry.meta.videos = vec![store::slim_matching_video(video)];
+                                }
+                            } else {
+                                entry.meta.videos.clear();
+                            }
                             updated_any = true;
                         }
                     }
@@ -432,6 +453,7 @@ impl Session {
                 match result {
                     Ok(resp) => {
                         self.data.history.clear();
+                        self.data.prune_orphaned_saved_metas();
                         if let Some(acc) = &mut self.data.sync_account {
                             acc.last_synced_at_ms = chrono::Utc::now().timestamp_millis();
                         }
@@ -722,7 +744,7 @@ impl Session {
             }
             Message::HistoryMeta(meta) => {
                 if enrich_stored_meta(&mut self.data, &meta) {
-                    self.save();
+                    self.mark_deferred_save();
                 }
             }
             Message::Sources(g, provider, res) if g == self.streams_generation => {

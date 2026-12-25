@@ -240,10 +240,25 @@ impl Data {
         if self.release_notifications.contains(&key)
             || self.episode_notifications.contains(&key)
             || self.rating(kind, id).is_some()
+            || self
+                .history
+                .iter()
+                .any(|entry| entry.meta.kind == kind && entry.meta.id == id)
         {
             return;
         }
         self.saved_metas.remove(&key);
+    }
+
+    pub(crate) fn prune_orphaned_saved_metas(&mut self) {
+        let keys: Vec<(String, String)> = self
+            .saved_metas
+            .values()
+            .map(|meta| (meta.kind.clone(), meta.id.clone()))
+            .collect();
+        for (kind, id) in keys {
+            self.prune_saved_meta_if_orphaned(&kind, &id);
+        }
     }
 
     pub fn add_to_list(&mut self, list_id: &str, meta: Meta, now_ms: i64) -> bool {

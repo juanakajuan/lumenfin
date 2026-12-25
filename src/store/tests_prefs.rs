@@ -657,3 +657,45 @@ fn flattened_data_preserves_top_level_profile_json_schema() {
     assert_eq!(obj.get("ui_scale"), Some(&serde_json::json!(110)));
     assert_eq!(obj.get("nav_style"), Some(&serde_json::json!("Standard")));
 }
+
+#[test]
+fn flat_serde_round_trips_season_posters_and_inactive_profiles() {
+    use crate::addon::Meta;
+    use crate::profiles::ProfileAvatarColor;
+    use std::collections::BTreeMap;
+
+    let mut data = Data::default();
+    let mut season_posters = BTreeMap::new();
+    season_posters.insert(1, "https://img.example/s1.jpg".into());
+    season_posters.insert(2, "https://img.example/s2.jpg".into());
+    data.upsert_saved_meta(Meta {
+        id: "tt0903747".into(),
+        kind: "series".into(),
+        name: "Breaking Bad".into(),
+        season_posters: season_posters.clone(),
+        ..Default::default()
+    });
+    let guest = data
+        .create_profile("Guest", ProfileAvatarColor::Emerald, false)
+        .unwrap();
+
+    let encoded = serde_json::to_vec(&data).unwrap();
+    let decoded: Data = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(
+        decoded
+            .saved_meta("series", "tt0903747")
+            .map(|m| &m.season_posters),
+        Some(&season_posters)
+    );
+    assert!(decoded.profile_meta(&guest.id).is_some());
+
+    let raw: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+    let profiles = raw["profiles"].as_array().unwrap();
+    assert_eq!(profiles.len(), 2);
+    assert_eq!(profiles[0]["id"], "main");
+    assert!(profiles[0].get("meta").is_none());
+    assert!(profiles[0].get("payload").is_none());
+    assert_eq!(profiles[1]["name"], "Guest");
+    assert!(profiles[1].get("meta").is_none());
+    assert!(profiles[1].get("payload").is_some());
+}

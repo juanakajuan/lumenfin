@@ -207,7 +207,7 @@ pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T, pretty: bool) -> 
             .set_permissions(fs::Permissions::from_mode(0o600))?;
     }
     {
-        let mut writer = BufWriter::new(&mut tmp);
+        let mut writer = BufWriter::with_capacity(64 * 1024, &mut tmp);
         if pretty {
             serde_json::to_writer_pretty(&mut writer, value).map_err(io::Error::other)?;
         } else {

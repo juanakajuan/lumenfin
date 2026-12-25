@@ -331,7 +331,13 @@ impl Session {
         let mut missing_art = Vec::new();
         for &hist_idx in entry_indices {
             let entry = &self.data.history[hist_idx];
-            let (_, _, ep_thumb) = continue_watching_episode_info(&entry.meta, &entry.video_id);
+            let (_, _, mut ep_thumb) = continue_watching_episode_info(&entry.meta, &entry.video_id);
+            if ep_thumb.is_none()
+                && let Some(saved) = self.data.saved_meta(&entry.meta.kind, &entry.meta.id)
+            {
+                let (_, _, saved_thumb) = continue_watching_episode_info(saved, &entry.video_id);
+                ep_thumb = saved_thumb;
+            }
             if let Some(url) = self.next_art_to_request(&[
                 ep_thumb,
                 entry.meta.background.as_ref(),

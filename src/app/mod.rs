@@ -54,6 +54,7 @@ pub const APP_ID: &str = "lumenfin";
 pub const PLAYER_OVERLAY_IDLE_TIMEOUT: Duration = Duration::from_secs(3);
 pub const TOAST_AUTO_DISMISS: Duration = Duration::from_millis(3500);
 const VOLUME_SAVE_DEBOUNCE: Duration = Duration::from_millis(350);
+const DEFERRED_SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 const MAX_NAV_HISTORY: usize = 64;
 const UPDATE_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -167,6 +168,12 @@ pub struct Session {
     volume_save_dirty: bool,
     volume_save_gen: u64,
     volume_save_timer: Option<Task<()>>,
+    deferred_save_dirty: bool,
+    deferred_save_gen: u64,
+    deferred_save_timer: Option<Task<()>>,
+    last_playback_disk_save_at: Option<Instant>,
+    playback_disk_dirty: bool,
+    playback_seek_pending_save: AtomicBool,
     profile_saver: store::ProfileSaver,
     applied_window_bg: WindowBackgroundAppearance,
 }
@@ -353,6 +360,12 @@ impl Session {
             volume_save_dirty: false,
             volume_save_gen: 0,
             volume_save_timer: None,
+            deferred_save_dirty: false,
+            deferred_save_gen: 0,
+            deferred_save_timer: None,
+            last_playback_disk_save_at: None,
+            playback_disk_dirty: false,
+            playback_seek_pending_save: AtomicBool::new(false),
             profile_saver,
             applied_window_bg: WindowBackgroundAppearance::Blurred,
         };
@@ -379,6 +392,7 @@ impl Session {
                 if this
                     .update(cx, |s, cx| {
                         let vol_gen_before = s.volume_save_gen;
+                        let deferred_gen_before = s.deferred_save_gen;
                         let toast_seq_before = s.toast_seq;
                         let playing_before = s.playing.is_some();
                         let native_ready_before = s.native_video_ready;
@@ -413,6 +427,12 @@ impl Session {
                                 || s.volume_save_timer.is_none())
                         {
                             s.schedule_volume_save(cx);
+                        }
+                        if s.deferred_save_dirty
+                            && (deferred_gen_before != s.deferred_save_gen
+                                || s.deferred_save_timer.is_none())
+                        {
+                            s.schedule_deferred_save(cx);
                         }
                         if s.playing.is_none() {
                             s.clear_frame();
@@ -655,10 +675,44 @@ impl Session {
         self.start_engine();
     }
 
+    pub fn mark_deferred_save(&mut self) {
+        if self.read_only {
+            self.status = "Could not load your profile. Changes are temporary.".into();
+        } else {
+            self.deferred_save_dirty = true;
+            self.deferred_save_gen = self.deferred_save_gen.wrapping_add(1);
+        }
+    }
+
+    pub(super) fn schedule_deferred_save(&mut self, cx: &Context<Self>) {
+        self.deferred_save_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DEFERRED_SAVE_DEBOUNCE).await;
+            let _ = this.update(cx, |s, _| {
+                if s.deferred_save_dirty {
+                    s.deferred_save_dirty = false;
+                    s.deferred_save_timer = None;
+                    s.save();
+                }
+            });
+        }));
+    }
+
+    pub(super) fn flush_deferred_save(&mut self) {
+        if self.deferred_save_dirty {
+            self.deferred_save_dirty = false;
+            self.deferred_save_timer = None;
+            self.save();
+        }
+    }
+
     pub fn save(&mut self) {
         if self.read_only {
             self.status = "Could not load your profile. Changes are temporary.".into();
         } else {
+            self.deferred_save_dirty = false;
+            self.deferred_save_timer = None;
+            self.playback_disk_dirty = false;
+            self.last_playback_disk_save_at = Some(Instant::now());
             self.profile_saver.enqueue(self.data.clone());
         }
     }

@@ -3,7 +3,7 @@ use super::{
     PendingEpisodeTransition, PlaybackStopReason, PlayerMenu, Session, apply_playback_state,
     apply_playback_watch_completion, fetch_meta_from_addons, is_advancing_to_next_episode,
     pick_fallback_stream, resolve_continue_watching_resume, should_hydrate_playing_meta,
-    should_pause_for_window_visibility, should_prompt_rating,
+    should_pause_for_window_visibility, should_persist_playback_progress, should_prompt_rating,
 };
 use crate::{
     addon::{self, Meta, Stream},
@@ -11,7 +11,12 @@ use crate::{
     store::{self, Entry},
 };
 use gpui::{Context, PathPromptOptions};
-use std::{sync::Arc, thread, time::Duration};
+use std::{
+    sync::Arc,
+    sync::atomic::Ordering,
+    thread,
+    time::Duration,
+};
 
 impl Session {
     pub fn open_files(&mut self, cx: &mut Context<Self>) {
@@ -457,6 +462,15 @@ impl Session {
         }
         self.card_context_menu = None;
         self.pending_episode = None;
+        let meta = if let Some(saved) = self.data.saved_meta(&meta.kind, &meta.id)
+            && store::meta_has_richer_fields(&meta, saved)
+        {
+            let mut merged = (*meta).clone();
+            store::merge_meta_preserve_richer(&mut merged, saved.clone());
+            Arc::new(merged)
+        } else {
+            meta
+        };
         let hydrate_meta = should_hydrate_playing_meta(&meta, &id);
         let saved_stream = store::SavedStream::from_stream(&stream, provider_url);
         let playback_url = match self.resolve_playback_url(&stream) {
@@ -487,6 +501,10 @@ impl Session {
             updated_at: 0,
         };
         let prefs = self.data.player_prefs.sanitized();
+        self.last_playback_disk_save_at = None;
+        self.playback_disk_dirty = false;
+        self.playback_seek_pending_save
+            .store(false, Ordering::Relaxed);
         let playback_gen = self.reset_playback_runtime(entry, &playback_url, &stream, &prefs);
         if hydrate_meta {
             let addons = self.data.addons.clone();
@@ -601,6 +619,18 @@ impl Session {
             if now_paused && self.player_overlay.is_hidden() {
                 self.player_overlay.wake();
             }
+            if now_paused
+                && let Some(entry) = self.playing.as_ref()
+                && entry.duration > 0.0
+                && (self.playback_disk_dirty
+                    || self
+                        .data
+                        .history_entry(&entry.meta.kind, &entry.video_id)
+                        .is_none_or(|h| (h.position - entry.position).abs() >= 0.5))
+            {
+                let record_entry = self.clone_entry_for_history(entry);
+                self.record_and_sync_playback(record_entry, false, false, true);
+            }
             self.sync_discord_presence();
         }
         self.sync_mpris();
@@ -622,7 +652,41 @@ impl Session {
         }
     }
 
-    fn record_and_sync_playback(&mut self, entry: Entry, is_terminal: bool, became_watched: bool) {
+    fn clone_entry_for_history(&self, entry: &Entry) -> Entry {
+        let already_saved_rich = store::stores_meta(&entry.meta)
+            && self
+                .data
+                .saved_meta(&entry.meta.kind, &entry.meta.id)
+                .is_some_and(|saved| !store::meta_has_richer_fields(saved, &entry.meta));
+        let meta = if already_saved_rich {
+            store::slim_history_meta_ref(
+                &entry.meta,
+                &entry.video_id,
+                entry.should_keep_matching_video(&entry.meta),
+            )
+        } else {
+            entry.meta.clone()
+        };
+        Entry {
+            meta,
+            video_id: entry.video_id.clone(),
+            position: entry.position,
+            duration: entry.duration,
+            watched: entry.watched,
+            times_watched: entry.times_watched,
+            watch_periods: entry.watch_periods,
+            last_stream: entry.last_stream.clone(),
+            updated_at: entry.updated_at,
+        }
+    }
+
+    fn record_and_sync_playback(
+        &mut self,
+        entry: Entry,
+        is_terminal: bool,
+        became_watched: bool,
+        persist_now: bool,
+    ) {
         let now = chrono::Utc::now().timestamp_millis();
         let started_or_watched = entry.watched || entry.position > 0.0;
         let transition = self.data.apply_watch_later_auto_transition(
@@ -632,7 +696,11 @@ impl Session {
             now,
         );
         self.data.record(entry);
-        self.save();
+        if persist_now || is_terminal || became_watched || transition != store::WatchLaterTransition::None {
+            self.save();
+        } else {
+            self.playback_disk_dirty = true;
+        }
         let saved_entry = self.data.history.first().cloned();
         if let Some(saved_entry) = saved_entry.as_ref()
             && let Some(playing) = self.playing.as_mut()
@@ -696,7 +764,7 @@ impl Session {
             return;
         };
         let became_watched;
-        let mut completion = AutoWatchState::Armed;
+        let completion;
         match event {
             Progress(pos, dur) => {
                 if dur <= 0.0 {
@@ -706,6 +774,7 @@ impl Session {
                     self.sync_mpris();
                     return;
                 }
+                let prev_pos = e.position;
                 e.position = pos;
                 e.duration = dur;
                 became_watched = apply_playback_watch_completion(
@@ -714,22 +783,39 @@ impl Session {
                     false,
                     false,
                 );
-                let save = became_watched
-                    || self
-                        .data
-                        .history_entry(&e.meta.kind, &e.video_id)
-                        .is_none_or(|h| {
-                            h.watched != e.watched
-                                || h.last_stream != e.last_stream
-                                || (h.position - pos).abs() >= 5.
-                                || (h.duration == 0. && dur > 0.)
-                        });
-                self.playing = Some(e.clone());
-                self.sync_discord_presence();
-                self.sync_mpris();
-                if !save {
+                let seek_flag = self
+                    .playback_seek_pending_save
+                    .swap(false, Ordering::Relaxed);
+                let pos_jumped =
+                    prev_pos > 0.0 && ((pos - prev_pos).abs() >= 6.0 || pos + 1.0 < prev_pos);
+                let seeked = seek_flag || pos_jumped;
+                let (is_initial_or_state_change, moved_5s) = self
+                    .data
+                    .history_entry(&e.meta.kind, &e.video_id)
+                    .map_or((true, true), |h| {
+                        let state_changed = h.watched != e.watched
+                            || h.last_stream != e.last_stream
+                            || (h.duration == 0. && dur > 0.);
+                        (state_changed, (h.position - pos).abs() >= 5.)
+                    });
+                let persist_disk = should_persist_playback_progress(
+                    is_initial_or_state_change,
+                    became_watched,
+                    seeked,
+                    self.last_playback_disk_save_at.map(|t| t.elapsed()),
+                );
+                if !persist_disk && !moved_5s {
+                    self.playing = Some(e);
+                    self.sync_discord_presence();
+                    self.sync_mpris();
                     return;
                 }
+                let record_entry = self.clone_entry_for_history(&e);
+                self.playing = Some(e);
+                self.sync_discord_presence();
+                self.sync_mpris();
+                self.record_and_sync_playback(record_entry, false, became_watched, persist_disk);
+                return;
             }
             Ended => {
                 became_watched = apply_playback_watch_completion(
@@ -780,7 +866,7 @@ impl Session {
         let is_terminal = matches!(event, Ended | Stopped);
         let finished = should_prompt_rating(&self.data, &e.meta, &e.video_id, completion)
             .then(|| e.meta.clone());
-        self.record_and_sync_playback(e, is_terminal, became_watched);
+        self.record_and_sync_playback(e, is_terminal, became_watched, true);
         self.prompt_finished_rating(finished);
     }
 }

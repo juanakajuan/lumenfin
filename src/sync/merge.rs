@@ -7,6 +7,7 @@ use crate::{
     store::{
         CustomList, Data, Entry, ListMembership, ReleaseNotificationState, TitleRating,
         classify_legacy_library_target, is_builtin_list_id, library_key, list_item_key,
+        slim_history_meta_ref,
     },
 };
 use url::Url;
@@ -447,7 +448,8 @@ pub fn merge_remote(
             if let Some(idx) = existing_idx
                 && rec.updated_at_ms > data.history[idx].updated_at
             {
-                data.history.remove(idx);
+                let removed = data.history.remove(idx);
+                data.prune_saved_meta_if_orphaned(&removed.meta.kind, &removed.meta.id);
                 summary.progress_removed += 1;
             }
             continue;
@@ -487,7 +489,16 @@ pub fn merge_remote(
         } else {
             let meta = data
                 .saved_meta(&rec.kind, &rec.meta_id)
-                .cloned()
+                .map(|saved| {
+                    let keep_video = !rec.watched
+                        || (duration <= 0.0
+                            && saved
+                                .videos
+                                .iter()
+                                .find(|v| v.id == rec.video_id)
+                                .is_some_and(|v| v.runtime.is_some()));
+                    slim_history_meta_ref(saved, &rec.video_id, keep_video)
+                })
                 .unwrap_or_else(|| Meta {
                     id: rec.meta_id,
                     kind: rec.kind,

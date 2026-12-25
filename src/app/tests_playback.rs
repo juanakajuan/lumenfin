@@ -545,3 +545,46 @@ fn finished_titles_prompt_for_a_rating_only_after_an_unrated_completed_playback(
     assert!(data.rate_title(meta.clone(), stars, 1_000));
     assert!(!prompts(&data, super::AutoWatchState::Marked));
 }
+
+#[test]
+fn playback_disk_save_persists_immediately_on_key_events_and_throttles_steady_ticks() {
+    assert!(super::should_persist_playback_progress(
+        true,
+        false,
+        false,
+        Some(Duration::from_secs(1))
+    ));
+    assert!(super::should_persist_playback_progress(
+        false,
+        true,
+        false,
+        Some(Duration::from_secs(1))
+    ));
+    assert!(super::should_persist_playback_progress(
+        false,
+        false,
+        true,
+        Some(Duration::from_secs(1))
+    ));
+    assert!(super::should_persist_playback_progress(
+        false, false, false, None
+    ));
+    assert!(!super::should_persist_playback_progress(
+        false,
+        false,
+        false,
+        Some(Duration::from_secs(5))
+    ));
+    assert!(!super::should_persist_playback_progress(
+        false,
+        false,
+        false,
+        Some(Duration::from_secs(29))
+    ));
+    assert!(super::should_persist_playback_progress(
+        false,
+        false,
+        false,
+        Some(super::PLAYBACK_DISK_SAVE_INTERVAL)
+    ));
+}

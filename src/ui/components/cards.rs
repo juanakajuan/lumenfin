@@ -295,8 +295,17 @@ impl Session {
         let target_dismiss = target.clone();
         let target_details = target;
 
-        let (ep_label, ep_title, ep_thumb) =
+        let (mut ep_label, mut ep_title, mut ep_thumb) =
             continue_watching_episode_info(&entry.meta, &entry.video_id);
+        if (ep_label.is_none() || ep_title.is_none() || ep_thumb.is_none())
+            && let Some(saved) = self.data.saved_meta(&entry.meta.kind, &entry.meta.id)
+        {
+            let (saved_label, saved_title, saved_thumb) =
+                continue_watching_episode_info(saved, &entry.video_id);
+            ep_label = ep_label.or(saved_label);
+            ep_title = ep_title.or(saved_title);
+            ep_thumb = ep_thumb.or(saved_thumb);
+        }
         let fallback_icon = if entry.meta.kind == "series"
             || entry.meta.kind == "anime"
             || !entry.meta.videos.is_empty()

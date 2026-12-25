@@ -704,3 +704,18 @@ pub(crate) fn resolve_continue_watching_resume(
         video_id: entry.video_id.clone(),
     }
 }
+
+pub(crate) const PLAYBACK_DISK_SAVE_INTERVAL: std::time::Duration =
+    std::time::Duration::from_secs(30);
+
+pub(crate) fn should_persist_playback_progress(
+    is_initial_or_state_change: bool,
+    became_watched: bool,
+    seeked: bool,
+    last_disk_save_elapsed: Option<std::time::Duration>,
+) -> bool {
+    is_initial_or_state_change
+        || became_watched
+        || seeked
+        || last_disk_save_elapsed.is_none_or(|elapsed| elapsed >= PLAYBACK_DISK_SAVE_INTERVAL)
+}

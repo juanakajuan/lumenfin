@@ -630,3 +630,153 @@ fn read_promotes_legacy_completed_history_entries_across_profiles_preserving_upd
     assert_eq!(main_ep.times_watched, 0);
     assert_eq!(main_ep.updated_at, 1_700_000_002_000);
 }
+
+#[test]
+fn legacy_bloated_history_normalizes_on_load_shrinks_on_save_and_preserves_features() {
+    use crate::addon::{CastMember, TrailerItem, Video};
+    use crate::ui::components::HistoryIndex;
+    use chrono::Local;
+    use std::collections::BTreeMap;
+
+    let episode_count = 60u32;
+    let videos: Vec<Video> = (1..=episode_count)
+        .map(|ep| Video {
+            id: format!("tt9000001:1:{ep}"),
+            title: format!("Episode {ep}"),
+            season: 1,
+            episode: ep,
+            released: Some("2024-01-01".into()),
+            description: Some("Long episode synopsis repeated in legacy profiles.".repeat(4)),
+            thumbnail: Some(format!("https://img.example/tt9000001/1/{ep}.jpg")),
+            rating: Some("8.5".into()),
+            runtime: Some("45m".into()),
+            season_poster: Some("https://img.example/tt9000001/s1.jpg".into()),
+        })
+        .collect();
+    let mut season_posters = BTreeMap::new();
+    season_posters.insert(1, "https://img.example/tt9000001/s1.jpg".into());
+    let rich_meta = Meta {
+        id: "tt9000001".into(),
+        kind: "series".into(),
+        name: "Long Running Show".into(),
+        poster: Some("https://img.example/tt9000001/poster.jpg".into()),
+        background: Some("https://img.example/tt9000001/bg.jpg".into()),
+        description: Some("Full series description.".repeat(8)),
+        genres: vec!["Drama".into(), "Sci-Fi".into()],
+        videos,
+        cast_members: vec![CastMember {
+            name: "Lead Actor".into(),
+            role: Some("Protagonist".into()),
+            photo: Some("https://img.example/actor.jpg".into()),
+        }],
+        trailers: vec![TrailerItem {
+            title: "Official Trailer".into(),
+            kind: "Trailer".into(),
+            url: url::Url::parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ").unwrap(),
+            thumbnail: Some("https://img.example/trailer.jpg".into()),
+        }],
+        season_posters,
+        ..Default::default()
+    };
+
+    let mut legacy = Data::default();
+    let now_ms = Local::now().timestamp_millis();
+    for ep in 1..=episode_count {
+        let watched = ep < episode_count;
+        legacy.history.push(Entry {
+            meta: rich_meta.clone(),
+            video_id: format!("tt9000001:1:{ep}"),
+            position: if watched { 2700.0 } else { 900.0 },
+            duration: 2700.0,
+            watched,
+            times_watched: u32::from(watched),
+            watch_periods: None,
+            last_stream: None,
+            updated_at: now_ms - i64::from(episode_count - ep) * 1000,
+        });
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let profile_path = dir.path().join(FILE);
+    let legacy_bytes = serde_json::to_vec(&legacy).unwrap();
+    std::fs::write(&profile_path, &legacy_bytes).unwrap();
+
+    let loaded = Data::read(dir.path()).unwrap();
+    assert_eq!(loaded.history.len(), episode_count as usize);
+    let saved = loaded.saved_meta("series", "tt9000001").unwrap();
+    assert_eq!(saved.videos.len(), episode_count as usize);
+    assert_eq!(saved.genres, vec!["Drama", "Sci-Fi"]);
+    assert_eq!(saved.cast_members.len(), 1);
+    assert_eq!(saved.trailers.len(), 1);
+    assert_eq!(
+        saved.season_posters.get(&1).map(String::as_str),
+        Some("https://img.example/tt9000001/s1.jpg")
+    );
+    assert_eq!(
+        saved
+            .next_video("tt9000001:1:59")
+            .map(|v| v.id.as_str()),
+        Some("tt9000001:1:60")
+    );
+
+    let watched_entry = loaded.history_entry("series", "tt9000001:1:1").unwrap();
+    assert!(watched_entry.meta.videos.is_empty());
+    assert!(watched_entry.meta.cast_members.is_empty());
+    assert!(watched_entry.meta.trailers.is_empty());
+    assert!(watched_entry.meta.season_posters.is_empty());
+    assert!(watched_entry.meta.description.is_none());
+
+    let cw_entry = loaded.history_entry("series", "tt9000001:1:60").unwrap();
+    assert_eq!(cw_entry.meta.videos.len(), 1);
+    assert_eq!(cw_entry.meta.videos[0].id, "tt9000001:1:60");
+    assert_eq!(
+        cw_entry.meta.videos[0].thumbnail.as_deref(),
+        Some("https://img.example/tt9000001/1/60.jpg")
+    );
+
+    let stats = WatchStats::build(&loaded, Local::now(), WatchSort::MostTimeWatched);
+    assert_eq!(stats.episodes, u64::from(episode_count - 1));
+    assert_eq!(stats.genres.len(), 2);
+    assert_eq!(stats.titles.len(), 1);
+
+    let cal = loaded.calendar_series();
+    assert_eq!(cal.len(), 1);
+    assert_eq!(cal[0].videos.len(), episode_count as usize);
+
+    let idx = HistoryIndex::build(&loaded);
+    assert!(!idx.is_meta_watched(saved));
+
+    loaded.write(dir.path()).unwrap();
+    let compact_len = std::fs::metadata(&profile_path).unwrap().len() as usize;
+    assert!(compact_len * 10 < legacy_bytes.len());
+}
+
+#[test]
+fn prune_saved_meta_keeps_history_referenced_titles_until_removed_from_history() {
+    let mut data = Data::default();
+    let rich = Meta {
+        id: "tt8880001".into(),
+        kind: "series".into(),
+        name: "Tracked Show".into(),
+        description: Some("Keep me while in history".into()),
+        ..Default::default()
+    };
+    data.add_to_list(LIST_FOLLOWING, rich.clone(), 1_000);
+    data.record(Entry {
+        meta: rich.clone(),
+        video_id: "tt8880001:1:1".into(),
+        position: 500.0,
+        duration: 2400.0,
+        watched: false,
+        times_watched: 0,
+        watch_periods: None,
+        last_stream: None,
+        updated_at: 2_000,
+    });
+
+    assert!(data.remove_from_list(LIST_FOLLOWING, "series", "tt8880001", 3_000));
+    assert!(data.saved_meta("series", "tt8880001").is_some());
+
+    data.set_videos_watched(&rich, &["tt8880001:1:1".into()], false, 4_000);
+    assert!(data.saved_meta("series", "tt8880001").is_none());
+}

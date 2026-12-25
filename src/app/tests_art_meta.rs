@@ -576,3 +576,72 @@ fn entry_needs_continue_watching_meta_hydration_covers_all_cases() {
         &series_video_without_thumb
     ));
 }
+
+#[test]
+fn enrich_stored_meta_deduplicates_multi_episode_videos_into_saved_metas() {
+    use crate::addon::Video;
+
+    let videos: Vec<Video> = (1..=25)
+        .map(|ep| Video {
+            id: format!("tt888:1:{ep}"),
+            title: format!("Ep {ep}"),
+            season: 1,
+            episode: ep,
+            thumbnail: Some(format!("https://img.example/tt888/{ep}.jpg")),
+            ..Default::default()
+        })
+        .collect();
+    let fresh = Meta {
+        id: "tt888".into(),
+        kind: "series".into(),
+        name: "Big Show".into(),
+        poster: Some("https://img.example/tt888/poster.jpg".into()),
+        background: Some("https://img.example/tt888/bg.jpg".into()),
+        genres: vec!["Drama".into()],
+        videos,
+        ..Default::default()
+    };
+    let slim = Meta {
+        id: "tt888".into(),
+        kind: "series".into(),
+        name: "Big Show".into(),
+        ..Default::default()
+    };
+    let mut data = Data {
+        active: store::ProfilePayload {
+            history: vec![
+                Entry {
+                    meta: slim.clone(),
+                    video_id: "tt888:1:1".into(),
+                    position: 2400.0,
+                    duration: 2400.0,
+                    watched: true,
+                    times_watched: 1,
+                    watch_periods: None,
+                    last_stream: None,
+                    updated_at: 1_000,
+                },
+                Entry {
+                    meta: slim,
+                    video_id: "tt888:1:2".into(),
+                    position: 400.0,
+                    duration: 2400.0,
+                    watched: false,
+                    times_watched: 0,
+                    watch_periods: None,
+                    last_stream: None,
+                    updated_at: 2_000,
+                },
+            ],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    assert!(enrich_stored_meta(&mut data, &fresh));
+    assert_eq!(data.saved_meta("series", "tt888").unwrap().videos.len(), 25);
+    assert!(data.history[0].meta.videos.is_empty());
+    assert_eq!(data.history[1].meta.videos.len(), 1);
+    assert_eq!(data.history[1].meta.videos[0].id, "tt888:1:2");
+    assert!(!enrich_stored_meta(&mut data, &fresh));
+}

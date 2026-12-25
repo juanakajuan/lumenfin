@@ -20,10 +20,19 @@ pub(crate) fn should_hydrate_playing_meta(meta: &Meta, video_id: &str) -> bool {
 
 pub(crate) fn enrich_stored_meta(data: &mut Data, fresh: &Meta) -> bool {
     let mut changed = false;
-    if let Some(saved) = data.saved_meta_mut(&fresh.kind, &fresh.id)
-        && store::merge_meta_preserve_richer(saved, fresh.clone())
-    {
-        changed = true;
+    let referenced_in_history = data
+        .history
+        .iter()
+        .any(|entry| entry.meta.id == fresh.id && entry.meta.kind == fresh.kind);
+    if store::stores_meta(fresh) {
+        if let Some(saved) = data.saved_meta_mut(&fresh.kind, &fresh.id) {
+            if store::merge_meta_preserve_richer(saved, fresh.clone()) {
+                changed = true;
+            }
+        } else if referenced_in_history {
+            data.upsert_saved_meta(fresh.clone());
+            changed = true;
+        }
     }
     for saved in &mut data.local_files {
         if saved.id == fresh.id
@@ -34,11 +43,19 @@ pub(crate) fn enrich_stored_meta(data: &mut Data, fresh: &Meta) -> bool {
         }
     }
     for entry in &mut data.history {
-        if entry.meta.id == fresh.id
-            && entry.meta.kind == fresh.kind
-            && store::merge_meta_preserve_richer(&mut entry.meta, fresh.clone())
-        {
-            changed = true;
+        if entry.meta.id == fresh.id && entry.meta.kind == fresh.kind {
+            if store::stores_meta(fresh) {
+                let keep_video = entry.should_keep_matching_video(fresh);
+                let slim = store::slim_history_meta_ref(fresh, &entry.video_id, keep_video);
+                if store::merge_meta_preserve_richer(&mut entry.meta, slim) {
+                    changed = true;
+                }
+                if store::slim_history_meta_in_place(&mut entry.meta, &entry.video_id, keep_video) {
+                    changed = true;
+                }
+            } else if store::merge_meta_preserve_richer(&mut entry.meta, fresh.clone()) {
+                changed = true;
+            }
         }
     }
     changed
@@ -79,26 +96,19 @@ pub(super) fn is_richer_meta_for_entry(candidate: &Meta, entry: &Entry) -> bool 
     if candidate.kind != entry.meta.kind || candidate.id != entry.meta.id {
         return false;
     }
-    if candidate.videos.len() < entry.meta.videos.len() {
-        return false;
-    }
     if entry.meta.background.is_some() && candidate.background.is_none() {
         return false;
     }
+    let current_video = entry.meta.videos.iter().find(|v| v.id == entry.video_id);
+    let candidate_video = candidate.videos.iter().find(|v| v.id == entry.video_id);
+    if current_video.is_some() && candidate_video.is_none() {
+        return false;
+    }
     let adds_background = entry.meta.background.is_none() && candidate.background.is_some();
-    let adds_videos = candidate.videos.len() > entry.meta.videos.len();
-    let current_has_thumb = entry
-        .meta
-        .videos
-        .iter()
-        .find(|v| v.id == entry.video_id)
-        .is_some_and(|v| v.thumbnail.is_some());
-    let candidate_has_thumb = candidate
-        .videos
-        .iter()
-        .find(|v| v.id == entry.video_id)
-        .is_some_and(|v| v.thumbnail.is_some());
-    adds_background || adds_videos || (!current_has_thumb && candidate_has_thumb)
+    let adds_video = current_video.is_none() && candidate_video.is_some();
+    let current_has_thumb = current_video.is_some_and(|v| v.thumbnail.is_some());
+    let candidate_has_thumb = candidate_video.is_some_and(|v| v.thumbnail.is_some());
+    adds_background || adds_video || (!current_has_thumb && candidate_has_thumb)
 }
 
 pub(super) fn fetch_meta_from_addons(
@@ -188,8 +198,7 @@ impl Session {
                     let adds_name =
                         entry.meta.name.trim().is_empty() && !saved.name.trim().is_empty();
                     let adds_poster = entry.meta.poster.is_none() && saved.poster.is_some();
-                    let adds_videos = saved.videos.len() > entry.meta.videos.len();
-                    if adds_name || adds_poster || adds_videos {
+                    if adds_name || adds_poster {
                         richer_from_saved.push(saved.clone());
                     }
                 }
@@ -721,7 +730,12 @@ impl Session {
         });
     }
 
-    pub(super) fn open_details(&mut self, m: Meta, prefetch_video: Option<String>) {
+    pub(super) fn open_details(&mut self, mut m: Meta, prefetch_video: Option<String>) {
+        if let Some(saved) = self.data.saved_meta(&m.kind, &m.id)
+            && store::meta_has_richer_fields(&m, saved)
+        {
+            store::merge_meta_preserve_richer(&mut m, saved.clone());
+        }
         self.push(Page::Details);
         let arc = Arc::new(m.clone());
         self.screen.title = Some(arc.clone());
@@ -844,6 +858,8 @@ impl Session {
         let now_ms = chrono::Utc::now().timestamp_millis();
         let tombstones =
             dismiss_continue_watching_history(&mut self.data.history, target, scope, now_ms);
+        self.data
+            .prune_saved_meta_if_orphaned(&target.kind, &target.id);
         self.push_records_to_sync(tombstones);
         self.save();
         self.show_toast("Removed from Continue Watching.");
