@@ -194,10 +194,10 @@ public struct DetailView: View {
             if fullMeta.isSeries {
                 let code = episodeCodeLabel(entry: entry, episode: primaryEpisode)
                 if !code.isEmpty {
-                    return remainingSuffix.isEmpty ? "Resume \(code)" : "Resume \(code) · \(remainingSuffix)"
+                    return remainingSuffix.isEmpty ? "Resume \(code)" : "Resume \(code) (\(remainingSuffix))"
                 }
             }
-            return remainingSuffix.isEmpty ? "Resume" : "Resume · \(remainingSuffix)"
+            return remainingSuffix.isEmpty ? "Resume" : "Resume (\(remainingSuffix))"
         }
 
         guard fullMeta.isSeries else {
@@ -594,13 +594,8 @@ public struct DetailView: View {
 
     private var centeredGenresLine: some View {
         let genres = Array(fullMeta.genres.prefix(4))
-        return HStack(spacing: 6) {
-            ForEach(Array(genres.enumerated()), id: \.offset) { index, genre in
-                if index > 0 {
-                    Text("•")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.48))
-                }
+        return HStack(spacing: 12) {
+            ForEach(genres, id: \.self) { genre in
                 Button {
                     router.openDiscover(kind: fullMeta.kind, genre: genre)
                 } label: {
@@ -1828,7 +1823,7 @@ public struct DetailView: View {
                                     .padding(.vertical, 2)
                                     .background(Capsule().fill(LumenfinTheme.accentSoft))
                             } else if !watched && isUpcoming {
-                                Text("UPCOMING")
+                                Text("Upcoming")
                                     .font(.system(size: 9, weight: .bold))
                                     .foregroundStyle(LumenfinTheme.notice)
                                     .fixedSize()

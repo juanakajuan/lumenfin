@@ -20,7 +20,6 @@ public struct StreamPickerSheet: View {
         let stream: StreamSource
         let trimmedName: String
         let formattedDescription: String
-        let badges: [String]
         let isLastUsed: Bool
         var id: String { stream.id }
     }
@@ -78,7 +77,7 @@ public struct StreamPickerSheet: View {
         if let episode {
             let code = episode.shortCode
             if !code.isEmpty && !episode.title.isEmpty {
-                return "\(code) · \(episode.title)"
+                return "\(code) \(episode.title)"
             }
             if !code.isEmpty {
                 return code
@@ -135,7 +134,7 @@ public struct StreamPickerSheet: View {
 
                     Spacer()
 
-                    if snapshot != nil {
+                    if let snapshot, !snapshot.shouldShowFilterBar {
                         Text(streamCountText)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
@@ -333,13 +332,13 @@ public struct StreamPickerSheet: View {
                 ForEach(snap.groupedRows) { group in
                     Section("\(group.addonName) (\(group.rows.count))") {
                         ForEach(group.rows) { row in
-                            streamRow(row, hideAddonBadge: true)
+                            streamRow(row, hideAddon: true)
                         }
                     }
                 }
             } else {
                 ForEach(snap.filteredRows(for: filter)) { row in
-                    streamRow(row, hideAddonBadge: false)
+                    streamRow(row, hideAddon: false)
                 }
             }
         }
@@ -390,7 +389,7 @@ public struct StreamPickerSheet: View {
         .buttonStyle(.plain)
     }
 
-    private func streamRow(_ row: StreamRowModel, hideAddonBadge: Bool) -> some View {
+    private func streamRow(_ row: StreamRowModel, hideAddon: Bool) -> some View {
         let stream = row.stream
         let isLastUsed = row.isLastUsed
         let downloadable = isDownloadableStream(stream)
@@ -400,7 +399,11 @@ public struct StreamPickerSheet: View {
                 handleSelection(stream)
             } label: {
                 VStack(alignment: .leading, spacing: 6) {
-                    badgeRow(for: row, hideAddonBadge: hideAddonBadge)
+                    StreamMetadata(
+                        stream: stream,
+                        status: isLastUsed ? "Last used" : nil,
+                        hideAddon: hideAddon
+                    )
 
                     if !row.trimmedName.isEmpty {
                         Text(row.trimmedName)
@@ -567,96 +570,6 @@ public struct StreamPickerSheet: View {
         [.infuse, .vlc, .outplayer, .vidhub]
     }
 
-    private func badgeRow(for row: StreamRowModel, hideAddonBadge: Bool) -> some View {
-        let stream = row.stream
-        return HStack(spacing: 6) {
-            if row.isLastUsed {
-                Text("Last used")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(LumenfinTheme.accent)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(
-                        Capsule()
-                            .fill(LumenfinTheme.accentSoft)
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(LumenfinTheme.accentBorder, lineWidth: 1)
-                            )
-                    )
-            }
-
-            if stream.external {
-                Text("External")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(LumenfinTheme.notice)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(
-                        Capsule()
-                            .fill(LumenfinTheme.warningSoft)
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(LumenfinTheme.warningBorder, lineWidth: 1)
-                            )
-                    )
-            }
-
-            ForEach(row.badges, id: \.self) { badge in
-                qualityBadge(badge)
-            }
-
-            if !stream.addonName.isEmpty && !hideAddonBadge {
-                Text(stream.addonName)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(LumenfinTheme.fgTertiary)
-                    .lineLimit(1)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(
-                        Capsule()
-                            .fill(LumenfinTheme.surface)
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                            )
-                    )
-            }
-        }
-        .allowsHitTesting(false)
-    }
-
-    private func qualityBadge(_ badge: String) -> some View {
-        let style = badgeColors(for: badge)
-        return Text(badge)
-            .font(.caption2.weight(.bold))
-            .foregroundStyle(style.fg)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(
-                Capsule()
-                    .fill(style.bg)
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(style.border, lineWidth: 1)
-                    )
-            )
-    }
-
-    private func badgeColors(for badge: String) -> (fg: Color, bg: Color, border: Color) {
-        switch badge {
-        case "4K", "DV", "HDR10+", "HDR":
-            return (LumenfinTheme.accent, LumenfinTheme.accentSoft, LumenfinTheme.accentBorder)
-        case "TorBox":
-            return (LumenfinTheme.action, LumenfinTheme.actionSoft, LumenfinTheme.actionBorder)
-        default:
-            return (LumenfinTheme.fgPrimary, LumenfinTheme.surface, LumenfinTheme.borderSubtle)
-        }
-    }
-
     private func normalizedAddonName(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "Other Add-on" : trimmed
@@ -722,7 +635,6 @@ public struct StreamPickerSheet: View {
                     stream: stream,
                     trimmedName: stream.name.trimmingCharacters(in: .whitespacesAndNewlines),
                     formattedDescription: formattedDescription(stream.description),
-                    badges: Array(stream.qualityBadges.prefix(4)),
                     isLastUsed: stream.id == matchedId
                 )
                 allRows.append(row)

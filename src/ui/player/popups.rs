@@ -29,11 +29,7 @@ pub(super) fn popup_choice_pill(
         .items_center()
         .justify_center()
         .text_xs()
-        .font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
+        .font_weight(FontWeight::MEDIUM)
         .text_color(if active {
             ca(FG_PRIMARY)
         } else {
@@ -132,11 +128,7 @@ fn popup_option_row(
             } else {
                 ca(TRANSPARENT)
             })
-            .font_weight(if selected {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::NORMAL
-            })
+            .font_weight(FontWeight::MEDIUM)
             .text_color(if selected {
                 ca(FG_PRIMARY)
             } else {
@@ -339,7 +331,7 @@ impl Session {
                     .text_xs()
                     .font_weight(FontWeight::BOLD)
                     .text_color(ca(FG_TERTIARY))
-                    .child("AUDIO TRACKS"),
+                    .child("Audio tracks"),
             )
             .child(body)
             .child(
@@ -353,7 +345,7 @@ impl Session {
                             .text_xs()
                             .font_weight(FontWeight::BOLD)
                             .text_color(ca(FG_TERTIARY))
-                            .child("VOLUME LEVELING"),
+                            .child("Volume leveling"),
                     )
                     .child(leveler_pills)
                     .child(muted(current_leveler.description())),
@@ -419,7 +411,7 @@ impl Session {
                     .text_xs()
                     .font_weight(FontWeight::BOLD)
                     .text_color(ca(FG_TERTIARY))
-                    .child("SUBTITLES"),
+                    .child("Subtitles"),
             )
             .child(list);
 
@@ -519,11 +511,7 @@ impl Session {
                     .child(
                         div()
                             .text_xs()
-                            .font_weight(if active {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(if active {
                                 ca(FG_PRIMARY)
                             } else {
@@ -553,7 +541,7 @@ impl Session {
                     .text_xs()
                     .font_weight(FontWeight::BOLD)
                     .text_color(ca(FG_TERTIARY))
-                    .child("SUBTITLE APPEARANCE"),
+                    .child("Subtitle appearance"),
             )
             .child(sub_stepper_group(
                 "Delay",
@@ -654,7 +642,7 @@ impl Session {
                     .text_xs()
                     .font_weight(FontWeight::BOLD)
                     .text_color(ca(FG_TERTIARY))
-                    .child("PLAYBACK SPEED"),
+                    .child("Playback speed"),
             )
             .child(
                 div()
@@ -733,7 +721,7 @@ impl Session {
                             .text_xs()
                             .font_weight(FontWeight::BOLD)
                             .text_color(ca(FG_TERTIARY))
-                            .child("CAST TO DEVICE"),
+                            .child("Cast to device"),
                     )
                     .child(
                         div()
@@ -764,7 +752,7 @@ impl Session {
                     .text_xs()
                     .font_weight(FontWeight::BOLD)
                     .text_color(ca(FG_TERTIARY))
-                    .child("MORE OPTIONS"),
+                    .child("More options"),
             )
             .child(
                 column()

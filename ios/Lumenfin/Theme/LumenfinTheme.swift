@@ -125,15 +125,6 @@ public enum LumenfinTheme {
     public static let dangerSoft = Color(hex: 0xDC2626, alpha: 0.15)
     public static let dangerBorder = Color(hex: 0xDC2626, alpha: 0.40)
 
-    public static var pageBackgroundGradient: LinearGradient {
-        let current = palette
-        return LinearGradient(
-            colors: [Color(hex: current.bgPrimary), Color(hex: current.bgElevated)],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-    }
-
     public static var heroTopScrim: LinearGradient {
         let base = palette.scrimRgb
         return LinearGradient(
@@ -415,10 +406,6 @@ extension View {
         background(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .fill(LumenfinTheme.cardBg)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 0.75)
         )
     }
 

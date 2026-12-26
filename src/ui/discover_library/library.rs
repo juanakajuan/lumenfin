@@ -1,10 +1,10 @@
 use super::{kind_label, open_discover_series};
 use crate::{
-    CardContextMenuTarget, ContinueWatchingDismissScope, Dropdown, LibrarySort, Page, Session,
-    SettingsSection, WatchlistView,
+    ArtBucket, CardContextMenuTarget, ContinueWatchingDismissScope, Dropdown, LibrarySort, Page,
+    Session, WatchlistView,
     addon::Meta,
     store::{Data, LIST_FAVORITES, LIST_FOLLOWING, LIST_WATCH_LATER, StarRating},
-    ui::{GridLayout, components::*, icons, theme::*},
+    ui::{GridLayout, VirtualGridSlice, components::*, icons, scroll_viewport_y, theme::*},
 };
 use gpui::{prelude::*, *};
 
@@ -26,7 +26,6 @@ enum WatchlistToolbarAction {
 
 struct WatchlistViewSpec {
     list_id: Option<String>,
-    icon: &'static [u8],
     empty_title: String,
     empty_subtitle: String,
     removed_toast: String,
@@ -39,49 +38,44 @@ impl WatchlistViewSpec {
         match view {
             WatchlistView::WatchLater => Self {
                 list_id: Some(LIST_WATCH_LATER.to_owned()),
-                icon: icons::BOOKMARK_OUTLINE,
                 empty_title: "Your Watch Later queue is empty".to_owned(),
-                empty_subtitle: if data.sync_account.is_some() {
-                    "Bookmark movies and series from Discover or any title page to queue them up for later.".to_owned()
-                } else {
-                    "Bookmark movies and series from Discover or sign in to Cloud Sync in Account Settings.".to_owned()
-                },
+                empty_subtitle: "Bookmark a movie or series to watch it later.".to_owned(),
                 removed_toast: "Removed from Watch Later.".to_owned(),
                 invalidates_calendar: false,
                 toolbar_action: WatchlistToolbarAction::AddLocalFiles,
             },
             WatchlistView::Following => Self {
                 list_id: Some(LIST_FOLLOWING.to_owned()),
-                icon: icons::CALENDAR_OUTLINE,
                 empty_title: "Not following any series yet".to_owned(),
-                empty_subtitle: "Follow TV series to track upcoming episodes on your Calendar. Series you start watching from Watch Later move here automatically.".to_owned(),
+                empty_subtitle: "Follow a series to see new episodes on your calendar.".to_owned(),
                 removed_toast: "Unfollowed.".to_owned(),
                 invalidates_calendar: true,
                 toolbar_action: WatchlistToolbarAction::Calendar,
             },
             WatchlistView::Favorites => Self {
                 list_id: Some(LIST_FAVORITES.to_owned()),
-                icon: icons::HEART_OUTLINE,
                 empty_title: "No favorites yet".to_owned(),
-                empty_subtitle: "Save titles you love to Favorites from any title page using the Save to List button.".to_owned(),
+                empty_subtitle: "Choose Favorites in Save to List on a title page.".to_owned(),
                 removed_toast: "Removed from Favorites.".to_owned(),
                 invalidates_calendar: false,
                 toolbar_action: WatchlistToolbarAction::None,
             },
             WatchlistView::Watched => Self {
                 list_id: None,
-                icon: icons::CHECK,
                 empty_title: "No watched titles yet".to_owned(),
-                empty_subtitle: "Movies and series you finish watching or mark as watched will appear here.".to_owned(),
+                empty_subtitle:
+                    "Movies and series you finish watching or mark as watched will appear here."
+                        .to_owned(),
                 removed_toast: String::new(),
                 invalidates_calendar: false,
                 toolbar_action: WatchlistToolbarAction::WatchStats,
             },
             WatchlistView::Rated => Self {
                 list_id: None,
-                icon: icons::STAR_OUTLINE,
                 empty_title: "Nothing rated yet".to_owned(),
-                empty_subtitle: "Rate a movie or series from its title page, or when you finish watching it.".to_owned(),
+                empty_subtitle:
+                    "Rate a movie or series from its title page, or when you finish watching it."
+                        .to_owned(),
                 removed_toast: String::new(),
                 invalidates_calendar: false,
                 toolbar_action: WatchlistToolbarAction::None,
@@ -92,9 +86,10 @@ impl WatchlistViewSpec {
                 let toast_name = list_name.unwrap_or("List");
                 Self {
                     list_id: Some(list_id.clone()),
-                    icon: icons::LIST_PLUS,
                     empty_title: format!("\"{empty_name}\" is empty"),
-                    empty_subtitle: "Open any movie or series and use Save to List to add titles here.".to_owned(),
+                    empty_subtitle:
+                        "Open any movie or series and use Save to List to add titles here."
+                            .to_owned(),
                     removed_toast: format!("Removed from {toast_name}."),
                     invalidates_calendar: false,
                     toolbar_action: WatchlistToolbarAction::CustomList(list_id.clone()),
@@ -102,9 +97,10 @@ impl WatchlistViewSpec {
             }
             WatchlistView::LocalFiles => Self {
                 list_id: None,
-                icon: icons::FOLDER,
                 empty_title: "No local files added".to_owned(),
-                empty_subtitle: "Import video files from your computer to play them directly in Lumenfin.".to_owned(),
+                empty_subtitle:
+                    "Import video files from your computer to play them directly in Lumenfin."
+                        .to_owned(),
                 removed_toast: "Removed from Local Files.".to_owned(),
                 invalidates_calendar: false,
                 toolbar_action: WatchlistToolbarAction::AddLocalFiles,
@@ -195,11 +191,7 @@ impl Session {
             .justify_center()
             .gap(sp(8.))
             .text_sm()
-            .font_weight(if active {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            })
+            .font_weight(FontWeight::MEDIUM)
             .text_color(ca(if active { FG_PRIMARY } else { FG_SECONDARY }))
             .whitespace_nowrap()
             .cursor_pointer()
@@ -222,14 +214,6 @@ impl Session {
         if count > 0 {
             pill = pill.child(
                 div()
-                    .px(sp(6.))
-                    .py(sp(1.))
-                    .rounded_full()
-                    .bg(if active {
-                        ca(ON_MEDIA_SURFACE_HOVER)
-                    } else {
-                        ca(SURFACE_HOVER)
-                    })
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ca(if active { FG_PRIMARY } else { FG_TERTIARY }))
@@ -247,16 +231,22 @@ impl Session {
         &mut self,
         continue_only: bool,
         layout: GridLayout,
+        content_height: f32,
         cx: &Context<Self>,
     ) -> Div {
         if continue_only {
-            self.render_continue_watching(layout, cx)
+            self.render_continue_watching(layout, content_height, cx)
         } else {
-            self.render_watchlist_library(layout, cx)
+            self.render_watchlist_library(layout, content_height, cx)
         }
     }
 
-    fn render_continue_watching(&mut self, layout: GridLayout, cx: &Context<Self>) -> Div {
+    fn render_continue_watching(
+        &mut self,
+        layout: GridLayout,
+        content_height: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let header_left = row()
             .flex_wrap()
             .gap(sp(16.))
@@ -288,7 +278,6 @@ impl Session {
             .track_scroll(&self.screen.page_scroll)
             .pt(sp(8.));
 
-        self.hydrate_continue_watching_meta_if_needed();
         let entry_indices: Vec<usize> = self
             .data
             .history
@@ -298,24 +287,42 @@ impl Session {
             .map(|(i, _)| i)
             .collect();
 
+        self.hydrate_continue_watching_entries_if_needed(&entry_indices);
+
         if entry_indices.is_empty() {
             grid_scroll = grid_scroll.child(self.render_library_empty(
-                icons::PLAY,
                 "Nothing in Continue Watching".into(),
-                "Movies and episodes you start playing will appear here so you can pick up right where you left off.".into(),
+                "Resume unfinished movies and episodes here.".into(),
                 false,
                 &WatchlistView::WatchLater,
                 cx,
             ));
         } else {
-            self.request_continue_watching_art(&entry_indices);
+            let (scroll_y, viewport_h) = scroll_viewport_y(
+                &self.screen.page_scroll,
+                self.ui_scale_factor(),
+                content_height,
+            );
+            let card_h = layout.card_width * 0.5625;
+            let slice = VirtualGridSlice::compute(
+                entry_indices.len(),
+                layout.cols,
+                card_h,
+                14.0,
+                scroll_y,
+                viewport_h,
+                2,
+            );
+            let visible_indices = &entry_indices[slice.start_index..slice.end_index];
+            self.request_continue_watching_art(visible_indices);
 
             let mut grid = div()
                 .w_full()
                 .grid()
                 .grid_cols(layout.cols as u16)
                 .gap(sp(14.));
-            for (idx, hist_idx) in entry_indices.into_iter().enumerate() {
+            for (offset, &hist_idx) in visible_indices.iter().enumerate() {
+                let idx = slice.start_index + offset;
                 let entry = &self.data.history[hist_idx];
                 grid = grid.child(self.continue_watching_card(
                     ("cw-card", idx),
@@ -325,13 +332,26 @@ impl Session {
                     cx,
                 ));
             }
-            grid_scroll = grid_scroll.child(grid);
+            let mut virtual_col = div().w_full().flex().flex_col();
+            if slice.top_spacer > 0.0 {
+                virtual_col = virtual_col.child(div().w_full().h(sp(slice.top_spacer)));
+            }
+            virtual_col = virtual_col.child(grid);
+            if slice.bottom_spacer > 0.0 {
+                virtual_col = virtual_col.child(div().w_full().h(sp(slice.bottom_spacer)));
+            }
+            grid_scroll = grid_scroll.child(virtual_col);
         }
 
         library_page_shell(header, grid_scroll)
     }
 
-    fn render_watchlist_library(&mut self, layout: GridLayout, cx: &Context<Self>) -> Div {
+    fn render_watchlist_library(
+        &mut self,
+        layout: GridLayout,
+        content_height: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let active_view = self.active_watchlist_view();
         self.screen.watchlist_view = active_view.clone();
         if active_view == WatchlistView::Watched {
@@ -386,16 +406,6 @@ impl Session {
             self.render_watchlist_header(&active_view, &spec, &kinds, watched_count, sort, cx);
         let type_filter = self.screen.library_type.clone();
 
-        let mut missing_art = Vec::new();
-        for m in &view_metas {
-            if type_filter.as_deref().is_none_or(|wanted| m.kind == wanted)
-                && let Some(url) =
-                    self.next_art_to_request(&[m.poster.as_ref(), m.background.as_ref()])
-            {
-                missing_art.push(url.to_owned());
-            }
-        }
-
         let mut items: Vec<LibraryRow> = view_metas
             .iter()
             .enumerate()
@@ -414,9 +424,6 @@ impl Session {
             })
             .collect();
         drop(history_index);
-        for url in missing_art {
-            self.request_art(&url);
-        }
 
         match sort {
             LibrarySort::LastWatched if active_view == WatchlistView::Watched => {}
@@ -496,7 +503,6 @@ impl Session {
                 (spec.empty_title, spec.empty_subtitle)
             };
             grid_scroll = grid_scroll.child(self.render_library_empty(
-                spec.icon,
                 title,
                 subtitle,
                 filtered_empty,
@@ -504,12 +510,43 @@ impl Session {
                 cx,
             ));
         } else {
+            let (scroll_y, viewport_h) = scroll_viewport_y(
+                &self.screen.page_scroll,
+                self.ui_scale_factor(),
+                content_height,
+            );
+            let card_h = layout.card_width * 1.464 + 8.0 + 38.0;
+            let slice = VirtualGridSlice::compute(
+                items.len(),
+                layout.cols,
+                card_h,
+                16.0,
+                scroll_y,
+                viewport_h,
+                2,
+            );
+            let visible_items = &items[slice.start_index..slice.end_index];
+            let mut missing_art = Vec::new();
+            for item in visible_items {
+                let m = &view_metas[item.orig_idx];
+                if let Some(url) = self.next_art_to_request_in(
+                    &[m.poster.as_ref(), m.background.as_ref()],
+                    ArtBucket::Poster,
+                ) {
+                    missing_art.push(url.to_owned());
+                }
+            }
+            for url in missing_art {
+                self.request_art_in(&url, ArtBucket::Poster);
+            }
+
             let mut grid = div()
                 .w_full()
                 .grid()
                 .grid_cols(layout.cols as u16)
                 .gap(sp(16.));
-            for (idx, item) in items.into_iter().enumerate() {
+            for (offset, item) in visible_items.iter().enumerate() {
+                let idx = slice.start_index + offset;
                 let meta = &view_metas[item.orig_idx];
                 let click_meta = meta.clone();
                 let context_menu =
@@ -534,7 +571,15 @@ impl Session {
                     context_menu,
                 ));
             }
-            grid_scroll = grid_scroll.child(grid);
+            let mut virtual_col = div().w_full().flex().flex_col();
+            if slice.top_spacer > 0.0 {
+                virtual_col = virtual_col.child(div().w_full().h(sp(slice.top_spacer)));
+            }
+            virtual_col = virtual_col.child(grid);
+            if slice.bottom_spacer > 0.0 {
+                virtual_col = virtual_col.child(div().w_full().h(sp(slice.bottom_spacer)));
+            }
+            grid_scroll = grid_scroll.child(virtual_col);
         }
 
         library_page_shell(header, grid_scroll)
@@ -735,8 +780,10 @@ impl Session {
             .min_w_0()
             .flex_wrap()
             .gap(sp(10.))
-            .child(type_dropdown)
-            .child(sort_chips);
+            .when(kinds.len() > 1 || self.screen.library_type.is_some(), |d| {
+                d.child(type_dropdown)
+            })
+            .when(!kinds.is_empty(), |d| d.child(sort_chips));
 
         let toolbar_right: Option<Div> = match &spec.toolbar_action {
             WatchlistToolbarAction::WatchStats => Some(row().child(surface_pill_btn(
@@ -808,15 +855,16 @@ impl Session {
             .flex_col()
             .gap(sp(12.))
             .child(switcher)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(sp(14.))
-                    .child(toolbar_left)
-                    .children(toolbar_right),
-            )
+            .when(!kinds.is_empty() || toolbar_right.is_some(), |d| {
+                d.child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .gap(sp(14.))
+                        .child(toolbar_left)
+                        .children(toolbar_right),
+                )
+            })
     }
 
     pub fn remove_from_watchlist_view(&mut self, view: &WatchlistView, kind: &str, id: &str) {
@@ -832,11 +880,7 @@ impl Session {
                 self.calendar_fetched = false;
             }
             if let Some(wanted) = self.screen.library_type.as_deref()
-                && !self
-                    .data
-                    .list_metas(list_id)
-                    .iter()
-                    .any(|(m, _)| m.kind == wanted)
+                && !self.data.list_has_kind(list_id, wanted)
             {
                 self.screen.library_type = None;
             }
@@ -855,7 +899,6 @@ impl Session {
 
     fn render_library_empty(
         &self,
-        icon_bytes: &'static [u8],
         title: String,
         subtitle: String,
         filtered_empty: bool,
@@ -926,23 +969,6 @@ impl Session {
                         )
                         .tip("Browse catalogs in Discover"),
                     );
-                    if *active_view == WatchlistView::WatchLater && self.data.sync_account.is_none()
-                    {
-                        actions = actions.child(
-                            surface_pill_btn(
-                                "empty-open-sync-account",
-                                Some(icons::LINK),
-                                "Account Settings",
-                                cx,
-                                |s, _| {
-                                    s.navigate(Page::Settings);
-                                    s.screen.settings_section = SettingsSection::Account;
-                                },
-                            )
-                            .h(sp(44.))
-                            .tip("Sign in to Cloud Sync to sync your lists"),
-                        );
-                    }
                 }
             }
         }
@@ -957,23 +983,8 @@ impl Session {
                 column()
                     .max_w(sp(460.))
                     .w_full()
-                    .p(sp(32.))
-                    .rounded(sp(20.))
-                    .bg(ca(SURFACE))
-                    .border_1()
-                    .border_color(ca(BORDER_SUBTLE))
                     .items_center()
-                    .gap(sp(16.))
-                    .child(
-                        div()
-                            .size(sp(68.))
-                            .rounded_full()
-                            .bg(ca(SURFACE_HOVER))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icons::icon(icon_bytes, 34., cha(FG_SECONDARY))),
-                    )
+                    .gap(sp(12.))
                     .child(heading(title))
                     .child(div().text_center().child(caption(subtitle)))
                     .child(actions),

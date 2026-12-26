@@ -1,4 +1,7 @@
-use super::{client::FAILURE, *};
+use super::{
+    client::{FAILURE, PUSH_BATCH_CHUNK_SIZE},
+    *,
+};
 use crate::{
     addon::{Meta, Video},
     store::{Data, Entry, LIST_FOLLOWING, LIST_WATCH_LATER, SavedStream, StarRating, library_key},
@@ -523,6 +526,8 @@ fn http_account_management_endpoints_and_validation() {
         cursor: 10,
         last_synced_at_ms: 1_000,
         ratings_backfilled: true,
+        dirty_initialized: true,
+        dirty: SyncDirtyState::default(),
     };
 
     let offline = base_account("http://127.0.0.1:9".into());
@@ -938,17 +943,16 @@ fn spawn_push_server(
         let mut seen = Vec::new();
         for chunk_idx in 0..requests {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = vec![0u8; 65536];
-            let mut total = 0usize;
+            let mut buf = Vec::new();
+            let mut chunk_buf = [0u8; 8192];
             loop {
-                let n = stream.read(&mut buf[total..]).unwrap();
+                let n = stream.read(&mut chunk_buf).unwrap();
                 if n == 0 {
                     break;
                 }
-                total += n;
-                let text = String::from_utf8_lossy(&buf[..total]);
-                if let Some(sep) = text.find("\r\n\r\n") {
-                    let headers = &text[..sep];
+                buf.extend_from_slice(&chunk_buf[..n]);
+                if let Some(sep) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&buf[..sep]);
                     let content_len = headers
                         .lines()
                         .find_map(|line| {
@@ -958,7 +962,7 @@ fn spawn_push_server(
                                 .flatten()
                         })
                         .unwrap_or(0);
-                    if total >= sep + 4 + content_len {
+                    if buf.len() >= sep + 4 + content_len {
                         let body_slice = &buf[sep + 4..sep + 4 + content_len];
                         let parsed: Value = serde_json::from_slice(body_slice).unwrap();
                         let p = parsed["progress"].as_array().unwrap().len();
@@ -1002,6 +1006,8 @@ fn spawn_push_server(
         cursor: 1,
         last_synced_at_ms: 0,
         ratings_backfilled: true,
+        dirty_initialized: true,
+        dirty: SyncDirtyState::default(),
     };
     (account, handle)
 }
@@ -1026,8 +1032,14 @@ fn progress_records(count: usize) -> Vec<ProgressRecord> {
 }
 
 #[test]
-fn push_batch_splits_at_twenty_records_and_stops_on_failure() {
-    for (count, chunks) in [(0, vec![]), (1, vec![1]), (20, vec![20]), (21, vec![20, 1])] {
+fn push_batch_splits_at_chunk_size_and_stops_on_failure() {
+    let chunk_size = PUSH_BATCH_CHUNK_SIZE;
+    for (count, chunks) in [
+        (0, vec![]),
+        (1, vec![1]),
+        (chunk_size, vec![chunk_size]),
+        (chunk_size + 1, vec![chunk_size, 1]),
+    ] {
         let (account, handle) = spawn_push_server(chunks.len(), false);
         let payload = PushPayload {
             progress: progress_records(count),
@@ -1041,7 +1053,7 @@ fn push_batch_splits_at_twenty_records_and_stops_on_failure() {
 
     let (account, handle) = spawn_push_server(2, true);
     let payload = PushPayload {
-        progress: progress_records(60),
+        progress: progress_records(chunk_size * 3),
         ..Default::default()
     };
     assert!(push_batch(&account, &payload).is_err());
@@ -1050,8 +1062,9 @@ fn push_batch_splits_at_twenty_records_and_stops_on_failure() {
 
 #[test]
 fn push_batch_chunks_large_payloads_lists_first() {
+    let chunk_size = PUSH_BATCH_CHUNK_SIZE;
     let (account, handle) = spawn_push_server(2, false);
-    let progress = progress_records(25);
+    let progress = progress_records(chunk_size + 5);
     let lists = vec![ListRecord {
         id: "list_a".into(),
         name: "Sci-Fi".into(),
@@ -1094,11 +1107,14 @@ fn push_batch_chunks_large_payloads_lists_first() {
     .unwrap();
     let seen = handle.join().unwrap();
     assert_eq!(resp.cursor, 20);
-    assert_eq!(resp.applied_progress, 25);
+    assert_eq!(resp.applied_progress, chunk_size + 5);
     assert_eq!(resp.applied_lists, 1);
     assert_eq!(resp.applied_list_items, 3);
     assert_eq!(resp.applied_release_notifications, 2);
-    assert_eq!(seen, vec![(1, 3, 2, 0, 14), (0, 0, 0, 0, 11)]);
+    assert_eq!(
+        seen,
+        vec![(1, 3, 2, 0, chunk_size - 6), (0, 0, 0, 0, 11)]
+    );
 }
 
 #[test]
@@ -1330,4 +1346,124 @@ fn ratings_sync_between_devices_with_the_newest_change_winning() {
     assert_eq!(send(&a, &mut b), 1);
     assert_eq!(b.rating("movie", "tt1"), None);
     assert!(b.saved_meta("movie", "tt1").is_none());
+}
+
+#[test]
+fn dirty_push_only_emits_mutated_records_and_preserves_concurrent_edits() {
+    let mut data = Data::default();
+    for i in 0..50 {
+        assert!(data.add_to_list(
+            LIST_WATCH_LATER,
+            Meta {
+                id: format!("tt{i}"),
+                kind: "movie".into(),
+                name: format!("Movie {i}"),
+                ..Default::default()
+            },
+            1_000 + i,
+        ));
+    }
+    data.sync_account = Some(SyncAccount {
+        server_url: "https://sync.example".into(),
+        account_id: "acc_1".into(),
+        email: "user@example.com".into(),
+        token: "tok".into(),
+        cursor: 100,
+        last_synced_at_ms: 2_000,
+        ratings_backfilled: true,
+        dirty_initialized: true,
+        dirty: SyncDirtyState::default(),
+    });
+
+    let (noop_payload, noop_ack) =
+        build_sync_push_payload(&data, data.sync_account.as_ref().unwrap());
+    assert!(noop_payload.is_empty());
+    assert!(noop_ack.is_empty());
+
+    assert!(data.add_to_list(
+        LIST_WATCH_LATER,
+        Meta {
+            id: "tt_new".into(),
+            kind: "movie".into(),
+            name: "New Film".into(),
+            ..Default::default()
+        },
+        2_500,
+    ));
+    let (single_payload, first_ack) =
+        build_dirty_lists_push_payload(&data, &data.sync_account.as_ref().unwrap().dirty);
+    assert_eq!(single_payload.list_items.len(), 1);
+    assert_eq!(single_payload.list_items[0].meta_id, "tt_new");
+    assert!(single_payload.progress.is_empty());
+
+    assert!(data.remove_from_list(LIST_WATCH_LATER, "movie", "tt_new", 2_600));
+    let changed = data
+        .sync_account
+        .as_mut()
+        .unwrap()
+        .dirty
+        .ack(&first_ack);
+    assert!(!changed);
+
+    let (second_payload, second_ack) =
+        build_sync_push_payload(&data, data.sync_account.as_ref().unwrap());
+    assert_eq!(second_payload.list_items.len(), 1);
+    assert!(second_payload.list_items[0].removed);
+    assert!(data
+        .sync_account
+        .as_mut()
+        .unwrap()
+        .dirty
+        .ack(&second_ack));
+    assert!(data.sync_account.as_ref().unwrap().dirty.is_empty());
+}
+
+#[test]
+fn legacy_profile_without_dirty_flag_pushes_only_offline_edits_newer_than_last_sync() {
+    let mut data = Data::default();
+    assert!(data.add_to_list(
+        LIST_WATCH_LATER,
+        Meta {
+            id: "tt_old".into(),
+            kind: "movie".into(),
+            name: "Synced Film".into(),
+            ..Default::default()
+        },
+        1_000,
+    ));
+    let mut legacy_account: SyncAccount = serde_json::from_value(json!({
+        "server_url": "https://sync.example",
+        "account_id": "acc_legacy",
+        "email": "legacy@example.com",
+        "token": "tok",
+        "cursor": 50,
+        "last_synced_at_ms": 2_000,
+        "ratings_backfilled": true
+    }))
+    .unwrap();
+    assert!(!legacy_account.dirty_initialized);
+    assert!(legacy_account.dirty.is_empty());
+
+    let (empty_payload, empty_ack) = build_sync_push_payload(&data, &legacy_account);
+    assert!(empty_payload.is_empty());
+    assert!(empty_ack.is_empty());
+
+    assert!(data.rate_title(
+        Meta {
+            id: "tt_offline".into(),
+            kind: "movie".into(),
+            name: "Offline Rated".into(),
+            ..Default::default()
+        },
+        StarRating::try_from(5).unwrap(),
+        2_500,
+    ));
+    let (offline_payload, offline_ack) = build_sync_push_payload(&data, &legacy_account);
+    assert_eq!(offline_payload.ratings.len(), 1);
+    assert_eq!(offline_payload.ratings[0].meta_id, "tt_offline");
+    assert!(offline_payload.list_items.is_empty());
+    assert!(offline_ack.mark_initialized);
+    legacy_account.dirty_initialized = true;
+    let (after_payload, _) = build_sync_push_payload(&data, &legacy_account);
+    assert!(after_payload.is_empty());
 }

@@ -21,6 +21,7 @@ import {
   type AuthSessionResponse,
   type D1DatabaseLike,
   type ParseResult,
+  type PullResponse,
   type RevokeSessionResponse,
   type RevokeSessionsResponse,
   type SessionAccount,
@@ -53,6 +54,7 @@ interface AuthenticatedContext {
   readonly account: AccountPublic;
   readonly tokenHash: string;
   readonly expiresAtMs: number;
+  readonly syncCursor: number;
 }
 
 interface RouteContext {
@@ -168,6 +170,19 @@ async function authenticate(
     account: sessionAccount.account,
     tokenHash,
     expiresAtMs: sessionAccount.expires_at_ms,
+    syncCursor: sessionAccount.sync_cursor,
+  };
+}
+
+function emptyPullResponse(cursor: number): PullResponse {
+  return {
+    cursor,
+    progress: [],
+    library: [],
+    lists: [],
+    list_items: [],
+    release_notifications: [],
+    ratings: [],
   };
 }
 
@@ -438,6 +453,9 @@ export function createRouter(
         const since = parseSinceCursor(ctx.url.searchParams.get("since"));
         if (!since.ok) {
           return errorResponse(since.error, 400);
+        }
+        if (since.value >= auth.syncCursor) {
+          return jsonResponse(emptyPullResponse(auth.syncCursor), 200);
         }
         const result = await db.pullSince(auth.account.id, since.value);
         return jsonResponse(result, 200);

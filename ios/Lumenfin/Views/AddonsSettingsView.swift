@@ -425,7 +425,6 @@ public struct AddonsSettingsView: View {
 
     private func profileRow(_ profile: ProfileMeta) -> some View {
         let isActive = profile.id == store.activeProfileId
-        let counts = store.profileCounts(for: profile.id)
 
         return HStack(alignment: .center, spacing: 12) {
             Circle()
@@ -436,32 +435,26 @@ public struct AddonsSettingsView: View {
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.white)
                 }
-                .overlay(
-                    Circle()
-                        .strokeBorder(isActive ? LumenfinTheme.borderActive : Color.clear, lineWidth: 2)
-                )
 
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
+                HStack {
                     Text(profile.name)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(LumenfinTheme.fgPrimary)
-                        .lineLimit(1)
-
-                    if isActive {
-                        badgePill("Active", fg: LumenfinTheme.action, bg: LumenfinTheme.actionSoft, border: LumenfinTheme.actionBorder)
-                    }
-                    if profile.isAdmin {
-                        badgePill("Admin", fg: LumenfinTheme.accent, bg: LumenfinTheme.accentSoft, border: LumenfinTheme.accentBorder)
-                    }
                     if profile.hasPin {
-                        badgePill("PIN", fg: LumenfinTheme.notice, bg: LumenfinTheme.warningSoft, border: LumenfinTheme.warningBorder)
+                        Image(systemName: "lock.fill")
+                            .font(.caption)
+                            .accessibilityLabel("PIN protected")
                     }
                 }
-
-                Text("\(counts.libraryCount) saved · \(counts.historyCount) history · \(counts.addonCount) add-ons")
-                    .font(.caption2)
-                    .foregroundStyle(LumenfinTheme.fgTertiary)
+                if isActive || profile.isAdmin {
+                    HStack(spacing: 10) {
+                        if isActive { Text("Active") }
+                        if profile.isAdmin { Text("Admin") }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(LumenfinTheme.fgSecondary)
+                }
             }
 
             Spacer(minLength: 4)
@@ -471,7 +464,7 @@ public struct AddonsSettingsView: View {
                     Button("Switch") {
                         store.switchProfile(to: profile.id)
                     }
-                    .lumenfinButton(.primary, size: .small)
+                    .lumenfinButton(.secondary, size: .small)
                 }
 
                 Button("Edit \(profile.name)", systemImage: "pencil") {
@@ -491,10 +484,6 @@ public struct AddonsSettingsView: View {
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(isActive ? LumenfinTheme.surfaceHover : LumenfinTheme.surface)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(isActive ? LumenfinTheme.borderGlass : LumenfinTheme.borderSubtle, lineWidth: 1)
-                )
         )
     }
 
@@ -502,7 +491,7 @@ public struct AddonsSettingsView: View {
         let activeTheme = AppThemeId.fromId(store.themeId)
 
         return VStack(alignment: .leading, spacing: 16) {
-            Label(L10n.tr(.settingsInterface), systemImage: "sparkles.rectangle.stack")
+            Label(L10n.tr(.settingsInterface), systemImage: "rectangle.3.group")
                 .font(.headline.weight(.semibold))
                 .foregroundStyle(LumenfinTheme.fgPrimary)
 
@@ -1508,9 +1497,6 @@ public struct AddonsSettingsView: View {
                                 .foregroundStyle(LumenfinTheme.fgSecondary)
 
                             if let host = URL(string: store.syncServerURL)?.host, !host.isEmpty {
-                                Text("·")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(LumenfinTheme.fgMuted)
                                 Text(host)
                                     .font(.caption)
                                     .foregroundStyle(LumenfinTheme.fgTertiary)
@@ -1828,16 +1814,6 @@ public struct AddonsSettingsView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(LumenfinTheme.fgPrimary)
         }
-    }
-
-    private func badgePill(_ text: String, fg: Color, bg: Color, border: Color) -> some View {
-        Text(text)
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(fg)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(Capsule().fill(bg))
-            .overlay(Capsule().strokeBorder(border, lineWidth: 1))
     }
 
     private func languagePickerRow(title: String, selection: Binding<String>) -> some View {

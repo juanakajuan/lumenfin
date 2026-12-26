@@ -77,9 +77,8 @@ public struct SubtitlePreviewStage: View {
                         Circle()
                             .fill(LumenfinTheme.accent)
                             .frame(width: 5, height: 5)
-                        Text("PREVIEW")
+                        Text("Preview")
                             .font(.system(size: 8.5, weight: .bold))
-                            .tracking(0.8)
                             .foregroundStyle(LumenfinTheme.fgSecondary)
                     }
                     .padding(.horizontal, 9)
@@ -376,7 +375,7 @@ public struct SubtitleStyleEditor: View {
                         Text(
                             store.subtitleBackgroundColor == .none || appearance.backgroundOpacity <= 0.01
                                 ? "Off"
-                                : "\(store.subtitleBackgroundColor.label) · \(Int((appearance.backgroundOpacity * 100).rounded()))%"
+                                : "\(store.subtitleBackgroundColor.label) \(Int((appearance.backgroundOpacity * 100).rounded()))%"
                         )
                         .font(.system(size: 12, weight: .medium).monospacedDigit())
                         .foregroundStyle(LumenfinTheme.fgSecondary)

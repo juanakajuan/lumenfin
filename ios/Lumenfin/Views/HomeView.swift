@@ -43,7 +43,7 @@ public struct HomeView: View {
 
         NavigationStack(path: $navigationPath) {
             ZStack {
-                LumenfinTheme.pageBackgroundGradient
+                LumenfinTheme.bgPrimary
                     .ignoresSafeArea()
 
                 if isShowingSearch {
@@ -547,7 +547,7 @@ public struct ContinueWatchingListView: View {
 
     public var body: some View {
         ZStack {
-            LumenfinTheme.pageBackgroundGradient
+            LumenfinTheme.bgPrimary
                 .ignoresSafeArea()
 
             if entries.isEmpty {

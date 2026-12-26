@@ -6,13 +6,14 @@ use crate::{
 };
 use chrono::{Datelike, NaiveDate, TimeDelta};
 use std::{
+    borrow::Borrow,
     collections::{BTreeMap, BTreeSet, HashSet},
     process::{Command, Stdio},
     sync::Arc,
 };
 
 const MAX_SERIES_FETCH: usize = 40;
-const FETCH_WORKERS: usize = 4;
+const FETCH_WORKERS: usize = 20;
 
 #[derive(Clone, Default)]
 pub struct CalendarFetchReport {
@@ -33,16 +34,33 @@ pub struct CalendarEpisode {
     pub thumbnail: Option<String>,
 }
 
+#[derive(Clone, Default)]
+pub struct CalendarViewData {
+    pub has_library_series: bool,
+    pub episodes_by_day: BTreeMap<u32, Vec<CalendarEpisode>>,
+    pub upcoming: Vec<CalendarEpisode>,
+    pub recent: Vec<CalendarEpisode>,
+}
+
 pub fn parse_ymd(raw: &str) -> Option<NaiveDate> {
     let trimmed = raw.trim();
-    let prefix = trimmed.get(..10)?;
-    if let Some(rest) = trimmed.get(10..)
-        && let Some(next) = rest.chars().next()
-        && !matches!(next, 'T' | 't' | ' ' | 'Z' | 'z')
+    let bytes = trimmed.as_bytes();
+    if bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    if let Some(&next) = bytes.get(10)
+        && !matches!(next, b'T' | b't' | b' ' | b'Z' | b'z')
     {
         return None;
     }
-    NaiveDate::parse_from_str(prefix, "%Y-%m-%d").ok()
+    let d = |i: usize| -> Option<u32> {
+        let b = bytes[i];
+        b.is_ascii_digit().then(|| u32::from(b - b'0'))
+    };
+    let year = (d(0)? * 1000 + d(1)? * 100 + d(2)? * 10 + d(3)?) as i32;
+    let month = d(5)? * 10 + d(6)?;
+    let day = d(8)? * 10 + d(9)?;
+    NaiveDate::from_ymd_opt(year, month, day)
 }
 
 fn watched_video_ids(history: &[Entry]) -> HashSet<(&str, &str)> {
@@ -71,56 +89,14 @@ fn compare_episode_desc(a: &CalendarEpisode, b: &CalendarEpisode) -> std::cmp::O
         .then_with(|| a.video_id.cmp(&b.video_id))
 }
 
-pub fn collect_month_episodes(
-    library: &[Meta],
+pub fn collect_calendar_view<M: Borrow<Meta>>(
+    library: &[M],
     history: &[Entry],
     year: i32,
     month: u32,
-) -> BTreeMap<u32, Vec<CalendarEpisode>> {
-    let watched = watched_video_ids(history);
-    let mut seen: HashSet<(&str, &str)> = HashSet::new();
-    let mut by_day: BTreeMap<u32, Vec<CalendarEpisode>> = BTreeMap::new();
-
-    for meta in library {
-        let mut shared_meta: Option<Arc<Meta>> = None;
-        for video in &meta.videos {
-            let Some(date) = video.released.as_deref().and_then(parse_ymd) else {
-                continue;
-            };
-            if date.year() == year
-                && date.month() == month
-                && seen.insert((meta.id.as_str(), video.id.as_str()))
-            {
-                let arc_meta = shared_meta
-                    .get_or_insert_with(|| Arc::new(meta.clone()))
-                    .clone();
-                by_day.entry(date.day()).or_default().push(CalendarEpisode {
-                    meta: arc_meta,
-                    video_id: video.id.clone(),
-                    season: video.season,
-                    episode: video.episode,
-                    title: video.title.clone(),
-                    released: date,
-                    watched: watched.contains(&(meta.kind.as_str(), video.id.as_str())),
-                    thumbnail: video.thumbnail.clone(),
-                });
-            }
-        }
-    }
-
-    for episodes in by_day.values_mut() {
-        episodes.sort_by(compare_episode_asc);
-    }
-
-    by_day
-}
-
-pub fn collect_upcoming_and_recent(
-    library: &[Meta],
-    history: &[Entry],
     today: NaiveDate,
     window_days: i64,
-) -> (Vec<CalendarEpisode>, Vec<CalendarEpisode>) {
+) -> CalendarViewData {
     let window = window_days.max(0);
     let upcoming_end = today
         .checked_add_signed(TimeDelta::days(window))
@@ -130,19 +106,29 @@ pub fn collect_upcoming_and_recent(
         .unwrap_or(NaiveDate::MIN);
 
     let watched = watched_video_ids(history);
-    let mut seen: HashSet<(&str, &str)> = HashSet::new();
+    let mut seen_month: HashSet<(&str, &str)> = HashSet::new();
+    let mut seen_window: HashSet<(&str, &str)> = HashSet::new();
+    let mut episodes_by_day: BTreeMap<u32, Vec<CalendarEpisode>> = BTreeMap::new();
     let mut upcoming = Vec::new();
     let mut recent = Vec::new();
 
-    for meta in library {
+    for meta_ref in library {
+        let meta = meta_ref.borrow();
         let mut shared_meta: Option<Arc<Meta>> = None;
         for video in &meta.videos {
             let Some(date) = video.released.as_deref().and_then(parse_ymd) else {
                 continue;
             };
+            let in_month = date.year() == year && date.month() == month;
             let in_upcoming = date >= today && date <= upcoming_end;
             let in_recent = date < today && date >= recent_start;
-            if (!in_upcoming && !in_recent) || !seen.insert((meta.id.as_str(), video.id.as_str())) {
+            if !in_month && !in_upcoming && !in_recent {
+                continue;
+            }
+            let add_month = in_month && seen_month.insert((meta.id.as_str(), video.id.as_str()));
+            let add_window = (in_upcoming || in_recent)
+                && seen_window.insert((meta.id.as_str(), video.id.as_str()));
+            if !add_month && !add_window {
                 continue;
             }
             let arc_meta = shared_meta
@@ -158,7 +144,19 @@ pub fn collect_upcoming_and_recent(
                 watched: watched.contains(&(meta.kind.as_str(), video.id.as_str())),
                 thumbnail: video.thumbnail.clone(),
             };
-            if in_upcoming {
+            if add_month && add_window {
+                episodes_by_day
+                    .entry(date.day())
+                    .or_default()
+                    .push(ep.clone());
+                if in_upcoming {
+                    upcoming.push(ep);
+                } else {
+                    recent.push(ep);
+                }
+            } else if add_month {
+                episodes_by_day.entry(date.day()).or_default().push(ep);
+            } else if in_upcoming {
                 upcoming.push(ep);
             } else {
                 recent.push(ep);
@@ -166,10 +164,47 @@ pub fn collect_upcoming_and_recent(
         }
     }
 
+    for episodes in episodes_by_day.values_mut() {
+        episodes.sort_by(compare_episode_asc);
+    }
     upcoming.sort_by(compare_episode_asc);
     recent.sort_by(compare_episode_desc);
 
-    (upcoming, recent)
+    CalendarViewData {
+        has_library_series: !library.is_empty(),
+        episodes_by_day,
+        upcoming,
+        recent,
+    }
+}
+
+#[cfg(test)]
+pub fn collect_month_episodes(
+    library: &[Meta],
+    history: &[Entry],
+    year: i32,
+    month: u32,
+) -> BTreeMap<u32, Vec<CalendarEpisode>> {
+    let today = NaiveDate::from_ymd_opt(year, month, 1).unwrap_or(NaiveDate::MIN);
+    collect_calendar_view(library, history, year, month, today, 0).episodes_by_day
+}
+
+#[cfg(test)]
+pub fn collect_upcoming_and_recent(
+    library: &[Meta],
+    history: &[Entry],
+    today: NaiveDate,
+    window_days: i64,
+) -> (Vec<CalendarEpisode>, Vec<CalendarEpisode>) {
+    let view = collect_calendar_view(
+        library,
+        history,
+        today.year(),
+        today.month(),
+        today,
+        window_days,
+    );
+    (view.upcoming, view.recent)
 }
 
 pub fn collect_new_episode_alerts(
@@ -241,17 +276,34 @@ pub fn send_desktop_notification(summary: &str, body: &str) {
         .spawn();
 }
 
-fn fetch_series_meta(addons: &[Addon], kind: &str, id: &str) -> Option<Meta> {
-    addons
-        .iter()
-        .filter(|addon| addon.supports("meta", kind, id))
-        .find_map(|addon| addon.meta(kind, id).ok())
+fn fetch_series_meta(
+    addons: &[Addon],
+    kind: &str,
+    id: &str,
+    force_refresh: bool,
+) -> Option<Meta> {
+    let result = if force_refresh {
+        crate::addon::fetch_meta_from_addons_fresh(addons, kind, id)
+    } else {
+        crate::addon::fetch_meta_from_addons(addons, kind, id)
+    };
+    result
+        .ok()
         .filter(|meta| meta.kind == kind && meta.id == id)
 }
 
+#[cfg(test)]
 pub fn fetch_library_series_metas_report(
     library: &[Meta],
     addons: &[Addon],
+) -> CalendarFetchReport {
+    fetch_library_series_metas_report_with_options(library, addons, false)
+}
+
+pub fn fetch_library_series_metas_report_with_options(
+    library: &[Meta],
+    addons: &[Addon],
+    force_refresh: bool,
 ) -> CalendarFetchReport {
     let mut seen = HashSet::new();
     let targets: Vec<(String, String)> = library
@@ -275,7 +327,8 @@ pub fn fetch_library_series_metas_report(
     }
 
     let outcomes = parallel_map_bounded(&targets, FETCH_WORKERS, |(kind, id)| {
-        fetch_series_meta(addons, kind, id).map(|meta| (meta.kind, meta.id, meta.videos))
+        fetch_series_meta(addons, kind, id, force_refresh)
+            .map(|meta| (meta.kind, meta.id, meta.videos))
     });
     let mut updated = Vec::new();
     let mut failed = 0usize;
@@ -617,5 +670,57 @@ mod tests {
         );
         assert_eq!(alerts.len(), 1);
         assert_eq!(alerts[0].video_id, "tt555:1:4");
+    }
+
+    #[test]
+    fn collect_calendar_view_matches_month_and_window_collectors() {
+        use crate::store::{Data, LIST_FOLLOWING};
+
+        let today = NaiveDate::from_ymd_opt(2026, 6, 15).unwrap();
+        let following = sample_series(
+            "tt_cal_follow",
+            "Followed Show",
+            vec![sample_video(
+                "tt_cal_follow:1:1",
+                1,
+                1,
+                "Followed Ep",
+                Some("2026-06-16"),
+            )],
+        );
+        let cw = sample_series(
+            "tt_cal_cw",
+            "Continue Watching Show",
+            vec![sample_video(
+                "tt_cal_cw:1:2",
+                1,
+                2,
+                "CW Ep",
+                Some("2026-06-17"),
+            )],
+        );
+
+        let mut data = Data::default();
+        data.add_to_list(LIST_FOLLOWING, following, 1_000);
+        data.record(watched_entry(&cw, "tt_cal_cw:1:1", false));
+
+        let series = data.calendar_series();
+        let month = collect_month_episodes(&series, &data.history, 2026, 6);
+        let (upcoming, recent) = collect_upcoming_and_recent(&series, &data.history, today, 14);
+
+        let series_refs = data.calendar_series_refs();
+        let combined = collect_calendar_view(&series_refs, &data.history, 2026, 6, today, 14);
+        assert!(combined.has_library_series);
+        assert_eq!(
+            combined.episodes_by_day.keys().copied().collect::<Vec<_>>(),
+            month.keys().copied().collect::<Vec<_>>()
+        );
+        assert_eq!(combined.upcoming.len(), upcoming.len());
+        assert_eq!(combined.recent.len(), recent.len());
+        for (a, b) in combined.upcoming.iter().zip(upcoming.iter()) {
+            assert_eq!(a.video_id, b.video_id);
+            assert_eq!(a.watched, b.watched);
+            assert_eq!(a.released, b.released);
+        }
     }
 }

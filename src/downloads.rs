@@ -16,7 +16,6 @@ use url::Url;
 
 const CHUNK_SIZE: usize = 64 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
-const PROGRESS_MIN_DELTA_BYTES: u64 = 512 * 1024;
 const MAX_FILENAME_CHARS: usize = 96;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -365,13 +364,21 @@ where
             return Err(DownloadError::Message(format!("Failed writing file: {e}")));
         }
         downloaded = downloaded.saturating_add(read as u64);
-        if last_tick.elapsed() >= PROGRESS_INTERVAL
-            || downloaded.saturating_sub(last_reported) >= PROGRESS_MIN_DELTA_BYTES
-        {
+        if downloaded > last_reported && last_tick.elapsed() >= PROGRESS_INTERVAL {
             on_progress(downloaded, total_bytes);
             last_reported = downloaded;
             last_tick = Instant::now();
         }
+    }
+
+    if let Some(expected) = total_bytes
+        && downloaded < expected
+    {
+        drop(file);
+        let _ = fs::remove_file(&part);
+        return Err(DownloadError::Message(
+            "Download ended before the full file was received.".to_owned(),
+        ));
     }
 
     if let Err(e) = file.flush() {
@@ -519,5 +526,99 @@ mod tests {
         .unwrap_err();
         assert_eq!(err, DownloadError::Cancelled);
         assert!(!dest2.exists());
+    }
+
+    #[test]
+    fn fast_download_caps_progress_callbacks_to_interval() {
+        let payload = vec![b'z'; 4 * 1024 * 1024];
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let server_payload = payload.clone();
+        let handle = std::thread::spawn(move || {
+            let (mut conn, _) = server.accept().unwrap();
+            let mut reader = BufReader::new(&conn);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                server_payload.len()
+            )
+            .unwrap();
+            conn.write_all(&server_payload).unwrap();
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("fast.mp4");
+        let cancel = AtomicBool::new(false);
+        let mut updates = Vec::new();
+        let (written, saved_path) = download_http_to_file(
+            &format!("http://{addr}/fast.mp4"),
+            &BTreeMap::new(),
+            &dest,
+            &cancel,
+            |done, total| updates.push((done, total)),
+        )
+        .unwrap();
+        handle.join().unwrap();
+
+        assert_eq!(written, payload.len() as u64);
+        assert_eq!(saved_path, dest);
+        assert_eq!(fs::metadata(&dest).unwrap().len(), payload.len() as u64);
+        assert!(
+            updates.len() <= 5,
+            "expected time-capped progress callbacks, got {}",
+            updates.len()
+        );
+        assert_eq!(updates.first(), Some(&(0, Some(payload.len() as u64))));
+        assert_eq!(
+            updates.last(),
+            Some(&(payload.len() as u64, Some(payload.len() as u64)))
+        );
+    }
+
+    #[test]
+    fn dropped_download_returns_error_and_cleans_up_part_file() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut conn, _) = server.accept().unwrap();
+            let mut reader = BufReader::new(&conn);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nContent-Length: 2097152\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let _ = conn.write_all(&vec![b'a'; 32_768]);
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("dropped.mp4");
+        let cancel = AtomicBool::new(false);
+        let err = download_http_to_file(
+            &format!("http://{addr}/dropped.mp4"),
+            &BTreeMap::new(),
+            &dest,
+            &cancel,
+            |_, _| {},
+        )
+        .unwrap_err();
+        handle.join().unwrap();
+
+        assert!(matches!(err, DownloadError::Message(_)));
+        assert!(!dest.exists());
+        assert!(!part_path_for(&dest).exists());
     }
 }

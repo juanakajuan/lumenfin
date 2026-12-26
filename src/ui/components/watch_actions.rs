@@ -1,7 +1,7 @@
 use crate::{
     Session,
     addon::{Meta, Video},
-    store::{Data, WatchLaterTransition, released_episodes},
+    store::{Data, EpisodeWatchState, WatchLaterTransition, released_episodes},
 };
 use std::collections::{HashMap, HashSet};
 
@@ -222,6 +222,83 @@ impl<'a> HistoryIndex<'a> {
     }
 }
 
+pub(crate) struct BoardHistoryCache {
+    pub(crate) data_rev: u64,
+    pub(crate) today: chrono::NaiveDate,
+    pub(crate) continue_watching_indices: Vec<usize>,
+    watched_videos: HashSet<(String, String)>,
+    in_progress_videos: HashSet<(String, String)>,
+    watched_saved_series: HashSet<(String, String)>,
+}
+
+impl BoardHistoryCache {
+    pub(crate) fn build(data: &Data, data_rev: u64, today: chrono::NaiveDate) -> Self {
+        let index = HistoryIndex::build_on(data, today);
+        let watched_videos = index
+            .watched_videos
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        let in_progress_videos = index
+            .in_progress_videos
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        let mut watched_saved_series = HashSet::new();
+        for ((kind, id), meta) in &index.library_series {
+            if index.is_meta_watched(meta) {
+                watched_saved_series.insert(((*kind).to_owned(), (*id).to_owned()));
+            }
+        }
+        let mut seen: HashSet<(&str, &str)> = HashSet::new();
+        let continue_watching_indices = data
+            .history
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| !e.watched && seen.insert((e.meta.kind.as_str(), e.meta.id.as_str())))
+            .map(|(idx, _)| idx)
+            .take(16)
+            .collect();
+        Self {
+            data_rev,
+            today,
+            continue_watching_indices,
+            watched_videos,
+            in_progress_videos,
+            watched_saved_series,
+        }
+    }
+
+    pub(crate) fn has_continue_watching(&self) -> bool {
+        !self.continue_watching_indices.is_empty()
+    }
+
+    pub(crate) fn is_meta_watched(&self, meta: &Meta) -> bool {
+        if !meta.videos.is_empty() {
+            return is_episodes_meta_watched(
+                &meta.kind,
+                &meta.videos,
+                self.today,
+                |kind, vid| {
+                    self.watched_videos
+                        .contains(&(kind.to_owned(), vid.to_owned()))
+                },
+                |kind, vid| {
+                    self.in_progress_videos
+                        .contains(&(kind.to_owned(), vid.to_owned()))
+                },
+            );
+        }
+        if meta.kind == "series" {
+            return self
+                .watched_saved_series
+                .contains(&(meta.kind.clone(), meta.id.clone()));
+        }
+        self.watched_videos
+            .contains(&(meta.kind.clone(), meta.video_id().to_owned()))
+    }
+}
+
 impl Session {
     pub fn is_in_list(&self, list_id: &str, m: &Meta) -> bool {
         self.data.is_in_list(list_id, &m.kind, &m.id)
@@ -243,18 +320,67 @@ impl Session {
         self.data.is_video_watched(kind, video_id)
     }
 
-    pub fn is_meta_watched(&self, meta: &Meta) -> bool {
-        let today = chrono::Utc::now().date_naive();
+    pub fn is_meta_watched_with_states(
+        &self,
+        meta: &Meta,
+        today: chrono::NaiveDate,
+        watch_states: &HashMap<String, EpisodeWatchState>,
+    ) -> bool {
         is_meta_watched_canonical(
             meta,
             today,
-            |kind, vid| self.data.is_video_watched(kind, vid),
-            |kind, vid| {
-                self.data
-                    .history_entry(kind, vid)
-                    .is_some_and(|e| !e.watched && e.position > 0.0)
+            |_, vid| {
+                watch_states
+                    .get(vid)
+                    .copied()
+                    .is_some_and(EpisodeWatchState::is_watched)
+            },
+            |_, vid| {
+                watch_states
+                    .get(vid)
+                    .is_some_and(|s| matches!(s, EpisodeWatchState::InProgress { .. }))
             },
             |kind, id| self.data.saved_meta(kind, id),
+        )
+    }
+
+    pub fn is_meta_watched(&self, meta: &Meta) -> bool {
+        let today = chrono::Utc::now().date_naive();
+        if meta.videos.is_empty() && meta.kind != "series" {
+            return self.data.is_video_watched(&meta.kind, meta.video_id());
+        }
+        let effective_videos: &[Video] = if !meta.videos.is_empty() {
+            &meta.videos
+        } else if let Some(saved) = self
+            .data
+            .saved_meta(&meta.kind, &meta.id)
+            .filter(|m| !m.videos.is_empty())
+        {
+            &saved.videos
+        } else {
+            return false;
+        };
+        let target_ids: HashSet<&str> = effective_videos.iter().map(|v| v.id.as_str()).collect();
+        let mut first_seen: HashMap<&str, (bool, bool)> = HashMap::with_capacity(target_ids.len());
+        for entry in &self.data.history {
+            if entry.meta.kind == meta.kind
+                && let Some(&vid) = target_ids.get(entry.video_id.as_str())
+            {
+                first_seen
+                    .entry(vid)
+                    .or_insert((entry.watched, !entry.watched && entry.position > 0.0));
+            }
+        }
+        is_episodes_meta_watched(
+            &meta.kind,
+            effective_videos,
+            today,
+            |_, vid| first_seen.get(vid).is_some_and(|&(watched, _)| watched),
+            |_, vid| {
+                first_seen
+                    .get(vid)
+                    .is_some_and(|&(_, in_progress)| in_progress)
+            },
         )
     }
 
@@ -274,7 +400,7 @@ impl Session {
             }
             crate::store::LIST_FOLLOWING => {
                 if added {
-                    "Following · Added to Calendar.".to_owned()
+                    "Now following on Calendar.".to_owned()
                 } else {
                     "Unfollowed.".to_owned()
                 }
@@ -355,7 +481,7 @@ impl Session {
         }
         let toast = match transition {
             WatchLaterTransition::RemovedCompletedMovie => {
-                "Marked watched · Removed from Watch Later.".to_owned()
+                "Marked as watched and removed from Watch Later.".to_owned()
             }
             WatchLaterTransition::MovedSeriesToFollowing => {
                 "Moved from Watch Later to Following.".to_owned()
@@ -785,5 +911,89 @@ mod tests {
             Some("https://img.example/sibling.jpg")
         );
         assert_eq!(metas[2].id, "file:///tmp/watched.mkv");
+    }
+
+    #[test]
+    fn board_history_cache_matches_history_index_and_deduplicates_continue_watching() {
+        let today = NaiveDate::from_ymd_opt(2026, 6, 15).unwrap();
+        let mut data = Data::default();
+        let watched_movie = Meta {
+            id: "tt1".into(),
+            kind: "movie".into(),
+            name: "Watched Movie".into(),
+            ..Default::default()
+        };
+        let cw_movie = Meta {
+            id: "tt2".into(),
+            kind: "movie".into(),
+            name: "In Progress Movie".into(),
+            ..Default::default()
+        };
+        let series_with_eps = Meta {
+            id: "tt3".into(),
+            kind: "series".into(),
+            name: "Watched Show".into(),
+            videos: vec![Video {
+                id: "tt3:1:1".into(),
+                title: "Ep 1".into(),
+                season: 1,
+                episode: 1,
+                released: Some("2026-06-01T00:00:00.000Z".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        data.saved_metas
+            .insert("series:tt3".into(), series_with_eps.clone());
+        data.history.push(make_entry(
+            cw_movie.clone(),
+            "tt2",
+            false,
+            120.0,
+            600.0,
+            300,
+        ));
+        data.history
+            .push(make_entry(cw_movie.clone(), "tt2", false, 60.0, 600.0, 200));
+        data.history.push(make_entry(
+            watched_movie.clone(),
+            "tt1",
+            true,
+            0.0,
+            600.0,
+            150,
+        ));
+        data.history.push(make_entry(
+            Meta {
+                id: "tt3".into(),
+                kind: "series".into(),
+                name: "Watched Show".into(),
+                ..Default::default()
+            },
+            "tt3:1:1",
+            true,
+            0.0,
+            1800.0,
+            100,
+        ));
+
+        let idx = HistoryIndex::build_on(&data, today);
+        let cache = super::BoardHistoryCache::build(&data, 7, today);
+        assert_eq!(cache.data_rev, 7);
+        assert!(cache.has_continue_watching());
+        assert_eq!(cache.continue_watching_indices, vec![0]);
+
+        let series_stub = Meta {
+            id: "tt3".into(),
+            kind: "series".into(),
+            name: "Watched Show".into(),
+            ..Default::default()
+        };
+        for meta in [&watched_movie, &cw_movie, &series_with_eps, &series_stub] {
+            assert_eq!(cache.is_meta_watched(meta), idx.is_meta_watched(meta));
+        }
+        assert!(cache.is_meta_watched(&watched_movie));
+        assert!(!cache.is_meta_watched(&cw_movie));
+        assert!(cache.is_meta_watched(&series_stub));
     }
 }

@@ -1,4 +1,4 @@
-use super::{ArtFetchResult, MAX_NAV_HISTORY};
+use super::{ArtFetchResult, ArtKey, MAX_NAV_HISTORY};
 use crate::{
     addon::{self, Addon, Catalog, Meta, Stream, Subtitle},
     calendar, details_enrichment, discord, downloads, engine, mpris, player, profiles,
@@ -507,6 +507,7 @@ pub struct Screen {
     pub calendar_year: i32,
     pub calendar_month: u32,
     pub calendar_selected_day: u32,
+    pub calendar_side_scroll: ScrollHandle,
     pub addons_catalog: AddonsCatalog,
     pub addons_type: Option<String>,
     pub addons_filter: String,
@@ -567,6 +568,7 @@ impl Screen {
             calendar_year: today.year(),
             calendar_month: today.month(),
             calendar_selected_day: today.day(),
+            calendar_side_scroll: ScrollHandle::new(),
             addons_catalog: AddonsCatalog::Installed,
             addons_type: None,
             addons_filter: String::new(),
@@ -677,10 +679,10 @@ pub enum Message {
     SyncFull(
         u64,
         bool,
-        Result<(sync::SyncPullResponse, usize, bool), String>,
+        Result<(sync::SyncPullResponse, usize, bool, bool, sync::PushAck), String>,
     ),
     SyncPull(u64, Result<sync::SyncPullResponse, String>),
-    SyncPushed(u64, Result<(), String>),
+    SyncPushed(u64, Result<(), String>, sync::PushAck),
     SyncPasswordChanged(u64, Result<sync::ChangePasswordResponse, String>),
     SyncSessionsLoaded(u64, Result<Vec<sync::SessionInfo>, String>),
     SyncOtherSessionsRevoked(u64, Result<sync::RevokeSessionsResponse, String>),
@@ -706,20 +708,39 @@ pub enum Message {
     PlayingMeta(u64, Result<Box<Meta>, String>),
     HistoryMeta(Box<Meta>),
     Sources(u64, usize, Result<Vec<Stream>, String>),
-    Subs(u64, Result<Vec<Subtitle>, String>),
+    Subs(u64, String, Result<Vec<Subtitle>, String>),
     Playback(u64, player::Event),
     SkipSegments(u64, Vec<skip_segments::SkipSegment>),
     DiscordStatus(discord::Status),
     Mpris(mpris::MprisCommand),
-    Art(String, ArtFetchResult),
+    Art(ArtKey, u64, ArtFetchResult),
     SpotlightBackdrop(String, u32, Option<Arc<ui::spotlight::PreparedBackdrop>>),
     SaveError(String),
+}
+
+pub(super) enum PendingEngineAction {
+    PlayStream {
+        meta: Arc<Meta>,
+        video_id: String,
+        stream: Stream,
+        provider_url: Option<url::Url>,
+    },
+    PlayMagnet(String),
+    CastTorrent {
+        device: server::Device,
+        info_hash: String,
+        file_idx: Option<usize>,
+        trackers: Vec<String>,
+        file_filters: Vec<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PlaybackMsgNotifyKind {
     TelemetryOrHud,
     BackgroundQuiet,
+    DownloadProgress,
+    QuietAlways,
     AlwaysNotify,
 }
 
@@ -727,6 +748,13 @@ pub(super) fn classify_message_for_notify(msg: &Message) -> PlaybackMsgNotifyKin
     match msg {
         Message::Playback(_, player::Event::Progress(..) | player::Event::Stats(..))
         | Message::EngineStats(_) => PlaybackMsgNotifyKind::TelemetryOrHud,
+        Message::DownloadEvent(downloads::DownloadEvent::Progress { .. }) => {
+            PlaybackMsgNotifyKind::DownloadProgress
+        }
+        Message::SyncPull(_, Ok(pulled)) if pulled.is_empty_delta() => {
+            PlaybackMsgNotifyKind::QuietAlways
+        }
+        Message::SyncPull(_, Err(_)) => PlaybackMsgNotifyKind::QuietAlways,
         Message::SyncPushed(..)
         | Message::DiscordStatus(_)
         | Message::Art(..)
@@ -747,6 +775,8 @@ pub(super) struct ReceiveNotifyCheck {
     pub(super) native_video_ready: bool,
     pub(super) has_frame: bool,
     pub(super) hud_needs_telemetry: bool,
+    pub(super) on_downloads_page: bool,
+    pub(super) player_pip: bool,
 }
 
 pub(super) fn should_notify_for_receive(check: ReceiveNotifyCheck) -> bool {
@@ -757,6 +787,14 @@ pub(super) fn should_notify_for_receive(check: ReceiveNotifyCheck) -> bool {
     {
         return true;
     }
+    match check.kind {
+        PlaybackMsgNotifyKind::QuietAlways => return false,
+        PlaybackMsgNotifyKind::DownloadProgress => {
+            return check.on_downloads_page
+                && (!check.playing || check.external_player || check.player_pip);
+        }
+        _ => {}
+    }
     if !check.playing
         || check.external_player
         || check.paused
@@ -766,7 +804,9 @@ pub(super) fn should_notify_for_receive(check: ReceiveNotifyCheck) -> bool {
     }
     match check.kind {
         PlaybackMsgNotifyKind::AlwaysNotify => true,
-        PlaybackMsgNotifyKind::BackgroundQuiet => false,
+        PlaybackMsgNotifyKind::BackgroundQuiet
+        | PlaybackMsgNotifyKind::QuietAlways
+        | PlaybackMsgNotifyKind::DownloadProgress => false,
         PlaybackMsgNotifyKind::TelemetryOrHud => {
             check.native_video_ready && check.hud_needs_telemetry
         }

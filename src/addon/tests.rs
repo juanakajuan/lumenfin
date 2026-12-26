@@ -545,3 +545,262 @@ fn parses_app_extras_certification_fallback() {
     .unwrap();
     assert_eq!(top_level_wins.certification.as_deref(), Some("PG-13"));
 }
+
+#[test]
+fn circuit_breaker_opens_on_failures_ignores_404_and_recovers_after_cooldown() {
+    use super::net::{BreakerDecision, CircuitBreaker};
+    use std::time::{Duration, Instant};
+
+    let breaker = CircuitBreaker::with_durations(Duration::from_secs(30), Duration::from_secs(30));
+    let key = "https://addon.example/manifest.json";
+    let t0 = Instant::now();
+
+    assert_eq!(breaker.check(key, t0), BreakerDecision::Allow);
+    breaker.record_failure(key, false, t0);
+    assert_eq!(breaker.check(key, t0), BreakerDecision::Allow);
+    assert!(!breaker.is_open(key, t0));
+
+    breaker.record_reachable_client_error(key);
+    breaker.record_failure(key, false, t0);
+    assert!(!breaker.is_open(key, t0));
+
+    breaker.record_failure(key, false, t0);
+    assert!(breaker.is_open(key, t0));
+    assert_eq!(
+        breaker.check(key, t0 + Duration::from_secs(10)),
+        BreakerDecision::RejectOpen
+    );
+
+    let after_cooldown = t0 + Duration::from_secs(31);
+    assert_eq!(
+        breaker.check(key, after_cooldown),
+        BreakerDecision::AllowHalfOpenProbe
+    );
+    assert_eq!(
+        breaker.check(key, after_cooldown),
+        BreakerDecision::RejectOpen
+    );
+
+    breaker.record_success(key);
+    assert!(!breaker.is_open(key, after_cooldown));
+    assert_eq!(breaker.check(key, after_cooldown), BreakerDecision::Allow);
+
+    let timeout_key = "https://hung.example/manifest.json";
+    breaker.record_failure(timeout_key, true, t0);
+    assert!(breaker.is_open(timeout_key, t0));
+    assert_eq!(breaker.health_rank(timeout_key, t0), 2);
+
+    let slow_key = "https://slow.example/manifest.json";
+    breaker.record_hedge_loss(slow_key, t0);
+    assert_eq!(breaker.health_rank(slow_key, t0), 0);
+    breaker.record_hedge_loss(slow_key, t0);
+    assert_eq!(breaker.health_rank(slow_key, t0), 1);
+    breaker.record_success(slow_key);
+    assert_eq!(breaker.health_rank(slow_key, t0), 0);
+}
+
+#[test]
+fn response_cache_ttl_singleflight_and_invalidation() {
+    use super::net::{FetchKind, ResponseCache};
+    use std::{
+        sync::{
+            Arc, Barrier,
+            atomic::{AtomicUsize, Ordering},
+        },
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let cache = Arc::new(ResponseCache::new(2, Some(Duration::from_millis(80))));
+    let hits = Arc::new(AtomicUsize::new(0));
+    let url = "https://addon.example/meta/movie/tt0133093.json";
+
+    let barrier = Arc::new(Barrier::new(4));
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let cache = Arc::clone(&cache);
+        let hits = Arc::clone(&hits);
+        let barrier = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            barrier.wait();
+            cache
+                .fetch_or_coalesce(FetchKind::Meta, url, false, || {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    thread::sleep(Duration::from_millis(30));
+                    Ok(json!({"meta": {"id": "tt0133093"}}))
+                })
+                .unwrap()
+        }));
+    }
+    for handle in handles {
+        let value = handle.join().unwrap();
+        assert_eq!(value["meta"]["id"], "tt0133093");
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    let cached = cache
+        .fetch_or_coalesce(FetchKind::Meta, url, false, || {
+            hits.fetch_add(1, Ordering::SeqCst);
+            Ok(json!({"meta": {"id": "unexpected"}}))
+        })
+        .unwrap();
+    assert_eq!(cached["meta"]["id"], "tt0133093");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    let err_url = "https://addon.example/meta/movie/tt_err.json";
+    assert!(
+        cache
+            .fetch_or_coalesce(FetchKind::Meta, err_url, false, || Err("boom".into()))
+            .is_err()
+    );
+    assert!(
+        cache
+            .get_cached(FetchKind::Meta, err_url, Instant::now())
+            .is_none()
+    );
+
+    cache.invalidate();
+    assert!(
+        cache
+            .get_cached(FetchKind::Meta, url, Instant::now())
+            .is_none()
+    );
+
+    let _ = cache
+        .fetch_or_coalesce(FetchKind::Meta, url, false, || {
+            hits.fetch_add(1, Ordering::SeqCst);
+            Ok(json!({"meta": {"id": "refreshed"}}))
+        })
+        .unwrap();
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+    thread::sleep(Duration::from_millis(95));
+    let _ = cache
+        .fetch_or_coalesce(FetchKind::Meta, url, false, || {
+            hits.fetch_add(1, Ordering::SeqCst);
+            Ok(json!({"meta": {"id": "expired"}}))
+        })
+        .unwrap();
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn hedged_meta_failover_preserves_priority_and_bypasses_slow_primary() {
+    use super::client::fetch_meta_from_addons_with_options;
+    use super::reset_network_state_for_tests;
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        thread,
+        time::{Duration, Instant},
+    };
+
+    reset_network_state_for_tests();
+
+    let spawn_meta_addon = |name: &'static str, delay: Duration, status: u16, max_reqs: usize| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+        let handle = thread::spawn(move || {
+            for _ in 0..max_reqs {
+                let Ok((mut conn, _)) = listener.accept() else {
+                    break;
+                };
+                let mut reader = BufReader::new(&conn);
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line);
+                for l in reader.lines() {
+                    if l.unwrap_or_default().is_empty() {
+                        break;
+                    }
+                }
+                if line.contains("manifest.json") {
+                    let body = json!({
+                        "id": name,
+                        "name": name,
+                        "resources": [{"name": "meta", "types": ["movie"], "idPrefixes": ["tt"]}],
+                        "types": ["movie"],
+                        "catalogs": []
+                    })
+                    .to_string();
+                    let _ = write!(
+                        conn,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                } else {
+                    hits_clone.fetch_add(1, Ordering::SeqCst);
+                    if !delay.is_zero() {
+                        thread::sleep(delay);
+                    }
+                    if status == 200 {
+                        let body = json!({
+                            "meta": {
+                                "id": "tt0133093",
+                                "type": "movie",
+                                "name": name
+                            }
+                        })
+                        .to_string();
+                        let _ = write!(
+                            conn,
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                    } else {
+                        let _ = write!(
+                            conn,
+                            "HTTP/1.1 {status} Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                    }
+                }
+            }
+        });
+        let addon = Addon::install(&format!("http://{addr}/manifest.json")).unwrap();
+        (addon, hits, handle)
+    };
+
+    let (fast_primary, fast_hits, fast_h) =
+        spawn_meta_addon("PrimaryFast", Duration::from_millis(5), 200, 2);
+    let (unused_secondary, secondary_hits, sec_h) =
+        spawn_meta_addon("SecondaryUnused", Duration::from_millis(5), 200, 1);
+    let meta = fetch_meta_from_addons_with_options(
+        &[fast_primary, unused_secondary],
+        "movie",
+        "tt0133093",
+        true,
+        Duration::from_millis(120),
+    )
+    .unwrap();
+    assert_eq!(meta.name, "PrimaryFast");
+    assert_eq!(fast_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(secondary_hits.load(Ordering::SeqCst), 0);
+    fast_h.join().unwrap();
+    sec_h.join().unwrap();
+
+    let (slow_primary, _, slow_h) =
+        spawn_meta_addon("PrimarySlow", Duration::from_millis(600), 500, 2);
+    let (healthy_fallback, fallback_hits, fb_h) =
+        spawn_meta_addon("HealthyFallback", Duration::from_millis(10), 200, 2);
+    let started = Instant::now();
+    let hedged = fetch_meta_from_addons_with_options(
+        &[slow_primary, healthy_fallback],
+        "movie",
+        "tt0133093",
+        true,
+        Duration::from_millis(80),
+    )
+    .unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(hedged.name, "HealthyFallback");
+    assert_eq!(fallback_hits.load(Ordering::SeqCst), 1);
+    assert!(
+        elapsed < Duration::from_millis(400),
+        "hedged failover took too long: {elapsed:?}"
+    );
+    fb_h.join().unwrap();
+    slow_h.join().unwrap();
+}

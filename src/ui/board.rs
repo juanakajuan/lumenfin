@@ -1,21 +1,11 @@
 use crate::{
-    CINEMA, ContinueWatchingDismissScope, Page, Session, SettingsSection,
-    addon::Meta,
-    ui::{GridLayout, components::*, icons, spotlight::SPOTLIGHT_MAX_ITEMS, theme::*},
+    ArtBucket, CINEMA, ContinueWatchingDismissScope, Page, Session, SettingsSection,
+    ui::{
+        GridLayout, VirtualGridSlice, components::*, discover_library::kind_label, icons,
+        scroll_viewport_y, theme::*,
+    },
 };
 use gpui::{prelude::*, *};
-use std::collections::HashSet;
-
-fn capitalize_kind(kind: &str) -> String {
-    if kind.eq_ignore_ascii_case("tv") {
-        return "TV".to_owned();
-    }
-    let mut chars = kind.chars();
-    match chars.next() {
-        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
-        None => String::new(),
-    }
-}
 
 pub(crate) fn open_genre_in_discover(s: &mut Session, kind: &str, genre: String) {
     let target = s
@@ -104,7 +94,7 @@ impl Session {
         cw_cols: usize,
         cw_width: f32,
         hero_width: f32,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Div {
         let mut scroll = div()
             .id(("board-scroll", self.generation))
@@ -114,22 +104,19 @@ impl Session {
             .flex()
             .flex_col();
 
-        let spotlight_items: Vec<Meta> = if self.data.show_spotlight {
-            self.screen
+        let has_spotlight_items = self.data.show_spotlight
+            && self
+                .screen
                 .shelves
                 .first()
-                .map(|s| s.items.iter().take(SPOTLIGHT_MAX_ITEMS).cloned().collect())
-                .unwrap_or_default()
-        } else {
-            vec![]
-        };
+                .is_some_and(|s| !s.items.is_empty());
 
         let first_loading = self.data.show_spotlight
             && (self.screen.shelves.first().is_some_and(|s| s.loading)
                 || (self.screen.shelves.is_empty() && self.installing));
 
-        let has_spotlight = if !spotlight_items.is_empty() {
-            scroll = scroll.child(self.render_spotlight_hero(&spotlight_items, hero_width, cx));
+        let has_spotlight = if has_spotlight_items {
+            scroll = scroll.child(self.render_spotlight_hero_slot(hero_width, cx));
             true
         } else if first_loading {
             scroll = scroll.child(self.render_spotlight_skeleton());
@@ -158,22 +145,24 @@ impl Session {
             rows_body = rows_body.child(self.render_server_warning(cx));
         }
 
-        if self.data.history.iter().any(|e| !e.watched) {
+        let has_continue_watching = self.ensure_board_history_cache().has_continue_watching();
+        if has_continue_watching {
             rows_body = rows_body.child(self.render_continue_watching_row(cw_cols, cw_width, cx));
         }
 
         let mut missing_art = Vec::new();
         for shelf in &self.screen.shelves {
             for item in shelf.items.iter().take(cols) {
-                if let Some(url) =
-                    self.next_art_to_request(&[item.poster.as_ref(), item.background.as_ref()])
-                {
+                if let Some(url) = self.next_art_to_request_in(
+                    &[item.poster.as_ref(), item.background.as_ref()],
+                    ArtBucket::Poster,
+                ) {
                     missing_art.push(url.to_owned());
                 }
             }
         }
         for url in missing_art {
-            self.request_art(&url);
+            self.request_art_in(&url, ArtBucket::Poster);
         }
 
         let shelf_count = self.screen.shelves.len();
@@ -186,11 +175,8 @@ impl Session {
                     .flex_col()
                     .items_center()
                     .gap(sp(16.))
-                    .child(icons::icon(icons::ADDONS_OUTLINE, 44., cha(FG_TERTIARY)))
                     .child(heading("No catalogs installed"))
-                    .child(caption(
-                        "Install Cinemeta or add a catalog add-on to populate your Board.",
-                    ))
+                    .child(caption("Add a catalog to browse movies and series here."))
                     .child(
                         row()
                             .mt(sp(8.))
@@ -244,12 +230,12 @@ impl Session {
             }
         } else {
             let skel_count = cols.max(2);
-            let history_index = HistoryIndex::build(&self.data);
+            self.ensure_board_history_cache();
             for i in 0..shelf_count {
                 rows_body = rows_body.child(self.render_catalog_row(
                     "board",
                     i,
-                    &history_index,
+                    None,
                     CatalogRowLayout {
                         cols,
                         skel_count,
@@ -331,17 +317,21 @@ impl Session {
         let mut missing_art = Vec::new();
         for &hist_idx in entry_indices {
             let entry = &self.data.history[hist_idx];
-            let (_, _, ep_thumb) = continue_watching_episode_info(&entry.meta, &entry.video_id);
-            if let Some(url) = self.next_art_to_request(&[
-                ep_thumb,
-                entry.meta.background.as_ref(),
-                entry.meta.poster.as_ref(),
-            ]) {
+            let meta = self.data.resolve_entry_meta(entry);
+            let (_, _, ep_thumb) = continue_watching_episode_info(meta, &entry.video_id);
+            if let Some(url) = self.next_art_to_request_in(
+                &[
+                    ep_thumb,
+                    meta.background.as_ref().or(entry.meta.background.as_ref()),
+                    meta.poster.as_ref().or(entry.meta.poster.as_ref()),
+                ],
+                ArtBucket::LandscapeThumb,
+            ) {
                 missing_art.push(url.to_owned());
             }
         }
         for url in missing_art {
-            self.request_art(&url);
+            self.request_art_in(&url, ArtBucket::LandscapeThumb);
         }
     }
 
@@ -351,18 +341,15 @@ impl Session {
         cw_width: f32,
         cx: &Context<Self>,
     ) -> Div {
-        self.hydrate_continue_watching_meta_if_needed();
-        let mut seen: HashSet<(&str, &str)> = HashSet::new();
         let entry_indices: Vec<usize> = self
-            .data
-            .history
+            .ensure_board_history_cache()
+            .continue_watching_indices
             .iter()
-            .enumerate()
-            .filter(|(_, e)| !e.watched && seen.insert((e.meta.kind.as_str(), e.meta.id.as_str())))
-            .map(|(idx, _)| idx)
+            .copied()
             .take(cw_cols)
             .collect();
 
+        self.hydrate_continue_watching_entries_if_needed(&entry_indices);
         self.request_continue_watching_art(&entry_indices);
 
         let header = row()
@@ -406,7 +393,7 @@ impl Session {
         &self,
         prefix: &'static str,
         shelf_idx: usize,
-        history_index: &HistoryIndex<'_>,
+        history_index: Option<&HistoryIndex<'_>>,
         layout: CatalogRowLayout,
         cx: &Context<Self>,
     ) -> Div {
@@ -419,11 +406,8 @@ impl Session {
         } = layout;
         let addon_idx = shelf.addon;
         let catalog_for_click = shelf.catalog.clone();
-        let title = format!(
-            "{} - {}",
-            shelf.catalog.name,
-            capitalize_kind(&shelf.catalog.kind)
-        );
+        let title = &shelf.catalog.name;
+        let kind = kind_label(&shelf.catalog.kind);
 
         let action_btn: Option<AnyElement> = if prefix == "search" {
             if shelf.more && !shelf.loading && !shelf.items.is_empty() {
@@ -476,7 +460,15 @@ impl Session {
             .w_full()
             .justify_between()
             .gap(sp(12.))
-            .child(heading(title).flex_1().min_w_0().truncate())
+            .child(
+                row()
+                    .flex_1()
+                    .min_w_0()
+                    .child(heading(title.clone()).min_w_0().truncate())
+                    .when(!title.eq_ignore_ascii_case(&kind), |d| {
+                        d.child(caption(kind).flex_shrink_0())
+                    }),
+            )
             .children(action_btn);
 
         let body: AnyElement = if shelf.loading && shelf.items.is_empty() {
@@ -545,7 +537,13 @@ impl Session {
                 .pb(sp(8.));
             let limit = item_cap.unwrap_or(shelf.items.len());
             for (j, item) in shelf.items.iter().take(limit).enumerate() {
-                let watched = history_index.is_meta_watched(item);
+                let watched = match history_index {
+                    Some(index) => index.is_meta_watched(item),
+                    None => self
+                        .board_history_cache
+                        .as_ref()
+                        .is_some_and(|cache| cache.is_meta_watched(item)),
+                };
                 strip = strip.child(self.poster_card(
                     SharedString::from(format!("{prefix}-card-{shelf_idx}-{j}")),
                     item,
@@ -618,7 +616,12 @@ impl Session {
         column().w_full().gap(sp(14.)).child(header).child(body)
     }
 
-    pub fn render_search(&mut self, layout: GridLayout, cx: &Context<Self>) -> Div {
+    pub fn render_search(
+        &mut self,
+        layout: GridLayout,
+        content_height: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let mut scroll = div()
             .id(("search-scroll", self.generation))
             .size_full()
@@ -627,131 +630,79 @@ impl Session {
             .px(sp(32.))
             .pb(sp(56.));
 
-        if self.screen.query.is_empty() {
-            scroll = scroll.child(self.render_search_empty());
-        } else {
-            scroll = scroll.child(self.render_search_results(layout, cx));
+        if !self.screen.query.is_empty() {
+            scroll = scroll.child(self.render_search_results(layout, content_height, cx));
+        } else if self.dropdown != crate::Dropdown::SearchDropdown {
+            scroll = scroll.child(
+                column()
+                    .w_full()
+                    .pt(sp(64.))
+                    .items_center()
+                    .gap(sp(16.))
+                    .child(heading("Search by title, actor or director"))
+                    .child(caption("You can also paste a video or add-on link."))
+                    .child(surface_pill_btn(
+                        "search-discover",
+                        None,
+                        "Open Discover",
+                        cx,
+                        |s, _| {
+                            s.navigate(Page::Discover);
+                        },
+                    )),
+            );
         }
 
         div().size_full().child(scroll)
     }
 
-    fn render_search_empty(&self) -> Div {
-        let hints = [
-            (icons::TRAILER, "Categories", "Movies, Series, Anime"),
-            (icons::PERSON, "Persons", "Actors, Directors"),
-            (icons::LINK, "Protocols", "Paste HTTP / stremio:// links"),
-            (icons::TV, "Types", "IMDb IDs & Addon catalogs"),
-        ];
+    fn render_search_results(
+        &mut self,
+        layout: GridLayout,
+        content_height: f32,
+        cx: &Context<Self>,
+    ) -> Div {
+        let mut results = div().w_full().pt(sp(16.)).flex().flex_col().gap(sp(28.));
 
-        let mut grid = div()
-            .flex()
-            .flex_wrap()
-            .justify_center()
-            .gap(sp(36.))
-            .max_w(sp(760.));
-
-        for (ic, title, desc) in hints {
-            grid = grid.child(
-                div()
-                    .w(sp(160.))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(sp(10.))
-                    .child(
-                        div()
-                            .size(sp(76.))
-                            .rounded(sp(20.))
-                            .bg(ca(SURFACE))
-                            .border_1()
-                            .border_color(ca(BORDER_SUBTLE))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icons::icon(ic, 44., cha(FG_SECONDARY))),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ca(FG_PRIMARY))
-                            .text_center()
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(ca(FG_TERTIARY))
-                            .text_center()
-                            .child(desc),
-                    ),
-            );
-        }
-
-        div()
-            .w_full()
-            .py(sp(64.))
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(sp(32.))
-            .child(
-                div()
-                    .text_xl()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(ca(FG_TERTIARY))
-                    .text_center()
-                    .child("Search for movies, series, YouTube and TV channels"),
-            )
-            .child(grid)
-    }
-
-    fn render_search_results(&mut self, layout: GridLayout, cx: &Context<Self>) -> Div {
-        let mut results = div()
-            .w_full()
-            .pt(sp(16.))
-            .flex()
-            .flex_col()
-            .gap(sp(28.))
-            .child(
-                row()
-                    .w_full()
-                    .justify_between()
-                    .gap(sp(12.))
-                    .child(
-                        heading(format!("Search results for \"{}\"", self.screen.query))
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                    )
-                    .child(
-                        surface_pill_btn(
-                            "search-clear-query",
-                            Some(icons::CLOSE),
-                            "Clear",
-                            cx,
-                            |s, _| {
-                                s.clear_search();
-                            },
-                        )
-                        .flex_shrink_0()
-                        .tip("Clear search results"),
-                    ),
-            );
-
+        let (scroll_y, viewport_h) = scroll_viewport_y(
+            &self.screen.page_scroll,
+            self.ui_scale_factor(),
+            content_height,
+        );
+        let card_h = layout.card_width * 1.464 + 8.0 + 38.0;
+        let row_stride = card_h + 16.0;
+        let mut shelf_y = 16.0f32;
         let mut missing_art = Vec::new();
         for shelf in &self.screen.shelves {
-            for item in &shelf.items {
-                if let Some(url) =
-                    self.next_art_to_request(&[item.poster.as_ref(), item.background.as_ref()])
-                {
-                    missing_art.push(url.to_owned());
+            let rows = shelf.items.len().div_ceil(layout.cols.max(1));
+            let shelf_h = 48.0 + (rows as f32) * row_stride;
+            let shelf_end_y = shelf_y + shelf_h;
+            if shelf_end_y >= scroll_y - row_stride * 2.0
+                && shelf_y <= scroll_y + viewport_h + row_stride * 2.0
+            {
+                let local_scroll = (scroll_y - (shelf_y + 48.0)).max(0.0);
+                let slice = VirtualGridSlice::compute(
+                    shelf.items.len(),
+                    layout.cols,
+                    card_h,
+                    16.0,
+                    local_scroll,
+                    viewport_h,
+                    2,
+                );
+                for item in &shelf.items[slice.start_index..slice.end_index] {
+                    if let Some(url) = self.next_art_to_request_in(
+                        &[item.poster.as_ref(), item.background.as_ref()],
+                        ArtBucket::Poster,
+                    ) {
+                        missing_art.push(url.to_owned());
+                    }
                 }
             }
+            shelf_y = shelf_end_y + 28.0;
         }
         for url in missing_art {
-            self.request_art(&url);
+            self.request_art_in(&url, ArtBucket::Poster);
         }
 
         let shelf_count = self.screen.shelves.len();
@@ -764,8 +715,7 @@ impl Session {
                     .flex_col()
                     .items_center()
                     .gap(sp(16.))
-                    .child(icons::icon(icons::SEARCH, 44., cha(FG_TERTIARY)))
-                    .child(heading("No searchable addons installed"))
+                    .child(heading("No searchable add-ons installed"))
                     .child(caption(
                         "Install Cinemeta or another catalog add-on with search support.",
                     ))
@@ -773,7 +723,7 @@ impl Session {
                         action_pill_btn(
                             "search-open-addons",
                             Some(icons::ADDONS_OUTLINE),
-                            "Open Addons",
+                            "Open Add-ons",
                             cx,
                             |s, _| s.navigate(Page::Addons),
                         )
@@ -787,7 +737,7 @@ impl Session {
                 results = results.child(self.render_catalog_row(
                     "search",
                     i,
-                    &history_index,
+                    Some(&history_index),
                     CatalogRowLayout {
                         cols: layout.cols,
                         skel_count,

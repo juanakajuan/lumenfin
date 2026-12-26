@@ -1,6 +1,6 @@
 use super::widgets::{
-    DisabledPillStyle, disabled_pill, settings_group, settings_option_pill, settings_page_header,
-    settings_readout_pill, settings_row, settings_stacked_row,
+    DisabledPillStyle, disabled_pill, settings_group, settings_option_pill, settings_readout_pill,
+    settings_row, settings_stacked_row,
 };
 use crate::{
     ActiveInput, PinSetupMode, Session,
@@ -11,7 +11,7 @@ use gpui::{prelude::*, *};
 
 fn format_account_summary(saved: usize, history: usize, addons: usize) -> String {
     format!(
-        "{saved} saved {} · {history} history {} · {addons} {}",
+        "{saved} saved {}, {history} history {}, {addons} {}",
         if saved == 1 { "title" } else { "titles" },
         if history == 1 { "entry" } else { "entries" },
         if addons == 1 { "add-on" } else { "add-ons" },
@@ -46,12 +46,9 @@ impl Session {
                     .and_then(|p| p.sync_account.as_ref())
                     .map(|a| a.email.as_str())
             };
-            let mut subtitle = format!(
-                "{lib} saved · {hist} history · {addons} {}",
-                if addons == 1 { "add-on" } else { "add-ons" },
-            );
+            let mut subtitle = format_account_summary(lib, hist, addons);
             if let Some(addr) = email {
-                subtitle.push_str(" · ");
+                subtitle.push_str(", ");
                 subtitle.push_str(addr);
             }
 
@@ -308,14 +305,7 @@ impl Session {
             .flex_wrap()
             .justify_between()
             .gap(sp(12.))
-            .child(
-                settings_page_header(
-                    "Manage Profiles",
-                    "Create separate household profiles, set PIN locks, and share add-ons.",
-                )
-                .flex_1()
-                .min_w(sp(220.)),
-            )
+            .child(heading("Manage Profiles").flex_1().min_w(sp(220.)))
             .child(
                 accent_pill_btn(
                     "profiles-add-btn",
@@ -408,140 +398,142 @@ impl Session {
                     )),
             );
 
-        let body =
-            if let Some(acc) = sync_account {
-                let sync_btn = if busy {
-                    disabled_pill(
-                        "lumenfin-sync-now",
-                        Some(icons::REFRESH),
-                        "Syncing…",
-                        DisabledPillStyle::SURFACE,
-                    )
-                } else {
-                    surface_pill_btn(
-                        "lumenfin-sync-now",
-                        Some(icons::REFRESH),
-                        "Sync now",
-                        cx,
-                        |s, _| s.sync_now(false),
-                    )
-                };
-                let sign_out_btn = danger_pill_btn(
-                    "lumenfin-sync-signout",
-                    Some(icons::CLOSE),
-                    "Sign out",
+        let body = if let Some(acc) = sync_account {
+            let sync_btn = if busy {
+                disabled_pill(
+                    "lumenfin-sync-now",
+                    Some(icons::REFRESH),
+                    "Syncing…",
+                    DisabledPillStyle::SURFACE,
+                )
+            } else {
+                surface_pill_btn(
+                    "lumenfin-sync-now",
+                    Some(icons::REFRESH),
+                    "Sync now",
                     cx,
-                    |s, _| s.sign_out_sync(),
-                );
-                column()
+                    |s, _| s.sync_now(false),
+                )
+            };
+            let sign_out_btn = danger_pill_btn(
+                "lumenfin-sync-signout",
+                Some(icons::CLOSE),
+                "Sign out",
+                cx,
+                |s, _| s.sign_out_sync(),
+            );
+            column()
                 .w_full()
                 .gap(sp(12.))
-                .child(caption(format!(
-                    "Signed in on {} · Exact-position resume enabled (never auto-skips episodes).",
-                    acc.server_url
-                )))
-                .child(row().flex_wrap().gap(sp(10.)).child(sync_btn).child(sign_out_btn))
-            } else {
-                let mode_toggle = row()
-                    .gap(sp(8.))
-                    .child(settings_option_pill(
-                        "sync-mode-signin",
-                        "Sign in",
-                        !register_mode,
-                        false,
-                        cx,
-                        |s, _| {
-                            s.sync_register_mode = false;
-                            s.sync_status_text = None;
-                        },
-                    ))
-                    .child(settings_option_pill(
-                        "sync-mode-register",
-                        "Create account",
-                        register_mode,
-                        false,
-                        cx,
-                        |s, _| {
-                            s.sync_register_mode = true;
-                            s.sync_status_text = None;
-                        },
-                    ));
+                .child(caption(format!("Signed in to {}", acc.server_url)))
+                .child(
+                    row()
+                        .flex_wrap()
+                        .gap(sp(10.))
+                        .child(sync_btn)
+                        .child(sign_out_btn),
+                )
+        } else {
+            let mode_toggle = row()
+                .gap(sp(8.))
+                .child(settings_option_pill(
+                    "sync-mode-signin",
+                    "Sign in",
+                    !register_mode,
+                    false,
+                    cx,
+                    |s, _| {
+                        s.sync_register_mode = false;
+                        s.sync_status_text = None;
+                    },
+                ))
+                .child(settings_option_pill(
+                    "sync-mode-register",
+                    "Create account",
+                    register_mode,
+                    false,
+                    cx,
+                    |s, _| {
+                        s.sync_register_mode = true;
+                        s.sync_status_text = None;
+                    },
+                ));
 
-                let submit_label = match (busy, register_mode) {
-                    (true, true) => "Creating…",
-                    (true, false) => "Signing in…",
-                    (false, true) => "Create account",
-                    (false, false) => "Sign in",
-                };
-                let submit_btn = if busy {
-                    disabled_pill(
-                        "lumenfin-sync-submit",
-                        None,
-                        submit_label,
-                        DisabledPillStyle::SURFACE,
-                    )
-                } else {
-                    accent_pill_btn("lumenfin-sync-submit", None, submit_label, cx, |s, _| {
-                        s.submit_sync_auth()
-                    })
-                };
-
-                let mut form = column()
-                    .w_full()
-                    .gap(sp(12.))
-                    .child(mode_toggle)
-                    .child(form_input_field(
-                        InputFieldProps {
-                            id: "sync-input-server",
-                            label: "Sync server URL",
-                            placeholder: "https://lumenfin-sync.juanix.workers.dev",
-                            value: &self.sync_server_input,
-                            masked: false,
-                            target: ActiveInput::SyncServerUrl,
-                        },
-                        self.active_input == ActiveInput::SyncServerUrl,
-                        cx,
-                    ))
-                    .child(form_input_field(
-                        InputFieldProps {
-                            id: "sync-input-email",
-                            label: "Email",
-                            placeholder: "you@example.com",
-                            value: &self.sync_email_input,
-                            masked: false,
-                            target: ActiveInput::SyncEmail,
-                        },
-                        self.active_input == ActiveInput::SyncEmail,
-                        cx,
-                    ))
-                    .child(form_input_field(
-                        InputFieldProps {
-                            id: "sync-input-password",
-                            label: "Password",
-                            placeholder: "At least 8 characters",
-                            value: &self.sync_password_input,
-                            masked: true,
-                            target: ActiveInput::SyncPassword,
-                        },
-                        self.active_input == ActiveInput::SyncPassword,
-                        cx,
-                    ));
-                if register_mode {
-                    form = form.child(form_input_field(
-                        InputFieldProps {
-                            id: "sync-input-confirm",
-                            label: "Confirm password",
-                            placeholder: "Re-enter password",
-                            value: &self.sync_confirm_password_input,
-                            masked: true,
-                            target: ActiveInput::SyncConfirmPassword,
-                        },
-                        self.active_input == ActiveInput::SyncConfirmPassword,
-                        cx,
-                    ));
-                }
-                form.child(row().pt(sp(4.)).child(submit_btn))
+            let submit_label = match (busy, register_mode) {
+                (true, true) => "Creating…",
+                (true, false) => "Signing in…",
+                (false, true) => "Create account",
+                (false, false) => "Sign in",
             };
+            let submit_btn = if busy {
+                disabled_pill(
+                    "lumenfin-sync-submit",
+                    None,
+                    submit_label,
+                    DisabledPillStyle::SURFACE,
+                )
+            } else {
+                accent_pill_btn("lumenfin-sync-submit", None, submit_label, cx, |s, _| {
+                    s.submit_sync_auth()
+                })
+            };
+
+            let mut form = column()
+                .w_full()
+                .gap(sp(12.))
+                .child(mode_toggle)
+                .child(form_input_field(
+                    InputFieldProps {
+                        id: "sync-input-server",
+                        label: "Sync server URL",
+                        placeholder: "https://lumenfin-sync.juanix.workers.dev",
+                        value: &self.sync_server_input,
+                        masked: false,
+                        target: ActiveInput::SyncServerUrl,
+                    },
+                    self.active_input == ActiveInput::SyncServerUrl,
+                    cx,
+                ))
+                .child(form_input_field(
+                    InputFieldProps {
+                        id: "sync-input-email",
+                        label: "Email",
+                        placeholder: "you@example.com",
+                        value: &self.sync_email_input,
+                        masked: false,
+                        target: ActiveInput::SyncEmail,
+                    },
+                    self.active_input == ActiveInput::SyncEmail,
+                    cx,
+                ))
+                .child(form_input_field(
+                    InputFieldProps {
+                        id: "sync-input-password",
+                        label: "Password",
+                        placeholder: "At least 8 characters",
+                        value: &self.sync_password_input,
+                        masked: true,
+                        target: ActiveInput::SyncPassword,
+                    },
+                    self.active_input == ActiveInput::SyncPassword,
+                    cx,
+                ));
+            if register_mode {
+                form = form.child(form_input_field(
+                    InputFieldProps {
+                        id: "sync-input-confirm",
+                        label: "Confirm password",
+                        placeholder: "Re-enter password",
+                        value: &self.sync_confirm_password_input,
+                        masked: true,
+                        target: ActiveInput::SyncConfirmPassword,
+                    },
+                    self.active_input == ActiveInput::SyncConfirmPassword,
+                    cx,
+                ));
+            }
+            form.child(row().pt(sp(4.)).child(submit_btn))
+        };
 
         div()
             .w_full()
@@ -561,7 +553,7 @@ impl Session {
         let signed_in = self.data.sync_account.is_some();
         let profile_count = self.data.profiles.len();
         let summary_line = format!(
-            "{} · {profile_count} {}",
+            "{}, {profile_count} {}",
             format_account_summary(
                 self.data.total_saved_titles_count(),
                 self.data.history.len(),
@@ -625,12 +617,7 @@ impl Session {
         let security_group = settings_group(
             "Security",
             vec![
-                settings_row(
-                    "Password",
-                    Some("Update your Lumenfin account password"),
-                    change_pw_btn,
-                )
-                .into_any_element(),
+                settings_row("Password", None, change_pw_btn).into_any_element(),
                 settings_row(
                     "Active Sessions",
                     Some("View and revoke active sign-in sessions across devices"),
@@ -719,10 +706,7 @@ impl Session {
         column()
             .w_full()
             .gap(sp(22.))
-            .child(settings_page_header(
-                "Account",
-                "Sign in to Lumenfin Cloud Sync for instant exact-position sync across desktop and iPhone.",
-            ))
+            .child(heading("Account"))
             .child(self.render_lumenfin_sync_card(cx))
             .child(security_group)
             .child(data_group)

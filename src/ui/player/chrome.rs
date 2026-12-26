@@ -156,7 +156,7 @@ impl Session {
                                 .text_xs()
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(ca(FG_TERTIARY))
-                                .child("UP NEXT"),
+                                .child("Up next"),
                         )
                         .child(
                             div()
@@ -471,7 +471,7 @@ impl Session {
             .iter()
             .find(|seg| seg.contains(entry.position, 0.0));
         let seek_tip: SharedString = match active_segment_at_playhead {
-            Some(seg) => format!("Click to seek · {}", seg.kind.short_label()).into(),
+            Some(seg) => format!("Seek to {}", seg.kind.short_label()).into(),
             None => "Click to seek".into(),
         };
 

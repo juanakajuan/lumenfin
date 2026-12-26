@@ -1,8 +1,8 @@
 use super::open_discover_series;
 use crate::{
-    Page, Session, WatchlistView,
-    calendar::{self, CalendarEpisode},
-    ui::{components::*, icons, theme::*},
+    ArtBucket, Session,
+    calendar::CalendarEpisode,
+    ui::{VirtualListSlice, components::*, icons, scroll_viewport_y, theme::*},
 };
 use chrono::{Datelike, Local, NaiveDate};
 use gpui::{prelude::*, *};
@@ -17,6 +17,11 @@ const CALENDAR_VERTICAL_CHROME: f32 = 116.0;
 pub(super) const CALENDAR_POSTER_MIN_H: f32 = 42.0;
 pub(super) const CALENDAR_POSTER_MAX_H: f32 = 126.0;
 const CALENDAR_OVERFLOW_PILL_W: f32 = 32.0;
+const CALENDAR_SIDE_CARD_HEIGHT: f32 = 78.0;
+const CALENDAR_SIDE_GAP: f32 = 10.0;
+const CALENDAR_SIDE_HEADER_HEIGHT: f32 = 28.0;
+const CALENDAR_SIDE_EMPTY_HEIGHT: f32 = 20.0;
+const CALENDAR_SIDE_OVERSCAN_ITEMS: usize = 4;
 
 const MONTH_NAMES: [&str; 12] = [
     "January",
@@ -292,10 +297,11 @@ struct CalendarSidePanelParams<'a> {
     month: u32,
     selected_day: u32,
     today: NaiveDate,
+    content_height: f32,
     has_library_series: bool,
     episodes_by_day: &'a BTreeMap<u32, Vec<CalendarEpisode>>,
-    upcoming_eps: &'a [CalendarEpisode],
-    recent_eps: &'a [CalendarEpisode],
+    upcoming_eps: &'a [&'a CalendarEpisode],
+    recent_eps: &'a [&'a CalendarEpisode],
 }
 
 impl Session {
@@ -314,18 +320,16 @@ impl Session {
         let leading_blanks = first_date.weekday().num_days_from_monday() as usize;
         let selected_date = NaiveDate::from_ymd_opt(year, month, selected_day);
 
-        let calendar_series = self.data.calendar_series();
-        let has_library_series = !calendar_series.is_empty();
-        let episodes_by_day =
-            calendar::collect_month_episodes(&calendar_series, &self.data.history, year, month);
-        let (upcoming_all, recent_all) =
-            calendar::collect_upcoming_and_recent(&calendar_series, &self.data.history, today, 14);
-        let upcoming_eps: Vec<CalendarEpisode> = upcoming_all
-            .into_iter()
+        let view = self.cached_calendar_view(year, month, today);
+        let has_library_series = view.has_library_series;
+        let upcoming_eps: Vec<&CalendarEpisode> = view
+            .upcoming
+            .iter()
             .filter(|ep| Some(ep.released) != selected_date)
             .collect();
-        let recent_eps: Vec<CalendarEpisode> = recent_all
-            .into_iter()
+        let recent_eps: Vec<&CalendarEpisode> = view
+            .recent
+            .iter()
             .filter(|ep| Some(ep.released) != selected_date)
             .collect();
 
@@ -351,7 +355,7 @@ impl Session {
                     leading_blanks,
                     today,
                     metrics,
-                    episodes_by_day: &episodes_by_day,
+                    episodes_by_day: &view.episodes_by_day,
                 },
                 cx,
             ));
@@ -362,8 +366,9 @@ impl Session {
                 month,
                 selected_day,
                 today,
+                content_height,
                 has_library_series,
-                episodes_by_day: &episodes_by_day,
+                episodes_by_day: &view.episodes_by_day,
                 upcoming_eps: &upcoming_eps,
                 recent_eps: &recent_eps,
             },
@@ -427,37 +432,22 @@ impl Session {
                 1,
             ));
 
-        let refresh_btn: AnyElement = if self.calendar_loading {
-            surface_box(999.)
-                .id("cal-refresh-series")
-                .h(sp(40.))
-                .px(sp(16.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(sp(8.))
-                .text_sm()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(ca(FG_TERTIARY))
-                .whitespace_nowrap()
-                .flex_shrink_0()
-                .cursor_default()
-                .child(icons::icon(icons::REFRESH, 16., cha(FG_TERTIARY)))
-                .child("Syncing…")
-                .into_any_element()
-        } else {
-            surface_pill_btn(
-                "cal-refresh-series",
-                Some(icons::REFRESH),
-                "Refresh",
-                cx,
-                |s, _| {
+        let refresh_btn = circle_icon_btn(
+            "cal-refresh-series",
+            CircleIconButton {
+                diameter: 40.,
+                icon: icons::REFRESH,
+                icon_size: 18.,
+                active: self.calendar_loading,
+                tooltip: "Refresh release schedules".into(),
+            },
+            cx,
+            |s, _| {
+                if !s.calendar_loading {
                     s.refresh_calendar();
-                },
-            )
-            .tip("Refresh release schedules for followed and in-progress series")
-            .into_any_element()
-        };
+                }
+            },
+        );
 
         div()
             .w_full()
@@ -658,9 +648,10 @@ impl Session {
                         BORDER_MEDIUM
                     }))
                 })
-                .child(div().absolute().inset_0().child(art_cover_rounded_chain(
+                .child(div().absolute().inset_0().child(art_cover_rounded_chain_in(
                     self,
                     &[art[0].as_ref(), art[1].as_ref(), art[2].as_ref()],
+                    ArtBucket::LandscapeThumb,
                     8.,
                     None,
                 )))
@@ -712,9 +703,10 @@ impl Session {
                         .rounded(sp(layout.radius))
                         .overflow_hidden()
                         .bg(c(CARD_BG))
-                        .child(art_cover_rounded_chain(
+                        .child(art_cover_rounded_chain_in(
                             self,
                             &[ep.meta.poster.as_ref(), ep.meta.background.as_ref()],
+                            ArtBucket::Poster,
                             layout.radius,
                             None,
                         )),
@@ -767,169 +759,113 @@ impl Session {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.screen.calendar_side_scroll)
             .flex()
             .flex_col()
-            .gap(sp(10.));
+            .gap(sp(CALENDAR_SIDE_GAP));
 
         if !params.has_library_series {
             side_list = side_list.child(
-                surface_box(14.)
+                column()
                     .w_full()
-                    .p(sp(20.))
-                    .flex()
-                    .flex_col()
+                    .py(sp(20.))
                     .items_center()
                     .gap(sp(12.))
-                    .child(
-                        div()
-                            .size(sp(52.))
-                            .rounded_full()
-                            .bg(ca(SURFACE_HOVER))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icons::icon(icons::CALENDAR_OUTLINE, 26., cha(FG_SECONDARY))),
-                    )
                     .child(
                         div()
                             .text_base()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(ca(FG_PRIMARY))
                             .text_center()
-                            .child("No followed or active series"),
+                            .child("No series yet"),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(ca(FG_SECONDARY))
                             .text_center()
-                            .child("Follow TV series or start watching one in Continue Watching to populate your release calendar."),
+                            .child("Follow a series to see when new episodes air."),
                     )
                     .child(
-                        row()
-                            .flex_wrap()
-                            .justify_center()
-                            .gap(sp(8.))
-                            .child(
-                                accent_pill_btn(
-                                    "cal-discover-series",
-                                    Some(icons::DISCOVER_OUTLINE),
-                                    "Discover Series",
-                                    cx,
-                                    |s, _| open_discover_series(s),
-                                )
-                                .tip("Browse TV series in Discover"),
-                            )
-                            .child(
-                                surface_pill_btn(
-                                    "cal-open-watchlist",
-                                    Some(icons::BOOKMARK_OUTLINE),
-                                    "Open Watchlist",
-                                    cx,
-                                    |s, _| {
-                                        s.navigate(Page::Library);
-                                        s.screen.watchlist_view = WatchlistView::Following;
-                                    },
-                                )
-                                .h(sp(44.))
-                                .tip("Open your Watchlist and followed series"),
-                            ),
+                        accent_pill_btn(
+                            "cal-discover-series",
+                            Some(icons::DISCOVER_OUTLINE),
+                            "Discover Series",
+                            cx,
+                            |s, _| open_discover_series(s),
+                        )
+                        .tip("Browse TV series in Discover"),
                     ),
             );
         } else {
+            let (scroll_y, viewport_h) = scroll_viewport_y(
+                &self.screen.calendar_side_scroll,
+                self.ui_scale_factor(),
+                (params.content_height - 150.0).max(240.0),
+            );
+            let mut y_cursor = 0.0f32;
+
             if let Some(selected_eps) = params.episodes_by_day.get(&params.selected_day)
                 && !selected_eps.is_empty()
             {
-                for (idx, ep) in selected_eps.iter().enumerate() {
-                    side_list = side_list.child(self.render_calendar_episode_card(
-                        ("cal-sel-ep", idx),
-                        ep,
-                        params.today,
-                        false,
-                        cx,
-                    ));
-                }
+                let (section_node, section_h) = self.render_virtual_calendar_episode_section(
+                    "cal-sel-ep",
+                    selected_eps,
+                    params.today,
+                    false,
+                    y_cursor,
+                    scroll_y,
+                    viewport_h,
+                    cx,
+                );
+                side_list = side_list.child(section_node);
+                y_cursor += section_h + CALENDAR_SIDE_GAP;
             } else {
                 side_list = side_list.child(
-                    surface_box(12.)
-                        .p(sp(14.))
-                        .flex()
-                        .flex_col()
-                        .gap(sp(4.))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(ca(FG_PRIMARY))
-                                .child("No episodes on this date"),
-                        )
-                        .child(muted(if self.calendar_loading {
-                            "Syncing series release schedules…"
-                        } else {
-                            "Check Upcoming or Recently Aired below."
-                        })),
+                    muted(if self.calendar_loading {
+                        "Loading episodes…"
+                    } else {
+                        "No episodes on this date"
+                    })
+                    .h(sp(CALENDAR_SIDE_EMPTY_HEIGHT))
+                    .flex_shrink_0(),
                 );
+                y_cursor += CALENDAR_SIDE_EMPTY_HEIGHT + CALENDAR_SIDE_GAP;
             }
 
-            for (title, badge_bg, badge_fg, id_prefix, empty_msg, eps) in [
-                (
-                    "UPCOMING (NEXT 14 DAYS)",
-                    WARNING_SOFT,
-                    NOTICE,
-                    "cal-up-ep",
-                    "No episodes scheduled in the next 14 days.",
-                    params.upcoming_eps,
-                ),
-                (
-                    "RECENTLY AIRED",
-                    ACCENT_SOFT,
-                    ACCENT,
-                    "cal-rec-ep",
-                    "No episodes aired in the last 14 days.",
-                    params.recent_eps,
-                ),
+            for (title, id_prefix, eps) in [
+                ("Next 14 days", "cal-up-ep", params.upcoming_eps),
+                ("Recently aired", "cal-rec-ep", params.recent_eps),
             ] {
-                side_list = side_list.child(
-                    row()
-                        .pt(sp(8.))
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(ca(FG_TERTIARY))
-                                .child(title),
-                        )
-                        .child(status_count_pill(
-                            ca(badge_bg),
-                            c(badge_fg),
-                            eps.len().to_string(),
-                        )),
-                );
                 if eps.is_empty() {
-                    side_list = side_list.child(
-                        div()
-                            .px(sp(12.))
-                            .py(sp(10.))
-                            .rounded(sp(10.))
-                            .bg(ca(SURFACE))
-                            .child(muted(empty_msg)),
-                    );
-                } else {
-                    for (idx, ep) in eps.iter().enumerate() {
-                        side_list = side_list.child(self.render_calendar_episode_card(
-                            (id_prefix, idx),
-                            ep,
-                            params.today,
-                            true,
-                            cx,
-                        ));
-                    }
+                    continue;
                 }
+                side_list = side_list.child(
+                    div()
+                        .h(sp(CALENDAR_SIDE_HEADER_HEIGHT))
+                        .flex_shrink_0()
+                        .pt(sp(8.))
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                );
+                y_cursor += CALENDAR_SIDE_HEADER_HEIGHT + CALENDAR_SIDE_GAP;
+                let (section_node, section_h) = self.render_virtual_calendar_episode_section(
+                    id_prefix,
+                    eps,
+                    params.today,
+                    true,
+                    y_cursor,
+                    scroll_y,
+                    viewport_h,
+                    cx,
+                );
+                side_list = side_list.child(section_node);
+                y_cursor += section_h + CALENDAR_SIDE_GAP;
             }
         }
 
-        let legend_footer = surface_box(12.)
+        let legend_footer = div()
             .p(sp(10.))
             .flex()
             .items_center()
@@ -939,7 +875,10 @@ impl Session {
             .child(legend_item(c(ACCENT), "Unwatched"))
             .child(legend_item(c(NOTICE), "Upcoming"));
 
-        let month_total: usize = params.episodes_by_day.values().map(Vec::len).sum();
+        let has_episodes = params
+            .episodes_by_day
+            .values()
+            .any(|episodes| !episodes.is_empty());
 
         div()
             .w(sp(380.))
@@ -947,9 +886,6 @@ impl Session {
             .h_full()
             .rounded(sp(24.))
             .bg(glass_panel_bg())
-            .border_1()
-            .border_color(ca(BORDER_GLASS))
-            .shadow(glass_shadow_lg())
             .p(sp(16.))
             .flex()
             .flex_col()
@@ -960,20 +896,12 @@ impl Session {
                     .items_start()
                     .justify_between()
                     .gap(sp(8.))
-                    .child(
-                        column()
-                            .gap(sp(2.))
-                            .child(heading(format!(
-                                "{} {}, {}",
-                                month_name(params.month),
-                                params.selected_day,
-                                params.year
-                            )))
-                            .child(muted(format!(
-                                "{month_total} episode{} this month",
-                                if month_total == 1 { "" } else { "s" }
-                            ))),
-                    )
+                    .child(column().gap(sp(2.)).child(heading(format!(
+                        "{} {}, {}",
+                        month_name(params.month),
+                        params.selected_day,
+                        params.year
+                    ))))
                     .when(self.calendar_loading, |d| {
                         d.child(status_count_pill(
                             ca(ACCENT_SOFT),
@@ -983,7 +911,55 @@ impl Session {
                     }),
             )
             .child(side_list)
-            .child(legend_footer)
+            .when(has_episodes, |d| d.child(legend_footer))
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Internal virtualized calendar episode section helper"
+    )]
+    fn render_virtual_calendar_episode_section<E: std::borrow::Borrow<CalendarEpisode>>(
+        &mut self,
+        id_prefix: &'static str,
+        eps: &[E],
+        today: NaiveDate,
+        show_date: bool,
+        section_top: f32,
+        scroll_y: f32,
+        viewport_h: f32,
+        cx: &Context<Self>,
+    ) -> (Div, f32) {
+        let slice = VirtualListSlice::compute(
+            eps.len(),
+            section_top,
+            CALENDAR_SIDE_CARD_HEIGHT,
+            CALENDAR_SIDE_GAP,
+            scroll_y,
+            viewport_h,
+            CALENDAR_SIDE_OVERSCAN_ITEMS,
+        );
+        let mut container = div().w_full().flex().flex_col();
+        if slice.top_spacer > 0.0 {
+            container = container.child(div().w_full().h(sp(slice.top_spacer)));
+        }
+        if slice.start_index < slice.end_index {
+            let mut list = div().w_full().flex().flex_col().gap(sp(CALENDAR_SIDE_GAP));
+            for (offset, ep) in eps[slice.start_index..slice.end_index].iter().enumerate() {
+                let idx = slice.start_index + offset;
+                list = list.child(self.render_calendar_episode_card(
+                    (id_prefix, idx),
+                    ep.borrow(),
+                    today,
+                    show_date,
+                    cx,
+                ));
+            }
+            container = container.child(list);
+        }
+        if slice.bottom_spacer > 0.0 {
+            container = container.child(div().w_full().h(sp(slice.bottom_spacer)));
+        }
+        (container, slice.total_height)
     }
 
     fn render_calendar_episode_card(
@@ -1054,13 +1030,14 @@ impl Session {
             .rounded(sp(8.))
             .overflow_hidden()
             .bg(c(CARD_BG))
-            .child(art_cover_rounded_chain(
+            .child(art_cover_rounded_chain_in(
                 self,
                 &[
                     ep.thumbnail.as_ref(),
                     ep.meta.background.as_ref(),
                     ep.meta.poster.as_ref(),
                 ],
+                ArtBucket::LandscapeThumb,
                 8.,
                 Some((icons::TV, 18.)),
             ))

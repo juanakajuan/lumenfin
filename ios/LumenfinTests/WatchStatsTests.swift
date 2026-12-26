@@ -458,15 +458,15 @@ final class WatchStatsTests: XCTestCase {
         XCTAssertEqual(WatchStatsFormatter.watchTime(ms: 125 * 60_000), "2h 5m")
 
         let inProgress = TitleStats(timeMs: 20 * 60_000, completions: 0, rewatches: 0, seriesRuns: nil, episodic: false)
-        XCTAssertEqual(WatchStatsFormatter.detailSummary(inProgress), "In progress  ·  20m watched")
+        XCTAssertEqual(WatchStatsFormatter.detailSummary(inProgress), "In progress, 20m watched")
 
         let movieRewatched = TitleStats(timeMs: 4 * 3_600_000, completions: 2, rewatches: 1, seriesRuns: nil, episodic: false)
-        XCTAssertEqual(WatchStatsFormatter.detailSummary(movieRewatched), "Watched 2×  ·  1 rewatch  ·  4h watched")
+        XCTAssertEqual(WatchStatsFormatter.detailSummary(movieRewatched), "Watched 2×, 1 rewatch, 4h watched")
 
         let seriesRuns = TitleStats(timeMs: 50 * 60_000, completions: 5, rewatches: 3, seriesRuns: 2, episodic: true)
         XCTAssertEqual(
             WatchStatsFormatter.detailSummary(seriesRuns),
-            "5 episode plays  ·  3 episode rewatches  ·  2 full runs  ·  50m watched"
+            "5 episode plays, 3 episode rewatches, 2 full runs, 50m watched"
         )
     }
 }

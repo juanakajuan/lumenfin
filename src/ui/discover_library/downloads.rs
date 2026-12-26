@@ -106,11 +106,7 @@ impl Session {
                     .flex()
                     .items_center()
                     .text_sm()
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(if active {
                         ca(FG_PRIMARY)
                     } else {
@@ -466,7 +462,7 @@ impl Session {
                                     .text_color(ca(FG_SECONDARY))
                                     .truncate()
                                     .child(format!(
-                                        "{size_text} · {}",
+                                        "{size_text} ({})",
                                         display_path_with_tilde(&item.file_path)
                                     )),
                             )

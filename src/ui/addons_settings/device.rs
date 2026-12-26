@@ -1,7 +1,7 @@
 use super::widgets::{
     DisabledPillStyle, EnumPillRow, disabled_pill, settings_enum_pill_row, settings_group,
-    settings_option_pill, settings_page_header, settings_row, settings_row_with_dimmed,
-    settings_stacked_row, shortcut_row,
+    settings_option_pill, settings_row, settings_row_with_dimmed, settings_stacked_row,
+    shortcut_row,
 };
 use crate::{
     ActiveInput, Dropdown, Session, SettingsSection,
@@ -58,8 +58,10 @@ impl Session {
                 .tip("Open Player settings"),
             );
 
-        let audio_channels_subtitle =
-            format!("{} · Applies live", prefs.audio_channels.description());
+        let audio_channels_subtitle = format!(
+            "{} (applies immediately)",
+            prefs.audio_channels.description()
+        );
         let audio_channels_row = settings_enum_pill_row(
             EnumPillRow {
                 id_prefix: "set-audio-channels",
@@ -76,7 +78,7 @@ impl Session {
         );
 
         let hwdec_subtitle = format!(
-            "{} (embedded: {}, external: {}) · Applies on next playback",
+            "{} (embedded: {}, external: {}). Takes effect on the next video.",
             prefs.hwdec_mode.description(),
             prefs.hwdec_mode.mpv_embedded_value(),
             prefs.hwdec_mode.mpv_external_value(),
@@ -347,10 +349,7 @@ impl Session {
         column()
             .w_full()
             .gap(sp(22.))
-            .child(settings_page_header(
-                "Playback & App",
-                "Device-specific playback capabilities and desktop app behavior.",
-            ))
+            .child(heading("Playback & App"))
             .child(hw_note)
             .child(playback_group)
             .child(desktop_group)
@@ -361,7 +360,8 @@ impl Session {
         let (dot_color, status_text, status_color) = match self.server_online {
             Some(true) => (c(ACTION), "Online (Built-in Rust)", c(ACTION)),
             Some(false) => (c(DANGER), "Offline", c(DANGER)),
-            None => (ca(FG_TERTIARY), "Starting…", ca(FG_SECONDARY)),
+            None if self.engine_starting => (ca(FG_TERTIARY), "Starting…", ca(FG_SECONDARY)),
+            None => (ca(FG_TERTIARY), "Standby (On Demand)", ca(FG_SECONDARY)),
         };
 
         let status_pill = row()
@@ -464,7 +464,7 @@ impl Session {
                     .child(stat_col(
                         "TRANSFER",
                         format!(
-                            "↓ {:.2} MB/s · ↑ {:.2} MB/s",
+                            "↓ {:.2} MB/s    ↑ {:.2} MB/s",
                             eng.download_mbps, eng.upload_mbps
                         ),
                     ))
@@ -475,7 +475,7 @@ impl Session {
         let mut server_rows: Vec<AnyElement> = vec![
             settings_row(
                 &endpoint_label,
-                Some("Standalone Rust BitTorrent + HTTP range server"),
+                None,
                 row().flex_wrap().gap(sp(10.)).child(status_pill).child(
                     surface_pill_btn(
                         "streaming-reload",
@@ -592,10 +592,7 @@ impl Session {
         column()
             .w_full()
             .gap(sp(22.))
-            .child(settings_page_header(
-                "Streaming",
-                "Lumenfin runs its own built-in Rust BitTorrent + HTTP range server for direct P2P playback.",
-            ))
+            .child(heading("Streaming"))
             .child(server_group)
             .child(options_group)
     }
@@ -618,10 +615,7 @@ impl Session {
         column()
             .w_full()
             .gap(sp(22.))
-            .child(settings_page_header(
-                "Shortcuts",
-                "Keyboard controls for navigating Lumenfin and controlling video playback.",
-            ))
+            .child(heading("Shortcuts"))
             .child(general_group)
             .child(player_group)
     }
@@ -631,7 +625,8 @@ impl Session {
         let server_state = match self.server_online {
             Some(true) => "Online (Built-in Rust)",
             Some(false) => "Offline",
-            None => "Starting",
+            None if self.engine_starting => "Starting",
+            None => "Standby (starts on demand)",
         };
         let endpoint = if self.engine_stats.endpoint.is_empty() {
             "127.0.0.1 (unbound)"
@@ -652,7 +647,7 @@ impl Session {
             vec![
                 settings_row(
                     "Keyboard Shortcuts",
-                    Some("View all navigation and video player hotkeys"),
+                    None,
                     surface_pill_btn(
                         "help-open-shortcuts",
                         Some(icons::KEYBOARD),
@@ -693,22 +688,15 @@ impl Session {
                 settings_row("App Version", None, caption(version)).into_any_element(),
                 settings_row("Renderer", None, caption("GPUI 0.3 + lumenfin-video / mpv"))
                     .into_any_element(),
-                settings_row(
-                    "Add-on Compatibility",
-                    Some("Lumenfin is an independent desktop media client supporting Add-on Protocol v3"),
-                    caption("Protocol v3"),
-                )
-                .into_any_element(),
+                settings_row("Add-on Compatibility", None, caption("Protocol v3"))
+                    .into_any_element(),
             ],
         );
 
         column()
             .w_full()
             .gap(sp(22.))
-            .child(settings_page_header(
-                "Help & About",
-                "Diagnostics and application metadata.",
-            ))
+            .child(heading("Help & About"))
             .child(help_group)
             .child(about_group)
     }

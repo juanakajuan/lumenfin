@@ -1,8 +1,11 @@
 use super::kind_label;
 use crate::{
-    Dropdown, Session,
+    ArtBucket, Dropdown, Session,
     addon::{Catalog, Meta},
-    ui::{GridLayout, board::open_genre_in_discover, components::*, icons, theme::*},
+    ui::{
+        GridLayout, VirtualGridSlice, board::open_genre_in_discover, components::*, icons,
+        scroll_viewport_y, theme::*,
+    },
 };
 use gpui::{prelude::*, *};
 
@@ -18,7 +21,12 @@ fn discover_dropdown_list(id: &'static str) -> Stateful<Div> {
 }
 
 impl Session {
-    pub fn render_discover(&mut self, layout: GridLayout, cx: &Context<Self>) -> Div {
+    pub fn render_discover(
+        &mut self,
+        layout: GridLayout,
+        content_height: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let mut all_catalogs: Vec<(usize, Catalog)> = self
             .catalogs()
             .filter(|(_, c)| c.required.iter().all(|r| r == "genre"))
@@ -75,18 +83,35 @@ impl Session {
             .discover_selected
             .min(item_count.saturating_sub(1));
 
+        let (scroll_y, viewport_h) = scroll_viewport_y(
+            &self.screen.page_scroll,
+            self.ui_scale_factor(),
+            content_height,
+        );
+        let card_h = layout.card_width * 1.464 + 8.0 + 38.0;
+        let slice = VirtualGridSlice::compute(
+            item_count,
+            layout.cols,
+            card_h,
+            16.0,
+            scroll_y,
+            viewport_h,
+            2,
+        );
+
         let mut missing_art = Vec::new();
         if let Some(shelf) = self.screen.shelves.first() {
-            for meta in &shelf.items {
-                if let Some(url) =
-                    self.next_art_to_request(&[meta.poster.as_ref(), meta.background.as_ref()])
-                {
+            for meta in &shelf.items[slice.start_index..slice.end_index] {
+                if let Some(url) = self.next_art_to_request_in(
+                    &[meta.poster.as_ref(), meta.background.as_ref()],
+                    ArtBucket::Poster,
+                ) {
                     missing_art.push(url.to_owned());
                 }
             }
         }
         for url in missing_art {
-            self.request_art(&url);
+            self.request_art_in(&url, ArtBucket::Poster);
         }
 
         let history_index = HistoryIndex::build(&self.data);
@@ -96,7 +121,11 @@ impl Session {
             .grid_cols(layout.cols as u16)
             .gap(sp(16.));
         if let Some(shelf) = self.screen.shelves.first() {
-            for (idx, meta) in shelf.items.iter().enumerate() {
+            for (offset, meta) in shelf.items[slice.start_index..slice.end_index]
+                .iter()
+                .enumerate()
+            {
+                let idx = slice.start_index + offset;
                 let selected = idx == selected_idx;
                 let watched = history_index.is_meta_watched(meta);
                 let card = self.poster_card(
@@ -130,11 +159,34 @@ impl Session {
             }
         }
 
-        if loading {
-            let skeleton_count = (layout.cols * 2).clamp(8, 16);
-            for _ in 0..skeleton_count {
-                grid = grid.child(skeleton_card(layout.card_width));
+        let mut grid_block = div().w_full().flex().flex_col();
+        if slice.top_spacer > 0.0 {
+            grid_block = grid_block.child(div().w_full().h(sp(slice.top_spacer)));
+        }
+        if slice.start_index < slice.end_index || (loading && item_count == 0) {
+            if loading && item_count == 0 {
+                let skeleton_count = (layout.cols * 2).clamp(8, 16);
+                for _ in 0..skeleton_count {
+                    grid = grid.child(skeleton_card(layout.card_width));
+                }
             }
+            grid_block = grid_block.child(grid);
+        }
+        if slice.bottom_spacer > 0.0 {
+            grid_block = grid_block.child(div().w_full().h(sp(slice.bottom_spacer)));
+        }
+        if loading && item_count > 0 {
+            let skeleton_count = (layout.cols * 2).clamp(8, 16);
+            let mut skel_grid = div()
+                .w_full()
+                .pt(sp(16.))
+                .grid()
+                .grid_cols(layout.cols as u16)
+                .gap(sp(16.));
+            for _ in 0..skeleton_count {
+                skel_grid = skel_grid.child(skeleton_card(layout.card_width));
+            }
+            grid_block = grid_block.child(skel_grid);
         }
 
         let mut scroll_body = div()
@@ -194,7 +246,7 @@ impl Session {
                     )),
             );
         } else {
-            scroll_body = scroll_body.child(grid);
+            scroll_body = scroll_body.child(grid_block);
             if let Some(err) = error {
                 scroll_body = scroll_body.child(
                     row()
@@ -288,7 +340,12 @@ impl Session {
             .first()
             .and_then(|s| s.items.get(selected_idx).or_else(|| s.items.first()))
             .cloned();
-        let right_panel = self.render_discover_preview(selected_meta, selected_idx, cx);
+        let selected_watched = selected_meta
+            .as_ref()
+            .is_some_and(|m| history_index.is_meta_watched(m));
+        drop(history_index);
+        let right_panel =
+            self.render_discover_preview(selected_meta, selected_idx, selected_watched, cx);
 
         div().size_full().flex().child(left_col).child(right_panel)
     }
@@ -380,7 +437,7 @@ impl Session {
                             .get(*addon_idx)
                             .map(|a| a.name.as_str())
                             .unwrap_or("Addon");
-                        format!("{} · {addon_name}", cat.name)
+                        format!("{} ({addon_name})", cat.name)
                     } else {
                         cat.name.clone()
                     };
@@ -459,6 +516,8 @@ impl Session {
         }
 
         let mut filter_bar = div()
+            .flex_wrap()
+            .flex_shrink_0()
             .px(sp(24.))
             .py(sp(14.))
             .flex()
@@ -476,6 +535,7 @@ impl Session {
         &mut self,
         meta: Option<Meta>,
         selected_idx: usize,
+        watched: bool,
         cx: &Context<Self>,
     ) -> Div {
         let panel_outer = div()
@@ -492,23 +552,18 @@ impl Session {
                     .size_full()
                     .rounded(sp(24.))
                     .bg(glass_panel_bg())
-                    .border_1()
-                    .border_color(ca(BORDER_GLASS))
-                    .shadow(glass_shadow_lg())
                     .p(sp(24.))
                     .flex()
                     .flex_col()
                     .items_center()
                     .justify_center()
                     .gap(sp(12.))
-                    .child(icons::icon(icons::DISCOVER_OUTLINE, 36., cha(FG_TERTIARY)))
                     .child(caption("Select a title to preview")),
             );
         };
 
         let in_watch_later = self.is_in_watch_later(&m);
         let video_id = m.video_id().to_owned();
-        let watched = self.is_meta_watched(&m);
         let can_toggle_watched = !(m.kind == "series" && m.videos.is_empty());
 
         let header_art = div()
@@ -519,9 +574,10 @@ impl Session {
             .rounded(sp(12.))
             .overflow_hidden()
             .bg(c(CARD_BG))
-            .child(art_cover_rounded_chain(
+            .child(art_cover_rounded_chain_in(
                 self,
                 &[m.background.as_ref(), m.poster.as_ref()],
+                ArtBucket::LandscapeThumb,
                 12.,
                 None,
             ))
@@ -604,7 +660,7 @@ impl Session {
             let kind = m.kind.clone();
             details_content = details_content.child(metadata_pill_group(
                 "discover-genre",
-                "GENRES",
+                "Genres",
                 &m.genres,
                 6,
                 cx,
@@ -614,7 +670,7 @@ impl Session {
         if !m.cast.is_empty() {
             details_content = details_content.child(metadata_pill_group(
                 "discover-cast",
-                "CAST",
+                "Cast",
                 &m.cast,
                 6,
                 cx,
@@ -627,7 +683,7 @@ impl Session {
         if !m.directors.is_empty() {
             details_content = details_content.child(metadata_pill_group(
                 "discover-director",
-                "DIRECTORS",
+                "Directors",
                 &m.directors,
                 4,
                 cx,
@@ -786,9 +842,6 @@ impl Session {
                 .size_full()
                 .rounded(sp(24.))
                 .bg(glass_panel_bg())
-                .border_1()
-                .border_color(ca(BORDER_GLASS))
-                .shadow(glass_shadow_lg())
                 .p(sp(20.))
                 .flex()
                 .flex_col()

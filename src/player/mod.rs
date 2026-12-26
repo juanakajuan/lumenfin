@@ -12,7 +12,7 @@ pub use config::{
 };
 
 use crate::{
-    addon::Stream,
+    addon::{Stream, Subtitle},
     store::{
         AudioChannels, AudioLeveler, PLAYBACK_SPEED_DEFAULT, PLAYBACK_SPEED_MAX,
         PLAYBACK_SPEED_MIN, SUB_SIZE_DEFAULT, SUB_SIZE_MAX, SUB_SIZE_MIN, sanitize_volume,
@@ -73,18 +73,21 @@ pub enum Control {
     SetAudioLeveler(AudioLeveler),
     SetAudioChannels(AudioChannels),
     SetStatsTelemetry(bool),
+    AddSubtitles(Vec<Subtitle>),
     Stop,
 }
 
 pub(super) enum ControlAction {
     Ipc(serde_json::Value),
     Telemetry(bool),
+    AddSubtitles(Vec<Subtitle>),
 }
 
 impl Control {
     pub(super) fn into_action(self) -> ControlAction {
         let payload = match self {
             Self::SetStatsTelemetry(enabled) => return ControlAction::Telemetry(enabled),
+            Self::AddSubtitles(subtitles) => return ControlAction::AddSubtitles(subtitles),
             Self::VideoViewport(width, height) => json!([
                 "script-message",
                 "lumenfin-viewport",
@@ -180,6 +183,9 @@ impl Control {
             ControlAction::Ipc(value) => value,
             ControlAction::Telemetry(_) => {
                 panic!("SetStatsTelemetry does not map to a single IPC command")
+            }
+            ControlAction::AddSubtitles(_) => {
+                panic!("AddSubtitles does not map to a single IPC command")
             }
         }
     }
@@ -440,7 +446,7 @@ fn run(
     let ipc_reader = ipc.try_clone()?;
     let ipc_writer = Arc::new(Mutex::new(ipc));
     let session_done = Arc::new(AtomicBool::new(false));
-    let mut sub_temp_dir = None;
+    let sub_temp_dirs = Arc::new(Mutex::new(Vec::new()));
     let embedded = video.is_some();
     let counters = Arc::new(PipeCounters::default());
     let mut reader_thread = None;
@@ -461,12 +467,12 @@ fn run(
                 ipc_reader,
                 ipc_writer: Arc::clone(&ipc_writer),
                 session_done: Arc::clone(&session_done),
+                sub_temp_dirs: Arc::clone(&sub_temp_dirs),
                 controls,
                 embedded,
                 counters,
                 native_handle: native_handle.clone(),
             },
-            &mut sub_temp_dir,
             stream,
             start,
             config,
@@ -487,7 +493,7 @@ fn run(
     } else if let Some(mut proc_child) = child {
         let _ = shutdown_child(&mut proc_child, &ipc_writer);
     }
-    drop(sub_temp_dir);
+    drop(sub_temp_dirs);
     if let Some(handle) = reader_thread {
         let _ = handle.join();
     }

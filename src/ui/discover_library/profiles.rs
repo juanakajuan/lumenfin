@@ -20,9 +20,9 @@ impl Session {
         let reason_text = match self.profile_lock.locked_reason() {
             Some(LockReason::AppLaunch) => "Enter your 4-digit PIN to open this profile",
             Some(LockReason::InactivityTimeout) => {
-                "Locked after inactivity · Enter your 4-digit PIN"
+                "Locked after inactivity. Enter your 4-digit PIN."
             }
-            Some(LockReason::ManualLock) | None => "Profile locked · Enter your 4-digit PIN",
+            Some(LockReason::ManualLock) | None => "Profile locked. Enter your 4-digit PIN.",
         };
         let has_error = self.lock_pin_error.is_some();
 
@@ -165,7 +165,7 @@ impl Session {
             let is_active = meta.id == self.data.active_profile_id;
             let (lib, _, addons) = self.data.profile_counts(&meta.id);
             let counts_line = format!(
-                "{lib} {} · {addons} {}",
+                "{lib} {}, {addons} {}",
                 if lib == 1 { "title" } else { "titles" },
                 if addons == 1 { "add-on" } else { "add-ons" },
             );

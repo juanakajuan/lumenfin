@@ -1,6 +1,6 @@
 use crate::{
     Page, Session,
-    store::{TitleStats, WatchSort, WatchStats},
+    store::{TitleStats, WatchSort},
     ui::{components::*, discover_library::kind_label, icons, theme::*},
 };
 use gpui::{prelude::*, *};
@@ -40,7 +40,7 @@ fn history_summary(stats: &TitleStats) -> String {
             parts.push(count(stats.rewatches, "rewatch"));
         }
     }
-    parts.join("  ·  ")
+    parts.join(", ")
 }
 
 pub(super) fn detail_summary(stats: &TitleStats) -> String {
@@ -51,54 +51,37 @@ pub(super) fn detail_summary(stats: &TitleStats) -> String {
     if stats.time_ms > 0 {
         parts.push(format!("{} watched", watch_time(stats.time_ms)));
     }
-    parts.join("  ·  ")
+    parts.join(", ")
 }
 
-fn panel() -> Div {
-    column()
-        .p(sp(18.))
-        .rounded(sp(16.))
-        .bg(ca(SURFACE))
-        .border_1()
-        .border_color(ca(BORDER_SUBTLE))
-}
-
-fn breakdown(heading: &'static str, values: &[(&str, u64)], max: u64) -> Div {
-    let mut panel = panel()
+fn breakdown<S: AsRef<str>>(heading: &'static str, values: &[(S, u64)], max: u64) -> Div {
+    let mut panel = column()
         .flex_1()
         .min_w_0()
         .child(div().font_weight(FontWeight::SEMIBOLD).child(heading));
-    if values.is_empty() {
-        return panel.child(caption(
-            "Genre data will appear as title details become available.",
-        ));
-    }
-    for &(label, time) in values {
+    for (label, time) in values {
         let ratio = time.to_f32().unwrap_or_default() / max.max(1).to_f32().unwrap_or(1.);
         panel = panel.child(
             row()
                 .gap(sp(14.))
-                .child(caption(label.to_owned()).truncate().w(relative(0.32)))
+                .child(
+                    caption(label.as_ref().to_owned())
+                        .truncate()
+                        .w(relative(0.32)),
+                )
                 .child(
                     div()
                         .flex_1()
                         .h(sp(6.))
-                        .rounded_full()
                         .bg(ca(SURFACE_STRONG))
-                        .child(
-                            div()
-                                .h_full()
-                                .rounded_full()
-                                .bg(ca(FG_PRIMARY))
-                                .w(relative(ratio)),
-                        ),
+                        .child(div().h_full().bg(ca(FG_PRIMARY)).w(relative(ratio))),
                 )
                 .child(
                     div()
                         .text_sm()
                         .w(sp(84.))
                         .text_right()
-                        .child(watch_time(time)),
+                        .child(watch_time(*time)),
                 ),
         );
     }
@@ -109,7 +92,7 @@ impl Session {
     pub(super) fn render_watch_stats(&mut self, width: f32, cx: &Context<Self>) -> Div {
         self.hydrate_watched_meta_if_needed();
         let sort = self.screen.watch_sort;
-        let stats = WatchStats::build(&self.data, chrono::Local::now(), sort);
+        let stats = self.cached_watch_stats(sort);
         let mut body = column()
             .w_full()
             .gap(sp(20.))
@@ -126,7 +109,6 @@ impl Session {
                 column()
                     .items_center()
                     .pt(sp(72.))
-                    .child(icons::icon(icons::NETWORK_STATS, 40., cha(FG_SECONDARY)))
                     .child(heading("No watch history yet"))
                     .child(caption("Start a movie or episode to see your stats here."))
                     .child(surface_pill_btn(
@@ -147,7 +129,7 @@ impl Session {
             ("Episodes watched", stats.episodes.to_string()),
         ] {
             metrics = metrics.child(
-                panel()
+                column()
                     .flex_1()
                     .min_w(sp(if width < 900. {
                         ((width - 84.) / 3.).max(158.)
@@ -166,10 +148,12 @@ impl Session {
         }
         let charts = div()
             .flex()
-            .gap(sp(12.))
+            .gap(sp(28.))
             .when(width < 760., |d| d.flex_col())
             .child(breakdown("Time by type", &stats.kinds, stats.total_ms))
-            .child(breakdown("Top genres", &stats.genres, stats.total_ms));
+            .when(!stats.genres.is_empty(), |d| {
+                d.child(breakdown("Top genres", &stats.genres, stats.total_ms))
+            });
         let mut controls = row().gap(sp(4.)).flex_wrap();
         for (idx, (order, label)) in [
             (WatchSort::MostRewatched, "Most Rewatched"),
@@ -193,12 +177,17 @@ impl Session {
         let mut missing_art = Vec::new();
         for (idx, (meta, title)) in stats.titles.iter().take(self.screen.limit).enumerate() {
             let candidates = [meta.poster.as_ref(), meta.background.as_ref()];
-            if let Some(url) = self.next_art_to_request(&candidates) {
+            if let Some(url) = self.next_art_to_request_in(&candidates, crate::ArtBucket::Poster) {
                 missing_art.push(url.to_owned());
             }
-            let art =
-                art_cover_rounded_chain_loaded(self, &candidates, 6., Some((icons::PLAY, 16.)));
-            let target = (*meta).clone();
+            let art = art_cover_rounded_chain_loaded_in(
+                self,
+                &candidates,
+                crate::ArtBucket::Poster,
+                6.,
+                Some((icons::PLAY, 16.)),
+            );
+            let target = meta.clone();
             let name = if meta.name.trim().is_empty() {
                 &meta.id
             } else {
@@ -227,12 +216,9 @@ impl Session {
                                         .child(name.clone()),
                                 )
                                 .child(
-                                    caption(format!(
-                                        "{}  ·  {}",
-                                        kind_label(&meta.kind),
-                                        history_summary(title)
-                                    ))
-                                    .truncate(),
+                                    row().child(muted(kind_label(&meta.kind))).child(
+                                        caption(history_summary(title)).min_w_0().truncate(),
+                                    ),
                                 ),
                         )
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(
@@ -259,7 +245,7 @@ impl Session {
             ));
         }
         for url in missing_art {
-            self.request_art(&url);
+            self.request_art_in(&url, crate::ArtBucket::Poster);
         }
         div().size_full().px(sp(28.)).child(
             div()

@@ -1,7 +1,7 @@
 use super::{TooltipExt, row};
 use crate::{
-    CardContextMenuTarget, ContinueWatchingDismissScope, ContinueWatchingTarget, Session,
-    WatchlistView,
+    ArtBucket, CardContextMenuTarget, ContinueWatchingDismissScope, ContinueWatchingTarget,
+    Session, WatchlistView,
     addon::Meta,
     store::{Entry, StarRating},
     ui::{icons, theme::*},
@@ -40,9 +40,10 @@ pub fn contained_logo(
     }
 }
 
-pub fn art_cover_rounded_chain_loaded(
+pub fn art_cover_rounded_chain_loaded_in(
     session: &Session,
     candidates: &[Option<&String>],
+    bucket: ArtBucket,
     radius: f32,
     fallback_icon: Option<(&'static [u8], f32)>,
 ) -> Div {
@@ -51,7 +52,7 @@ pub fn art_cover_rounded_chain_loaded(
         .rounded(sp(radius))
         .bg(c(CARD_BG))
         .overflow_hidden();
-    if let Some(image) = session.loaded_art_chain(candidates).cloned() {
+    if let Some(image) = session.loaded_art_chain_in(candidates, bucket).cloned() {
         node = node.child(
             img(image)
                 .size_full()
@@ -68,14 +69,15 @@ pub fn art_cover_rounded_chain_loaded(
     node
 }
 
-pub fn art_cover_rounded_chain(
+pub fn art_cover_rounded_chain_in(
     session: &mut Session,
     candidates: &[Option<&String>],
+    bucket: ArtBucket,
     radius: f32,
     fallback_icon: Option<(&'static [u8], f32)>,
 ) -> Div {
-    session.request_art_chain(candidates);
-    art_cover_rounded_chain_loaded(session, candidates, radius, fallback_icon)
+    session.request_art_chain_in(candidates, bucket);
+    art_cover_rounded_chain_loaded_in(session, candidates, bucket, radius, fallback_icon)
 }
 
 fn card_context_menu_item(
@@ -152,9 +154,10 @@ impl Session {
                 ca(TRANSPARENT)
             })
             .hover(|s| s.border_color(ca(BORDER_ACTIVE)))
-            .child(art_cover_rounded_chain_loaded(
+            .child(art_cover_rounded_chain_loaded_in(
                 self,
                 &art_candidates,
+                ArtBucket::Poster,
                 12.,
                 None,
             ));
@@ -295,10 +298,12 @@ impl Session {
         let target_dismiss = target.clone();
         let target_details = target;
 
+        let resolved_meta = self.data.resolve_entry_meta(entry);
         let (ep_label, ep_title, ep_thumb) =
-            continue_watching_episode_info(&entry.meta, &entry.video_id);
+            continue_watching_episode_info(resolved_meta, &entry.video_id);
         let fallback_icon = if entry.meta.kind == "series"
             || entry.meta.kind == "anime"
+            || !resolved_meta.videos.is_empty()
             || !entry.meta.videos.is_empty()
             || entry.video_id != entry.meta.id
         {
@@ -310,8 +315,8 @@ impl Session {
         let progress = (entry.duration > 0.).then(|| (entry.position / entry.duration) as f32);
 
         let cw_tip = match (&ep_label, &ep_title) {
-            (Some(code), Some(title)) => format!("Resume {} · {code} — {title}", entry.meta.name),
-            (Some(code), None) => format!("Resume {} · {code}", entry.meta.name),
+            (Some(code), Some(title)) => format!("Resume {} {code}: {title}", entry.meta.name),
+            (Some(code), None) => format!("Resume {} {code}", entry.meta.name),
             _ => format!("Resume {}", entry.meta.name),
         };
 
@@ -393,13 +398,17 @@ impl Session {
             .border_color(ca(TRANSPARENT))
             .cursor_pointer()
             .hover(|s| s.border_color(ca(BORDER_ACTIVE)))
-            .child(art_cover_rounded_chain_loaded(
+            .child(art_cover_rounded_chain_loaded_in(
                 self,
                 &[
                     ep_thumb,
-                    entry.meta.background.as_ref(),
-                    entry.meta.poster.as_ref(),
+                    resolved_meta
+                        .background
+                        .as_ref()
+                        .or(entry.meta.background.as_ref()),
+                    resolved_meta.poster.as_ref().or(entry.meta.poster.as_ref()),
                 ],
+                ArtBucket::LandscapeThumb,
                 12.,
                 Some((fallback_icon, 24.)),
             ))

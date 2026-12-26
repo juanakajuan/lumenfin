@@ -6,7 +6,7 @@ use crate::{
     ActiveInput, Dropdown, Modal, Session,
     addon::Meta,
     i18n::{TextKey, tr},
-    store::EpisodeWatchState,
+    store::{EpisodeWatchState, SeasonWatchSummary},
     ui::{
         board::open_genre_in_discover,
         components::{self, TooltipExt},
@@ -14,7 +14,7 @@ use crate::{
         theme::*,
     },
 };
-use chrono::Local;
+use chrono::{Local, NaiveDate};
 use gpui::{prelude::*, *};
 use std::{collections::HashMap, sync::Arc};
 
@@ -31,6 +31,9 @@ struct HeroActionCtx<'a> {
     meta: Arc<Meta>,
     seasons: &'a [u32],
     current_season: u32,
+    utc_today: NaiveDate,
+    watch_states: &'a HashMap<String, EpisodeWatchState>,
+    season_summaries: &'a HashMap<u32, SeasonWatchSummary>,
     is_series: bool,
     active_vid: String,
 }
@@ -85,12 +88,18 @@ fn hero_circle_icon_btn(
 }
 
 impl Session {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Internal details hero render helper"
+    )]
     pub(super) fn render_details_hero(
         &mut self,
         meta: Arc<Meta>,
         seasons: &[u32],
         current_season: u32,
+        utc_today: NaiveDate,
         watch_states: &HashMap<String, EpisodeWatchState>,
+        season_summaries: &HashMap<u32, SeasonWatchSummary>,
         cx: &Context<Self>,
     ) -> Div {
         let is_series = meta.kind == "series" || !meta.videos.is_empty();
@@ -144,6 +153,9 @@ impl Session {
                 meta,
                 seasons,
                 current_season,
+                utc_today,
+                watch_states,
+                season_summaries,
                 is_series,
                 active_vid,
             },
@@ -290,9 +302,12 @@ impl Session {
         cx: &Context<Self>,
     ) -> Div {
         let is_watched = if ctx.is_series {
-            self.is_meta_watched(&ctx.meta)
+            self.is_meta_watched_with_states(&ctx.meta, ctx.utc_today, ctx.watch_states)
         } else {
-            self.is_video_watched(&ctx.meta.kind, &ctx.active_vid)
+            ctx.watch_states
+                .get(&ctx.active_vid)
+                .copied()
+                .is_some_and(EpisodeWatchState::is_watched)
         };
 
         let primary_cta = render_details_primary_cta(ctx.meta.clone(), cta, cx);
@@ -365,7 +380,7 @@ impl Session {
                     HeroButtonTone::Default
                 },
                 if active {
-                    "In Watch Later · Click to remove"
+                    "Remove from Watch Later"
                 } else {
                     "Add to Watch Later"
                 },
@@ -390,9 +405,9 @@ impl Session {
                     HeroButtonTone::Default
                 },
                 if active {
-                    "Following · Shown on Calendar"
+                    "Unfollow series"
                 } else {
-                    "Follow series for Calendar & new episodes"
+                    "Follow series on Calendar"
                 },
                 cx,
                 move |s| s.toggle_following((*follow_meta).clone()),
@@ -416,7 +431,7 @@ impl Session {
                 },
                 current.map_or_else(
                     || "Rate this title".to_owned(),
-                    |stars| format!("Your rating: {}/5 · Click to change", stars.get()),
+                    |stars| format!("Change your rating ({}/5)", stars.get()),
                 ),
                 cx,
                 move |s| s.open_rating_modal((*rate_meta).clone(), false),
@@ -450,11 +465,12 @@ impl Session {
         cx: &Context<Self>,
     ) -> Deferred {
         let meta = &ctx.meta;
-        let utc_today = chrono::Utc::now().date_naive();
         let season_summary = if ctx.is_series && !ctx.seasons.is_empty() {
             Some(
-                self.data
-                    .season_watch_summary(meta, ctx.current_season, utc_today),
+                ctx.season_summaries
+                    .get(&ctx.current_season)
+                    .copied()
+                    .unwrap_or_default(),
             )
         } else {
             None

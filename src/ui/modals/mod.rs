@@ -449,8 +449,8 @@ impl Session {
             .items_start()
             .flex_wrap()
             .gap(sp(28.))
-            .child(make_group("GENERAL", SHORTCUTS_GENERAL))
-            .child(make_group("PLAYER", SHORTCUTS_PLAYER));
+            .child(make_group("General", SHORTCUTS_GENERAL))
+            .child(make_group("Player", SHORTCUTS_PLAYER));
         self.modal_shell("Keyboard Shortcuts", 760., body, cx)
     }
 }

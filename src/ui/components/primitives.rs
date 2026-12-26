@@ -471,29 +471,19 @@ pub fn chip_btn(
         .h(sp(38.))
         .px(sp(18.))
         .rounded_full()
-        .bg(if active { c(ACCENT) } else { ca(TRANSPARENT) })
+        .bg(ca(if active { SURFACE_HOVER } else { TRANSPARENT }))
         .flex()
         .items_center()
         .justify_center()
         .text_sm()
-        .font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
+        .font_weight(FontWeight::MEDIUM)
         .text_color(if active {
             ca(FG_PRIMARY)
         } else {
             ca(FG_SECONDARY)
         })
         .cursor_pointer()
-        .hover(move |s| {
-            if active {
-                s.bg(c(ACCENT_HOVER))
-            } else {
-                s.bg(ca(SURFACE)).text_color(ca(FG_PRIMARY))
-            }
-        })
+        .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
         .child(label.into())
         .on_click(cx.listener(move |s, _, _, cx| {
             action(s, cx);
@@ -571,11 +561,7 @@ pub fn dropdown_option(
         .justify_between()
         .gap(sp(10.))
         .text_sm()
-        .font_weight(if selected {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::NORMAL
-        })
+        .font_weight(FontWeight::MEDIUM)
         .text_color(if selected {
             ca(FG_PRIMARY)
         } else {

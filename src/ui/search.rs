@@ -223,7 +223,7 @@ impl Session {
             .filter_map(|m| m.poster.clone())
             .collect();
         for poster in posters {
-            self.request_art(&poster);
+            self.request_art_in(&poster, crate::ArtBucket::Poster);
         }
     }
 
@@ -473,7 +473,7 @@ impl Session {
             for (i, m) in titles.iter().enumerate() {
                 let meta = m.clone();
                 let info = match &m.year {
-                    Some(year) => format!("{} · {}", m.kind, year),
+                    Some(year) => format!("{} ({})", m.kind, year),
                     None => m.kind.clone(),
                 };
                 let poster = div()
@@ -486,12 +486,15 @@ impl Session {
                     .flex()
                     .items_center()
                     .justify_center();
-                let poster =
-                    if let Some(image) = m.poster.as_ref().and_then(|url| self.loaded_art(url)) {
-                        poster.child(img(image.clone()).size_full().object_fit(ObjectFit::Cover))
-                    } else {
-                        poster.child(icons::icon(icons::TV, 18., cha(FG_SECONDARY)))
-                    };
+                let poster = if let Some(image) = m
+                    .poster
+                    .as_ref()
+                    .and_then(|url| self.loaded_art_in(url, crate::ArtBucket::Poster))
+                {
+                    poster.child(img(image.clone()).size_full().object_fit(ObjectFit::Cover))
+                } else {
+                    poster.child(icons::icon(icons::TV, 18., cha(FG_SECONDARY)))
+                };
                 panel = panel.child(
                     item(i)
                         .h(sp(60.))

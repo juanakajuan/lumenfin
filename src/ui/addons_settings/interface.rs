@@ -1,12 +1,12 @@
 use super::widgets::{
-    StepperConfig, settings_group, settings_option_pill, settings_page_header, settings_row,
-    settings_stacked_row, settings_stepper,
+    StepperConfig, settings_group, settings_option_pill, settings_row, settings_stacked_row,
+    settings_stepper,
 };
 use crate::{
     Session,
     i18n::{InterfaceLanguage, TextKey, tr},
     store::{NavStyle, UI_SCALE_MAX, UI_SCALE_MIN},
-    ui::{components::*, icons, theme::*},
+    ui::{components::*, theme::*},
 };
 use gpui::{prelude::*, *};
 
@@ -105,8 +105,6 @@ fn minimal_nav_preview() -> Div {
         .p(sp(10.))
         .rounded(sp(10.))
         .bg(c(BG_PRIMARY))
-        .border_1()
-        .border_color(ca(BORDER_SUBTLE))
         .flex()
         .flex_col()
         .gap(sp(10.))
@@ -159,8 +157,6 @@ fn standard_nav_preview() -> Div {
         .p(sp(10.))
         .rounded(sp(10.))
         .bg(c(BG_PRIMARY))
-        .border_1()
-        .border_color(ca(BORDER_SUBTLE))
         .flex()
         .gap(sp(8.))
         .child(
@@ -226,11 +222,7 @@ impl Session {
                     .items_center()
                     .gap(sp(8.))
                     .text_xs()
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(ca(if active { FG_PRIMARY } else { FG_SECONDARY }))
                     .whitespace_nowrap()
                     .flex_shrink_0()
@@ -246,9 +238,6 @@ impl Session {
                             .border_color(ca(if active { BORDER_MEDIUM } else { BORDER_SUBTLE })),
                     )
                     .child(theme.label())
-                    .when(active, |d| {
-                        d.child(icons::icon(icons::CHECK, 12., ch(ACTION)))
-                    })
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.set_theme(theme);
                         cx.notify();
@@ -257,13 +246,8 @@ impl Session {
             );
         }
 
-        let theme_block = settings_stacked_row(
-            tr(TextKey::SettingsTheme),
-            Some(tr(TextKey::SettingsThemeSubtitle)),
-            false,
-            None,
-            theme_pills,
-        );
+        let theme_block =
+            settings_stacked_row(tr(TextKey::SettingsTheme), None, false, None, theme_pills);
 
         let current_lang = self.data.interface_language;
         let mut lang_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
@@ -283,7 +267,7 @@ impl Session {
 
         let lang_block = settings_stacked_row(
             tr(TextKey::SettingsInterfaceLanguage),
-            Some(tr(TextKey::SettingsInterfaceLanguageSubtitle)),
+            None,
             false,
             None,
             lang_pills,
@@ -322,7 +306,7 @@ impl Session {
 
         let scale_block = settings_stacked_row(
             tr(TextKey::SettingsUiScale),
-            Some("Adjust interface zoom (Ctrl++ / Ctrl+- / Ctrl+0). Saved across restarts."),
+            None,
             false,
             Some(scale_stepper.into_any_element()),
             scale_pills,
@@ -350,7 +334,7 @@ impl Session {
                     .child(nav_style_card(
                         "nav-style-minimal",
                         "Minimalistic",
-                        "Floating pill bar",
+                        "Floating toolbar",
                         is_minimal,
                         NavStyle::Minimalistic,
                         minimal_nav_preview(),
@@ -359,7 +343,7 @@ impl Session {
                     .child(nav_style_card(
                         "nav-style-standard",
                         "Standard",
-                        "Top bar + Left icon rail",
+                        "Top bar and sidebar",
                         !is_minimal,
                         NavStyle::Standard,
                         standard_nav_preview(),
@@ -374,13 +358,16 @@ impl Session {
             vec![
                 settings_row(
                     "Show Spotlight",
-                    Some("Display the featured hero banner at the top of Board"),
+                    None,
                     toggle_switch(
                         "set-show-spotlight",
                         self.data.show_spotlight,
                         cx,
                         |s, _| {
                             s.data.show_spotlight = !s.data.show_spotlight;
+                            if !s.data.show_spotlight {
+                                s.clear_spotlight_backdrops();
+                            }
                             s.save();
                         },
                     )
@@ -422,10 +409,7 @@ impl Session {
         column()
             .w_full()
             .gap(sp(22.))
-            .child(settings_page_header(
-                "Interface",
-                "Customize appearance, navigation layout, and board behavior.",
-            ))
+            .child(heading("Interface"))
             .child(lang_display_group)
             .child(nav_style_group)
             .child(board_group)

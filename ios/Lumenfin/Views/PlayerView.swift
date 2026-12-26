@@ -179,7 +179,7 @@ public struct PlayerView: View {
             let code = episode.shortCode
             let title = episode.title.trimmingCharacters(in: .whitespacesAndNewlines)
             if !code.isEmpty && !title.isEmpty {
-                return "\(code) · \(title)"
+                return "\(code) \(title)"
             }
             if !code.isEmpty {
                 return code
@@ -222,7 +222,7 @@ public struct PlayerView: View {
         }
 
         guard !parts.isEmpty else { return nil }
-        return (parts.prefix(2).joined(separator: " · "), highlighted)
+        return (parts.prefix(2).joined(separator: " "), highlighted)
     }
 
     public var body: some View {
@@ -1578,7 +1578,7 @@ public struct PlayerView: View {
 
     private func nextEpisodePillLabel(_ episode: VideoEpisode) -> String {
         let code = episode.shortCode
-        return code.isEmpty ? "Next Episode" : "Next · \(code)"
+        return code.isEmpty ? "Next Episode" : "Next \(code)"
     }
 
     private func formatRate(_ rate: Float) -> String {
@@ -1825,7 +1825,6 @@ private struct PlayerUpNextOverlay: View {
                 HStack(spacing: 5) {
                     Text(countdownBadgeText)
                         .font(.system(size: 10, weight: .bold).monospacedDigit())
-                        .tracking(0.3)
                         .foregroundStyle(LumenfinTheme.accent)
                         .lineLimit(1)
 

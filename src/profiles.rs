@@ -517,7 +517,10 @@ pub fn build_account_export(
 ) -> AccountExport {
     let default_payload = ProfilePayload::default();
     let profiles = if data.profiles.is_empty() {
-        vec![export_profile(&ProfileMeta::main_default(), &data.active)]
+        vec![export_profile(
+            &ProfileMeta::main_default(),
+            data.active.as_ref(),
+        )]
     } else {
         data.profiles
             .iter()
@@ -697,6 +700,8 @@ mod tests {
             cursor: 17,
             last_synced_at_ms: 1_700_000_000_000,
             ratings_backfilled: true,
+            dirty_initialized: true,
+            dirty: Default::default(),
         });
         data.addons.push(Addon {
             name: "Cinemeta".into(),
@@ -761,6 +766,8 @@ mod tests {
             cursor: 3,
             last_synced_at_ms: 1_700_000_000_100,
             ratings_backfilled: true,
+            dirty_initialized: true,
+            dirty: Default::default(),
         });
         data.language = "spa".into();
         data.switch_profile(&main_id).unwrap();

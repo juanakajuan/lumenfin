@@ -1,7 +1,7 @@
 use super::{
-    BinaryIdentity, MprisAction, PlaybackMsgNotifyKind, ReceiveNotifyCheck, UpdateWatchState,
-    apply_sync_pull, handle_sync_push, pull_requires_save, resolve_mpris_command,
-    should_notify_for_receive,
+    BinaryIdentity, Message, MprisAction, PlaybackMsgNotifyKind, ReceiveNotifyCheck,
+    UpdateWatchState, apply_sync_pull, apply_sync_push_ack, classify_message_for_notify,
+    handle_sync_push, pull_requires_save, resolve_mpris_command, should_notify_for_receive,
 };
 use crate::{
     addon::Meta,
@@ -12,7 +12,7 @@ use crate::{
 
 fn signed_in(cursor: i64) -> Data {
     Data {
-        active: store::ProfilePayload {
+        active: std::sync::Arc::new(store::ProfilePayload {
             sync_account: Some(sync::SyncAccount {
                 server_url: "https://sync.example".into(),
                 account_id: "test".into(),
@@ -21,9 +21,11 @@ fn signed_in(cursor: i64) -> Data {
                 cursor,
                 last_synced_at_ms: 0,
                 ratings_backfilled: true,
+                dirty_initialized: true,
+                dirty: sync::SyncDirtyState::default(),
             }),
             ..Default::default()
-        },
+        }),
         ..Data::default()
     }
 }
@@ -54,12 +56,12 @@ fn local_push_does_not_skip_another_devices_progress() {
             ..Default::default()
         };
         if push_first {
-            handle_sync_push(&mut data, Ok(()));
+            handle_sync_push(&mut data, Ok(()), &sync::PushAck::default());
             assert_eq!(data.sync_account.as_ref().unwrap().cursor, 10);
             apply_sync_pull(&mut data, pull);
         } else {
             apply_sync_pull(&mut data, pull);
-            handle_sync_push(&mut data, Ok(()));
+            handle_sync_push(&mut data, Ok(()), &sync::PushAck::default());
         }
 
         let since = data.sync_account.as_ref().unwrap().cursor;
@@ -311,6 +313,8 @@ fn should_notify_for_receive_notifies_when_active_skip_changes_with_hidden_hud()
             native_video_ready,
             has_frame,
             hud_needs_telemetry: false,
+            on_downloads_page: false,
+            player_pip: false,
         };
         assert!(!should_notify_for_receive(quiet));
 
@@ -326,9 +330,269 @@ fn should_notify_for_receive_notifies_when_active_skip_changes_with_hidden_hud()
             native_video_ready,
             has_frame,
             hud_needs_telemetry: false,
+            on_downloads_page: false,
+            player_pip: false,
         };
         assert!(should_notify_for_receive(skip_toggled));
     }
+}
+
+#[test]
+fn download_progress_notifies_only_when_downloads_page_is_visible() {
+    use crate::downloads::DownloadEvent;
+    use std::path::PathBuf;
+
+    assert_eq!(
+        classify_message_for_notify(&Message::DownloadEvent(DownloadEvent::Progress {
+            id: "dl-1".into(),
+            bytes_downloaded: 1024,
+            total_bytes: Some(2048),
+        })),
+        PlaybackMsgNotifyKind::DownloadProgress
+    );
+    assert_eq!(
+        classify_message_for_notify(&Message::DownloadEvent(DownloadEvent::Completed {
+            id: "dl-1".into(),
+            bytes_downloaded: 2048,
+            file_path: PathBuf::from("/tmp/video.mp4"),
+        })),
+        PlaybackMsgNotifyKind::AlwaysNotify
+    );
+    assert_eq!(
+        classify_message_for_notify(&Message::DownloadEvent(DownloadEvent::Failed {
+            id: "dl-1".into(),
+            error: "reset".into(),
+        })),
+        PlaybackMsgNotifyKind::AlwaysNotify
+    );
+    assert_eq!(
+        classify_message_for_notify(&Message::DownloadEvent(DownloadEvent::Cancelled {
+            id: "dl-1".into(),
+        })),
+        PlaybackMsgNotifyKind::AlwaysNotify
+    );
+
+    let idle_on_library = ReceiveNotifyCheck {
+        kind: PlaybackMsgNotifyKind::DownloadProgress,
+        toast_changed: false,
+        playing_changed: false,
+        native_ready_changed: false,
+        active_skip_changed: false,
+        playing: false,
+        external_player: false,
+        paused: false,
+        native_video_ready: false,
+        has_frame: false,
+        hud_needs_telemetry: false,
+        on_downloads_page: false,
+        player_pip: false,
+    };
+    assert!(!should_notify_for_receive(idle_on_library));
+
+    let idle_on_downloads = ReceiveNotifyCheck {
+        kind: PlaybackMsgNotifyKind::DownloadProgress,
+        toast_changed: false,
+        playing_changed: false,
+        native_ready_changed: false,
+        active_skip_changed: false,
+        playing: false,
+        external_player: false,
+        paused: false,
+        native_video_ready: false,
+        has_frame: false,
+        hud_needs_telemetry: false,
+        on_downloads_page: true,
+        player_pip: false,
+    };
+    assert!(should_notify_for_receive(idle_on_downloads));
+
+    let fullscreen_playing_from_downloads = ReceiveNotifyCheck {
+        kind: PlaybackMsgNotifyKind::DownloadProgress,
+        toast_changed: false,
+        playing_changed: false,
+        native_ready_changed: false,
+        active_skip_changed: false,
+        playing: true,
+        external_player: false,
+        paused: false,
+        native_video_ready: true,
+        has_frame: true,
+        hud_needs_telemetry: false,
+        on_downloads_page: true,
+        player_pip: false,
+    };
+    assert!(!should_notify_for_receive(
+        fullscreen_playing_from_downloads
+    ));
+
+    let pip_on_downloads = ReceiveNotifyCheck {
+        kind: PlaybackMsgNotifyKind::DownloadProgress,
+        toast_changed: false,
+        playing_changed: false,
+        native_ready_changed: false,
+        active_skip_changed: false,
+        playing: true,
+        external_player: false,
+        paused: false,
+        native_video_ready: true,
+        has_frame: true,
+        hud_needs_telemetry: false,
+        on_downloads_page: true,
+        player_pip: true,
+    };
+    assert!(should_notify_for_receive(pip_on_downloads));
+}
+
+#[test]
+fn empty_sync_pull_is_classified_quiet_and_skips_idle_repaint() {
+    assert_eq!(
+        classify_message_for_notify(&Message::SyncPull(1, Ok(sync::SyncPullResponse::default()))),
+        PlaybackMsgNotifyKind::QuietAlways
+    );
+    assert_eq!(
+        classify_message_for_notify(&Message::SyncPull(1, Err("offline".into()))),
+        PlaybackMsgNotifyKind::QuietAlways
+    );
+    let non_empty = sync::SyncPullResponse {
+        cursor: 5,
+        progress: vec![sync::ProgressRecord {
+            kind: "movie".into(),
+            meta_id: "tt1".into(),
+            video_id: "tt1".into(),
+            title: "Movie".into(),
+            poster: None,
+            position_ms: 10_000,
+            duration_ms: 100_000,
+            watched: false,
+            times_watched: 0,
+            watch_periods: None,
+            removed: false,
+            updated_at_ms: 100,
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        classify_message_for_notify(&Message::SyncPull(1, Ok(non_empty))),
+        PlaybackMsgNotifyKind::AlwaysNotify
+    );
+
+    let idle_empty_pull = ReceiveNotifyCheck {
+        kind: PlaybackMsgNotifyKind::QuietAlways,
+        toast_changed: false,
+        playing_changed: false,
+        native_ready_changed: false,
+        active_skip_changed: false,
+        playing: false,
+        external_player: false,
+        paused: false,
+        native_video_ready: false,
+        has_frame: false,
+        hud_needs_telemetry: false,
+        on_downloads_page: false,
+        player_pip: false,
+    };
+    assert!(!should_notify_for_receive(idle_empty_pull));
+}
+
+#[test]
+fn mpris_and_discord_progress_sync_suppress_steady_and_disconnected_ticks() {
+    use super::{MprisSyncAnchor, should_sync_discord_on_progress, should_sync_mpris_on_progress};
+    use std::time::{Duration, Instant};
+
+    let t0 = Instant::now();
+    assert!(should_sync_mpris_on_progress(
+        None, 1.0, 120.0, false, 1.0, t0
+    ));
+
+    let anchor = MprisSyncAnchor {
+        position_secs: 10.0,
+        duration_secs: 120.0,
+        rate: 1.0,
+        paused: false,
+        synced_at: t0,
+    };
+    assert!(!should_sync_mpris_on_progress(
+        Some(anchor),
+        10.5,
+        120.0,
+        false,
+        1.0,
+        t0 + Duration::from_millis(500),
+    ));
+    assert!(!should_sync_mpris_on_progress(
+        Some(anchor),
+        11.2,
+        120.0,
+        false,
+        1.0,
+        t0 + Duration::from_secs(1),
+    ));
+    assert!(should_sync_mpris_on_progress(
+        Some(anchor),
+        40.0,
+        120.0,
+        false,
+        1.0,
+        t0 + Duration::from_millis(500),
+    ));
+    assert!(should_sync_mpris_on_progress(
+        Some(anchor),
+        10.5,
+        125.0,
+        false,
+        1.0,
+        t0 + Duration::from_millis(500),
+    ));
+    assert!(should_sync_mpris_on_progress(
+        Some(anchor),
+        10.5,
+        120.0,
+        true,
+        1.0,
+        t0 + Duration::from_millis(500),
+    ));
+    assert!(should_sync_mpris_on_progress(
+        Some(anchor),
+        10.5,
+        120.0,
+        false,
+        1.5,
+        t0 + Duration::from_millis(500),
+    ));
+
+    let unknown_dur = MprisSyncAnchor {
+        duration_secs: 0.0,
+        ..anchor
+    };
+    assert!(should_sync_mpris_on_progress(
+        Some(unknown_dur),
+        10.5,
+        120.0,
+        false,
+        1.0,
+        t0 + Duration::from_millis(500),
+    ));
+
+    assert!(!should_sync_discord_on_progress(
+        false,
+        &super::discord::Status::Connected
+    ));
+    assert!(!should_sync_discord_on_progress(
+        true,
+        &super::discord::Status::Disabled
+    ));
+    assert!(!should_sync_discord_on_progress(
+        true,
+        &super::discord::Status::WaitingForDiscord
+    ));
+    assert!(!should_sync_discord_on_progress(
+        true,
+        &super::discord::Status::Error("ipc".into())
+    ));
+    assert!(should_sync_discord_on_progress(
+        true,
+        &super::discord::Status::Connected
+    ));
 }
 
 #[test]
@@ -406,4 +670,46 @@ fn an_upgraded_device_repulls_everything_once_to_collect_ratings_it_skipped() {
     assert_eq!(data.rated_metas()[0].0.name, "Rated Elsewhere");
     account = data.sync_account.clone().unwrap();
     assert_eq!(account.pull_cursor(), 40);
+}
+
+#[test]
+fn failed_push_keeps_dirty_state_and_noop_sync_skips_save() {
+    let mut data = signed_in(25);
+    let movie = Meta {
+        id: "tt777".into(),
+        kind: "movie".into(),
+        name: "Offline Film".into(),
+        ..Default::default()
+    };
+    assert!(data.add_to_list(store::LIST_WATCH_LATER, movie, 5_000));
+    let account = data.sync_account.clone().unwrap();
+    let (payload, ack) = sync::build_dirty_lists_push_payload(&data, &account.dirty);
+    assert_eq!(payload.list_items.len(), 1);
+    assert_eq!(payload.list_items[0].meta_id, "tt777");
+
+    let (err_status, err_changed) =
+        handle_sync_push(&mut data, Err("503 Unavailable".into()), &ack);
+    assert_eq!(err_status, "503 Unavailable");
+    assert!(!err_changed);
+    assert!(!data.sync_account.as_ref().unwrap().dirty.is_empty());
+
+    let reloaded: Data = serde_json::from_slice(&serde_json::to_vec(&data).unwrap()).unwrap();
+    let (retry_payload, retry_ack) =
+        sync::build_sync_push_payload(&reloaded, reloaded.sync_account.as_ref().unwrap());
+    assert_eq!(retry_payload.list_items.len(), 1);
+    assert_eq!(retry_payload.list_items[0].meta_id, "tt777");
+
+    let mut data = reloaded;
+    let (ok_status, ok_changed) = handle_sync_push(&mut data, Ok(()), &retry_ack);
+    assert_eq!(ok_status, "Synced");
+    assert!(ok_changed);
+    assert!(data.sync_account.as_ref().unwrap().dirty.is_empty());
+
+    let noop_pull = sync::SyncPullResponse {
+        cursor: 25,
+        ..Default::default()
+    };
+    let dirty_changed = apply_sync_push_ack(&mut data, &sync::PushAck::default(), false);
+    assert!(!dirty_changed);
+    assert!(!pull_requires_save(&data, &noop_pull));
 }

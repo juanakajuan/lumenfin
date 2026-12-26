@@ -1,8 +1,10 @@
 use super::{
-    DropCounts, FrameMetrics, PipCorner, PlayerOverlayIdle, apply_playback_state,
-    compute_pip_video_geometry_from_dims,
+    DropCounts, FrameMetrics, PLAYBACK_CHECKPOINT_INTERVAL_SECS, PipCorner,
+    PlaybackProgressSaveCheck, PlayerOverlayIdle, apply_playback_state,
+    compute_pip_video_geometry_from_dims, should_save_playback_progress,
 };
 use crate::{
+    addon::Meta,
     player,
     store::{self, Data},
 };
@@ -393,4 +395,154 @@ fn finished_titles_prompt_for_a_rating_only_after_an_unrated_completed_playback(
     let stars = crate::store::StarRating::try_from(4).unwrap();
     assert!(data.rate_title(meta.clone(), stars, 1_000));
     assert!(!prompts(&data, super::AutoWatchState::Marked));
+}
+
+#[test]
+fn playback_progress_saves_on_start_seek_completion_and_60s_checkpoints() {
+    assert_eq!(PLAYBACK_CHECKPOINT_INTERVAL_SECS, 60.0);
+
+    let stream = Some(store::SavedStream {
+        source: crate::addon::StreamSource::Direct(
+            url::Url::parse("https://cdn.example/video.mp4").unwrap(),
+        ),
+        name: "1080p".into(),
+        description: String::new(),
+        label: "1080p".into(),
+        binge_group: None,
+        headers: Default::default(),
+        provider_url: None,
+    });
+    let saved = store::Entry {
+        meta: Meta {
+            id: "tt0133093".into(),
+            kind: "movie".into(),
+            name: "The Matrix".into(),
+            ..Default::default()
+        },
+        video_id: "tt0133093".into(),
+        position: 100.0,
+        duration: 7200.0,
+        watched: false,
+        times_watched: 0,
+        watch_periods: None,
+        last_stream: stream.clone(),
+        updated_at: 1_000,
+    };
+
+    assert!(should_save_playback_progress(PlaybackProgressSaveCheck {
+        existing: None,
+        prev_pos: 0.0,
+        new_pos: 1.0,
+        new_dur: 7200.0,
+        watched: false,
+        became_watched: false,
+        last_stream: &stream,
+        elapsed_wall_secs: None,
+        speed: 1.0,
+        paused: false,
+    }));
+
+    assert!(!should_save_playback_progress(PlaybackProgressSaveCheck {
+        existing: Some(&saved),
+        prev_pos: 105.0,
+        new_pos: 105.5,
+        new_dur: 7200.0,
+        watched: false,
+        became_watched: false,
+        last_stream: &stream,
+        elapsed_wall_secs: Some(0.5),
+        speed: 1.0,
+        paused: false,
+    }));
+
+    assert!(!should_save_playback_progress(PlaybackProgressSaveCheck {
+        existing: Some(&saved),
+        prev_pos: 159.0,
+        new_pos: 159.5,
+        new_dur: 7200.0,
+        watched: false,
+        became_watched: false,
+        last_stream: &stream,
+        elapsed_wall_secs: Some(0.5),
+        speed: 1.0,
+        paused: false,
+    }));
+
+    assert!(should_save_playback_progress(PlaybackProgressSaveCheck {
+        existing: Some(&saved),
+        prev_pos: 159.5,
+        new_pos: 160.0,
+        new_dur: 7200.0,
+        watched: false,
+        became_watched: false,
+        last_stream: &stream,
+        elapsed_wall_secs: Some(0.5),
+        speed: 1.0,
+        paused: false,
+    }));
+
+    assert!(should_save_playback_progress(PlaybackProgressSaveCheck {
+        existing: Some(&saved),
+        prev_pos: 105.0,
+        new_pos: 115.0,
+        new_dur: 7200.0,
+        watched: false,
+        became_watched: false,
+        last_stream: &stream,
+        elapsed_wall_secs: Some(0.5),
+        speed: 1.0,
+        paused: false,
+    }));
+
+    assert!(should_save_playback_progress(PlaybackProgressSaveCheck {
+        existing: Some(&saved),
+        prev_pos: 105.0,
+        new_pos: 95.0,
+        new_dur: 7200.0,
+        watched: false,
+        became_watched: false,
+        last_stream: &stream,
+        elapsed_wall_secs: Some(0.5),
+        speed: 1.0,
+        paused: false,
+    }));
+
+    assert!(should_save_playback_progress(PlaybackProgressSaveCheck {
+        existing: Some(&saved),
+        prev_pos: 105.0,
+        new_pos: 108.0,
+        new_dur: 7200.0,
+        watched: false,
+        became_watched: false,
+        last_stream: &stream,
+        elapsed_wall_secs: Some(5.0),
+        speed: 1.0,
+        paused: true,
+    }));
+
+    assert!(should_save_playback_progress(PlaybackProgressSaveCheck {
+        existing: Some(&saved),
+        prev_pos: 105.0,
+        new_pos: 105.5,
+        new_dur: 7200.0,
+        watched: true,
+        became_watched: true,
+        last_stream: &stream,
+        elapsed_wall_secs: Some(0.5),
+        speed: 1.0,
+        paused: false,
+    }));
+
+    assert!(!should_save_playback_progress(PlaybackProgressSaveCheck {
+        existing: Some(&saved),
+        prev_pos: 105.0,
+        new_pos: 107.0,
+        new_dur: 7200.0,
+        watched: false,
+        became_watched: false,
+        last_stream: &stream,
+        elapsed_wall_secs: Some(2.0),
+        speed: 1.0,
+        paused: false,
+    }));
 }

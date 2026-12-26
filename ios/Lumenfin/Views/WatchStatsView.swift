@@ -7,11 +7,6 @@ public struct WatchStatsView: View {
     @State private var sort: WatchSort = .mostRewatched
     @State private var displayLimit: Int = 40
 
-    private let metricColumns: [GridItem] = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12)
-    ]
-
     public init() {}
 
     private var hydrationKey: String {
@@ -25,7 +20,7 @@ public struct WatchStatsView: View {
         let stats = store.watchStats(sort: sort)
 
         ZStack {
-            LumenfinTheme.pageBackgroundGradient
+            LumenfinTheme.bgPrimary
                 .ignoresSafeArea()
 
             ScrollView(.vertical, showsIndicators: false) {
@@ -35,25 +30,9 @@ public struct WatchStatsView: View {
                     if stats.titles.isEmpty {
                         emptyState
                     } else {
-                        metricsGrid(stats: stats)
-                        breakdownCard(
-                            heading: "Time by type",
-                            items: stats.kinds,
-                            maxMs: stats.totalMs,
-                            emptyCaption: nil
-                        )
-                        breakdownCard(
-                            heading: "Top genres",
-                            items: stats.genres,
-                            maxMs: stats.totalMs,
-                            emptyCaption: "Genre data will appear as title details become available."
-                        )
-
-                        Text("Estimates include rewatches and current progress. For older history, only the latest play counts toward month and year totals.")
-                            .font(.caption)
-                            .foregroundStyle(LumenfinTheme.fgTertiary)
-                            .fixedSize(horizontal: false, vertical: true)
-
+                        watchSummary(stats)
+                        breakdown(heading: "Time by type", items: stats.kinds, total: stats.totalMs)
+                        breakdown(heading: "Top genres", items: stats.genres, total: stats.totalMs)
                         historySection(stats: stats)
                     }
                 }
@@ -102,10 +81,6 @@ public struct WatchStatsView: View {
 
     private var emptyState: some View {
         VStack(spacing: 14) {
-            Image(systemName: "chart.bar.xaxis")
-                .font(.system(size: 40, weight: .regular))
-                .foregroundStyle(LumenfinTheme.fgSecondary)
-
             Text("No watch history yet")
                 .font(.title3.weight(.bold))
                 .foregroundStyle(LumenfinTheme.fgPrimary)
@@ -126,123 +101,50 @@ public struct WatchStatsView: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 48)
         .padding(.horizontal, 20)
-        .groupedCard(cornerRadius: 16)
     }
 
-    private func metricsGrid(stats: WatchStats) -> some View {
-        VStack(spacing: 12) {
-            metricCard(
-                label: "All time",
-                value: WatchStatsFormatter.watchTime(ms: stats.totalMs),
-                emphasized: true
-            )
-
-            LazyVGrid(columns: metricColumns, spacing: 12) {
-                metricCard(
-                    label: "This month",
-                    value: WatchStatsFormatter.watchTime(ms: stats.periods.monthMs),
-                    emphasized: false
-                )
-                metricCard(
-                    label: "This year",
-                    value: WatchStatsFormatter.watchTime(ms: stats.periods.yearMs),
-                    emphasized: false
-                )
-                metricCard(
-                    label: "Movies completed",
-                    value: "\(stats.movies)",
-                    emphasized: false
-                )
-                metricCard(
-                    label: "Episodes watched",
-                    value: "\(stats.episodes)",
-                    emphasized: false
-                )
-            }
-        }
-    }
-
-    private func metricCard(label: String, value: String, emphasized: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(label)
-                .font(.caption.weight(.medium))
+    private func watchSummary(_ stats: WatchStats) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("All time")
+                .font(.headline)
+            Text(WatchStatsFormatter.watchTime(ms: stats.totalMs))
+                .font(.largeTitle.bold().monospacedDigit())
+            LabeledContent("This month", value: WatchStatsFormatter.watchTime(ms: stats.periods.monthMs))
+            LabeledContent("This year", value: WatchStatsFormatter.watchTime(ms: stats.periods.yearMs))
+            LabeledContent("Movies completed", value: stats.movies.formatted())
+            LabeledContent("Episodes watched", value: stats.episodes.formatted())
+            Text("Estimates include rewatches and partial plays. For older history, monthly and yearly totals count only the latest play.")
+                .font(.caption)
                 .foregroundStyle(LumenfinTheme.fgSecondary)
-                .lineLimit(1)
-
-            Text(value)
-                .font(.system(size: emphasized ? 28 : 24, weight: .bold).monospacedDigit())
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .groupedCard(cornerRadius: 16)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(label), \(value)")
+        .foregroundStyle(LumenfinTheme.fgPrimary, LumenfinTheme.fgSecondary)
     }
 
-    private func breakdownCard(
-        heading: String,
-        items: [WatchStatsBreakdownItem],
-        maxMs: Int64,
-        emptyCaption: String?
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(heading)
-                .font(.headline.weight(.semibold))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-
-            if items.isEmpty {
-                if let emptyCaption {
-                    Text(emptyCaption)
-                        .font(.caption)
-                        .foregroundStyle(LumenfinTheme.fgSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            } else {
-                let denominator = Double(max(maxMs, 1))
-                VStack(spacing: 10) {
-                    ForEach(items) { item in
-                        let ratio = min(max(Double(item.timeMs) / denominator, 0), 1)
-                        HStack(spacing: 12) {
-                            Text(item.label)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(LumenfinTheme.fgSecondary)
-                                .lineLimit(1)
-                                .frame(width: 88, alignment: .leading)
-
-                            GeometryReader { geo in
-                                ZStack(alignment: .leading) {
-                                    Capsule(style: .continuous)
-                                        .fill(LumenfinTheme.surfaceStrong)
-                                        .frame(height: 6)
-
-                                    if ratio > 0 {
-                                        Capsule(style: .continuous)
-                                            .fill(LumenfinTheme.fgPrimary)
-                                            .frame(width: max(4, geo.size.width * ratio), height: 6)
-                                    }
-                                }
-                                .frame(maxHeight: .infinity, alignment: .center)
-                            }
-                            .frame(height: 14)
-
-                            Text(WatchStatsFormatter.watchTime(ms: item.timeMs))
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(LumenfinTheme.fgPrimary)
-                                .frame(width: 64, alignment: .trailing)
-                                .lineLimit(1)
+    @ViewBuilder
+    private func breakdown(heading: String, items: [WatchStatsBreakdownItem], total: Int64) -> some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(heading)
+                    .font(.headline)
+                    .foregroundStyle(LumenfinTheme.fgPrimary)
+                ForEach(items) { item in
+                    VStack(spacing: 5) {
+                        LabeledContent(item.label, value: WatchStatsFormatter.watchTime(ms: item.timeMs))
+                            .font(.subheadline)
+                            .foregroundStyle(LumenfinTheme.fgPrimary, LumenfinTheme.fgSecondary)
+                        GeometryReader { geo in
+                            let ratio = min(max(Double(item.timeMs) / Double(max(total, 1)), 0), 1)
+                            Rectangle()
+                                .fill(LumenfinTheme.fgPrimary)
+                                .frame(width: geo.size.width * ratio)
                         }
-                        .accessibilityElement(children: .combine)
-                        .accessibilityLabel("\(item.label), \(WatchStatsFormatter.watchTime(ms: item.timeMs))")
+                        .frame(height: 5)
+                        .background(LumenfinTheme.surfaceStrong)
+                        .accessibilityHidden(true)
                     }
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .groupedCard(cornerRadius: 16)
     }
 
     private func historySection(stats: WatchStats) -> some View {
@@ -253,33 +155,12 @@ public struct WatchStatsView: View {
                 .font(.title3.weight(.bold))
                 .foregroundStyle(LumenfinTheme.fgPrimary)
 
-            HStack(spacing: 8) {
+            Picker("Sort history", selection: $sort) {
                 ForEach(WatchSort.allCases) { option in
-                    let isSelected = sort == option
-                    Button {
-                        sort = option
-                    } label: {
-                        Text(option.label)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(isSelected ? Color.white : LumenfinTheme.fgPrimary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(isSelected ? LumenfinTheme.accent : LumenfinTheme.surface)
-                                    .overlay(
-                                        Capsule(style: .continuous)
-                                            .strokeBorder(
-                                                isSelected ? LumenfinTheme.accent : LumenfinTheme.borderSubtle,
-                                                lineWidth: 1
-                                            )
-                                    )
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    Text(option.label).tag(option)
                 }
             }
+            .pickerStyle(.segmented)
 
             LazyVStack(spacing: 8) {
                 ForEach(Array(visibleItems.enumerated()), id: \.element.id) { index, item in
@@ -309,7 +190,7 @@ public struct WatchStatsView: View {
         let timeLabel = item.stats.timeMs > 0
             ? WatchStatsFormatter.watchTime(ms: item.stats.timeMs)
             : "—"
-        let subtitle = "\(MediaKindFormatter.label(for: item.meta.kind))  ·  \(WatchStatsFormatter.historySummary(item.stats))"
+        let subtitle = WatchStatsFormatter.historySummary(item.stats)
 
         return HStack(spacing: 12) {
             Text("\(rank)")
@@ -354,8 +235,8 @@ public struct WatchStatsView: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(LumenfinTheme.fgTertiary)
         }
-        .padding(12)
-        .groupedCard(cornerRadius: 14)
+        .padding(.vertical, 6)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(rank). \(displayName), \(subtitle), \(timeLabel)")
     }

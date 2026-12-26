@@ -100,8 +100,6 @@ fn render_addon_skeleton(idx: usize) -> Stateful<Div> {
         .p(sp(20.))
         .rounded(sp(14.))
         .bg(ca(SURFACE))
-        .border_1()
-        .border_color(ca(BORDER_SUBTLE))
         .flex()
         .items_center()
         .gap(sp(20.))
@@ -239,7 +237,7 @@ impl Session {
                         s.screen.addons_catalog = item;
                         match item {
                             AddonsCatalog::Installed => {
-                                s.generation = s.generation.wrapping_add(1);
+                                s.bump_generation();
                                 s.screen.pending = 0;
                             }
                             AddonsCatalog::Official => s.list_addons(false),
@@ -475,8 +473,6 @@ impl Session {
             .px(sp(24.))
             .rounded(sp(14.))
             .bg(ca(SURFACE))
-            .border_1()
-            .border_color(ca(BORDER_SUBTLE))
             .items_center()
             .justify_center()
             .gap(sp(12.))
@@ -548,8 +544,8 @@ impl Session {
             required: card.required,
         };
         let loaded_logo = card.logo.as_ref().and_then(|url| {
-            self.request_art(url);
-            self.loaded_art(url).cloned()
+            self.request_art_in(url, crate::ArtBucket::Poster);
+            self.loaded_art_in(url, crate::ArtBucket::Poster).cloned()
         });
         let logo_inner = if let Some(image) = loaded_logo {
             div().size_full().rounded(sp(12.)).overflow_hidden().child(
@@ -571,8 +567,6 @@ impl Session {
             .flex_shrink_0()
             .rounded(sp(12.))
             .bg(c(CARD_BG))
-            .border_1()
-            .border_color(ca(BORDER_SUBTLE))
             .flex()
             .items_center()
             .justify_center()
@@ -668,8 +662,6 @@ impl Session {
                     .flex_shrink_0()
                     .rounded_full()
                     .bg(ca(SURFACE))
-                    .border_1()
-                    .border_color(ca(BORDER_SUBTLE))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -822,8 +814,6 @@ impl Session {
             .p(sp(20.))
             .rounded(sp(14.))
             .bg(ca(SURFACE))
-            .border_1()
-            .border_color(ca(BORDER_SUBTLE))
             .flex()
             .items_center()
             .gap(sp(20.))

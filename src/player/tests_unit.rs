@@ -506,3 +506,84 @@ fn ipc_data_parses_tracks_and_chapters_including_empty_lists() {
         Some(vec![])
     );
 }
+
+#[test]
+fn late_subtitles_attach_via_ipc_and_respect_preferences_and_dedup() {
+    use super::subtitles::SubtitleAttachmentManager;
+    use crate::addon::Subtitle;
+    use std::{
+        io::{BufRead, BufReader},
+        os::unix::net::UnixStream,
+        sync::{Arc, Mutex, atomic::AtomicBool},
+    };
+    use url::Url;
+
+    let (writer, reader) = UnixStream::pair().unwrap();
+    reader
+        .set_read_timeout(Some(std::time::Duration::from_secs(1)))
+        .unwrap();
+    let ipc_writer = Arc::new(Mutex::new(writer));
+    let session_done = Arc::new(AtomicBool::new(false));
+    let temp_dirs = Arc::new(Mutex::new(Vec::new()));
+
+    let mut manager = SubtitleAttachmentManager::new(false, "eng", "spa");
+
+    let early_sub = Subtitle {
+        lang: "spa".into(),
+        url: Url::parse("https://subs.example/es.vtt").unwrap(),
+    };
+    manager
+        .on_late_subtitles(
+            vec![early_sub.clone()],
+            &ipc_writer,
+            &session_done,
+            &temp_dirs,
+        )
+        .unwrap();
+
+    manager
+        .on_file_loaded(&[], &ipc_writer, &session_done, &temp_dirs)
+        .unwrap();
+
+    let late_eng = Subtitle {
+        lang: "eng".into(),
+        url: Url::parse("https://subs.example/en.vtt").unwrap(),
+    };
+    let late_fra = Subtitle {
+        lang: "fra".into(),
+        url: Url::parse("https://subs.example/fr.vtt").unwrap(),
+    };
+    manager
+        .on_late_subtitles(
+            vec![early_sub, late_eng.clone(), late_fra],
+            &ipc_writer,
+            &session_done,
+            &temp_dirs,
+        )
+        .unwrap();
+
+    manager.mark_user_selected_sub();
+    let late_eng_2 = Subtitle {
+        lang: "eng".into(),
+        url: Url::parse("https://subs.example/en2.vtt").unwrap(),
+    };
+    manager
+        .on_late_subtitles(vec![late_eng, late_eng_2], &ipc_writer, &session_done, &temp_dirs)
+        .unwrap();
+
+    drop(ipc_writer);
+    let commands: Vec<serde_json::Value> = BufReader::new(reader)
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(&l.unwrap()).unwrap()["command"].clone())
+        .collect();
+
+    assert_eq!(
+        commands,
+        vec![
+            json!(["sub-add", "https://subs.example/es.vtt", "select", "spa", "spa"]),
+            json!(["sub-add", "https://subs.example/en.vtt", "select", "eng", "eng"]),
+            json!(["sub-add", "https://subs.example/fr.vtt", "auto", "fra", "fra"]),
+            json!(["sub-add", "https://subs.example/en2.vtt", "auto", "eng", "eng"]),
+        ]
+    );
+}

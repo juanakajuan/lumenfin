@@ -121,11 +121,6 @@ public struct CalendarView: View {
         "January", "February", "March", "April", "May", "June",
         "July", "August", "September", "October", "November", "December"
     ]
-    private static let shortMonthNames = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
-    ]
-
     private let gridColumns: [GridItem] = Array(
         repeating: GridItem(.flexible(), spacing: 4),
         count: 7
@@ -178,7 +173,7 @@ public struct CalendarView: View {
 
         NavigationStack {
             ZStack {
-                LumenfinTheme.pageBackgroundGradient
+                LumenfinTheme.bgPrimary
                     .ignoresSafeArea()
 
                 ScrollView(.vertical, showsIndicators: false) {
@@ -199,7 +194,7 @@ public struct CalendarView: View {
 
                             if !upcoming.isEmpty {
                                 episodeListSection(
-                                    title: L10n.tr(.calendarUpcoming).uppercased(),
+                                    title: L10n.tr(.calendarUpcoming),
                                     episodes: upcoming,
                                     today: currentToday
                                 )
@@ -207,7 +202,7 @@ public struct CalendarView: View {
 
                             if !recent.isEmpty {
                                 episodeListSection(
-                                    title: L10n.tr(.calendarRecentlyAired).uppercased(),
+                                    title: L10n.tr(.calendarRecentlyAired),
                                     episodes: recent,
                                     today: currentToday
                                 )
@@ -747,35 +742,15 @@ public struct CalendarView: View {
     }
 
     private func selectedDaySection(episodes: [CalendarEpisode], today: CalendarYMD) -> some View {
-        let heading = "\(selectedDate.formattedRelative(from: today)) · \(formattedShortDate(selectedDate))"
-
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text(heading.uppercased())
-                    .font(.system(size: 11.5, weight: .bold))
-                    .tracking(0.8)
-                    .foregroundStyle(LumenfinTheme.fgTertiary)
-
-                Spacer(minLength: 0)
-
-                Text("\(episodes.count) \(episodes.count == 1 ? "episode" : "episodes")")
-                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(LumenfinTheme.fgTertiary)
-            }
+        VStack(alignment: .leading, spacing: 10) {
+            Text(selectedDate.formattedRelative(from: today))
+                .font(.headline)
+                .foregroundStyle(LumenfinTheme.fgPrimary)
 
             if episodes.isEmpty {
-                HStack(spacing: 10) {
-                    Image(systemName: "calendar.badge.clock")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(LumenfinTheme.fgTertiary)
-
-                    Text("No episodes scheduled for this day.")
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(LumenfinTheme.fgSecondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
-                .groupedCard(cornerRadius: 14)
+                Text("No episodes scheduled for this day.")
+                    .font(.subheadline)
+                    .foregroundStyle(LumenfinTheme.fgSecondary)
             } else {
                 LazyVStack(spacing: 10) {
                     ForEach(episodes) { ep in
@@ -788,18 +763,9 @@ public struct CalendarView: View {
 
     private func episodeListSection(title: String, episodes: [CalendarEpisode], today: CalendarYMD) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text(title)
-                    .font(.system(size: 11.5, weight: .bold))
-                    .tracking(0.8)
-                    .foregroundStyle(LumenfinTheme.fgTertiary)
-
-                Spacer(minLength: 0)
-
-                Text("\(episodes.count)")
-                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(LumenfinTheme.fgTertiary)
-            }
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(LumenfinTheme.fgPrimary)
 
             LazyVStack(spacing: 10) {
                 ForEach(episodes) { ep in
@@ -919,11 +885,6 @@ public struct CalendarView: View {
         selectedDay = now.day
     }
 
-    private func formattedShortDate(_ ymd: CalendarYMD) -> String {
-        let monthName = (1...12).contains(ymd.month) ? Self.shortMonthNames[ymd.month - 1] : "\(ymd.month)"
-        return "\(monthName) \(ymd.day)"
-    }
-
     private static let utcGregorian: Calendar = {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
@@ -971,7 +932,7 @@ private struct CalendarEpisodeRow: View {
         if trimmedTitle.isEmpty {
             return code
         }
-        return "\(code) · \(trimmedTitle)"
+        return "\(code) \(trimmedTitle)"
     }
 
     private var isUpcoming: Bool {

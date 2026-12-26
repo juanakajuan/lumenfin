@@ -75,7 +75,7 @@ public struct DiscoverView: View {
     public var body: some View {
         NavigationStack {
             ZStack {
-                LumenfinTheme.pageBackgroundGradient
+                LumenfinTheme.bgPrimary
                     .ignoresSafeArea()
 
                 VStack(spacing: 0) {
@@ -373,7 +373,7 @@ public struct CatalogGridView: View {
 
     public var body: some View {
         ZStack {
-            LumenfinTheme.pageBackgroundGradient
+            LumenfinTheme.bgPrimary
                 .ignoresSafeArea()
 
             VStack(spacing: 0) {

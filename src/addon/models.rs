@@ -63,29 +63,39 @@ pub struct Meta {
     pub id: String,
     pub kind: String,
     pub name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poster: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logo: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poster_shape: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub year: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rating: Option<String>,
+    #[serde(default)]
     pub genres: Vec<String>,
+    #[serde(default)]
     pub videos: Vec<Video>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_video: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<String>,
+    #[serde(default)]
     pub cast: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub directors: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub writers: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub awards: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trailer: Option<Url>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
@@ -111,8 +121,11 @@ pub struct Video {
     pub title: String,
     pub season: u32,
     pub episode: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub released: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rating: Option<String>,
@@ -188,7 +201,7 @@ pub struct Stream {
     pub subtitles: Vec<Subtitle>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Subtitle {
     pub lang: String,
     pub url: Url,
@@ -372,6 +385,73 @@ impl Meta {
             .windows(2)
             .find(|w| w[1].id == video_id)
             .map(|w| &w[0])
+    }
+
+    pub fn has_heavy_history_fields(&self) -> bool {
+        !self.videos.is_empty()
+            || self.description.is_some()
+            || !self.cast.is_empty()
+            || !self.directors.is_empty()
+            || !self.writers.is_empty()
+            || self.awards.is_some()
+            || !self.cast_members.is_empty()
+            || !self.trailers.is_empty()
+            || !self.season_posters.is_empty()
+    }
+
+    pub fn slim_for_history(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            kind: self.kind.clone(),
+            name: self.name.clone(),
+            local: self.local.clone(),
+            poster: self.poster.clone(),
+            background: self.background.clone(),
+            logo: self.logo.clone(),
+            poster_shape: self.poster_shape.clone(),
+            description: None,
+            year: self.year.clone(),
+            rating: self.rating.clone(),
+            genres: self.genres.clone(),
+            videos: Vec::new(),
+            default_video: self.default_video.clone(),
+            runtime: self.runtime.clone(),
+            cast: Vec::new(),
+            directors: Vec::new(),
+            writers: Vec::new(),
+            awards: None,
+            trailer: self.trailer.clone(),
+            status: self.status.clone(),
+            certification: self.certification.clone(),
+            country: self.country.clone(),
+            language: self.language.clone(),
+            imdb_id: self.imdb_id.clone(),
+            cast_members: Vec::new(),
+            trailers: Vec::new(),
+            season_posters: BTreeMap::new(),
+        }
+    }
+
+    pub fn strip_heavy_history_fields(&mut self) -> bool {
+        if !self.has_heavy_history_fields() {
+            return false;
+        }
+        self.videos.clear();
+        self.videos.shrink_to_fit();
+        self.description = None;
+        self.cast.clear();
+        self.cast.shrink_to_fit();
+        self.directors.clear();
+        self.directors.shrink_to_fit();
+        self.writers.clear();
+        self.writers.shrink_to_fit();
+        self.awards = None;
+        self.cast_members.clear();
+        self.cast_members.shrink_to_fit();
+        self.trailers.clear();
+        self.trailers.shrink_to_fit();
+        self.season_posters.clear();
+        true
     }
 
     pub(super) fn parse(v: &Value, kind: &str) -> Option<Self> {

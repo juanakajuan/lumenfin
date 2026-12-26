@@ -13,6 +13,7 @@ const SKIPPED_DIRS: &[&str] = &[
     "DerivedData",
     ".build",
     ".wrangler",
+    ".cloudflare",
 ];
 const MAX_SHEBANG_BYTES: u64 = 256;
 const MAX_SNIPPET_CHARS: usize = 120;

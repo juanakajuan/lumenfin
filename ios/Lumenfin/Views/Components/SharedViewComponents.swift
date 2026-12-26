@@ -60,12 +60,47 @@ public struct LumenfinBanner: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(isError ? LumenfinTheme.dangerSoft : LumenfinTheme.actionSoft)
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(
-                    isError ? LumenfinTheme.dangerBorder : LumenfinTheme.actionBorder,
-                    lineWidth: 1
-                )
-        )
+    }
+}
+
+struct StreamMetadata: View {
+    let stream: StreamSource
+    let status: LocalizedStringKey?
+    var hideAddon = false
+
+    var body: some View {
+        let quality = stream.qualityBadges.filter { !stream.name.localizedCaseInsensitiveContains($0) }
+        let showAddon = !hideAddon && !stream.addonName.isEmpty
+            && stream.addonName.caseInsensitiveCompare(stream.name) != .orderedSame
+        let showAttributes = status != nil || stream.external || !quality.isEmpty
+        if showAttributes || showAddon {
+            VStack(alignment: .leading, spacing: 4) {
+                if showAttributes {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { attributes(quality) }
+                            .fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .leading, spacing: 4) { attributes(quality) }
+                    }
+                }
+                if showAddon {
+                    Text(stream.addonName)
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(LumenfinTheme.fgSecondary)
+        }
+    }
+
+    @ViewBuilder
+    private func attributes(_ quality: [String]) -> some View {
+        if let status {
+            Text(status).foregroundStyle(LumenfinTheme.accent)
+        }
+        if stream.external {
+            Text("External").foregroundStyle(LumenfinTheme.warning)
+        }
+        ForEach(quality, id: \.self) { value in
+            Text(value)
+        }
     }
 }

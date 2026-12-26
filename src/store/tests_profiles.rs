@@ -87,14 +87,14 @@ fn legacy_profile_json_migrates_and_normalizes_invariants() {
                     pin_hash: None,
                     lock_timeout: ProfileLockTimeout::Never,
                 },
-                payload: Some(ProfilePayload {
+                payload: Some(std::sync::Arc::new(ProfilePayload {
                     seek_seconds: -5,
                     player_prefs: PlayerPrefs {
                         volume: 999.0,
                         ..PlayerPrefs::default()
                     },
                     ..ProfilePayload::default()
-                }),
+                })),
             },
             StoredProfile {
                 meta: ProfileMeta {
@@ -116,14 +116,14 @@ fn legacy_profile_json_migrates_and_normalizes_invariants() {
                     pin_hash: None,
                     lock_timeout: ProfileLockTimeout::Never,
                 },
-                payload: Some(ProfilePayload {
+                payload: Some(std::sync::Arc::new(ProfilePayload {
                     seek_seconds: 0,
                     player_prefs: PlayerPrefs {
                         volume: 250.0,
                         ..PlayerPrefs::default()
                     },
                     ..ProfilePayload::default()
-                }),
+                })),
             },
         ],
         ..Data::default()
@@ -177,6 +177,8 @@ fn multi_profile_lifecycle_isolates_per_profile_data_and_preserves_device_settin
         cursor: 5,
         last_synced_at_ms: 1000,
         ratings_backfilled: true,
+        dirty_initialized: true,
+        dirty: Default::default(),
     });
     data.ui_scale = 120;
     data.nav_style = NavStyle::Standard;
@@ -323,15 +325,17 @@ fn profile_pin_operations_and_validation_across_inactive_profiles() {
         .unwrap()
         .meta
         .pin_hash = None;
-    data.profiles
-        .iter_mut()
-        .find(|p| p.meta.id == guest.id)
-        .unwrap()
-        .payload
-        .as_mut()
-        .unwrap()
-        .history
-        .push(entry("tt_bad", f64::NAN));
+    std::sync::Arc::make_mut(
+        data.profiles
+            .iter_mut()
+            .find(|p| p.meta.id == guest.id)
+            .unwrap()
+            .payload
+            .as_mut()
+            .unwrap(),
+    )
+    .history
+    .push(entry("tt_bad", f64::NAN));
     assert!(data.write(dir.path()).is_err());
 }
 
