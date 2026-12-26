@@ -13,7 +13,7 @@ Playback and Player Controls render full-screen landscape video via KSPlayer (`K
 ## How to get to it (user POV)
 
 - Select any stream in `StreamPickerSheet`, tap the primary hero button (`"Play"`, `"Play <SxxExx>"`, `"Resume..."`, `"Play Again"`, `"Rewatch..."`) on `DetailView` (only `"Resume..."` with a cached `lastStream` resumes directly; the others open `StreamPickerSheet`), or tap a `"Continue Watching"` card on `"Board"` or `"Watchlist"` (resumes directly when `lastStream` is saved, otherwise opens `StreamPickerSheet`).
-- Paste a direct stream URL into Board Search and tap `"Play Stream URL"`.
+- Paste a direct stream URL into Board Search and tap `"Play Stream"`.
 - Tap `"Play Offline"` on a completed video download in `"Watchlist"` -> `"Downloads"`, `DetailView` `"More Options"` / episode context menus, or `"Downloaded — Play Offline"` in `StreamPickerSheet`.
 - For isolated player verification, launch with `--verify-play-url "<clip_url>" --verify-play-title "Fixture MKV Test" --verify-sub-url "<subtitles_url>"`.
 

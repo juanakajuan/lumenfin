@@ -61,15 +61,6 @@ public struct SearchContentView: View {
         ("series", "Series")
     ]
 
-    private static let quickSuggestions: [String] = [
-        "Supernatural",
-        "Dune",
-        "Breaking Bad",
-        "Severance",
-        "Interstellar",
-        "The Bear"
-    ]
-
     private static let videoExtensions: Set<String> = [
         "mkv", "mp4", "m3u8", "webm", "mov", "avi", "ts", "m4v", "flv", "wmv", "mpd"
     ]
@@ -156,7 +147,7 @@ public struct SearchContentView: View {
         @Bindable var bindableStore = store
 
         ZStack {
-            LumenfinTheme.pageBackgroundGradient
+            LumenfinTheme.bgPrimary
                 .ignoresSafeArea()
 
             VStack(spacing: 0) {
@@ -184,7 +175,7 @@ public struct SearchContentView: View {
 
                             VStack(alignment: .leading, spacing: 18) {
                                 if let feedback = addonFeedback {
-                                    feedbackBanner(message: feedback.message, isError: feedback.isError)
+                                    LumenfinBanner(text: feedback.message, isError: feedback.isError)
                                 }
 
                                 switch inputAction {
@@ -274,22 +265,9 @@ public struct SearchContentView: View {
 
     private func addonInstallCard(rawURL: String) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: "puzzlepiece.extension.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.accent)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Add-on Link Detected")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-
-                    Text(rawURL)
-                        .font(.system(size: 12))
-                        .foregroundStyle(LumenfinTheme.fgSecondary)
-                        .lineLimit(2)
-                }
-            }
+            Text("Add-on link")
+                .font(.headline)
+                .foregroundStyle(LumenfinTheme.fgPrimary)
 
             Button {
                 installManifest(rawURL)
@@ -316,22 +294,9 @@ public struct SearchContentView: View {
 
     private func directStreamCard(url: URL) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: "play.rectangle.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.action)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Direct Stream URL Detected")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-
-                    Text(url.absoluteString)
-                        .font(.system(size: 12))
-                        .foregroundStyle(LumenfinTheme.fgSecondary)
-                        .lineLimit(2)
-                }
-            }
+            Text("Stream link")
+                .font(.headline)
+                .foregroundStyle(LumenfinTheme.fgPrimary)
 
             Button {
                 playDirectStream(url: url)
@@ -339,7 +304,7 @@ public struct SearchContentView: View {
                 HStack(spacing: 7) {
                     Image(systemName: "play.fill")
                         .font(.system(size: 13, weight: .bold))
-                    Text("Play Stream URL")
+                    Text("Play Stream")
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -351,21 +316,9 @@ public struct SearchContentView: View {
 
     private func imdbDirectCard(imdbId: String) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: "film.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(LumenfinTheme.imdbGold)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("IMDb ID Detected")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
-
-                    Text("Open \(imdbId) directly in DetailView or search catalogs.")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(LumenfinTheme.fgSecondary)
-                }
-            }
+            Text("IMDb \(imdbId)")
+                .font(.headline)
+                .foregroundStyle(LumenfinTheme.fgPrimary)
 
             HStack(spacing: 10) {
                 Button {
@@ -431,43 +384,14 @@ public struct SearchContentView: View {
             .buttonStyle(.plain)
 
             if !matchingHistorySuggestions.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("RECENT SEARCHES")
-                        .font(.system(size: 11, weight: .bold))
-                        .tracking(0.8)
-                        .foregroundStyle(LumenfinTheme.fgTertiary)
-
-                    ForEach(matchingHistorySuggestions, id: \.self) { item in
-                        Button {
-                            store.searchQuery = item
-                            isSearchFocused.wrappedValue = false
-                            handleSubmit()
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "clock.arrow.circlepath")
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(LumenfinTheme.fgTertiary)
-                                Text(item)
-                                    .font(.system(size: 14, weight: .medium))
-                                    .foregroundStyle(LumenfinTheme.fgPrimary)
-                                    .lineLimit(1)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .groupedCard(cornerRadius: 12)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+                historyRows(matchingHistorySuggestions, showClear: false)
             }
 
             if !autocompleteItems.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("QUICK MATCHES")
-                        .font(.system(size: 11, weight: .bold))
-                        .tracking(0.8)
-                        .foregroundStyle(LumenfinTheme.fgTertiary)
+                    Text("Quick matches")
+                        .font(.headline)
+                        .foregroundStyle(LumenfinTheme.fgPrimary)
 
                     ForEach(autocompleteItems) { meta in
                         NavigationLink(value: meta) {
@@ -590,140 +514,51 @@ public struct SearchContentView: View {
     }
 
     private var emptyPromptState: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 20) {
+            Text("Search for a title or paste an IMDb ID, stream link, or add-on link.")
+                .font(.subheadline)
+                .foregroundStyle(LumenfinTheme.fgSecondary)
+
             if !store.searchHistory.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("RECENT SEARCHES")
-                            .font(.system(size: 11, weight: .bold))
-                            .tracking(0.8)
-                            .foregroundStyle(LumenfinTheme.fgTertiary)
-
-                        Spacer(minLength: 0)
-
-                        Button("Clear history") {
-                            store.clearSearchHistory()
-                        }
-                        .lumenfinButton(.secondary, size: .small)
-                    }
-
-                    LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: 112), spacing: 8)],
-                        spacing: 8
-                    ) {
-                        ForEach(Array(store.searchHistory.prefix(12)), id: \.self) { historyItem in
-                            Button {
-                                store.searchQuery = historyItem
-                                isSearchFocused.wrappedValue = false
-                                handleSubmit()
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "clock.arrow.circlepath")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(LumenfinTheme.fgTertiary)
-
-                                    Text(historyItem)
-                                        .lineLimit(1)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .lumenfinButton(.secondary, size: .small)
-                        }
-                    }
-                }
-                .padding(16)
-                .groupedCard(cornerRadius: 16)
+                historyRows(Array(store.searchHistory.prefix(12)), showClear: true)
             }
-
-            VStack(alignment: .leading, spacing: 10) {
-                Text("PASTE TO JUMP DIRECTLY")
-                    .font(.system(size: 11, weight: .bold))
-                    .tracking(0.8)
-                    .foregroundStyle(LumenfinTheme.fgTertiary)
-
-                hintCard(
-                    icon: "puzzlepiece.extension.fill",
-                    iconColor: LumenfinTheme.accent,
-                    title: "Add-on Manifests",
-                    subtitle: "Paste a stremio:// or .../manifest.json link to install an add-on directly."
-                )
-
-                hintCard(
-                    icon: "play.rectangle.fill",
-                    iconColor: LumenfinTheme.action,
-                    title: "Direct Stream URLs",
-                    subtitle: "Paste an http(s):// .mkv, .mp4, or .m3u8 link to launch the player immediately."
-                )
-
-                hintCard(
-                    icon: "film.fill",
-                    iconColor: LumenfinTheme.imdbGold,
-                    title: "IMDb IDs",
-                    subtitle: "Enter an IMDb ID like tt15239678 to open its detail page directly."
-                )
-            }
-            .padding(16)
-            .groupedCard(cornerRadius: 16)
-
-            VStack(alignment: .leading, spacing: 10) {
-                Text("POPULAR SEARCHES")
-                    .font(.system(size: 11, weight: .bold))
-                    .tracking(0.8)
-                    .foregroundStyle(LumenfinTheme.fgTertiary)
-
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 108), spacing: 8)],
-                    spacing: 8
-                ) {
-                    ForEach(Self.quickSuggestions, id: \.self) { suggestion in
-                        Button {
-                            store.searchQuery = suggestion
-                            isSearchFocused.wrappedValue = false
-                            handleSubmit()
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "sparkle.magnifyingglass")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(LumenfinTheme.accent)
-
-                                Text(suggestion)
-                                    .lineLimit(1)
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                        .lumenfinButton(.secondary, size: .small)
-                    }
-                }
-            }
-            .padding(16)
-            .groupedCard(cornerRadius: 16)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func hintCard(
-        icon: String,
-        iconColor: Color,
-        title: String,
-        subtitle: String
-    ) -> some View {
-        HStack(alignment: .top, spacing: 11) {
-            Image(systemName: icon)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(iconColor)
-                .frame(width: 28, height: 28)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(iconColor.opacity(0.15))
-                )
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 13.5, weight: .semibold))
+    private func historyRows(_ items: [String], showClear: Bool) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Recent searches")
+                    .font(.headline)
                     .foregroundStyle(LumenfinTheme.fgPrimary)
+                Spacer()
+                if showClear {
+                    Button("Clear history") { store.clearSearchHistory() }
+                        .font(.subheadline)
+                }
+            }
+            .frame(minHeight: 44)
 
-                Text(subtitle)
-                    .font(.system(size: 12))
-                    .foregroundStyle(LumenfinTheme.fgSecondary)
+            ForEach(items, id: \.self) { item in
+                Button {
+                    store.searchQuery = item
+                    isSearchFocused.wrappedValue = false
+                    handleSubmit()
+                } label: {
+                    HStack {
+                        Text(item)
+                            .foregroundStyle(LumenfinTheme.fgPrimary)
+                            .multilineTextAlignment(.leading)
+                        Spacer()
+                        Image(systemName: "arrow.up.left")
+                            .font(.caption)
+                            .foregroundStyle(LumenfinTheme.fgSecondary)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -747,23 +582,6 @@ public struct SearchContentView: View {
 
     private var noResultsState: some View {
         ContentUnavailableView.search(text: trimmedQuery)
-    }
-
-    private func feedbackBanner(message: String, isError: Bool) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(isError ? LumenfinTheme.warning : LumenfinTheme.action)
-
-            Text(message)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-                .lineLimit(3)
-
-            Spacer(minLength: 0)
-        }
-        .padding(13)
-        .groupedCard(cornerRadius: 13)
     }
 
     private func consumePendingSearchQuery() {
@@ -1236,8 +1054,6 @@ private struct AutocompleteMetaRow: View {
                         .foregroundStyle(LumenfinTheme.fgSecondary)
 
                     if let year = meta.year?.trimmingCharacters(in: .whitespacesAndNewlines), !year.isEmpty {
-                        Text("·")
-                            .foregroundStyle(LumenfinTheme.fgMuted)
                         Text(year)
                             .font(.system(size: 11.5, weight: .medium).monospacedDigit())
                             .foregroundStyle(LumenfinTheme.fgTertiary)

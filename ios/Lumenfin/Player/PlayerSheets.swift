@@ -237,7 +237,7 @@ public struct PlayerTracksSheet: View {
     @ViewBuilder
     private var audioTabContent: some View {
         VStack(alignment: .leading, spacing: 7) {
-            sectionTitle("AUDIO TRACKS")
+            sectionTitle("Audio tracks")
 
             if controller.audioTracks.isEmpty {
                 emptySectionCard("No audio tracks detected for this stream yet.")
@@ -262,7 +262,7 @@ public struct PlayerTracksSheet: View {
         }
 
         VStack(alignment: .leading, spacing: 7) {
-            sectionTitle("AUDIO CHANNELS")
+            sectionTitle("Audio channels")
 
             VStack(alignment: .leading, spacing: 8) {
                 Picker("Audio Channels", selection: Binding(
@@ -290,7 +290,7 @@ public struct PlayerTracksSheet: View {
     @ViewBuilder
     private var subtitleTracksContent: some View {
         VStack(alignment: .leading, spacing: 7) {
-            sectionTitle("EMBEDDED & LOADED")
+            sectionTitle("Embedded & loaded")
 
             drawerGroupedCard {
                 drawerTrackRow(
@@ -320,7 +320,7 @@ public struct PlayerTracksSheet: View {
 
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                sectionTitle("ONLINE SUBTITLES")
+                sectionTitle("Online subtitles")
                 Spacer()
                 if isLoadingOnlineSubtitles {
                     ProgressView()
@@ -363,7 +363,7 @@ public struct PlayerTracksSheet: View {
             if let target = downloadableSubtitleTarget {
                 let targetState = subtitleDownloadState(for: target.url)
                 let targetLang = PlayerTrack.formatLanguage(target.lang)
-                let targetTitle = targetLang.isEmpty ? subtitleFormatExtension(target.url) : "\(targetLang) · \(subtitleFormatExtension(target.url))"
+                let targetTitle = targetLang.isEmpty ? subtitleFormatExtension(target.url) : "\(targetLang) \(subtitleFormatExtension(target.url))"
                 Button {
                     onDownloadSubtitle(target)
                 } label: {
@@ -779,7 +779,7 @@ public struct PlayerSettingsSheet: View {
     private var playbackSpeedSection: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                sectionTitle("PLAYBACK SPEED")
+                sectionTitle("Playback speed")
                 Spacer()
                 Text(formatRate(controller.playbackRate))
                     .font(.system(size: 11.5, weight: .bold).monospacedDigit())
@@ -824,7 +824,7 @@ public struct PlayerSettingsSheet: View {
 
     private var seekStepSection: some View {
         VStack(alignment: .leading, spacing: 7) {
-            sectionTitle("SEEK STEP")
+            sectionTitle("Seek step")
 
             Picker("Seek Step", selection: Binding(get: { store.seekIntervalSeconds }, set: { store.seekIntervalSeconds = $0 })) {
                 ForEach(seekSteps, id: \.self) { step in
@@ -837,7 +837,7 @@ public struct PlayerSettingsSheet: View {
 
     private var videoAndColorSection: some View {
         VStack(alignment: .leading, spacing: 7) {
-            sectionTitle("VIDEO & DISPLAY")
+            sectionTitle("Video & display")
 
             VStack(alignment: .leading, spacing: 11) {
                 HStack(spacing: 10) {
@@ -951,7 +951,7 @@ public struct PlayerSettingsSheet: View {
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(LumenfinTheme.fgTertiary)
 
-            Text(resolution == "—" ? (addon.isEmpty ? "Live Stream" : addon) : "\(resolution) · \(addon.isEmpty ? "Stream" : addon)")
+            Text(resolution == "—" ? (addon.isEmpty ? "Live Stream" : addon) : "\(resolution) \(addon.isEmpty ? "Stream" : addon)")
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .foregroundStyle(LumenfinTheme.fgSecondary)
                 .lineLimit(1)
@@ -972,7 +972,7 @@ public struct PlayerSettingsSheet: View {
         let subTarget = downloadableSubtitleTarget
 
         return VStack(alignment: .leading, spacing: 7) {
-            sectionTitle(L10n.tr(.navDownloads).uppercased())
+            sectionTitle(L10n.tr(.navDownloads))
 
             VStack(spacing: 8) {
                 if isVideoDownloadable {
@@ -1068,7 +1068,7 @@ public struct PlayerSettingsSheet: View {
 
     private var externalPlayersSection: some View {
         VStack(alignment: .leading, spacing: 7) {
-            sectionTitle("OPEN IN EXTERNAL PLAYER")
+            sectionTitle("Open in external player")
 
             VStack(spacing: 8) {
                 LazyVGrid(
@@ -1495,7 +1495,7 @@ public struct PlayerEpisodesSheet: View {
         } label: {
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 5) {
-                    streamBadgeRow(for: stream, isCurrent: isCurrent)
+                    StreamMetadata(stream: stream, status: isCurrent ? "Playing" : nil)
 
                     if !trimmedName.isEmpty {
                         Text(trimmedName)
@@ -1554,67 +1554,6 @@ public struct PlayerEpisodesSheet: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
-    }
-
-    private func streamBadgeRow(for stream: StreamSource, isCurrent: Bool) -> some View {
-        HStack(spacing: 5) {
-            if isCurrent {
-                Text("PLAYING")
-                    .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(Color.white)
-                    .fixedSize()
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(LumenfinTheme.accent)
-                    )
-            }
-
-            ForEach(stream.qualityBadges, id: \.self) { badge in
-                let style = streamBadgeStyle(for: badge)
-                Text(badge)
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(style.fg)
-                    .fixedSize()
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(style.bg)
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(style.border, lineWidth: 1)
-                            )
-                    )
-            }
-
-            if !stream.addonName.isEmpty {
-                Text(stream.addonName)
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(LumenfinTheme.fgTertiary)
-                    .lineLimit(1)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(LumenfinTheme.surfaceStrong)
-                    )
-            }
-
-            Spacer(minLength: 0)
-        }
-    }
-
-    private func streamBadgeStyle(for badge: String) -> (fg: Color, bg: Color, border: Color) {
-        switch badge {
-        case "4K", "DV", "HDR10+", "HDR":
-            return (LumenfinTheme.accent, LumenfinTheme.accentSoft, LumenfinTheme.accentBorder)
-        case "TorBox":
-            return (LumenfinTheme.action, LumenfinTheme.actionSoft, LumenfinTheme.actionBorder)
-        default:
-            return (LumenfinTheme.fgPrimary, LumenfinTheme.surfaceStrong, LumenfinTheme.borderSubtle)
-        }
     }
 
     private func formatStreamDescription(_ raw: String) -> String {
@@ -1720,7 +1659,7 @@ public struct PlayerEpisodesSheet: View {
                                 )
 
                             if isCurrent {
-                                Text("PLAYING")
+                                Text("Playing")
                                     .font(.system(size: 8.5, weight: .bold))
                                     .foregroundStyle(LumenfinTheme.accent)
                                     .fixedSize()
@@ -1996,9 +1935,8 @@ private extension View {
 @MainActor
 private func sectionTitle(_ title: String) -> some View {
     Text(title)
-        .font(.system(size: 10.5, weight: .bold))
-        .tracking(0.8)
-        .foregroundStyle(LumenfinTheme.fgTertiary)
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(LumenfinTheme.fgSecondary)
 }
 
 @MainActor

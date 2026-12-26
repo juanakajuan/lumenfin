@@ -150,7 +150,7 @@ public struct LibraryView: View {
     public var body: some View {
         NavigationStack(path: $navigationPath) {
             ZStack {
-                LumenfinTheme.pageBackgroundGradient
+                LumenfinTheme.bgPrimary
                     .ignoresSafeArea()
 
                 VStack(spacing: 0) {
@@ -1094,10 +1094,6 @@ private struct HistoryEntryRow: View {
                             Text(percentWatchedLabel)
                                 .font(.system(size: 11, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(entry.isCompleted ? LumenfinTheme.action : LumenfinTheme.fgSecondary)
-
-                            Text("·")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(LumenfinTheme.fgMuted)
 
                             Text(relativeTimeLabel)
                                 .font(.system(size: 11, weight: .medium))

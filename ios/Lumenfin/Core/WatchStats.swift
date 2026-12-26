@@ -617,7 +617,7 @@ public enum WatchStatsFormatter: Sendable {
                 parts.append(count(stats.rewatches, noun: "rewatch"))
             }
         }
-        return parts.joined(separator: "  ·  ")
+        return parts.joined(separator: ", ")
     }
 
     public static func detailSummary(_ stats: TitleStats) -> String {
@@ -628,6 +628,6 @@ public enum WatchStatsFormatter: Sendable {
         if stats.timeMs > 0 {
             parts.append("\(watchTime(ms: stats.timeMs)) watched")
         }
-        return parts.joined(separator: "  ·  ")
+        return parts.joined(separator: ", ")
     }
 }
