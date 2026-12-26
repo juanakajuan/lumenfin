@@ -473,7 +473,7 @@ impl Session {
             for (i, m) in titles.iter().enumerate() {
                 let meta = m.clone();
                 let info = match &m.year {
-                    Some(year) => format!("{} · {}", m.kind, year),
+                    Some(year) => format!("{} ({})", m.kind, year),
                     None => m.kind.clone(),
                 };
                 let poster = div()
@@ -491,10 +491,10 @@ impl Session {
                     .as_ref()
                     .and_then(|url| self.loaded_art_in(url, crate::ArtBucket::Poster))
                 {
-                        poster.child(img(image.clone()).size_full().object_fit(ObjectFit::Cover))
-                    } else {
-                        poster.child(icons::icon(icons::TV, 18., cha(FG_SECONDARY)))
-                    };
+                    poster.child(img(image.clone()).size_full().object_fit(ObjectFit::Cover))
+                } else {
+                    poster.child(icons::icon(icons::TV, 18., cha(FG_SECONDARY)))
+                };
                 panel = panel.child(
                     item(i)
                         .h(sp(60.))

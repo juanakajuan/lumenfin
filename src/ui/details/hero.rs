@@ -380,7 +380,7 @@ impl Session {
                     HeroButtonTone::Default
                 },
                 if active {
-                    "In Watch Later · Click to remove"
+                    "Remove from Watch Later"
                 } else {
                     "Add to Watch Later"
                 },
@@ -405,9 +405,9 @@ impl Session {
                     HeroButtonTone::Default
                 },
                 if active {
-                    "Following · Shown on Calendar"
+                    "Unfollow series"
                 } else {
-                    "Follow series for Calendar & new episodes"
+                    "Follow series on Calendar"
                 },
                 cx,
                 move |s| s.toggle_following((*follow_meta).clone()),
@@ -431,7 +431,7 @@ impl Session {
                 },
                 current.map_or_else(
                     || "Rate this title".to_owned(),
-                    |stars| format!("Your rating: {}/5 · Click to change", stars.get()),
+                    |stars| format!("Change your rating ({}/5)", stars.get()),
                 ),
                 cx,
                 move |s| s.open_rating_modal((*rate_meta).clone(), false),

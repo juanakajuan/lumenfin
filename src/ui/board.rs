@@ -1,19 +1,11 @@
 use crate::{
     ArtBucket, CINEMA, ContinueWatchingDismissScope, Page, Session, SettingsSection,
-    ui::{GridLayout, VirtualGridSlice, components::*, icons, scroll_viewport_y, theme::*},
+    ui::{
+        GridLayout, VirtualGridSlice, components::*, discover_library::kind_label, icons,
+        scroll_viewport_y, theme::*,
+    },
 };
 use gpui::{prelude::*, *};
-
-fn capitalize_kind(kind: &str) -> String {
-    if kind.eq_ignore_ascii_case("tv") {
-        return "TV".to_owned();
-    }
-    let mut chars = kind.chars();
-    match chars.next() {
-        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
-        None => String::new(),
-    }
-}
 
 pub(crate) fn open_genre_in_discover(s: &mut Session, kind: &str, genre: String) {
     let target = s
@@ -183,11 +175,8 @@ impl Session {
                     .flex_col()
                     .items_center()
                     .gap(sp(16.))
-                    .child(icons::icon(icons::ADDONS_OUTLINE, 44., cha(FG_TERTIARY)))
                     .child(heading("No catalogs installed"))
-                    .child(caption(
-                        "Install Cinemeta or add a catalog add-on to populate your Board.",
-                    ))
+                    .child(caption("Add a catalog to browse movies and series here."))
                     .child(
                         row()
                             .mt(sp(8.))
@@ -417,11 +406,8 @@ impl Session {
         } = layout;
         let addon_idx = shelf.addon;
         let catalog_for_click = shelf.catalog.clone();
-        let title = format!(
-            "{} - {}",
-            shelf.catalog.name,
-            capitalize_kind(&shelf.catalog.kind)
-        );
+        let title = &shelf.catalog.name;
+        let kind = kind_label(&shelf.catalog.kind);
 
         let action_btn: Option<AnyElement> = if prefix == "search" {
             if shelf.more && !shelf.loading && !shelf.items.is_empty() {
@@ -474,7 +460,15 @@ impl Session {
             .w_full()
             .justify_between()
             .gap(sp(12.))
-            .child(heading(title).flex_1().min_w_0().truncate())
+            .child(
+                row()
+                    .flex_1()
+                    .min_w_0()
+                    .child(heading(title.clone()).min_w_0().truncate())
+                    .when(!title.eq_ignore_ascii_case(&kind), |d| {
+                        d.child(caption(kind).flex_shrink_0())
+                    }),
+            )
             .children(action_btn);
 
         let body: AnyElement = if shelf.loading && shelf.items.is_empty() {
@@ -636,84 +630,30 @@ impl Session {
             .px(sp(32.))
             .pb(sp(56.));
 
-        if self.screen.query.is_empty() {
-            scroll = scroll.child(self.render_search_empty());
-        } else {
+        if !self.screen.query.is_empty() {
             scroll = scroll.child(self.render_search_results(layout, content_height, cx));
-        }
-
-        div().size_full().child(scroll)
-    }
-
-    fn render_search_empty(&self) -> Div {
-        let hints = [
-            (icons::TRAILER, "Categories", "Movies, Series, Anime"),
-            (icons::PERSON, "Persons", "Actors, Directors"),
-            (icons::LINK, "Protocols", "Paste HTTP / stremio:// links"),
-            (icons::TV, "Types", "IMDb IDs & Addon catalogs"),
-        ];
-
-        let mut grid = div()
-            .flex()
-            .flex_wrap()
-            .justify_center()
-            .gap(sp(36.))
-            .max_w(sp(760.));
-
-        for (ic, title, desc) in hints {
-            grid = grid.child(
-                div()
-                    .w(sp(160.))
-                    .flex()
-                    .flex_col()
+        } else if self.dropdown != crate::Dropdown::SearchDropdown {
+            scroll = scroll.child(
+                column()
+                    .w_full()
+                    .pt(sp(64.))
                     .items_center()
-                    .gap(sp(10.))
-                    .child(
-                        div()
-                            .size(sp(76.))
-                            .rounded(sp(20.))
-                            .bg(ca(SURFACE))
-                            .border_1()
-                            .border_color(ca(BORDER_SUBTLE))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icons::icon(ic, 44., cha(FG_SECONDARY))),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ca(FG_PRIMARY))
-                            .text_center()
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(ca(FG_TERTIARY))
-                            .text_center()
-                            .child(desc),
-                    ),
+                    .gap(sp(16.))
+                    .child(heading("Search by title, actor or director"))
+                    .child(caption("You can also paste a video or add-on link."))
+                    .child(surface_pill_btn(
+                        "search-discover",
+                        None,
+                        "Open Discover",
+                        cx,
+                        |s, _| {
+                            s.navigate(Page::Discover);
+                        },
+                    )),
             );
         }
 
-        div()
-            .w_full()
-            .py(sp(64.))
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(sp(32.))
-            .child(
-                div()
-                    .text_xl()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(ca(FG_TERTIARY))
-                    .text_center()
-                    .child("Search for movies, series, YouTube and TV channels"),
-            )
-            .child(grid)
+        div().size_full().child(scroll)
     }
 
     fn render_search_results(
@@ -722,37 +662,7 @@ impl Session {
         content_height: f32,
         cx: &Context<Self>,
     ) -> Div {
-        let mut results = div()
-            .w_full()
-            .pt(sp(16.))
-            .flex()
-            .flex_col()
-            .gap(sp(28.))
-            .child(
-                row()
-                    .w_full()
-                    .justify_between()
-                    .gap(sp(12.))
-                    .child(
-                        heading(format!("Search results for \"{}\"", self.screen.query))
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                    )
-                    .child(
-                        surface_pill_btn(
-                            "search-clear-query",
-                            Some(icons::CLOSE),
-                            "Clear",
-                            cx,
-                            |s, _| {
-                                s.clear_search();
-                            },
-                        )
-                        .flex_shrink_0()
-                        .tip("Clear search results"),
-                    ),
-            );
+        let mut results = div().w_full().pt(sp(16.)).flex().flex_col().gap(sp(28.));
 
         let (scroll_y, viewport_h) = scroll_viewport_y(
             &self.screen.page_scroll,
@@ -761,7 +671,7 @@ impl Session {
         );
         let card_h = layout.card_width * 1.464 + 8.0 + 38.0;
         let row_stride = card_h + 16.0;
-        let mut shelf_y = 72.0f32;
+        let mut shelf_y = 16.0f32;
         let mut missing_art = Vec::new();
         for shelf in &self.screen.shelves {
             let rows = shelf.items.len().div_ceil(layout.cols.max(1));
@@ -805,8 +715,7 @@ impl Session {
                     .flex_col()
                     .items_center()
                     .gap(sp(16.))
-                    .child(icons::icon(icons::SEARCH, 44., cha(FG_TERTIARY)))
-                    .child(heading("No searchable addons installed"))
+                    .child(heading("No searchable add-ons installed"))
                     .child(caption(
                         "Install Cinemeta or another catalog add-on with search support.",
                     ))
@@ -814,7 +723,7 @@ impl Session {
                         action_pill_btn(
                             "search-open-addons",
                             Some(icons::ADDONS_OUTLINE),
-                            "Open Addons",
+                            "Open Add-ons",
                             cx,
                             |s, _| s.navigate(Page::Addons),
                         )

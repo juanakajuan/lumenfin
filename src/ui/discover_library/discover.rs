@@ -437,7 +437,7 @@ impl Session {
                             .get(*addon_idx)
                             .map(|a| a.name.as_str())
                             .unwrap_or("Addon");
-                        format!("{} · {addon_name}", cat.name)
+                        format!("{} ({addon_name})", cat.name)
                     } else {
                         cat.name.clone()
                     };
@@ -516,6 +516,8 @@ impl Session {
         }
 
         let mut filter_bar = div()
+            .flex_wrap()
+            .flex_shrink_0()
             .px(sp(24.))
             .py(sp(14.))
             .flex()
@@ -550,16 +552,12 @@ impl Session {
                     .size_full()
                     .rounded(sp(24.))
                     .bg(glass_panel_bg())
-                    .border_1()
-                    .border_color(ca(BORDER_GLASS))
-                    .shadow(glass_shadow_lg())
                     .p(sp(24.))
                     .flex()
                     .flex_col()
                     .items_center()
                     .justify_center()
                     .gap(sp(12.))
-                    .child(icons::icon(icons::DISCOVER_OUTLINE, 36., cha(FG_TERTIARY)))
                     .child(caption("Select a title to preview")),
             );
         };
@@ -662,7 +660,7 @@ impl Session {
             let kind = m.kind.clone();
             details_content = details_content.child(metadata_pill_group(
                 "discover-genre",
-                "GENRES",
+                "Genres",
                 &m.genres,
                 6,
                 cx,
@@ -672,7 +670,7 @@ impl Session {
         if !m.cast.is_empty() {
             details_content = details_content.child(metadata_pill_group(
                 "discover-cast",
-                "CAST",
+                "Cast",
                 &m.cast,
                 6,
                 cx,
@@ -685,7 +683,7 @@ impl Session {
         if !m.directors.is_empty() {
             details_content = details_content.child(metadata_pill_group(
                 "discover-director",
-                "DIRECTORS",
+                "Directors",
                 &m.directors,
                 4,
                 cx,
@@ -844,9 +842,6 @@ impl Session {
                 .size_full()
                 .rounded(sp(24.))
                 .bg(glass_panel_bg())
-                .border_1()
-                .border_color(ca(BORDER_GLASS))
-                .shadow(glass_shadow_lg())
                 .p(sp(20.))
                 .flex()
                 .flex_col()

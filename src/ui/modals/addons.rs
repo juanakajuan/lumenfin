@@ -368,7 +368,7 @@ impl Session {
                                             .text_xs()
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(ca(FG_TERTIARY))
-                                            .child("SUPPORTED TYPES"),
+                                            .child("Supported types"),
                                     )
                                     .child(
                                         div()
@@ -389,7 +389,7 @@ impl Session {
                                             .text_xs()
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(ca(FG_TERTIARY))
-                                            .child("RESOURCES"),
+                                            .child("Resources"),
                                     )
                                     .child(
                                         div()

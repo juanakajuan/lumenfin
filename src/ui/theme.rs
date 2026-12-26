@@ -135,16 +135,11 @@ pub struct ThemePalette {
     pub accent_hover: u32,
     pub accent_soft: u32,
     pub accent_border: u32,
-    pub page_bg_start: u32,
-    pub page_bg_end: u32,
-    pub glass_nav_start: u32,
-    pub glass_nav_end: u32,
-    pub glass_panel_start: u32,
-    pub glass_panel_end: u32,
-    pub glass_modal_start: u32,
-    pub glass_modal_end: u32,
-    pub glass_tooltip_start: u32,
-    pub glass_tooltip_end: u32,
+    pub page_bg: u32,
+    pub glass_nav: u32,
+    pub glass_panel: u32,
+    pub glass_modal: u32,
+    pub glass_tooltip: u32,
     pub scrim_rgb: u32,
 }
 
@@ -172,16 +167,11 @@ const PALETTES: [ThemePalette; 7] = [
         accent_hover: 0x8f74f8,
         accent_soft: 0x7b5bf52e,
         accent_border: 0x7b5bf566,
-        page_bg_start: 0x0b0b0bd6,
-        page_bg_end: 0x131317de,
-        glass_nav_start: 0x24242ac2,
-        glass_nav_end: 0x131317b8,
-        glass_panel_start: 0x1e1e24cc,
-        glass_panel_end: 0x101014c2,
-        glass_modal_start: 0x202026db,
-        glass_modal_end: 0x131317d4,
-        glass_tooltip_start: 0x24242af7,
-        glass_tooltip_end: 0x121216f5,
+        page_bg: 0x0b0b0bd6,
+        glass_nav: 0x24242ac2,
+        glass_panel: 0x1e1e24cc,
+        glass_modal: 0x202026db,
+        glass_tooltip: 0x24242af7,
         scrim_rgb: 0x0b0b0b,
     },
     ThemePalette {
@@ -207,16 +197,11 @@ const PALETTES: [ThemePalette; 7] = [
         accent_hover: 0xb096ff,
         accent_soft: 0x9b7bff30,
         accent_border: 0x9b7bff6e,
-        page_bg_start: 0x100d21d8,
-        page_bg_end: 0x1c153ae0,
-        glass_nav_start: 0x29204cc4,
-        glass_nav_end: 0x171230ba,
-        glass_panel_start: 0x231b42cc,
-        glass_panel_end: 0x15102cc4,
-        glass_modal_start: 0x271e49dd,
-        glass_modal_end: 0x16112fd6,
-        glass_tooltip_start: 0x2a214ef7,
-        glass_tooltip_end: 0x15102cf5,
+        page_bg: 0x100d21d8,
+        glass_nav: 0x29204cc4,
+        glass_panel: 0x231b42cc,
+        glass_modal: 0x271e49dd,
+        glass_tooltip: 0x2a214ef7,
         scrim_rgb: 0x100d21,
     },
     ThemePalette {
@@ -242,16 +227,11 @@ const PALETTES: [ThemePalette; 7] = [
         accent_hover: 0x60a5fa,
         accent_soft: 0x3b82f62e,
         accent_border: 0x3b82f66b,
-        page_bg_start: 0x0b1120d8,
-        page_bg_end: 0x131e36e0,
-        glass_nav_start: 0x1d2b45c4,
-        glass_nav_end: 0x10182bba,
-        glass_panel_start: 0x18243bcc,
-        glass_panel_end: 0x0f172ac4,
-        glass_modal_start: 0x1b2842dd,
-        glass_modal_end: 0x0f172ad6,
-        glass_tooltip_start: 0x1e2c48f7,
-        glass_tooltip_end: 0x0f172af5,
+        page_bg: 0x0b1120d8,
+        glass_nav: 0x1d2b45c4,
+        glass_panel: 0x18243bcc,
+        glass_modal: 0x1b2842dd,
+        glass_tooltip: 0x1e2c48f7,
         scrim_rgb: 0x0b1120,
     },
     ThemePalette {
@@ -277,16 +257,11 @@ const PALETTES: [ThemePalette; 7] = [
         accent_hover: 0x2dd4bf,
         accent_soft: 0x14b8a62e,
         accent_border: 0x14b8a66b,
-        page_bg_start: 0x071923d8,
-        page_bg_end: 0x0e2a3be0,
-        glass_nav_start: 0x153a4dc4,
-        glass_nav_end: 0x0a212eba,
-        glass_panel_start: 0x123244cc,
-        glass_panel_end: 0x0a202dc4,
-        glass_modal_start: 0x14384bdd,
-        glass_modal_end: 0x0a212ed6,
-        glass_tooltip_start: 0x163d52f7,
-        glass_tooltip_end: 0x0a202df5,
+        page_bg: 0x071923d8,
+        glass_nav: 0x153a4dc4,
+        glass_panel: 0x123244cc,
+        glass_modal: 0x14384bdd,
+        glass_tooltip: 0x163d52f7,
         scrim_rgb: 0x071923,
     },
     ThemePalette {
@@ -312,16 +287,11 @@ const PALETTES: [ThemePalette; 7] = [
         accent_hover: 0x84cc16,
         accent_soft: 0x65a30d30,
         accent_border: 0x65a30d6b,
-        page_bg_start: 0x0b160dd8,
-        page_bg_end: 0x142918e0,
-        glass_nav_start: 0x1e3822c4,
-        glass_nav_end: 0x102013ba,
-        glass_panel_start: 0x1a301ecc,
-        glass_panel_end: 0x101f13c4,
-        glass_modal_start: 0x1d3621dd,
-        glass_modal_end: 0x102013d6,
-        glass_tooltip_start: 0x203b25f7,
-        glass_tooltip_end: 0x101f13f5,
+        page_bg: 0x0b160dd8,
+        glass_nav: 0x1e3822c4,
+        glass_panel: 0x1a301ecc,
+        glass_modal: 0x1d3621dd,
+        glass_tooltip: 0x203b25f7,
         scrim_rgb: 0x0b160d,
     },
     ThemePalette {
@@ -347,16 +317,11 @@ const PALETTES: [ThemePalette; 7] = [
         accent_hover: 0xf97316,
         accent_soft: 0xea580c30,
         accent_border: 0xea580c6e,
-        page_bg_start: 0x180b0bd8,
-        page_bg_end: 0x2b1414e0,
-        glass_nav_start: 0x3d1c1cc4,
-        glass_nav_end: 0x210f0fba,
-        glass_panel_start: 0x351818cc,
-        glass_panel_end: 0x221010c4,
-        glass_modal_start: 0x3a1b1bdd,
-        glass_modal_end: 0x221010d6,
-        glass_tooltip_start: 0x401d1df7,
-        glass_tooltip_end: 0x221010f5,
+        page_bg: 0x180b0bd8,
+        glass_nav: 0x3d1c1cc4,
+        glass_panel: 0x351818cc,
+        glass_modal: 0x3a1b1bdd,
+        glass_tooltip: 0x401d1df7,
         scrim_rgb: 0x180b0b,
     },
     ThemePalette {
@@ -382,16 +347,11 @@ const PALETTES: [ThemePalette; 7] = [
         accent_hover: 0x745af2,
         accent_soft: 0x6246ea24,
         accent_border: 0x6246ea5c,
-        page_bg_start: 0xf3f3f6eb,
-        page_bg_end: 0xe9e9eff0,
-        glass_nav_start: 0xffffffde,
-        glass_nav_end: 0xf1f1f6d6,
-        glass_panel_start: 0xffffffe8,
-        glass_panel_end: 0xf4f4f8e0,
-        glass_modal_start: 0xfffffff2,
-        glass_modal_end: 0xf4f4f8eb,
-        glass_tooltip_start: 0xfffffff7,
-        glass_tooltip_end: 0xf2f2f7f5,
+        page_bg: 0xf3f3f6eb,
+        glass_nav: 0xffffffde,
+        glass_panel: 0xffffffe8,
+        glass_modal: 0xfffffff2,
+        glass_tooltip: 0xfffffff7,
         scrim_rgb: 0xf1f1f4,
     },
 ];
@@ -611,103 +571,46 @@ pub fn cha(color: impl IntoRgba) -> Hsla {
 }
 
 // EXTERNAL(gpui-0.3 WindowBackgroundAppearance::Blurred): Wayland/X11 compositor blur renders only through translucent background alpha.
-pub fn page_bg() -> Background {
-    let p = active_palette();
-    linear_gradient(
-        41.0,
-        linear_color_stop(cha(p.page_bg_start), 0.0),
-        linear_color_stop(cha(p.page_bg_end), 1.0),
-    )
+pub fn page_bg() -> Rgba {
+    ca(active_palette().page_bg)
 }
 
-pub fn glass_nav_bg() -> Background {
-    let p = active_palette();
-    linear_gradient(
-        180.0,
-        linear_color_stop(cha(p.glass_nav_start), 0.0),
-        linear_color_stop(cha(p.glass_nav_end), 1.0),
-    )
+pub fn glass_nav_bg() -> Rgba {
+    ca(active_palette().glass_nav)
 }
 
-pub fn glass_panel_bg() -> Background {
-    let p = active_palette();
-    linear_gradient(
-        180.0,
-        linear_color_stop(cha(p.glass_panel_start), 0.0),
-        linear_color_stop(cha(p.glass_panel_end), 1.0),
-    )
+pub fn glass_panel_bg() -> Rgba {
+    ca(active_palette().glass_panel)
 }
 
-pub fn glass_modal_bg() -> Background {
-    let p = active_palette();
-    linear_gradient(
-        180.0,
-        linear_color_stop(cha(p.glass_modal_start), 0.0),
-        linear_color_stop(cha(p.glass_modal_end), 1.0),
-    )
+pub fn glass_modal_bg() -> Rgba {
+    ca(active_palette().glass_modal)
 }
 
-pub fn glass_tooltip_bg() -> Background {
-    let p = active_palette();
-    linear_gradient(
-        180.0,
-        linear_color_stop(cha(p.glass_tooltip_start), 0.0),
-        linear_color_stop(cha(p.glass_tooltip_end), 1.0),
-    )
+pub fn glass_tooltip_bg() -> Rgba {
+    ca(active_palette().glass_tooltip)
 }
 
 pub fn glass_shadow() -> Vec<BoxShadow> {
-    let light = active_theme().is_light();
-    vec![
-        BoxShadow {
-            color: cha(if light { 0x00000024 } else { 0x00000066 }),
-            offset: point(px(0.), px(8.)),
-            blur_radius: px(22.),
-            spread_radius: px(0.),
-            inset: false,
-        },
-        BoxShadow {
-            color: cha(if light { 0x00000014 } else { 0x00000040 }),
-            offset: point(px(0.), px(2.)),
-            blur_radius: px(6.),
-            spread_radius: px(0.),
-            inset: false,
-        },
-        BoxShadow {
-            color: cha(if light { 0xffffff99 } else { 0xffffff24 }),
-            offset: point(px(0.), px(1.)),
-            blur_radius: px(1.),
-            spread_radius: px(0.),
-            inset: true,
-        },
-    ]
+    overlay_shadow(2., 8.)
 }
 
 pub fn glass_shadow_lg() -> Vec<BoxShadow> {
-    let light = active_theme().is_light();
-    vec![
-        BoxShadow {
-            color: cha(if light { 0x00000030 } else { 0x00000080 }),
-            offset: point(px(0.), px(14.)),
-            blur_radius: px(34.),
-            spread_radius: px(0.),
-            inset: false,
-        },
-        BoxShadow {
-            color: cha(if light { 0x0000001a } else { 0x0000004d }),
-            offset: point(px(0.), px(4.)),
-            blur_radius: px(10.),
-            spread_radius: px(0.),
-            inset: false,
-        },
-        BoxShadow {
-            color: cha(if light { 0xffffffa8 } else { 0xffffff24 }),
-            offset: point(px(0.), px(1.)),
-            blur_radius: px(1.),
-            spread_radius: px(0.),
-            inset: true,
-        },
-    ]
+    overlay_shadow(6., 20.)
+}
+
+fn overlay_shadow(offset: f32, blur: f32) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: cha(if active_theme().is_light() {
+            0x0000001a
+        } else {
+            0x00000040
+        }),
+        offset: point(px(0.), px(offset)),
+        blur_radius: px(blur),
+        spread_radius: px(0.),
+        inset: false,
+    }]
 }
 
 fn with_alpha(rgb_hex: u32, alpha: u8) -> u32 {

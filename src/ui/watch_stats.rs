@@ -40,7 +40,7 @@ fn history_summary(stats: &TitleStats) -> String {
             parts.push(count(stats.rewatches, "rewatch"));
         }
     }
-    parts.join("  ·  ")
+    parts.join(", ")
 }
 
 pub(super) fn detail_summary(stats: &TitleStats) -> String {
@@ -51,28 +51,14 @@ pub(super) fn detail_summary(stats: &TitleStats) -> String {
     if stats.time_ms > 0 {
         parts.push(format!("{} watched", watch_time(stats.time_ms)));
     }
-    parts.join("  ·  ")
-}
-
-fn panel() -> Div {
-    column()
-        .p(sp(18.))
-        .rounded(sp(16.))
-        .bg(ca(SURFACE))
-        .border_1()
-        .border_color(ca(BORDER_SUBTLE))
+    parts.join(", ")
 }
 
 fn breakdown<S: AsRef<str>>(heading: &'static str, values: &[(S, u64)], max: u64) -> Div {
-    let mut panel = panel()
+    let mut panel = column()
         .flex_1()
         .min_w_0()
         .child(div().font_weight(FontWeight::SEMIBOLD).child(heading));
-    if values.is_empty() {
-        return panel.child(caption(
-            "Genre data will appear as title details become available.",
-        ));
-    }
     for (label, time) in values {
         let ratio = time.to_f32().unwrap_or_default() / max.max(1).to_f32().unwrap_or(1.);
         panel = panel.child(
@@ -87,15 +73,8 @@ fn breakdown<S: AsRef<str>>(heading: &'static str, values: &[(S, u64)], max: u64
                     div()
                         .flex_1()
                         .h(sp(6.))
-                        .rounded_full()
                         .bg(ca(SURFACE_STRONG))
-                        .child(
-                            div()
-                                .h_full()
-                                .rounded_full()
-                                .bg(ca(FG_PRIMARY))
-                                .w(relative(ratio)),
-                        ),
+                        .child(div().h_full().bg(ca(FG_PRIMARY)).w(relative(ratio))),
                 )
                 .child(
                     div()
@@ -130,7 +109,6 @@ impl Session {
                 column()
                     .items_center()
                     .pt(sp(72.))
-                    .child(icons::icon(icons::NETWORK_STATS, 40., cha(FG_SECONDARY)))
                     .child(heading("No watch history yet"))
                     .child(caption("Start a movie or episode to see your stats here."))
                     .child(surface_pill_btn(
@@ -151,7 +129,7 @@ impl Session {
             ("Episodes watched", stats.episodes.to_string()),
         ] {
             metrics = metrics.child(
-                panel()
+                column()
                     .flex_1()
                     .min_w(sp(if width < 900. {
                         ((width - 84.) / 3.).max(158.)
@@ -170,10 +148,12 @@ impl Session {
         }
         let charts = div()
             .flex()
-            .gap(sp(12.))
+            .gap(sp(28.))
             .when(width < 760., |d| d.flex_col())
             .child(breakdown("Time by type", &stats.kinds, stats.total_ms))
-            .child(breakdown("Top genres", &stats.genres, stats.total_ms));
+            .when(!stats.genres.is_empty(), |d| {
+                d.child(breakdown("Top genres", &stats.genres, stats.total_ms))
+            });
         let mut controls = row().gap(sp(4.)).flex_wrap();
         for (idx, (order, label)) in [
             (WatchSort::MostRewatched, "Most Rewatched"),
@@ -236,12 +216,9 @@ impl Session {
                                         .child(name.clone()),
                                 )
                                 .child(
-                                    caption(format!(
-                                        "{}  ·  {}",
-                                        kind_label(&meta.kind),
-                                        history_summary(title)
-                                    ))
-                                    .truncate(),
+                                    row().child(muted(kind_label(&meta.kind))).child(
+                                        caption(history_summary(title)).min_w_0().truncate(),
+                                    ),
                                 ),
                         )
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(

@@ -96,7 +96,7 @@ impl Session {
                 season_summary.watched, season_summary.total
             ));
         }
-        let release_info = meta_parts.join("  ·  ");
+        let release_info = meta_parts.join(", ");
 
         let season_pills = render_drawer_season_pills(&seasons, selected_season, cx);
         let ep_list = self.render_drawer_episode_list(entry, selected_season, cx);

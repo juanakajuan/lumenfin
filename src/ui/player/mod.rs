@@ -415,12 +415,9 @@ impl Session {
             .map(|v| {
                 let ep_title = v.title.trim();
                 if ep_title.is_empty() {
-                    format!("{} · S{:02}E{:02}", meta.name, v.season, v.episode)
+                    format!("{} S{}E{}", meta.name, v.season, v.episode)
                 } else {
-                    format!(
-                        "{} · S{:02}E{:02} · {ep_title}",
-                        meta.name, v.season, v.episode
-                    )
+                    format!("{} S{}E{}: {ep_title}", meta.name, v.season, v.episode)
                 }
             })
             .unwrap_or_else(|| meta.name.clone())

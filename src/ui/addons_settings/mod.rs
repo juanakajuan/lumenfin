@@ -255,8 +255,7 @@ impl Session {
         let sidebar_account_title = active_profile.name.clone();
         let sidebar_account_color = active_profile.avatar_color;
         let sidebar_account_has_pin = active_profile.has_pin();
-        let sidebar_account_sub =
-            sync_email.unwrap_or_else(|| "Local profile · Sign in".to_owned());
+        let sidebar_account_sub = sync_email.unwrap_or_else(|| "Sign in to sync".to_owned());
 
         let account_selected = section == SettingsSection::Account && search_trimmed.is_empty();
         let account_row = div()
@@ -339,33 +338,14 @@ impl Session {
         .w_full()
         .my(sp(6.));
 
-        type NavGroup<'a> = (&'a str, &'a [(SettingsSection, &'a [u8])]);
-        let nav_groups: [NavGroup<'_>; 4] = [
-            (
-                "PREFERENCES",
-                &[
-                    (SettingsSection::Interface, icons::GRID),
-                    (SettingsSection::Player, icons::TRAILER),
-                ],
-            ),
-            (
-                "THIS DEVICE",
-                &[
-                    (SettingsSection::Device, icons::TV),
-                    (SettingsSection::Streaming, icons::SERVER),
-                ],
-            ),
-            (
-                "ACCOUNT",
-                &[(SettingsSection::ManageProfiles, icons::PERSON)],
-            ),
-            (
-                "HELP",
-                &[
-                    (SettingsSection::Shortcuts, icons::KEYBOARD),
-                    (SettingsSection::Help, icons::HELP),
-                ],
-            ),
+        let sections = [
+            (SettingsSection::Interface, icons::GRID),
+            (SettingsSection::Player, icons::TRAILER),
+            (SettingsSection::Device, icons::TV),
+            (SettingsSection::Streaming, icons::SERVER),
+            (SettingsSection::ManageProfiles, icons::PERSON),
+            (SettingsSection::Shortcuts, icons::KEYBOARD),
+            (SettingsSection::Help, icons::HELP),
         ];
 
         let mut sidebar_inner = div()
@@ -378,60 +358,44 @@ impl Session {
             .child(account_row)
             .child(search_field);
 
-        for (group_title, items) in nav_groups {
+        for (target, icon_bytes) in sections {
+            let selected = section == target && search_trimmed.is_empty();
             sidebar_inner = sidebar_inner.child(
                 div()
-                    .text_xs()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(ca(FG_TERTIARY))
-                    .mt(sp(12.))
-                    .mb(sp(4.))
-                    .px(sp(12.))
-                    .child(group_title),
-            );
-            for &(target, icon_bytes) in items {
-                let selected = section == target && search_trimmed.is_empty();
-                sidebar_inner = sidebar_inner.child(
-                    div()
-                        .id(("settings-nav", target as usize))
-                        .w_full()
-                        .h(sp(42.))
-                        .px(sp(14.))
-                        .rounded_full()
-                        .bg(ca(if selected { SURFACE_HOVER } else { TRANSPARENT }))
-                        .flex()
-                        .items_center()
-                        .gap(sp(12.))
-                        .text_sm()
-                        .font_weight(if selected {
-                            FontWeight::SEMIBOLD
+                    .id(("settings-nav", target as usize))
+                    .w_full()
+                    .h(sp(42.))
+                    .px(sp(14.))
+                    .rounded_full()
+                    .bg(ca(if selected { SURFACE_HOVER } else { TRANSPARENT }))
+                    .flex()
+                    .items_center()
+                    .gap(sp(12.))
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ca(if selected { FG_PRIMARY } else { FG_SECONDARY }))
+                    .cursor_pointer()
+                    .hover(move |s| {
+                        if selected {
+                            s.bg(ca(SURFACE_HOVER))
                         } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(ca(if selected { FG_PRIMARY } else { FG_SECONDARY }))
-                        .cursor_pointer()
-                        .hover(move |s| {
-                            if selected {
-                                s.bg(ca(SURFACE_HOVER))
-                            } else {
-                                s.bg(ca(SURFACE)).text_color(ca(FG_PRIMARY))
-                            }
-                        })
-                        .child(icons::icon(
-                            icon_bytes,
-                            18.,
-                            cha(if selected { FG_PRIMARY } else { FG_SECONDARY }),
-                        ))
-                        .child(div().flex_1().min_w_0().truncate().child(target.label()))
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.screen.settings_section = target;
-                            s.screen.settings_search.clear();
-                            s.active_input = ActiveInput::None;
-                            cx.notify();
-                        }))
-                        .tip(format!("Open {} settings", target.label())),
-                );
-            }
+                            s.bg(ca(SURFACE)).text_color(ca(FG_PRIMARY))
+                        }
+                    })
+                    .child(icons::icon(
+                        icon_bytes,
+                        18.,
+                        cha(if selected { FG_PRIMARY } else { FG_SECONDARY }),
+                    ))
+                    .child(div().flex_1().min_w_0().truncate().child(target.label()))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.screen.settings_section = target;
+                        s.screen.settings_search.clear();
+                        s.active_input = ActiveInput::None;
+                        cx.notify();
+                    }))
+                    .tip(format!("Open {} settings", target.label())),
+            );
         }
 
         let sidebar = div()
@@ -473,7 +437,6 @@ impl Session {
             .child(
                 div()
                     .w_full()
-                    .max_w(sp(740.))
                     .pb(sp(48.))
                     .flex()
                     .flex_col()

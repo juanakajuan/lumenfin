@@ -315,8 +315,8 @@ impl Session {
         let progress = (entry.duration > 0.).then(|| (entry.position / entry.duration) as f32);
 
         let cw_tip = match (&ep_label, &ep_title) {
-            (Some(code), Some(title)) => format!("Resume {} · {code} — {title}", entry.meta.name),
-            (Some(code), None) => format!("Resume {} · {code}", entry.meta.name),
+            (Some(code), Some(title)) => format!("Resume {} {code}: {title}", entry.meta.name),
+            (Some(code), None) => format!("Resume {} {code}", entry.meta.name),
             _ => format!("Resume {}", entry.meta.name),
         };
 

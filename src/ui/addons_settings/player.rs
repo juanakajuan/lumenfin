@@ -1,7 +1,7 @@
 use super::widgets::{
     EnumPillRow, LANGUAGES, StepperConfig, language_label, settings_enum_pill_row, settings_group,
-    settings_option_pill, settings_page_header, settings_readout_pill, settings_row,
-    settings_stacked_row, settings_stepper,
+    settings_option_pill, settings_readout_pill, settings_row, settings_stacked_row,
+    settings_stepper,
 };
 use crate::{
     Session,
@@ -57,11 +57,7 @@ fn build_color_swatches(
                 .items_center()
                 .gap(sp(6.))
                 .text_xs()
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(ca(if active { FG_PRIMARY } else { FG_SECONDARY }))
                 .whitespace_nowrap()
                 .flex_shrink_0()
@@ -134,11 +130,8 @@ impl Session {
         column()
             .w_full()
             .gap(sp(22.))
-            .child(settings_page_header(
-                "Player",
-                "Configure subtitles, audio tracks, seek behavior, and playback mode.",
-            ))
-            .child(self.render_player_subtitles_card(&current_lang, current_lang_label, &prefs, cx))
+            .child(heading("Player"))
+            .child(self.render_player_subtitles_card(&current_lang, &prefs, cx))
             .child(self.render_player_audio_card(current_lang_label, &prefs, cx))
             .child(self.render_player_controls_card(&prefs, cx))
             .child(self.render_player_autoplay_card(&prefs, cx))
@@ -148,16 +141,9 @@ impl Session {
     fn render_player_subtitles_card(
         &self,
         current_lang: &str,
-        current_lang_label: &str,
         prefs: &PlayerPrefs,
         cx: &Context<Self>,
     ) -> Div {
-        let secondary_sub_label = if prefs.secondary_sub_language.is_empty() {
-            "None"
-        } else {
-            language_label(&prefs.secondary_sub_language)
-        };
-
         let preview_text_rgba = parse_css_hex_rgba(&prefs.sub_color).unwrap_or(0xFFFFFFFF);
         let preview_bg_rgba = parse_css_hex_rgba(&prefs.sub_bg_color).unwrap_or(0x000000B3);
         let preview_outline_rgba =
@@ -180,41 +166,8 @@ impl Session {
                 .flex_col()
                 .items_center()
                 .justify_end()
-                .pt(sp(44.))
+                .pt(sp(16.))
                 .pb(sp(preview_bottom_pad))
-                .child(
-                    div()
-                        .absolute()
-                        .top(sp(12.))
-                        .left(sp(14.))
-                        .px(sp(10.))
-                        .py(sp(4.))
-                        .rounded_full()
-                        .bg(ca(SURFACE))
-                        .text_xs()
-                        .text_color(ca(FG_TERTIARY))
-                        .whitespace_nowrap()
-                        .child(format!("Subtitles Preview · {current_lang_label}")),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .top(sp(12.))
-                        .right(sp(14.))
-                        .px(sp(10.))
-                        .py(sp(4.))
-                        .rounded_full()
-                        .bg(ca(SURFACE))
-                        .text_xs()
-                        .text_color(ca(FG_TERTIARY))
-                        .whitespace_nowrap()
-                        .child(format!(
-                            "{}% · +{}%{}",
-                            prefs.sub_size_pct,
-                            prefs.sub_offset_pct,
-                            if prefs.sub_bold { " · Bold" } else { "" }
-                        )),
-                )
                 .child(
                     div()
                         .max_w(relative(0.92))
@@ -233,7 +186,7 @@ impl Session {
                             FontWeight::MEDIUM
                         })
                         .text_color(ca(preview_text_rgba))
-                        .child("The quick brown fox jumps over the lazy dog."),
+                        .child("Subtitle preview"),
                 ),
         );
 
@@ -259,7 +212,7 @@ impl Session {
             "Default Language",
             Some("Preferred subtitle and audio track language"),
             false,
-            Some(settings_readout_pill(current_lang_label, true).into_any_element()),
+            None,
             lang_pills,
         );
 
@@ -267,7 +220,7 @@ impl Session {
             "Secondary Language",
             Some("Fallback subtitle language when primary is unavailable"),
             false,
-            Some(settings_readout_pill(secondary_sub_label, false).into_any_element()),
+            None,
             secondary_language_pills(
                 "set-sec-sub-lang",
                 "subtitle",
@@ -325,7 +278,7 @@ impl Session {
 
         let sub_size_row = settings_stacked_row(
             "Subtitle Size",
-            Some("Scale captions from 50% to 200% (live in player)"),
+            None,
             false,
             Some(size_stepper.into_any_element()),
             size_preset_pills,
@@ -364,7 +317,7 @@ impl Session {
 
         let text_color_row = settings_stacked_row(
             "Text Color",
-            Some("Foreground color for rendered captions"),
+            None,
             false,
             None,
             build_color_swatches(
@@ -379,7 +332,7 @@ impl Session {
 
         let bg_color_row = settings_stacked_row(
             "Background Color",
-            Some("Backdrop box behind subtitle text"),
+            None,
             false,
             None,
             build_color_swatches(
@@ -394,7 +347,7 @@ impl Session {
 
         let outline_color_row = settings_stacked_row(
             "Outline Color",
-            Some("Border stroke around subtitle glyphs"),
+            None,
             false,
             None,
             build_color_swatches(
@@ -425,7 +378,7 @@ impl Session {
                 outline_color_row.into_any_element(),
                 settings_row(
                     "Bold",
-                    Some("Render subtitle captions in bold weight"),
+                    None,
                     toggle_switch("set-sub-bold", prefs.sub_bold, cx, |s, _| {
                         let next = !s.data.player_prefs.sub_bold;
                         s.set_sub_bold(next);
@@ -461,17 +414,11 @@ impl Session {
         prefs: &PlayerPrefs,
         cx: &Context<Self>,
     ) -> Div {
-        let secondary_audio_label = if prefs.secondary_audio_language.is_empty() {
-            "None"
-        } else {
-            language_label(&prefs.secondary_audio_language)
-        };
-
         let secondary_audio_row = settings_stacked_row(
             "Secondary Audio Track",
             Some("Fallback audio language when default is unavailable"),
             false,
-            Some(settings_readout_pill(secondary_audio_label, false).into_any_element()),
+            None,
             secondary_language_pills(
                 "set-sec-audio-lang",
                 "audio",
@@ -481,15 +428,11 @@ impl Session {
             ),
         );
 
-        let leveler_subtitle = format!(
-            "Balance loud scenes and quiet dialogue · {}",
-            prefs.audio_leveler.description()
-        );
         let leveler_row = settings_enum_pill_row(
             EnumPillRow {
                 id_prefix: "set-audio-leveler",
                 title: "Volume Leveling",
-                subtitle: &leveler_subtitle,
+                subtitle: prefs.audio_leveler.description(),
                 tip_prefix: "Volume leveling",
                 options: &AudioLeveler::ALL,
                 selected: prefs.audio_leveler,
@@ -534,7 +477,7 @@ impl Session {
             );
         }
         let seek_row = settings_stacked_row(
-            "Seek Time Duration",
+            "Skip interval",
             Some("Seconds jumped when pressing Left/Right arrows or skip buttons"),
             false,
             None,
@@ -559,7 +502,7 @@ impl Session {
         }
         let speed_row = settings_stacked_row(
             "Default Playback Speed",
-            Some("Initial playback rate applied when starting videos"),
+            None,
             false,
             Some(
                 settings_readout_pill(format_speed(prefs.playback_speed), true).into_any_element(),
@@ -574,7 +517,7 @@ impl Session {
                 speed_row.into_any_element(),
                 settings_row(
                     "Show Clock in Player",
-                    Some("Display the current time in the player overlay"),
+                    None,
                     toggle_switch(
                         "set-player-clock",
                         self.data.show_player_clock,
@@ -683,7 +626,7 @@ impl Session {
             vec![
                 settings_row(
                     "Auto-Play Next Episode",
-                    Some("Automatically start the next episode when the current one finishes"),
+                    None,
                     toggle_switch("set-autoplay", self.data.autoplay, cx, |s, _| {
                         s.data.autoplay = !s.data.autoplay;
                         s.save();

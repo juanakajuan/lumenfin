@@ -427,7 +427,7 @@ impl Session {
         let tooltip = if menu_open {
             "Close Account Menu".to_owned()
         } else {
-            format!("{active_name} · Account & Menu")
+            format!("Open menu for {active_name}")
         };
 
         let btn = match style {
@@ -822,11 +822,7 @@ impl Session {
                     .child(
                         profile_card_pill(
                             "menu-auth-btn",
-                            if signed_in {
-                                "Log out"
-                            } else {
-                                "Log in / Sign up"
-                            },
+                            if signed_in { "Sign out" } else { "Sign in" },
                             !signed_in,
                             cx,
                             move |s, _| {
@@ -890,7 +886,7 @@ impl Session {
             ProfileMenuItem::new(
                 "menu-play-url",
                 icons::LINK,
-                "Play URL / Magnet link",
+                "Play link from clipboard",
                 "Play a stream or magnet URL from clipboard",
                 None,
                 |s, cx| {

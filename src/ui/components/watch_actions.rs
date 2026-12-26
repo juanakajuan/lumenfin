@@ -279,7 +279,10 @@ impl BoardHistoryCache {
                 &meta.kind,
                 &meta.videos,
                 self.today,
-                |kind, vid| self.watched_videos.contains(&(kind.to_owned(), vid.to_owned())),
+                |kind, vid| {
+                    self.watched_videos
+                        .contains(&(kind.to_owned(), vid.to_owned()))
+                },
                 |kind, vid| {
                     self.in_progress_videos
                         .contains(&(kind.to_owned(), vid.to_owned()))
@@ -397,7 +400,7 @@ impl Session {
             }
             crate::store::LIST_FOLLOWING => {
                 if added {
-                    "Following · Added to Calendar.".to_owned()
+                    "Now following on Calendar.".to_owned()
                 } else {
                     "Unfollowed.".to_owned()
                 }
@@ -478,7 +481,7 @@ impl Session {
         }
         let toast = match transition {
             WatchLaterTransition::RemovedCompletedMovie => {
-                "Marked watched · Removed from Watch Later.".to_owned()
+                "Marked as watched and removed from Watch Later.".to_owned()
             }
             WatchLaterTransition::MovedSeriesToFollowing => {
                 "Moved from Watch Later to Following.".to_owned()
@@ -942,8 +945,14 @@ mod tests {
         };
         data.saved_metas
             .insert("series:tt3".into(), series_with_eps.clone());
-        data.history
-            .push(make_entry(cw_movie.clone(), "tt2", false, 120.0, 600.0, 300));
+        data.history.push(make_entry(
+            cw_movie.clone(),
+            "tt2",
+            false,
+            120.0,
+            600.0,
+            300,
+        ));
         data.history
             .push(make_entry(cw_movie.clone(), "tt2", false, 60.0, 600.0, 200));
         data.history.push(make_entry(

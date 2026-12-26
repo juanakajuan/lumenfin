@@ -156,7 +156,7 @@ impl Session {
                 let session_id = session.id.clone();
                 let title_label = short_session_label(&session.id);
                 let dates_text = format!(
-                    "Signed in {} · Expires {}",
+                    "Signed in {}. Expires {}.",
                     format_session_timestamp(session.created_at_ms),
                     format_session_timestamp(session.expires_at_ms),
                 );

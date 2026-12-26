@@ -1,7 +1,7 @@
 use super::{kind_label, open_discover_series};
 use crate::{
     ArtBucket, CardContextMenuTarget, ContinueWatchingDismissScope, Dropdown, LibrarySort, Page,
-    Session, SettingsSection, WatchlistView,
+    Session, WatchlistView,
     addon::Meta,
     store::{Data, LIST_FAVORITES, LIST_FOLLOWING, LIST_WATCH_LATER, StarRating},
     ui::{GridLayout, VirtualGridSlice, components::*, icons, scroll_viewport_y, theme::*},
@@ -26,7 +26,6 @@ enum WatchlistToolbarAction {
 
 struct WatchlistViewSpec {
     list_id: Option<String>,
-    icon: &'static [u8],
     empty_title: String,
     empty_subtitle: String,
     removed_toast: String,
@@ -39,49 +38,44 @@ impl WatchlistViewSpec {
         match view {
             WatchlistView::WatchLater => Self {
                 list_id: Some(LIST_WATCH_LATER.to_owned()),
-                icon: icons::BOOKMARK_OUTLINE,
                 empty_title: "Your Watch Later queue is empty".to_owned(),
-                empty_subtitle: if data.sync_account.is_some() {
-                    "Bookmark movies and series from Discover or any title page to queue them up for later.".to_owned()
-                } else {
-                    "Bookmark movies and series from Discover or sign in to Cloud Sync in Account Settings.".to_owned()
-                },
+                empty_subtitle: "Bookmark a movie or series to watch it later.".to_owned(),
                 removed_toast: "Removed from Watch Later.".to_owned(),
                 invalidates_calendar: false,
                 toolbar_action: WatchlistToolbarAction::AddLocalFiles,
             },
             WatchlistView::Following => Self {
                 list_id: Some(LIST_FOLLOWING.to_owned()),
-                icon: icons::CALENDAR_OUTLINE,
                 empty_title: "Not following any series yet".to_owned(),
-                empty_subtitle: "Follow TV series to track upcoming episodes on your Calendar. Series you start watching from Watch Later move here automatically.".to_owned(),
+                empty_subtitle: "Follow a series to see new episodes on your calendar.".to_owned(),
                 removed_toast: "Unfollowed.".to_owned(),
                 invalidates_calendar: true,
                 toolbar_action: WatchlistToolbarAction::Calendar,
             },
             WatchlistView::Favorites => Self {
                 list_id: Some(LIST_FAVORITES.to_owned()),
-                icon: icons::HEART_OUTLINE,
                 empty_title: "No favorites yet".to_owned(),
-                empty_subtitle: "Save titles you love to Favorites from any title page using the Save to List button.".to_owned(),
+                empty_subtitle: "Choose Favorites in Save to List on a title page.".to_owned(),
                 removed_toast: "Removed from Favorites.".to_owned(),
                 invalidates_calendar: false,
                 toolbar_action: WatchlistToolbarAction::None,
             },
             WatchlistView::Watched => Self {
                 list_id: None,
-                icon: icons::CHECK,
                 empty_title: "No watched titles yet".to_owned(),
-                empty_subtitle: "Movies and series you finish watching or mark as watched will appear here.".to_owned(),
+                empty_subtitle:
+                    "Movies and series you finish watching or mark as watched will appear here."
+                        .to_owned(),
                 removed_toast: String::new(),
                 invalidates_calendar: false,
                 toolbar_action: WatchlistToolbarAction::WatchStats,
             },
             WatchlistView::Rated => Self {
                 list_id: None,
-                icon: icons::STAR_OUTLINE,
                 empty_title: "Nothing rated yet".to_owned(),
-                empty_subtitle: "Rate a movie or series from its title page, or when you finish watching it.".to_owned(),
+                empty_subtitle:
+                    "Rate a movie or series from its title page, or when you finish watching it."
+                        .to_owned(),
                 removed_toast: String::new(),
                 invalidates_calendar: false,
                 toolbar_action: WatchlistToolbarAction::None,
@@ -92,9 +86,10 @@ impl WatchlistViewSpec {
                 let toast_name = list_name.unwrap_or("List");
                 Self {
                     list_id: Some(list_id.clone()),
-                    icon: icons::LIST_PLUS,
                     empty_title: format!("\"{empty_name}\" is empty"),
-                    empty_subtitle: "Open any movie or series and use Save to List to add titles here.".to_owned(),
+                    empty_subtitle:
+                        "Open any movie or series and use Save to List to add titles here."
+                            .to_owned(),
                     removed_toast: format!("Removed from {toast_name}."),
                     invalidates_calendar: false,
                     toolbar_action: WatchlistToolbarAction::CustomList(list_id.clone()),
@@ -102,9 +97,10 @@ impl WatchlistViewSpec {
             }
             WatchlistView::LocalFiles => Self {
                 list_id: None,
-                icon: icons::FOLDER,
                 empty_title: "No local files added".to_owned(),
-                empty_subtitle: "Import video files from your computer to play them directly in Lumenfin.".to_owned(),
+                empty_subtitle:
+                    "Import video files from your computer to play them directly in Lumenfin."
+                        .to_owned(),
                 removed_toast: "Removed from Local Files.".to_owned(),
                 invalidates_calendar: false,
                 toolbar_action: WatchlistToolbarAction::AddLocalFiles,
@@ -195,11 +191,7 @@ impl Session {
             .justify_center()
             .gap(sp(8.))
             .text_sm()
-            .font_weight(if active {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            })
+            .font_weight(FontWeight::MEDIUM)
             .text_color(ca(if active { FG_PRIMARY } else { FG_SECONDARY }))
             .whitespace_nowrap()
             .cursor_pointer()
@@ -222,14 +214,6 @@ impl Session {
         if count > 0 {
             pill = pill.child(
                 div()
-                    .px(sp(6.))
-                    .py(sp(1.))
-                    .rounded_full()
-                    .bg(if active {
-                        ca(ON_MEDIA_SURFACE_HOVER)
-                    } else {
-                        ca(SURFACE_HOVER)
-                    })
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ca(if active { FG_PRIMARY } else { FG_TERTIARY }))
@@ -307,9 +291,8 @@ impl Session {
 
         if entry_indices.is_empty() {
             grid_scroll = grid_scroll.child(self.render_library_empty(
-                icons::PLAY,
                 "Nothing in Continue Watching".into(),
-                "Movies and episodes you start playing will appear here so you can pick up right where you left off.".into(),
+                "Resume unfinished movies and episodes here.".into(),
                 false,
                 &WatchlistView::WatchLater,
                 cx,
@@ -520,7 +503,6 @@ impl Session {
                 (spec.empty_title, spec.empty_subtitle)
             };
             grid_scroll = grid_scroll.child(self.render_library_empty(
-                spec.icon,
                 title,
                 subtitle,
                 filtered_empty,
@@ -798,8 +780,10 @@ impl Session {
             .min_w_0()
             .flex_wrap()
             .gap(sp(10.))
-            .child(type_dropdown)
-            .child(sort_chips);
+            .when(kinds.len() > 1 || self.screen.library_type.is_some(), |d| {
+                d.child(type_dropdown)
+            })
+            .when(!kinds.is_empty(), |d| d.child(sort_chips));
 
         let toolbar_right: Option<Div> = match &spec.toolbar_action {
             WatchlistToolbarAction::WatchStats => Some(row().child(surface_pill_btn(
@@ -871,15 +855,16 @@ impl Session {
             .flex_col()
             .gap(sp(12.))
             .child(switcher)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(sp(14.))
-                    .child(toolbar_left)
-                    .children(toolbar_right),
-            )
+            .when(!kinds.is_empty() || toolbar_right.is_some(), |d| {
+                d.child(
+                    row()
+                        .w_full()
+                        .justify_between()
+                        .gap(sp(14.))
+                        .child(toolbar_left)
+                        .children(toolbar_right),
+                )
+            })
     }
 
     pub fn remove_from_watchlist_view(&mut self, view: &WatchlistView, kind: &str, id: &str) {
@@ -914,7 +899,6 @@ impl Session {
 
     fn render_library_empty(
         &self,
-        icon_bytes: &'static [u8],
         title: String,
         subtitle: String,
         filtered_empty: bool,
@@ -985,23 +969,6 @@ impl Session {
                         )
                         .tip("Browse catalogs in Discover"),
                     );
-                    if *active_view == WatchlistView::WatchLater && self.data.sync_account.is_none()
-                    {
-                        actions = actions.child(
-                            surface_pill_btn(
-                                "empty-open-sync-account",
-                                Some(icons::LINK),
-                                "Account Settings",
-                                cx,
-                                |s, _| {
-                                    s.navigate(Page::Settings);
-                                    s.screen.settings_section = SettingsSection::Account;
-                                },
-                            )
-                            .h(sp(44.))
-                            .tip("Sign in to Cloud Sync to sync your lists"),
-                        );
-                    }
                 }
             }
         }
@@ -1016,23 +983,8 @@ impl Session {
                 column()
                     .max_w(sp(460.))
                     .w_full()
-                    .p(sp(32.))
-                    .rounded(sp(20.))
-                    .bg(ca(SURFACE))
-                    .border_1()
-                    .border_color(ca(BORDER_SUBTLE))
                     .items_center()
-                    .gap(sp(16.))
-                    .child(
-                        div()
-                            .size(sp(68.))
-                            .rounded_full()
-                            .bg(ca(SURFACE_HOVER))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icons::icon(icon_bytes, 34., cha(FG_SECONDARY))),
-                    )
+                    .gap(sp(12.))
                     .child(heading(title))
                     .child(div().text_center().child(caption(subtitle)))
                     .child(actions),

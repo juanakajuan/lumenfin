@@ -105,9 +105,7 @@ pub enum TextKey {
     SettingsHelp,
     SettingsLanguageAndDisplay,
     SettingsInterfaceLanguage,
-    SettingsInterfaceLanguageSubtitle,
     SettingsTheme,
-    SettingsThemeSubtitle,
     SettingsUiScale,
     DownloadsAll,
     DownloadsInProgress,
@@ -275,50 +273,12 @@ pub fn tr_for(lang: InterfaceLanguage, key: TextKey) -> &'static str {
         (InterfaceLanguage::Pt, TextKey::SettingsInterfaceLanguage) => "Idioma da interface",
         (InterfaceLanguage::Ja, TextKey::SettingsInterfaceLanguage) => "表示言語",
 
-        (InterfaceLanguage::En, TextKey::SettingsInterfaceLanguageSubtitle) => {
-            "Display language for menus, navigation, and labels"
-        }
-        (InterfaceLanguage::Es, TextKey::SettingsInterfaceLanguageSubtitle) => {
-            "Idioma para menús, navegación y etiquetas"
-        }
-        (InterfaceLanguage::Fr, TextKey::SettingsInterfaceLanguageSubtitle) => {
-            "Langue d'affichage pour les menus et la navigation"
-        }
-        (InterfaceLanguage::De, TextKey::SettingsInterfaceLanguageSubtitle) => {
-            "Anzeigesprache für Menüs, Navigation und Beschriftungen"
-        }
-        (InterfaceLanguage::Pt, TextKey::SettingsInterfaceLanguageSubtitle) => {
-            "Idioma de exibição para menus, navegação e rótulos"
-        }
-        (InterfaceLanguage::Ja, TextKey::SettingsInterfaceLanguageSubtitle) => {
-            "メニューやナビゲーションの表示言語"
-        }
-
         (InterfaceLanguage::En, TextKey::SettingsTheme) => "Theme",
         (InterfaceLanguage::Es, TextKey::SettingsTheme) => "Tema",
         (InterfaceLanguage::Fr, TextKey::SettingsTheme) => "Thème",
         (InterfaceLanguage::De, TextKey::SettingsTheme) => "Design",
         (InterfaceLanguage::Pt, TextKey::SettingsTheme) => "Tema",
         (InterfaceLanguage::Ja, TextKey::SettingsTheme) => "テーマ",
-
-        (InterfaceLanguage::En, TextKey::SettingsThemeSubtitle) => {
-            "Choose a color palette for surfaces, accents, and glass panels"
-        }
-        (InterfaceLanguage::Es, TextKey::SettingsThemeSubtitle) => {
-            "Elige una paleta de colores para superficies, acentos y paneles"
-        }
-        (InterfaceLanguage::Fr, TextKey::SettingsThemeSubtitle) => {
-            "Choisissez une palette de couleurs pour l'interface"
-        }
-        (InterfaceLanguage::De, TextKey::SettingsThemeSubtitle) => {
-            "Wähle eine Farbpalette für Flächen, Akzente und Fenster"
-        }
-        (InterfaceLanguage::Pt, TextKey::SettingsThemeSubtitle) => {
-            "Escolha uma paleta de cores para superfícies e destaques"
-        }
-        (InterfaceLanguage::Ja, TextKey::SettingsThemeSubtitle) => {
-            "サーフェスやアクセントのカラーパレットを選択"
-        }
 
         (InterfaceLanguage::En, TextKey::SettingsUiScale) => "UI Scale",
         (InterfaceLanguage::Es, TextKey::SettingsUiScale) => "Escala de interfaz",

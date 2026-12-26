@@ -59,7 +59,7 @@ fn season_actions(
             cx.notify();
         }))
         .tip(format!(
-            "{} · Right-click to toggle season watched",
+            "{}. Right-click to change watched status",
             season_label(sec)
         ))
 }
@@ -301,11 +301,7 @@ impl Session {
                             .truncate()
                             .text_center()
                             .text_xs()
-                            .font_weight(if is_selected {
-                                FontWeight::BOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(if is_selected {
                                 ca(FG_PRIMARY)
                             } else {
@@ -744,7 +740,7 @@ impl Session {
                     .text_size(sp(10.))
                     .font_weight(FontWeight::BOLD)
                     .text_color(ca(FG_PRIMARY))
-                    .child("UNAVAILABLE"),
+                    .child("Unavailable"),
             )
         } else if watched {
             Some(
@@ -767,7 +763,7 @@ impl Session {
         let watches = ctx.completions.get(&ep.id).copied().unwrap_or_default();
         let mut code = format!("S{} E{}", ep.season, ep.episode);
         if watches > 0 {
-            code.push_str(&format!("  ·  Watched {watches}×"));
+            code.push_str(&format!(" (watched {watches}×)"));
         }
         let code_pill = div().flex().child(
             div()
@@ -925,7 +921,7 @@ impl Session {
                 cx.notify();
             }))
             .tip(format!(
-                "S{} E{} · {} (Right-click to toggle watched)",
+                "S{}E{}: {} (right-click to change watched status)",
                 ep.season, ep.episode, ep.title
             ))
     }

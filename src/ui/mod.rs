@@ -76,8 +76,8 @@ impl VirtualGridSlice {
         }
         let total_rows = total_items.div_ceil(cols);
         let stride = (row_card_height + row_gap).max(1.0);
-        let total_h = (total_rows as f32) * row_card_height
-            + (total_rows.saturating_sub(1) as f32) * row_gap;
+        let total_h =
+            (total_rows as f32) * row_card_height + (total_rows.saturating_sub(1) as f32) * row_gap;
         let vp_h = viewport_h_logical.max(stride);
         let max_scroll = (total_h - vp_h).max(0.0);
         let clamped_scroll = scroll_y_logical.clamp(0.0, max_scroll);
@@ -131,8 +131,8 @@ impl VirtualListSlice {
             };
         }
         let stride = (item_height + item_gap).max(1.0);
-        let total_height = (total_items as f32) * item_height
-            + (total_items.saturating_sub(1) as f32) * item_gap;
+        let total_height =
+            (total_items as f32) * item_height + (total_items.saturating_sub(1) as f32) * item_gap;
         let overscan_px = (overscan_items as f32) * stride;
         let vis_top = scroll_y_logical - overscan_px - section_top;
         let vis_bot = scroll_y_logical + viewport_h_logical + overscan_px - section_top;
@@ -371,7 +371,7 @@ impl Render for Session {
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(format!(
-                                        "{}: {} · {} / {}",
+                                        "{}: {} ({} / {})",
                                         if paused {
                                             "Paused in external mpv"
                                         } else {
@@ -450,7 +450,7 @@ impl Render for Session {
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(ca(FG_PRIMARY))
-                                .child("New changes installed · Restart to apply"),
+                                .child("Restart to finish updating Lumenfin"),
                         )
                         .child(
                             div()
@@ -596,8 +596,7 @@ mod tests {
         assert_eq!(top.end_index, 35);
         assert_eq!(top.top_spacer, 0.0);
         let total_rows = 601usize.div_ceil(7);
-        let expected_total_h =
-            (total_rows as f32) * 280.0 + ((total_rows - 1) as f32) * 16.0;
+        let expected_total_h = (total_rows as f32) * 280.0 + ((total_rows - 1) as f32) * 16.0;
         let vis_rows = top.end_row - top.start_row;
         let vis_h = (vis_rows as f32) * 280.0 + ((vis_rows - 1) as f32) * 16.0;
         assert!((top.top_spacer + vis_h + top.bottom_spacer - expected_total_h).abs() < 0.01);

@@ -21,20 +21,11 @@ pub(super) fn language_label(code: &str) -> &'static str {
         .map_or("Default", |(_, label)| *label)
 }
 
-pub(super) fn settings_page_header(title: &'static str, subtitle: &'static str) -> Div {
-    column()
-        .gap(sp(4.))
-        .child(heading(title))
-        .child(caption(subtitle))
-}
-
 pub(super) fn settings_group(title: &str, rows: Vec<AnyElement>) -> Div {
     let mut card = div()
         .w_full()
         .rounded(sp(16.))
         .bg(ca(SURFACE))
-        .border_1()
-        .border_color(ca(BORDER_SUBTLE))
         .overflow_hidden()
         .flex()
         .flex_col();
@@ -152,26 +143,14 @@ pub(super) fn settings_option_pill(
         .h(sp(32.))
         .px(sp(12.))
         .rounded_full()
-        .bg(if active {
-            if dimmed { ca(ACCENT_SOFT) } else { c(ACCENT) }
-        } else {
-            c(CARD_BG)
-        })
+        .bg(ca(if active { ACCENT_SOFT } else { SURFACE }))
         .border_1()
-        .border_color(if active {
-            if dimmed { ca(ACCENT_BORDER) } else { c(ACCENT) }
-        } else {
-            ca(BORDER_SUBTLE)
-        })
+        .border_color(ca(if active { ACCENT_BORDER } else { TRANSPARENT }))
         .flex()
         .items_center()
         .justify_center()
         .text_xs()
-        .font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
+        .font_weight(FontWeight::MEDIUM)
         .text_color(if dimmed {
             ca(if active { FG_SECONDARY } else { FG_TERTIARY })
         } else {
@@ -182,11 +161,7 @@ pub(super) fn settings_option_pill(
         .cursor_pointer()
         .hover(move |s| {
             if active {
-                if dimmed {
-                    s.bg(ca(ACCENT_SOFT))
-                } else {
-                    s.bg(c(ACCENT_HOVER)).border_color(c(ACCENT_HOVER))
-                }
+                s
             } else {
                 s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
             }

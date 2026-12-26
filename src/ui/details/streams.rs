@@ -150,7 +150,7 @@ impl Session {
 
         let panel_heading = if ctx.is_series {
             ctx.active_episode
-                .map(|ep| format!("S{:02}E{:02} · {}", ep.season, ep.episode, ep.title))
+                .map(|ep| format!("S{}E{}: {}", ep.season, ep.episode, ep.title))
                 .unwrap_or_else(|| ctx.meta.name.clone())
         } else {
             "Streams".into()
@@ -333,8 +333,8 @@ impl Session {
                     .data
                     .addons
                     .get(provider)
-                    .map(|a| a.name.to_uppercase())
-                    .unwrap_or_else(|| "STREAMS".into());
+                    .map(|a| a.name.clone())
+                    .unwrap_or_else(|| "Streams".into());
 
                 body = body.child(
                     div()
