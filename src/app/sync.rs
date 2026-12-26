@@ -366,7 +366,8 @@ impl Session {
         if self.data.sync_account.is_none() {
             return;
         }
-        let record = sync::entry_to_record(entry);
+        let canonical = self.data.saved_meta(&entry.meta.kind, &entry.meta.id);
+        let record = sync::entry_to_record_with_meta(entry, canonical);
         self.push_record_to_sync(record);
     }
 

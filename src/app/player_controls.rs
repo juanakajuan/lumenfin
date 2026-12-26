@@ -132,6 +132,7 @@ impl Session {
             playing_stream_headers: &mut self.playing_stream_headers,
             playing_subtitles: &mut self.playing_subtitles,
             pending_episode: &mut self.pending_episode,
+            last_playback_progress_at: &mut self.last_playback_progress_at,
             player_pip: &mut self.player_pip,
             native_video_ready: &mut self.native_video_ready,
             player_menu: &mut self.player_menu,

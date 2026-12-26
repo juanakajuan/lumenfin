@@ -328,12 +328,13 @@ impl Session {
         let mut missing_art = Vec::new();
         for &hist_idx in entry_indices {
             let entry = &self.data.history[hist_idx];
-            let (_, _, ep_thumb) = continue_watching_episode_info(&entry.meta, &entry.video_id);
+            let meta = self.data.resolve_entry_meta(entry);
+            let (_, _, ep_thumb) = continue_watching_episode_info(meta, &entry.video_id);
             if let Some(url) = self.next_art_to_request_in(
                 &[
                     ep_thumb,
-                    entry.meta.background.as_ref(),
-                    entry.meta.poster.as_ref(),
+                    meta.background.as_ref().or(entry.meta.background.as_ref()),
+                    meta.poster.as_ref().or(entry.meta.poster.as_ref()),
                 ],
                 ArtBucket::LandscapeThumb,
             ) {

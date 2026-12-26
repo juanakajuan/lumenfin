@@ -632,6 +632,155 @@ fn read_promotes_legacy_completed_history_entries_across_profiles_preserving_upd
 }
 
 #[test]
+fn legacy_profile_with_embedded_entry_videos_migrates_into_saved_metas_losslessly() {
+    use chrono::TimeZone;
+
+    let legacy_json = serde_json::json!({
+        "addons": [],
+        "library": [],
+        "history": [
+            {
+                "meta": {
+                    "id": "tt0903747",
+                    "kind": "series",
+                    "name": "Breaking Bad",
+                    "poster": "https://img.example/bb-poster.jpg",
+                    "background": "https://img.example/bb-bg.jpg",
+                    "description": "High school chemistry teacher synopsis",
+                    "genres": ["Crime", "Drama"],
+                    "cast": ["Bryan Cranston", "Aaron Paul"],
+                    "videos": [
+                        {
+                            "id": "tt0903747:1:1",
+                            "title": "Pilot",
+                            "season": 1,
+                            "episode": 1,
+                            "released": "2008-01-20T00:00:00.000Z",
+                            "description": "Pilot episode",
+                            "thumbnail": "https://img.example/ep1.jpg",
+                            "runtime": "58 min"
+                        },
+                        {
+                            "id": "tt0903747:1:2",
+                            "title": "Cat's in the Bag...",
+                            "season": 1,
+                            "episode": 2,
+                            "released": "2008-01-27T00:00:00.000Z",
+                            "description": "Episode 2",
+                            "thumbnail": "https://img.example/ep2.jpg",
+                            "runtime": "48 min"
+                        }
+                    ],
+                    "season_posters": {
+                        "1": "https://img.example/bb-s1.jpg"
+                    }
+                },
+                "video_id": "tt0903747:1:2",
+                "position": 900.0,
+                "duration": 2880.0,
+                "watched": false,
+                "times_watched": 0,
+                "updated_at": 1_770_000_002_000i64
+            },
+            {
+                "meta": {
+                    "id": "tt0903747",
+                    "kind": "series",
+                    "name": "Breaking Bad",
+                    "poster": "https://img.example/bb-poster.jpg",
+                    "background": "https://img.example/bb-bg.jpg",
+                    "description": "High school chemistry teacher synopsis",
+                    "genres": ["Crime", "Drama"],
+                    "cast": ["Bryan Cranston", "Aaron Paul"],
+                    "videos": [
+                        {
+                            "id": "tt0903747:1:1",
+                            "title": "Pilot",
+                            "season": 1,
+                            "episode": 1,
+                            "released": "2008-01-20T00:00:00.000Z",
+                            "description": "Pilot episode",
+                            "thumbnail": "https://img.example/ep1.jpg",
+                            "runtime": "58 min"
+                        },
+                        {
+                            "id": "tt0903747:1:2",
+                            "title": "Cat's in the Bag...",
+                            "season": 1,
+                            "episode": 2,
+                            "released": "2008-01-27T00:00:00.000Z",
+                            "description": "Episode 2",
+                            "thumbnail": "https://img.example/ep2.jpg",
+                            "runtime": "48 min"
+                        }
+                    ]
+                },
+                "video_id": "tt0903747:1:1",
+                "position": 0.0,
+                "duration": 0.0,
+                "watched": true,
+                "times_watched": 1,
+                "updated_at": 1_770_000_001_000i64
+            }
+        ],
+        "language": "eng",
+        "autoplay": true
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("profile.json"),
+        serde_json::to_vec(&legacy_json).unwrap(),
+    )
+    .unwrap();
+
+    let loaded = Data::read(dir.path()).unwrap();
+    assert_eq!(loaded.history.len(), 2);
+    assert!(loaded.history.iter().all(|e| e.meta.videos.is_empty()));
+    assert!(loaded.history.iter().all(|e| e.meta.description.is_none()));
+    assert!(loaded.history.iter().all(|e| e.meta.cast.is_empty()));
+
+    let canonical = loaded.saved_meta("series", "tt0903747").unwrap();
+    assert_eq!(canonical.videos.len(), 2);
+    assert_eq!(
+        canonical.description.as_deref(),
+        Some("High school chemistry teacher synopsis")
+    );
+    assert_eq!(
+        canonical.season_posters.get(&1).map(String::as_str),
+        Some("https://img.example/bb-s1.jpg")
+    );
+    assert_eq!(loaded.resolve_entry_meta(&loaded.history[0]), canonical);
+
+    let cal = loaded.calendar_series();
+    assert_eq!(cal.len(), 1);
+    assert_eq!(cal[0].videos.len(), 2);
+
+    let now = chrono::Local
+        .with_ymd_and_hms(2026, 3, 1, 12, 0, 0)
+        .single()
+        .unwrap();
+    let stats = WatchStats::build(&loaded, now, WatchSort::MostTimeWatched);
+    assert_eq!(stats.episodes, 1);
+    assert_eq!(stats.total_ms, (58 * 60 + 900) * 1000);
+
+    let push = crate::sync::build_push_payload(&loaded);
+    assert_eq!(push.progress.len(), 2);
+    let ep1_push = push
+        .progress
+        .iter()
+        .find(|p| p.video_id == "tt0903747:1:1")
+        .unwrap();
+    assert_eq!(ep1_push.duration_ms, 58 * 60 * 1000);
+
+    let saved_dir = tempfile::tempdir().unwrap();
+    loaded.write(saved_dir.path()).unwrap();
+    let reloaded = Data::read(saved_dir.path()).unwrap();
+    assert_eq!(reloaded.saved_meta("series", "tt0903747"), Some(canonical));
+    assert!(reloaded.history.iter().all(|e| e.meta.videos.is_empty()));
+}
+
+#[test]
 fn season_watch_summaries_matches_per_season_summary_and_scoped_states() {
     let today = chrono::NaiveDate::from_ymd_opt(2026, 6, 15).unwrap();
     let make_ep = |id: &str, season: u32, episode: u32, released: Option<&str>| Video {

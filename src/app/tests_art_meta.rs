@@ -589,7 +589,7 @@ fn enrich_stored_meta_updates_library_and_history_preserving_entry_state() {
     };
 
     let mut data = Data {
-        active: store::ProfilePayload {
+        active: std::sync::Arc::new(store::ProfilePayload {
             history: vec![
                 Entry {
                     meta: slim.clone(),
@@ -615,7 +615,7 @@ fn enrich_stored_meta_updates_library_and_history_preserving_entry_state() {
                 },
             ],
             ..Default::default()
-        },
+        }),
         ..Default::default()
     };
     data.add_to_list(crate::store::LIST_FOLLOWING, slim, 1_700_000_000);
@@ -628,7 +628,9 @@ fn enrich_stored_meta_updates_library_and_history_preserving_entry_state() {
     assert!(enrich_stored_meta(&mut data, &fresh));
     assert_eq!(data.saved_meta("series", "tt777"), Some(&fresh));
     assert_eq!(data.saved_meta("movie", "tt777"), Some(&other_kind));
-    assert!(data.history[0].meta == fresh);
+    assert_eq!(data.history[0].meta, fresh.slim_for_history());
+    assert!(data.history[0].meta.videos.is_empty());
+    assert_eq!(data.resolve_entry_meta(&data.history[0]), &fresh);
     assert_eq!(data.history[0].video_id, "tt777:1:3");
     assert_eq!(data.history[0].position, 412.5);
     assert_eq!(data.history[0].duration, 2800.0);
@@ -752,7 +754,10 @@ fn entry_needs_continue_watching_meta_hydration_covers_all_cases() {
         "tt1:1:1",
         true,
     );
-    assert!(!entry_needs_continue_watching_meta_hydration(&watched_slim));
+    assert!(!entry_needs_continue_watching_meta_hydration(
+        &watched_slim,
+        None
+    ));
 
     let local_entry = make_entry(
         Meta {
@@ -764,7 +769,10 @@ fn entry_needs_continue_watching_meta_hydration_covers_all_cases() {
         "local-1",
         false,
     );
-    assert!(!entry_needs_continue_watching_meta_hydration(&local_entry));
+    assert!(!entry_needs_continue_watching_meta_hydration(
+        &local_entry,
+        None
+    ));
 
     let movie_no_bg = make_entry(
         Meta {
@@ -775,7 +783,10 @@ fn entry_needs_continue_watching_meta_hydration_covers_all_cases() {
         "tt2",
         false,
     );
-    assert!(entry_needs_continue_watching_meta_hydration(&movie_no_bg));
+    assert!(entry_needs_continue_watching_meta_hydration(
+        &movie_no_bg,
+        None
+    ));
 
     let movie_with_bg = make_entry(
         Meta {
@@ -788,7 +799,12 @@ fn entry_needs_continue_watching_meta_hydration_covers_all_cases() {
         false,
     );
     assert!(!entry_needs_continue_watching_meta_hydration(
-        &movie_with_bg
+        &movie_with_bg,
+        None
+    ));
+    assert!(!entry_needs_continue_watching_meta_hydration(
+        &movie_no_bg,
+        Some(&movie_with_bg.meta)
     ));
 
     let series_missing_video = make_entry(
@@ -802,7 +818,8 @@ fn entry_needs_continue_watching_meta_hydration_covers_all_cases() {
         false,
     );
     assert!(entry_needs_continue_watching_meta_hydration(
-        &series_missing_video
+        &series_missing_video,
+        None
     ));
 
     let series_video_without_thumb = make_entry(
@@ -823,7 +840,8 @@ fn entry_needs_continue_watching_meta_hydration_covers_all_cases() {
         false,
     );
     assert!(entry_needs_continue_watching_meta_hydration(
-        &series_video_without_thumb
+        &series_video_without_thumb,
+        None
     ));
 
     let series_complete = make_entry(
@@ -844,7 +862,12 @@ fn entry_needs_continue_watching_meta_hydration_covers_all_cases() {
         false,
     );
     assert!(!entry_needs_continue_watching_meta_hydration(
-        &series_complete
+        &series_complete,
+        None
+    ));
+    assert!(!entry_needs_continue_watching_meta_hydration(
+        &series_missing_video,
+        Some(&series_complete.meta)
     ));
 
     let episodic_by_video_id = make_entry(
@@ -858,7 +881,8 @@ fn entry_needs_continue_watching_meta_hydration_covers_all_cases() {
         false,
     );
     assert!(entry_needs_continue_watching_meta_hydration(
-        &episodic_by_video_id
+        &episodic_by_video_id,
+        None
     ));
 
     assert!(is_richer_meta_for_entry(

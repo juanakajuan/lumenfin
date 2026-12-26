@@ -8,10 +8,13 @@ use super::{
 };
 use crate::{
     addon::{Addon, Meta},
-    profiles::{ProfileId, ProfileMeta},
+    profiles::{PinHash, ProfileAvatarColor, ProfileId, ProfileLockTimeout, ProfileMeta},
 };
-use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    sync::Arc,
+};
 
 pub const LIST_WATCH_LATER: &str = "watch_later";
 pub const LIST_FOLLOWING: &str = "following";
@@ -198,6 +201,20 @@ impl ProfilePayload {
     pub fn all_saved_metas(&self) -> impl Iterator<Item = &Meta> {
         self.saved_metas.values().chain(self.local_files.iter())
     }
+
+    pub fn normalize_history_metas(&mut self) {
+        for entry in &mut self.history {
+            if entry.meta.has_heavy_history_fields() {
+                if stores_meta(&entry.meta) {
+                    let slim = entry.meta.slim_for_history();
+                    let full = std::mem::replace(&mut entry.meta, slim);
+                    upsert_meta_into_map(&mut self.saved_metas, full);
+                } else {
+                    entry.meta.strip_heavy_history_fields();
+                }
+            }
+        }
+    }
 }
 
 fn default_active_profile_id() -> ProfileId {
@@ -211,49 +228,104 @@ fn default_profiles() -> Vec<StoredProfile> {
     }]
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone)]
 pub struct StoredProfile {
-    #[serde(flatten)]
     pub meta: ProfileMeta,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub payload: Option<ProfilePayload>,
+    pub payload: Option<Arc<ProfilePayload>>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize)]
+struct StoredProfileRef<'a> {
+    id: &'a ProfileId,
+    name: &'a str,
+    avatar_color: ProfileAvatarColor,
+    is_admin: bool,
+    pin_hash: &'a Option<PinHash>,
+    lock_timeout: ProfileLockTimeout,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    payload: Option<&'a ProfilePayload>,
+}
+
+#[derive(Deserialize)]
+struct StoredProfileWire {
+    id: ProfileId,
+    name: String,
+    #[serde(default)]
+    avatar_color: ProfileAvatarColor,
+    #[serde(default)]
+    is_admin: bool,
+    #[serde(default)]
+    pin_hash: Option<PinHash>,
+    #[serde(default)]
+    lock_timeout: ProfileLockTimeout,
+    #[serde(default)]
+    payload: Option<ProfilePayload>,
+}
+
+impl Serialize for StoredProfile {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let ProfileMeta {
+            id,
+            name,
+            avatar_color,
+            is_admin,
+            pin_hash,
+            lock_timeout,
+        } = &self.meta;
+        StoredProfileRef {
+            id,
+            name,
+            avatar_color: *avatar_color,
+            is_admin: *is_admin,
+            pin_hash,
+            lock_timeout: *lock_timeout,
+            payload: self.payload.as_deref(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for StoredProfile {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = StoredProfileWire::deserialize(deserializer)?;
+        Ok(Self {
+            meta: ProfileMeta {
+                id: wire.id,
+                name: wire.name,
+                avatar_color: wire.avatar_color,
+                is_admin: wire.is_admin,
+                pin_hash: wire.pin_hash,
+                lock_timeout: wire.lock_timeout,
+            },
+            payload: wire.payload.map(Arc::new),
+        })
+    }
+}
+
+#[derive(Clone)]
 pub struct Data {
-    #[serde(default = "default_active_profile_id")]
     pub active_profile_id: ProfileId,
-    #[serde(default = "default_profiles")]
     pub profiles: Vec<StoredProfile>,
-    #[serde(flatten)]
-    pub active: ProfilePayload,
-    #[serde(default)]
+    pub active: Arc<ProfilePayload>,
     pub external_player: bool,
-    #[serde(default)]
     pub nav_style: NavStyle,
-    #[serde(default = "default_true")]
     pub spotlight_autoplay: bool,
-    #[serde(default)]
     pub dismissed_server_warning: bool,
-    #[serde(default = "default_theme")]
     pub theme_id: String,
-    #[serde(default)]
     pub interface_language: crate::i18n::InterfaceLanguage,
-    #[serde(default = "default_ui_scale")]
     pub ui_scale: u16,
-    #[serde(default)]
     pub window: WindowState,
-    #[serde(default)]
     pub torrent_profile: TorrentProfile,
-    #[serde(default = "default_cache_size_gb")]
     pub cache_size_gb: Option<u32>,
-    #[serde(default)]
     pub discord_rich_presence: bool,
-    #[serde(default)]
     pub discord_client_id: String,
-    #[serde(default)]
     pub downloads: Vec<crate::downloads::DownloadItem>,
-    #[serde(skip)]
     pub(crate) revision: u64,
 }
 
@@ -267,18 +339,309 @@ impl Data {
     }
 }
 
+#[derive(Serialize)]
+struct DataRef<'a> {
+    active_profile_id: &'a ProfileId,
+    profiles: &'a [StoredProfile],
+    sync_account: &'a Option<crate::sync::SyncAccount>,
+    addons: &'a [Addon],
+    library: &'a [Meta],
+    library_updated_at: &'a BTreeMap<String, i64>,
+    library_removed: &'a BTreeMap<String, i64>,
+    custom_lists: &'a [CustomList],
+    list_items: &'a BTreeMap<String, ListMembership>,
+    saved_metas: &'a BTreeMap<String, Meta>,
+    local_files: &'a [Meta],
+    ratings: &'a BTreeMap<String, TitleRating>,
+    library_migrated_v2: bool,
+    history: &'a [Entry],
+    language: &'a str,
+    autoplay: bool,
+    show_spotlight: bool,
+    blur_unwatched: bool,
+    show_player_clock: bool,
+    show_player_stats: bool,
+    skip_segments_enabled: bool,
+    seek_seconds: i64,
+    search_history: &'a [String],
+    episode_notifications: &'a BTreeSet<String>,
+    notified_episodes: &'a BTreeSet<String>,
+    release_notifications: &'a BTreeSet<String>,
+    release_notification_states: &'a BTreeMap<String, ReleaseNotificationState>,
+    notified_releases: &'a BTreeSet<String>,
+    player_prefs: &'a PlayerPrefs,
+    external_player: bool,
+    nav_style: NavStyle,
+    spotlight_autoplay: bool,
+    dismissed_server_warning: bool,
+    theme_id: &'a str,
+    interface_language: crate::i18n::InterfaceLanguage,
+    ui_scale: u16,
+    window: &'a WindowState,
+    torrent_profile: TorrentProfile,
+    cache_size_gb: Option<u32>,
+    discord_rich_presence: bool,
+    discord_client_id: &'a str,
+    downloads: &'a [crate::downloads::DownloadItem],
+}
+
+#[derive(Deserialize)]
+struct DataWire {
+    #[serde(default = "default_active_profile_id")]
+    active_profile_id: ProfileId,
+    #[serde(default = "default_profiles")]
+    profiles: Vec<StoredProfile>,
+    #[serde(default)]
+    sync_account: Option<crate::sync::SyncAccount>,
+    #[serde(default)]
+    addons: Vec<Addon>,
+    #[serde(default)]
+    library: Vec<Meta>,
+    #[serde(default)]
+    library_updated_at: BTreeMap<String, i64>,
+    #[serde(default)]
+    library_removed: BTreeMap<String, i64>,
+    #[serde(default)]
+    custom_lists: Vec<CustomList>,
+    #[serde(default)]
+    list_items: BTreeMap<String, ListMembership>,
+    #[serde(default)]
+    saved_metas: BTreeMap<String, Meta>,
+    #[serde(default)]
+    local_files: Vec<Meta>,
+    #[serde(default)]
+    ratings: BTreeMap<String, TitleRating>,
+    #[serde(default)]
+    library_migrated_v2: bool,
+    #[serde(default)]
+    history: Vec<Entry>,
+    #[serde(default)]
+    language: String,
+    #[serde(default)]
+    autoplay: bool,
+    #[serde(default = "default_true")]
+    show_spotlight: bool,
+    #[serde(default)]
+    blur_unwatched: bool,
+    #[serde(default)]
+    show_player_clock: bool,
+    #[serde(default)]
+    show_player_stats: bool,
+    #[serde(default = "default_true")]
+    skip_segments_enabled: bool,
+    #[serde(default = "default_seek")]
+    seek_seconds: i64,
+    #[serde(default)]
+    search_history: Vec<String>,
+    #[serde(default)]
+    episode_notifications: BTreeSet<String>,
+    #[serde(default)]
+    notified_episodes: BTreeSet<String>,
+    #[serde(default)]
+    release_notifications: BTreeSet<String>,
+    #[serde(default)]
+    release_notification_states: BTreeMap<String, ReleaseNotificationState>,
+    #[serde(default)]
+    notified_releases: BTreeSet<String>,
+    #[serde(default)]
+    player_prefs: PlayerPrefs,
+    #[serde(default)]
+    external_player: bool,
+    #[serde(default)]
+    nav_style: NavStyle,
+    #[serde(default = "default_true")]
+    spotlight_autoplay: bool,
+    #[serde(default)]
+    dismissed_server_warning: bool,
+    #[serde(default = "default_theme")]
+    theme_id: String,
+    #[serde(default)]
+    interface_language: crate::i18n::InterfaceLanguage,
+    #[serde(default = "default_ui_scale")]
+    ui_scale: u16,
+    #[serde(default)]
+    window: WindowState,
+    #[serde(default)]
+    torrent_profile: TorrentProfile,
+    #[serde(default = "default_cache_size_gb")]
+    cache_size_gb: Option<u32>,
+    #[serde(default)]
+    discord_rich_presence: bool,
+    #[serde(default)]
+    discord_client_id: String,
+    #[serde(default)]
+    downloads: Vec<crate::downloads::DownloadItem>,
+}
+
+impl Serialize for Data {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let Self {
+            active_profile_id,
+            profiles,
+            active,
+            external_player,
+            nav_style,
+            spotlight_autoplay,
+            dismissed_server_warning,
+            theme_id,
+            interface_language,
+            ui_scale,
+            window,
+            torrent_profile,
+            cache_size_gb,
+            discord_rich_presence,
+            discord_client_id,
+            downloads,
+            revision: _,
+        } = self;
+        let ProfilePayload {
+            sync_account,
+            addons,
+            library,
+            library_updated_at,
+            library_removed,
+            custom_lists,
+            list_items,
+            saved_metas,
+            local_files,
+            ratings,
+            library_migrated_v2,
+            history,
+            language,
+            autoplay,
+            show_spotlight,
+            blur_unwatched,
+            show_player_clock,
+            show_player_stats,
+            skip_segments_enabled,
+            seek_seconds,
+            search_history,
+            episode_notifications,
+            notified_episodes,
+            release_notifications,
+            release_notification_states,
+            notified_releases,
+            player_prefs,
+        } = active.as_ref();
+        DataRef {
+            active_profile_id,
+            profiles,
+            sync_account,
+            addons,
+            library,
+            library_updated_at,
+            library_removed,
+            custom_lists,
+            list_items,
+            saved_metas,
+            local_files,
+            ratings,
+            library_migrated_v2: *library_migrated_v2,
+            history,
+            language,
+            autoplay: *autoplay,
+            show_spotlight: *show_spotlight,
+            blur_unwatched: *blur_unwatched,
+            show_player_clock: *show_player_clock,
+            show_player_stats: *show_player_stats,
+            skip_segments_enabled: *skip_segments_enabled,
+            seek_seconds: *seek_seconds,
+            search_history,
+            episode_notifications,
+            notified_episodes,
+            release_notifications,
+            release_notification_states,
+            notified_releases,
+            player_prefs,
+            external_player: *external_player,
+            nav_style: *nav_style,
+            spotlight_autoplay: *spotlight_autoplay,
+            dismissed_server_warning: *dismissed_server_warning,
+            theme_id,
+            interface_language: *interface_language,
+            ui_scale: *ui_scale,
+            window,
+            torrent_profile: *torrent_profile,
+            cache_size_gb: *cache_size_gb,
+            discord_rich_presence: *discord_rich_presence,
+            discord_client_id,
+            downloads,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Data {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = DataWire::deserialize(deserializer)?;
+        Ok(Self {
+            active_profile_id: wire.active_profile_id,
+            profiles: wire.profiles,
+            active: Arc::new(ProfilePayload {
+                sync_account: wire.sync_account,
+                addons: wire.addons,
+                library: wire.library,
+                library_updated_at: wire.library_updated_at,
+                library_removed: wire.library_removed,
+                custom_lists: wire.custom_lists,
+                list_items: wire.list_items,
+                saved_metas: wire.saved_metas,
+                local_files: wire.local_files,
+                ratings: wire.ratings,
+                library_migrated_v2: wire.library_migrated_v2,
+                history: wire.history,
+                language: wire.language,
+                autoplay: wire.autoplay,
+                show_spotlight: wire.show_spotlight,
+                blur_unwatched: wire.blur_unwatched,
+                show_player_clock: wire.show_player_clock,
+                show_player_stats: wire.show_player_stats,
+                skip_segments_enabled: wire.skip_segments_enabled,
+                seek_seconds: wire.seek_seconds,
+                search_history: wire.search_history,
+                episode_notifications: wire.episode_notifications,
+                notified_episodes: wire.notified_episodes,
+                release_notifications: wire.release_notifications,
+                release_notification_states: wire.release_notification_states,
+                notified_releases: wire.notified_releases,
+                player_prefs: wire.player_prefs,
+            }),
+            external_player: wire.external_player,
+            nav_style: wire.nav_style,
+            spotlight_autoplay: wire.spotlight_autoplay,
+            dismissed_server_warning: wire.dismissed_server_warning,
+            theme_id: wire.theme_id,
+            interface_language: wire.interface_language,
+            ui_scale: wire.ui_scale,
+            window: wire.window,
+            torrent_profile: wire.torrent_profile,
+            cache_size_gb: wire.cache_size_gb,
+            discord_rich_presence: wire.discord_rich_presence,
+            discord_client_id: wire.discord_client_id,
+            downloads: wire.downloads,
+            revision: 0,
+        })
+    }
+}
+
 impl std::ops::Deref for Data {
     type Target = ProfilePayload;
 
     fn deref(&self) -> &Self::Target {
-        &self.active
+        self.active.as_ref()
     }
 }
 
 impl std::ops::DerefMut for Data {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.revision = self.revision.wrapping_add(1);
-        &mut self.active
+        Arc::make_mut(&mut self.active)
     }
 }
 
@@ -287,7 +650,7 @@ impl Default for Data {
         let mut data = Self {
             active_profile_id: default_active_profile_id(),
             profiles: default_profiles(),
-            active: ProfilePayload::default(),
+            active: Arc::new(ProfilePayload::default()),
             external_player: false,
             nav_style: NavStyle::Minimalistic,
             spotlight_autoplay: true,
@@ -308,70 +671,79 @@ impl Default for Data {
     }
 }
 
-fn merge_opt_string(target: &mut Option<String>, incoming: Option<String>) {
+fn merge_opt_string(target: &mut Option<String>, incoming: Option<String>) -> bool {
     if let Some(val) = incoming
         && !val.trim().is_empty()
+        && target.as_deref() != Some(val.as_str())
     {
         *target = Some(val);
+        return true;
     }
+    false
+}
+
+fn merge_non_empty_vec<T: PartialEq>(target: &mut Vec<T>, incoming: Vec<T>) -> bool {
+    if !incoming.is_empty() && *target != incoming {
+        *target = incoming;
+        return true;
+    }
+    false
 }
 
 pub(crate) fn merge_meta_preserve_richer(existing: &mut Meta, incoming: Meta) -> bool {
-    let before = existing.clone();
-    if !incoming.name.trim().is_empty() {
+    let mut changed = false;
+    if !incoming.name.trim().is_empty() && existing.name != incoming.name {
         existing.name = incoming.name;
+        changed = true;
     }
-    if incoming.local.is_some() {
+    if incoming.local.is_some() && existing.local != incoming.local {
         existing.local = incoming.local;
+        changed = true;
     }
-    merge_opt_string(&mut existing.poster, incoming.poster);
-    merge_opt_string(&mut existing.background, incoming.background);
-    merge_opt_string(&mut existing.logo, incoming.logo);
-    merge_opt_string(&mut existing.poster_shape, incoming.poster_shape);
-    merge_opt_string(&mut existing.description, incoming.description);
-    merge_opt_string(&mut existing.year, incoming.year);
-    merge_opt_string(&mut existing.rating, incoming.rating);
-    if !incoming.genres.is_empty() {
-        existing.genres = incoming.genres;
-    }
-    if !incoming.videos.is_empty() && incoming.videos.len() >= existing.videos.len() {
+    changed |= merge_opt_string(&mut existing.poster, incoming.poster);
+    changed |= merge_opt_string(&mut existing.background, incoming.background);
+    changed |= merge_opt_string(&mut existing.logo, incoming.logo);
+    changed |= merge_opt_string(&mut existing.poster_shape, incoming.poster_shape);
+    changed |= merge_opt_string(&mut existing.description, incoming.description);
+    changed |= merge_opt_string(&mut existing.year, incoming.year);
+    changed |= merge_opt_string(&mut existing.rating, incoming.rating);
+    changed |= merge_non_empty_vec(&mut existing.genres, incoming.genres);
+    if !incoming.videos.is_empty()
+        && incoming.videos.len() >= existing.videos.len()
+        && existing.videos != incoming.videos
+    {
         existing.videos = incoming.videos;
+        changed = true;
     }
-    merge_opt_string(&mut existing.default_video, incoming.default_video);
-    merge_opt_string(&mut existing.runtime, incoming.runtime);
-    if !incoming.cast.is_empty() {
-        existing.cast = incoming.cast;
-    }
-    if !incoming.directors.is_empty() {
-        existing.directors = incoming.directors;
-    }
-    if !incoming.writers.is_empty() {
-        existing.writers = incoming.writers;
-    }
-    merge_opt_string(&mut existing.awards, incoming.awards);
-    if incoming.trailer.is_some() {
+    changed |= merge_opt_string(&mut existing.default_video, incoming.default_video);
+    changed |= merge_opt_string(&mut existing.runtime, incoming.runtime);
+    changed |= merge_non_empty_vec(&mut existing.cast, incoming.cast);
+    changed |= merge_non_empty_vec(&mut existing.directors, incoming.directors);
+    changed |= merge_non_empty_vec(&mut existing.writers, incoming.writers);
+    changed |= merge_opt_string(&mut existing.awards, incoming.awards);
+    if incoming.trailer.is_some() && existing.trailer != incoming.trailer {
         existing.trailer = incoming.trailer;
+        changed = true;
     }
-    merge_opt_string(&mut existing.status, incoming.status);
-    merge_opt_string(&mut existing.certification, incoming.certification);
-    merge_opt_string(&mut existing.country, incoming.country);
-    merge_opt_string(&mut existing.language, incoming.language);
-    merge_opt_string(&mut existing.imdb_id, incoming.imdb_id);
-    if !incoming.cast_members.is_empty() {
-        existing.cast_members = incoming.cast_members;
-    }
-    if !incoming.trailers.is_empty() {
-        existing.trailers = incoming.trailers;
-    }
+    changed |= merge_opt_string(&mut existing.status, incoming.status);
+    changed |= merge_opt_string(&mut existing.certification, incoming.certification);
+    changed |= merge_opt_string(&mut existing.country, incoming.country);
+    changed |= merge_opt_string(&mut existing.language, incoming.language);
+    changed |= merge_opt_string(&mut existing.imdb_id, incoming.imdb_id);
+    changed |= merge_non_empty_vec(&mut existing.cast_members, incoming.cast_members);
+    changed |= merge_non_empty_vec(&mut existing.trailers, incoming.trailers);
     for (season, url) in incoming.season_posters {
-        if !url.trim().is_empty() {
+        if !url.trim().is_empty()
+            && existing.season_posters.get(&season).map(String::as_str) != Some(url.as_str())
+        {
             existing.season_posters.insert(season, url);
+            changed = true;
         }
     }
-    *existing != before
+    changed
 }
 
-pub(super) fn stores_meta(meta: &Meta) -> bool {
+pub(crate) fn stores_meta(meta: &Meta) -> bool {
     !meta.kind.is_empty() && !meta.id.is_empty() && meta.kind != "local" && meta.local.is_none()
 }
 

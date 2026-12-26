@@ -12,7 +12,7 @@ use crate::{
 
 fn signed_in(cursor: i64) -> Data {
     Data {
-        active: store::ProfilePayload {
+        active: std::sync::Arc::new(store::ProfilePayload {
             sync_account: Some(sync::SyncAccount {
                 server_url: "https://sync.example".into(),
                 account_id: "test".into(),
@@ -23,7 +23,7 @@ fn signed_in(cursor: i64) -> Data {
                 ratings_backfilled: true,
             }),
             ..Default::default()
-        },
+        }),
         ..Data::default()
     }
 }

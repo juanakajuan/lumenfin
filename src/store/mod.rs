@@ -20,8 +20,8 @@ mod tests_ratings;
 
 pub use history::*;
 pub use lists::*;
-pub(crate) use model::merge_meta_preserve_richer;
 pub use model::*;
+pub(crate) use model::{merge_meta_preserve_richer, stores_meta};
 pub use persistence::*;
 pub(crate) use prefs::normalize_css_hex;
 pub use prefs::*;

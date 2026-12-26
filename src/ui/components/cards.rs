@@ -298,10 +298,12 @@ impl Session {
         let target_dismiss = target.clone();
         let target_details = target;
 
+        let resolved_meta = self.data.resolve_entry_meta(entry);
         let (ep_label, ep_title, ep_thumb) =
-            continue_watching_episode_info(&entry.meta, &entry.video_id);
+            continue_watching_episode_info(resolved_meta, &entry.video_id);
         let fallback_icon = if entry.meta.kind == "series"
             || entry.meta.kind == "anime"
+            || !resolved_meta.videos.is_empty()
             || !entry.meta.videos.is_empty()
             || entry.video_id != entry.meta.id
         {
@@ -400,8 +402,11 @@ impl Session {
                 self,
                 &[
                     ep_thumb,
-                    entry.meta.background.as_ref(),
-                    entry.meta.poster.as_ref(),
+                    resolved_meta
+                        .background
+                        .as_ref()
+                        .or(entry.meta.background.as_ref()),
+                    resolved_meta.poster.as_ref().or(entry.meta.poster.as_ref()),
                 ],
                 ArtBucket::LandscapeThumb,
                 12.,

@@ -138,10 +138,10 @@ fn release_notification_states_track_monotonic_tombstones_profile_switch_and_leg
 #[test]
 fn smart_migration_routes_legacy_library_to_lists_and_local_files_and_is_idempotent() {
     let mut data = Data {
-        active: ProfilePayload {
+        active: std::sync::Arc::new(ProfilePayload {
             library_migrated_v2: false,
             ..Default::default()
-        },
+        }),
         ..Data::default()
     };
     let local_video = Meta {
@@ -223,7 +223,7 @@ fn smart_migration_routes_legacy_library_to_lists_and_local_files_and_is_idempot
         updated_at: 6_000,
     });
 
-    assert!(data.active.migrate_legacy_library(9_000));
+    assert!(std::sync::Arc::make_mut(&mut data.active).migrate_legacy_library(9_000));
     assert!(data.library_migrated_v2);
     assert!(data.library.is_empty());
     assert!(data.library_updated_at.is_empty());
@@ -256,7 +256,7 @@ fn smart_migration_routes_legacy_library_to_lists_and_local_files_and_is_idempot
             .map(|m| m.added_at_ms),
         Some(9_000)
     );
-    assert!(!data.active.migrate_legacy_library(10_000));
+    assert!(!std::sync::Arc::make_mut(&mut data.active).migrate_legacy_library(10_000));
 
     let guest_id = data
         .create_profile("Guest", ProfileAvatarColor::Amber, false)
@@ -267,7 +267,7 @@ fn smart_migration_routes_legacy_library_to_lists_and_local_files_and_is_idempot
         .iter_mut()
         .find(|p| p.meta.id == guest_id)
         .unwrap();
-    let guest_payload = guest_slot.payload.as_mut().unwrap();
+    let guest_payload = std::sync::Arc::make_mut(guest_slot.payload.as_mut().unwrap());
     guest_payload.library_migrated_v2 = false;
     guest_payload.library.push(Meta {
         id: "tt_guest".into(),

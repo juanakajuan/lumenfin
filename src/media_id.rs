@@ -195,6 +195,8 @@ pub fn mime_for_path_or_url(path_or_url: &str, default_mime: &'static str) -> &'
     }
 }
 
+const JSON_WRITE_BUF_BYTES: usize = 256 * 1024;
+
 pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T, pretty: bool) -> io::Result<()> {
     let dir = path
         .parent()
@@ -207,7 +209,7 @@ pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T, pretty: bool) -> 
             .set_permissions(fs::Permissions::from_mode(0o600))?;
     }
     {
-        let mut writer = BufWriter::new(&mut tmp);
+        let mut writer = BufWriter::with_capacity(JSON_WRITE_BUF_BYTES, &mut tmp);
         if pretty {
             serde_json::to_writer_pretty(&mut writer, value).map_err(io::Error::other)?;
         } else {

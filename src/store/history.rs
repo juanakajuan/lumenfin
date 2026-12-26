@@ -1,4 +1,4 @@
-use super::model::Data;
+use super::model::{Data, library_key, stores_meta, upsert_meta_into_map};
 use crate::addon::{Addon, Meta, Stream, StreamSource, Video};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -192,7 +192,7 @@ pub struct Entry {
     pub times_watched: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch_periods: Option<crate::store::WatchPeriods>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_stream: Option<SavedStream>,
     #[serde(default)]
     pub updated_at: i64,
@@ -260,16 +260,30 @@ impl WatchCompletionPolicy {
 
 impl Entry {
     pub fn is_series_episode(&self) -> bool {
+        self.is_series_episode_with_meta(None)
+    }
+
+    pub(crate) fn is_series_episode_with_meta(&self, canonical: Option<&Meta>) -> bool {
         self.meta.kind == "series"
             || self
                 .meta
                 .videos
                 .iter()
                 .any(|v| v.season > 0 || v.episode > 0)
+            || canonical.is_some_and(|m| m.videos.iter().any(|v| v.season > 0 || v.episode > 0))
             || (!self.meta.video_id().is_empty() && self.video_id != self.meta.video_id())
     }
 
     pub fn should_auto_mark_watched(&self, advancing_next: bool, ended: bool) -> bool {
+        self.should_auto_mark_watched_with_meta(advancing_next, ended, None)
+    }
+
+    pub(crate) fn should_auto_mark_watched_with_meta(
+        &self,
+        advancing_next: bool,
+        ended: bool,
+        canonical: Option<&Meta>,
+    ) -> bool {
         if advancing_next {
             WatchCompletionPolicy::should_mark_watched_when_advancing_next(
                 self.position,
@@ -280,7 +294,7 @@ impl Entry {
             WatchCompletionPolicy::should_mark_watched(
                 self.position,
                 self.duration,
-                self.is_series_episode(),
+                self.is_series_episode_with_meta(canonical),
                 ended,
             )
         }
@@ -398,7 +412,11 @@ pub fn season_watch_summaries(
         .collect()
 }
 
-fn prepare_recorded_entry(entry: &mut Entry, previous: Option<&Entry>) {
+fn prepare_recorded_entry(
+    entry: &mut Entry,
+    previous: Option<&Entry>,
+    canonical: Option<&Meta>,
+) {
     let (prev_watched, prev_times) = if let Some(old) = previous {
         if entry.last_stream.is_none() {
             entry.last_stream = old.last_stream.clone();
@@ -419,7 +437,7 @@ fn prepare_recorded_entry(entry: &mut Entry, previous: Option<&Entry>) {
     } else {
         prev_times.max(entry.times_watched)
     };
-    entry.update_watch_periods(previous);
+    entry.update_watch_periods_with_meta(previous, canonical);
 }
 
 pub fn released_episodes(videos: &[Video], today: chrono::NaiveDate) -> Vec<&Video> {
@@ -462,9 +480,13 @@ pub(super) fn validate_history_entries(entries: &[Entry]) -> Result<(), String> 
     Ok(())
 }
 
-pub(super) fn promote_completed_history_entries(entries: &mut [Entry]) {
+pub(super) fn promote_completed_history_entries(
+    entries: &mut [Entry],
+    saved_metas: &BTreeMap<String, Meta>,
+) {
     for entry in entries {
-        if !entry.watched && entry.should_auto_mark_watched(false, false) {
+        let canonical = saved_metas.get(&library_key(&entry.meta.kind, &entry.meta.id));
+        if !entry.watched && entry.should_auto_mark_watched_with_meta(false, false, canonical) {
             entry.watched = true;
             entry.times_watched = entry.times_watched.max(1);
         }
@@ -484,6 +506,20 @@ impl Data {
         self.history
             .iter()
             .find(|entry| entry.meta.kind == kind && entry.video_id == video_id)
+    }
+
+    pub fn resolve_entry_meta<'a>(&'a self, entry: &'a Entry) -> &'a Meta {
+        if let Some(saved) = self.saved_meta(&entry.meta.kind, &entry.meta.id)
+            && (saved.videos.len() > entry.meta.videos.len()
+                || (saved.videos.len() == entry.meta.videos.len()
+                    && (saved.has_heavy_history_fields()
+                        || (entry.meta.background.is_none() && saved.background.is_some())
+                        || (entry.meta.poster.is_none() && saved.poster.is_some())
+                        || (entry.meta.name.trim().is_empty() && !saved.name.trim().is_empty()))))
+        {
+            return saved;
+        }
+        &entry.meta
     }
 
     pub fn is_video_watched(&self, kind: &str, video_id: &str) -> bool {
@@ -659,6 +695,12 @@ impl Data {
                     already_watched.insert(vid);
                 }
             }
+            let slim_meta = if meta.has_heavy_history_fields() {
+                meta.slim_for_history()
+            } else {
+                meta.clone()
+            };
+            let canonical_for_batch = self.saved_meta(&meta.kind, &meta.id).or(Some(meta));
             let mut to_remove: HashSet<&str> = HashSet::new();
             let mut new_entries: Vec<Entry> = Vec::new();
             for vid in video_ids {
@@ -668,7 +710,7 @@ impl Data {
                 to_remove.insert(vid.as_str());
                 let previous = first_match.get(vid.as_str()).map(|&i| &self.history[i]);
                 let mut entry = Entry {
-                    meta: meta.clone(),
+                    meta: slim_meta.clone(),
                     video_id: vid.clone(),
                     position: 0.0,
                     duration: 0.0,
@@ -678,11 +720,17 @@ impl Data {
                     last_stream: None,
                     updated_at: now_ms,
                 };
-                prepare_recorded_entry(&mut entry, previous);
-                records.push(crate::sync::entry_to_record(&entry));
+                prepare_recorded_entry(&mut entry, previous, canonical_for_batch);
+                records.push(crate::sync::entry_to_record_with_meta(
+                    &entry,
+                    canonical_for_batch,
+                ));
                 new_entries.push(entry);
             }
             if !new_entries.is_empty() {
+                if meta.has_heavy_history_fields() && stores_meta(meta) {
+                    upsert_meta_into_map(&mut self.saved_metas, meta.clone());
+                }
                 new_entries.reverse();
                 let mut next_history = Vec::with_capacity(new_entries.len() + self.history.len());
                 next_history.extend(new_entries);
@@ -702,15 +750,20 @@ impl Data {
                     first_with_stream.entry(vid_key).or_insert(idx);
                 }
             }
+            let canonical = self.saved_meta(&meta.kind, &meta.id).cloned();
             let mut to_remove: HashSet<&str> = HashSet::new();
             for vid in video_ids {
                 if let Some(&idx) = first_with_stream.get(vid.as_str()) {
                     let entry = &mut self.history[idx];
-                    entry.watch_periods = Some(entry.periods_at(now_ms));
+                    entry.watch_periods =
+                        Some(entry.periods_at_with_meta(now_ms, canonical.as_ref()));
                     entry.watched = false;
                     entry.position = 0.0;
                     entry.updated_at = now_ms;
-                    records.push(crate::sync::entry_to_record(entry));
+                    records.push(crate::sync::entry_to_record_with_meta(
+                        entry,
+                        canonical.as_ref(),
+                    ));
                 } else {
                     to_remove.insert(vid.as_str());
                     let meta_id = if meta.id.is_empty() {
@@ -735,9 +788,13 @@ impl Data {
                 }
             }
             if !to_remove.is_empty() {
+                let before = self.history.len();
                 self.history.retain(|old| {
                     old.meta.kind != meta.kind || !to_remove.contains(old.video_id.as_str())
                 });
+                if self.history.len() < before && !meta.id.is_empty() {
+                    self.prune_saved_meta_if_orphaned(&meta.kind, &meta.id);
+                }
             }
         }
         records
@@ -747,8 +804,18 @@ impl Data {
         if entry.updated_at <= 0 {
             entry.updated_at = chrono::Utc::now().timestamp_millis();
         }
+        let canonical = self.saved_meta(&entry.meta.kind, &entry.meta.id);
         let previous = self.history_entry(&entry.meta.kind, &entry.video_id);
-        prepare_recorded_entry(&mut entry, previous);
+        prepare_recorded_entry(&mut entry, previous, canonical);
+        if entry.meta.has_heavy_history_fields() {
+            if stores_meta(&entry.meta) {
+                let slim = entry.meta.slim_for_history();
+                let full = std::mem::replace(&mut entry.meta, slim);
+                upsert_meta_into_map(&mut self.saved_metas, full);
+            } else {
+                entry.meta.strip_heavy_history_fields();
+            }
+        }
         self.history
             .retain(|old| old.meta.kind != entry.meta.kind || old.video_id != entry.video_id);
         self.history.insert(0, entry);

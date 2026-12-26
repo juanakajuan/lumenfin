@@ -5,8 +5,8 @@ use super::{
 use crate::profiles::ProfileId;
 use std::{
     collections::HashSet,
-    fs::{self, File},
-    io::{BufReader, ErrorKind},
+    fs,
+    io::ErrorKind,
     os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
@@ -84,13 +84,13 @@ impl Data {
             Ok(metadata) if metadata.is_file() => {}
             _ => return Err("Cannot access your Lumenfin profile.".into()),
         }
-        let file = File::open(path).map_err(|_| "Cannot open your Lumenfin profile.")?;
-        let mut data: Self = serde_json::from_reader(BufReader::new(file))
+        let bytes = fs::read(path).map_err(|_| "Cannot open your Lumenfin profile.")?;
+        let mut data: Self = serde_json::from_slice(&bytes)
             .map_err(|_| "Cannot read your profile. Check profile.json.")?;
         data.normalize_profiles();
         data.validate()?;
         for payload in data.all_payloads_mut() {
-            promote_completed_history_entries(&mut payload.history);
+            promote_completed_history_entries(&mut payload.history, &payload.saved_metas);
         }
         Ok(data)
     }
