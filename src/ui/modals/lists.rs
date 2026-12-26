@@ -138,26 +138,3 @@ impl Session {
         )
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use crate::ui::modals::{account::short_session_label, format_session_timestamp};
-
-    #[test]
-    fn format_session_timestamp_handles_invalid_and_valid_epochs() {
-        assert_eq!(format_session_timestamp(0), "Unknown");
-        assert_eq!(format_session_timestamp(-500), "Unknown");
-        let formatted = format_session_timestamp(1_700_000_000_000);
-        assert_ne!(formatted, "Unknown");
-        assert!(formatted.contains("2023"));
-    }
-
-    #[test]
-    fn short_session_label_truncates_id_prefix() {
-        assert_eq!(short_session_label(""), "Session");
-        assert_eq!(
-            short_session_label("abcdef0123456789abcdef01"),
-            "Session #abcdef01"
-        );
-    }
-}

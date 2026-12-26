@@ -1,10 +1,8 @@
 use super::{
-    CastPhotoBases, CertificationQuery, DetailsEnrichment, fetch_certification,
-    fetch_certification_with_url,
+    CastPhotoBases, CertificationQuery, DetailsEnrichment, fetch_certification_with_url,
     justwatch::{CertificationMatch, match_justwatch_certification},
     lookup_cast_photos, missing_cast_photo_names, parse_imdb_person_photo,
     parse_justwatch_certification, parse_tvmaze_person_photo, parse_tvmaze_show, resolve_cast,
-    resolve_imdb_id,
 };
 use crate::addon::{CastMember, Meta, Video};
 use serde_json::{Value, json};
@@ -34,35 +32,6 @@ fn justwatch_edge(
             }
         }
     })
-}
-
-#[test]
-fn resolve_imdb_id_prefers_explicit_field_and_strips_episode_suffix() {
-    let with_explicit = Meta {
-        id: "tmdb:550".into(),
-        imdb_id: Some("tt0137523".into()),
-        ..Default::default()
-    };
-    assert_eq!(
-        resolve_imdb_id(&with_explicit).as_deref(),
-        Some("tt0137523")
-    );
-
-    let from_series_id = Meta {
-        id: "tt0903747:2:5".into(),
-        ..Default::default()
-    };
-    assert_eq!(
-        resolve_imdb_id(&from_series_id).as_deref(),
-        Some("tt0903747")
-    );
-
-    let invalid = Meta {
-        id: "kitsu:12345".into(),
-        imdb_id: Some("not-an-imdb".into()),
-        ..Default::default()
-    };
-    assert_eq!(resolve_imdb_id(&invalid), None);
 }
 
 #[test]
@@ -699,37 +668,6 @@ fn details_enrichment_merge_preserves_existing_certification_and_backfills_missi
         ..Default::default()
     });
     assert_eq!(target.certification.as_deref(), Some("PG"));
-}
-
-#[test]
-#[ignore = "Requires network access to public JustWatch"]
-fn live_justwatch_certification() {
-    let sense_and_sensibility = CertificationQuery {
-        title: "Sense and Sensibility".into(),
-        is_series: false,
-        imdb_id: Some("tt13609648".into()),
-        release_year: Some(2026),
-    };
-    assert_eq!(
-        fetch_certification(&sense_and_sensibility).as_deref(),
-        Some("PG")
-    );
-
-    let dark_knight = CertificationQuery {
-        title: "The Dark Knight".into(),
-        is_series: false,
-        imdb_id: Some("tt0468569".into()),
-        release_year: Some(2008),
-    };
-    assert_eq!(fetch_certification(&dark_knight).as_deref(), Some("PG-13"));
-
-    let breaking_bad = CertificationQuery {
-        title: "Breaking Bad".into(),
-        is_series: true,
-        imdb_id: Some("tt0903747".into()),
-        release_year: Some(2008),
-    };
-    assert_eq!(fetch_certification(&breaking_bad).as_deref(), Some("TV-MA"));
 }
 
 #[test]

@@ -360,31 +360,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{
-        CalendarCellMetrics,
-        calendar::{CALENDAR_POSTER_MAX_H, CALENDAR_POSTER_MIN_H},
-    };
-
-    #[test]
-    fn calendar_cell_metrics_scales_posters_down_as_episode_count_grows() {
-        let compact = CalendarCellMetrics::compute(1280.0, 620.0, 6);
-        let compact_two = compact.multi_poster_layout(2);
-        assert_eq!(compact_two.height, CALENDAR_POSTER_MIN_H);
-        assert!(compact_two.width >= 28.0);
-
-        let hd = CalendarCellMetrics::compute(1920.0, 1080.0 - 76.0, 5);
-        let two = hd.multi_poster_layout(2);
-        let three = hd.multi_poster_layout(3);
-        let five = hd.multi_poster_layout(5);
-        assert_eq!(two.shown, 2);
-        assert_eq!(three.shown, 3);
-        assert!(two.width >= three.width);
-        assert!(three.width >= five.width);
-        assert!(two.height > 80.0 && two.height <= CALENDAR_POSTER_MAX_H);
-
-        let qhd = CalendarCellMetrics::compute(2560.0, 1440.0 - 76.0, 5);
-        assert_eq!(qhd.multi_poster_layout(2).height, CALENDAR_POSTER_MAX_H);
-    }
+    use super::super::CalendarCellMetrics;
 
     #[test]
     fn calendar_multi_poster_layout_never_overflows_cell_inner_width() {

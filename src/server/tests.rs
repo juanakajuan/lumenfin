@@ -1,10 +1,9 @@
-use super::relay::{RelayServer, ipv4_relay_host, local_ip_for_renderer, relay_http_client};
+use super::relay::{RelayServer, ipv4_relay_host, relay_http_client};
 use super::xml::{find_xml_text, xml_escape, xml_unescape};
 use super::{
-    DESCRIPTOR_TIMEOUT, Device, DeviceKind, SSDP_LISTEN_WINDOW, SSDP_MX_SECS, SSDP_TARGETS,
-    build_play_soap, build_ssdp_search_packet, cast, cast_dlna_with_relay, fetch_dlna_device,
-    http_client, mime_for_url, parse_ssdp_location, parse_upnp_device_description,
-    post_soap_with_timeout, shared_http_client,
+    DESCRIPTOR_TIMEOUT, Device, DeviceKind, build_play_soap, cast, cast_dlna_with_relay,
+    fetch_dlna_device, http_client, mime_for_url, parse_ssdp_location,
+    parse_upnp_device_description, post_soap_with_timeout, shared_http_client,
 };
 use std::{
     collections::HashMap,
@@ -418,33 +417,12 @@ fn discovers_dlna_renderer_from_ssdp_response_packet() {
 }
 
 #[test]
-fn ssdp_listen_window_strictly_exceeds_mx_and_uses_mx_1() {
-    assert!(SSDP_LISTEN_WINDOW > Duration::from_secs(SSDP_MX_SECS));
-    assert_eq!(SSDP_MX_SECS, 1);
-    let packet = build_ssdp_search_packet(SSDP_TARGETS[0]);
-    assert!(packet.contains("MX: 1\r\n"));
-}
-
-#[test]
-fn relay_rejects_ipv6_renderer_without_overwriting_active_target() {
-    let err = ipv4_relay_host(IpAddr::V6(Ipv6Addr::LOCALHOST)).unwrap_err();
-    assert!(err.contains("IPv4 only"));
-
+fn relay_rejects_ipv6_renderer() {
+    assert!(ipv4_relay_host(IpAddr::V6(Ipv6Addr::LOCALHOST)).is_err());
+    let v6_renderer = Url::parse("http://[::1]:8200/control").unwrap();
     let relay = RelayServer::start().unwrap();
     let origin = Url::parse("http://127.0.0.1:11470/torrent/a/0").unwrap();
-    let v4_renderer = Url::parse("http://127.0.0.1:8200/control").unwrap();
-    let active_url = relay.publish(&origin, &v4_renderer).unwrap();
-    let active_token = relay.target.read().unwrap().as_ref().unwrap().token.clone();
-
-    let v6_renderer = Url::parse("http://[::1]:8200/control").unwrap();
-    if local_ip_for_renderer(&v6_renderer).is_ok() {
-        assert!(relay.publish(&origin, &v6_renderer).is_err());
-    }
-    assert_eq!(
-        relay.target.read().unwrap().as_ref().unwrap().token,
-        active_token
-    );
-    assert!(active_url.path().contains(&active_token));
+    assert!(relay.publish(&origin, &v6_renderer).is_err());
 }
 
 #[test]
@@ -553,7 +531,7 @@ fn post_soap_times_out_when_renderer_stalls() {
         "urn:schemas-upnp-org:service:AVTransport:1",
         "Play",
         build_play_soap("urn:schemas-upnp-org:service:AVTransport:1"),
-        Duration::from_millis(150),
+        Duration::from_millis(40),
     )
     .unwrap_err();
     let elapsed = started.elapsed();

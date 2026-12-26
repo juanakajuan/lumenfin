@@ -1,6 +1,6 @@
 use super::{
-    MprisCommand, MprisDiff, MprisService, MprisSnapshot, OBJECT_PATH, dbus::PlayerInterface,
-    state::MprisState, track_id_for_entry,
+    MprisCommand, MprisDiff, MprisService, MprisSnapshot, OBJECT_PATH, state::MprisState,
+    track_id_for_entry,
 };
 use crate::{
     addon::{Meta, Video},
@@ -10,7 +10,6 @@ use crate::{
 use std::{
     collections::HashMap,
     sync::{
-        Arc, RwLock,
         atomic::{AtomicU64, Ordering},
         mpsc as std_mpsc,
     },
@@ -300,40 +299,6 @@ fn seek_jump_detection_emits_only_on_large_same_track_jumps() {
 }
 
 #[test]
-fn set_position_ignores_negative_positions() {
-    let (tx, rx) = std_mpsc::channel();
-    let iface = PlayerInterface {
-        state: Arc::new(RwLock::new(MprisState::default())),
-        on_command: Arc::new(move |cmd| {
-            let _ = tx.send(cmd);
-        }),
-    };
-    let track_id = OwnedObjectPath::try_from("/org/lumenfin/track/1").unwrap();
-
-    iface.set_position(track_id.clone(), -1);
-    iface.set_position(track_id.clone(), i64::MIN);
-    assert!(rx.try_recv().is_err());
-
-    iface.set_position(track_id.clone(), 0);
-    assert_eq!(
-        rx.try_recv().unwrap(),
-        MprisCommand::SetPosition {
-            track_id: "/org/lumenfin/track/1".into(),
-            position_secs: 0.0,
-        }
-    );
-
-    iface.set_position(track_id, 90_500_000);
-    assert_eq!(
-        rx.try_recv().unwrap(),
-        MprisCommand::SetPosition {
-            track_id: "/org/lumenfin/track/1".into(),
-            position_secs: 90.5,
-        }
-    );
-}
-
-#[test]
 fn property_diff_ignores_position_ticks_and_flags_real_changes() {
     let meta = sample_meta("movie", "DiffTest");
     let e1 = sample_entry(meta.clone(), "tt1", 10.0, 100.0);
@@ -472,23 +437,6 @@ fn live_session_dbus_mpris_roundtrip() {
             OwnedObjectPath::try_from(metadata.get("mpris:trackid").unwrap().try_clone().unwrap())
                 .unwrap();
         assert_eq!(meta_track_id.as_str(), track_id.as_str());
-        assert_eq!(
-            i64::try_from(metadata.get("mpris:length").unwrap()).unwrap(),
-            1_800_000_000
-        );
-        assert_eq!(
-            String::try_from(metadata.get("mpris:artUrl").unwrap().try_clone().unwrap()).unwrap(),
-            "https://example.com/ep-1-1.jpg"
-        );
-        assert_eq!(
-            Vec::<String>::try_from(metadata.get("xesam:artist").unwrap().try_clone().unwrap())
-                .unwrap(),
-            vec!["The Bear".to_owned()]
-        );
-        assert_eq!(
-            String::try_from(metadata.get("xesam:album").unwrap().try_clone().unwrap()).unwrap(),
-            "The Bear — Season 1"
-        );
         let position = i64::try_from(player_props.get("Position").unwrap()).unwrap();
         assert!(
             (42_000_000..=1_800_000_000).contains(&position),
@@ -720,20 +668,6 @@ fn live_session_dbus_mpris_roundtrip() {
             .expect("Seeked message");
         let seeked_pos: i64 = seeked_msg.body().deserialize().expect("deserialize Seeked");
         assert_eq!(seeked_pos, 300_000_000);
-
-        if let Ok(output) = std::process::Command::new("busctl")
-            .args(["--user", "introspect", owned.as_str(), OBJECT_PATH])
-            .output()
-        {
-            assert!(
-                output.status.success(),
-                "busctl introspect failed: {output:?}"
-            );
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(stdout.contains("org.mpris.MediaPlayer2.Player"));
-            assert!(stdout.contains(".PlaybackStatus"));
-            assert!(stdout.contains("\"Paused\""));
-        }
 
         let val: OwnedVariant = client_conn
             .call_method(

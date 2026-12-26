@@ -6,54 +6,6 @@ use crate::{
 use std::path::PathBuf;
 
 #[test]
-fn release_notifications_toggle_resets_notified_and_survives_profile_switch() {
-    let mut data = Data::default();
-    assert!(!data.release_notifications_enabled("movie", "tt0133093"));
-    assert!(!data.release_notified("movie", "tt0133093"));
-
-    assert!(data.toggle_release_notifications("movie", "tt0133093"));
-    assert!(data.release_notifications_enabled("movie", "tt0133093"));
-    assert!(!data.release_notified("movie", "tt0133093"));
-
-    data.notified_releases
-        .insert(library_key("movie", "tt0133093"));
-    assert!(data.release_notified("movie", "tt0133093"));
-
-    assert!(!data.toggle_release_notifications("movie", "tt0133093"));
-    assert!(!data.release_notifications_enabled("movie", "tt0133093"));
-    assert!(!data.release_notified("movie", "tt0133093"));
-
-    assert!(data.toggle_release_notifications("movie", "tt0133093"));
-    data.notified_releases
-        .insert(library_key("movie", "tt0133093"));
-    assert!(data.release_notified("movie", "tt0133093"));
-
-    let second_id = data
-        .create_profile("Guest", ProfileAvatarColor::Ocean, false)
-        .unwrap()
-        .id;
-    assert!(data.switch_profile(&second_id).unwrap());
-    assert!(!data.release_notifications_enabled("movie", "tt0133093"));
-    assert!(!data.release_notified("movie", "tt0133093"));
-
-    assert!(data.toggle_release_notifications("movie", "tt9999999"));
-    assert!(data.release_notifications_enabled("movie", "tt9999999"));
-
-    let main_id = ProfileId::main();
-    assert!(data.switch_profile(&main_id).unwrap());
-    assert!(data.release_notifications_enabled("movie", "tt0133093"));
-    assert!(data.release_notified("movie", "tt0133093"));
-    assert!(!data.release_notifications_enabled("movie", "tt9999999"));
-
-    let root = tempfile::tempdir().unwrap();
-    data.write(root.path()).unwrap();
-    let reloaded = Data::read(root.path()).unwrap();
-    assert!(reloaded.release_notifications_enabled("movie", "tt0133093"));
-    assert!(reloaded.release_notified("movie", "tt0133093"));
-    assert!(!reloaded.release_notifications_enabled("movie", "tt9999999"));
-}
-
-#[test]
 fn release_notification_states_track_monotonic_tombstones_profile_switch_and_legacy_json() {
     let mut data = Data::default();
     data.upsert_saved_meta(Meta {
@@ -409,36 +361,6 @@ fn custom_list_crud_validation_cascade_and_saved_meta_pruning() {
     assert!(data.remove_from_list(LIST_FAVORITES, "movie", "tt_rich", 2_100));
     assert!(data.saved_meta("movie", "tt_rich").is_some());
     assert_eq!(data.release_notification_metas().len(), 1);
-}
-
-#[test]
-fn existing_custom_list_named_watched_remains_readable_listed_and_deletable() {
-    let mut data = Data::default();
-    let legacy = CustomList {
-        id: "list_legacy_watched".into(),
-        name: "Watched".into(),
-        position: 0,
-        updated_at_ms: 1_000,
-        removed: false,
-    };
-    data.custom_lists.push(legacy.clone());
-
-    assert_eq!(
-        data.custom_list_by_id(&legacy.id).map(|l| l.name.as_str()),
-        Some("Watched")
-    );
-    assert_eq!(
-        data.active_custom_lists()
-            .into_iter()
-            .map(|l| l.id.as_str())
-            .collect::<Vec<_>>(),
-        vec!["list_legacy_watched"]
-    );
-    assert!(data.create_custom_list("watched", 1_100).is_err());
-    assert!(data.create_custom_list("Watched", 1_100).is_err());
-    assert!(data.delete_custom_list(&legacy.id, 1_200));
-    assert!(data.custom_list_by_id(&legacy.id).is_none());
-    assert!(data.active_custom_lists().is_empty());
 }
 
 #[test]

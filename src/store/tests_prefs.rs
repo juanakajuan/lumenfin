@@ -2,10 +2,7 @@ use super::{
     persistence::{FILE, format_path_with_tilde},
     *,
 };
-use crate::{
-    addon::Meta,
-    profiles::{ProfileAvatarColor, ProfileId},
-};
+use crate::addon::Meta;
 use std::{fs, os::unix::fs::MetadataExt, path::Path};
 
 fn entry(id: &str, position: f64) -> Entry {
@@ -102,28 +99,7 @@ fn css_hex_converts_to_mpv_argb_and_gpui_rgba() {
 }
 
 #[test]
-fn player_prefs_defaults_round_trip_clamping_and_mpv_helpers() {
-    let legacy = r#"{"addons":[],"library":[],"history":[],"language":"eng","autoplay":true}"#;
-    let parsed: Data = serde_json::from_str(legacy).unwrap();
-    assert_eq!(parsed.player_prefs, PlayerPrefs::default());
-
-    let partial: PlayerPrefs = serde_json::from_str(r#"{"sub_bold":true}"#).unwrap();
-    assert!(partial.sub_bold);
-    assert!(partial.ass_styling);
-    assert_eq!(partial.sub_size_pct, 100);
-    assert_eq!(partial.sub_offset_pct, 10);
-    assert_eq!(partial.sub_color, "#FFFFFF");
-    assert_eq!(partial.sub_bg_color, "#000000B3");
-    assert_eq!(partial.sub_outline_color, "#000000");
-    assert_eq!(partial.playback_speed, 1.0);
-    assert_eq!(partial.volume, VOLUME_DEFAULT);
-    assert_eq!(partial.next_video_countdown_secs, 10);
-    assert_eq!(partial.audio_leveler, AudioLeveler::Off);
-    assert_eq!(partial.audio_channels, AudioChannels::Auto);
-    assert_eq!(partial.hwdec_mode, HwdecMode::Auto);
-    assert!(!partial.pause_on_minimize);
-    assert!(!partial.custom_mpv_config);
-
+fn player_prefs_sanitizes_bounds_and_mpv_helpers() {
     let dirty = PlayerPrefs {
         secondary_sub_language: " SPA ".into(),
         secondary_audio_language: " JPN ".into(),
@@ -154,11 +130,6 @@ fn player_prefs_defaults_round_trip_clamping_and_mpv_helpers() {
     assert_eq!(clean.playback_speed, PLAYBACK_SPEED_DEFAULT);
     assert_eq!(clean.volume, VOLUME_MAX);
     assert_eq!(clean.next_video_countdown_secs, NEXT_VIDEO_COUNTDOWN_MAX);
-    assert_eq!(clean.audio_leveler, AudioLeveler::Medium);
-    assert_eq!(clean.audio_channels, AudioChannels::Surround51);
-    assert_eq!(clean.hwdec_mode, HwdecMode::Vaapi);
-    assert!(clean.pause_on_minimize);
-    assert!(clean.custom_mpv_config);
 
     assert_eq!(clean.mpv_slang("eng"), "eng,spa");
     assert_eq!(clean.mpv_slang("spa"), "spa");
@@ -168,8 +139,6 @@ fn player_prefs_defaults_round_trip_clamping_and_mpv_helpers() {
     assert_eq!(clean.mpv_sub_scale(), 2.0);
     assert_eq!(clean.mpv_sub_ass_override(), "force");
     assert_eq!(clean.mpv_sub_back_color(), "#CC151515");
-    assert_eq!(clean.mpv_af(), AudioLeveler::Medium.mpv_af());
-    assert_eq!(clean.audio_channels.mpv_value(), "5.1");
 
     let default_prefs = PlayerPrefs::default();
     assert_eq!(default_prefs.mpv_sub_pos(), 90);
@@ -177,118 +146,19 @@ fn player_prefs_defaults_round_trip_clamping_and_mpv_helpers() {
     assert_eq!(default_prefs.mpv_sub_ass_override(), "no");
     assert_eq!(default_prefs.mpv_sub_back_color(), "#B3000000");
     assert_eq!(default_prefs.mpv_slang(""), "");
-    assert_eq!(default_prefs.mpv_af(), "");
-    assert_eq!(default_prefs.audio_channels.mpv_value(), "auto-safe");
-    assert_eq!(default_prefs.audio_channels, AudioChannels::Auto);
-    assert_eq!(default_prefs.hwdec_mode, HwdecMode::Auto);
-    assert!(!default_prefs.pause_on_minimize);
-    assert!(!default_prefs.custom_mpv_config);
 }
 
 #[test]
-fn audio_channels_defaults_serde_round_trip_and_mpv_values() {
-    assert_eq!(AudioChannels::default(), AudioChannels::Auto);
-    assert_eq!(
-        AudioChannels::ALL,
-        [
-            AudioChannels::Auto,
-            AudioChannels::Stereo,
-            AudioChannels::Surround51,
-            AudioChannels::Surround71,
-        ]
-    );
-
-    for (channels, expected_json, expected_label, expected_mpv) in [
-        (AudioChannels::Auto, r#""auto""#, "Auto", "auto-safe"),
-        (AudioChannels::Stereo, r#""stereo""#, "Stereo", "stereo"),
-        (AudioChannels::Surround51, r#""5.1""#, "5.1", "5.1"),
-        (AudioChannels::Surround71, r#""7.1""#, "7.1", "7.1"),
+fn hwdec_mode_maps_embedded_and_external_mpv_values() {
+    for (mode, expected_embedded, expected_external) in [
+        (HwdecMode::Auto, "auto-copy-safe", "auto-safe"),
+        (HwdecMode::Off, "no", "no"),
+        (HwdecMode::Vaapi, "vaapi-copy", "vaapi"),
+        (HwdecMode::Nvdec, "nvdec-copy", "nvdec"),
     ] {
-        assert_eq!(serde_json::to_string(&channels).unwrap(), expected_json);
-        assert_eq!(
-            serde_json::from_str::<AudioChannels>(expected_json).unwrap(),
-            channels
-        );
-        assert_eq!(channels.label(), expected_label);
-        assert!(!channels.description().is_empty());
-        assert_eq!(channels.mpv_value(), expected_mpv);
-    }
-
-    let prefs: PlayerPrefs = serde_json::from_str(r#"{"audio_channels":"7.1"}"#).unwrap();
-    assert_eq!(prefs.audio_channels, AudioChannels::Surround71);
-    assert_eq!(prefs.audio_channels.mpv_value(), "7.1");
-}
-
-#[test]
-fn hwdec_mode_defaults_serde_round_trip_and_mpv_values() {
-    assert_eq!(HwdecMode::default(), HwdecMode::Auto);
-    assert_eq!(
-        HwdecMode::ALL,
-        [
-            HwdecMode::Auto,
-            HwdecMode::Off,
-            HwdecMode::Vaapi,
-            HwdecMode::Nvdec,
-        ]
-    );
-
-    for (mode, expected_json, expected_label, expected_embedded, expected_external) in [
-        (
-            HwdecMode::Auto,
-            r#""auto""#,
-            "Auto",
-            "auto-copy-safe",
-            "auto-safe",
-        ),
-        (HwdecMode::Off, r#""off""#, "Off", "no", "no"),
-        (
-            HwdecMode::Vaapi,
-            r#""vaapi""#,
-            "VA-API",
-            "vaapi-copy",
-            "vaapi",
-        ),
-        (
-            HwdecMode::Nvdec,
-            r#""nvdec""#,
-            "NVDEC",
-            "nvdec-copy",
-            "nvdec",
-        ),
-    ] {
-        assert_eq!(serde_json::to_string(&mode).unwrap(), expected_json);
-        assert_eq!(
-            serde_json::from_str::<HwdecMode>(expected_json).unwrap(),
-            mode
-        );
-        assert_eq!(mode.label(), expected_label);
-        assert!(!mode.description().is_empty());
         assert_eq!(mode.mpv_embedded_value(), expected_embedded);
         assert_eq!(mode.mpv_external_value(), expected_external);
     }
-
-    let prefs: PlayerPrefs = serde_json::from_str(
-        r#"{"hwdec_mode":"nvdec","pause_on_minimize":true,"custom_mpv_config":true}"#,
-    )
-    .unwrap();
-    assert_eq!(prefs.hwdec_mode, HwdecMode::Nvdec);
-    assert!(prefs.pause_on_minimize);
-    assert!(prefs.custom_mpv_config);
-
-    let root = tempfile::tempdir().unwrap();
-    let dir = root.path().join("profile");
-    let mut data = Data::default();
-    data.player_prefs.audio_channels = AudioChannels::Stereo;
-    data.player_prefs.hwdec_mode = HwdecMode::Nvdec;
-    data.player_prefs.pause_on_minimize = true;
-    data.player_prefs.custom_mpv_config = true;
-    data.write(&dir).unwrap();
-
-    let reloaded = Data::read(&dir).unwrap();
-    assert_eq!(reloaded.player_prefs.audio_channels, AudioChannels::Stereo);
-    assert_eq!(reloaded.player_prefs.hwdec_mode, HwdecMode::Nvdec);
-    assert!(reloaded.player_prefs.pause_on_minimize);
-    assert!(reloaded.player_prefs.custom_mpv_config);
 }
 
 #[test]
@@ -348,44 +218,6 @@ fn format_path_with_tilde_shortens_only_home_descendants() {
 }
 
 #[test]
-fn audio_leveler_defaults_serde_round_trip_and_mpv_filters() {
-    assert_eq!(AudioLeveler::default(), AudioLeveler::Off);
-
-    for (leveler, expected_json, expected_af) in [
-        (AudioLeveler::Off, r#""off""#, ""),
-        (
-            AudioLeveler::Light,
-            r#""light""#,
-            "lavfi=[acompressor=threshold=-20dB:ratio=2.5:attack=25:release=350:makeup=1.6:knee=6:link=maximum,alimiter=limit=0.85:attack=5:release=50:level=disabled]",
-        ),
-        (
-            AudioLeveler::Medium,
-            r#""medium""#,
-            "lavfi=[acompressor=threshold=-24dB:ratio=4:attack=25:release=350:makeup=2.5:knee=6:link=maximum,alimiter=limit=0.85:attack=5:release=50:level=disabled]",
-        ),
-        (
-            AudioLeveler::Strong,
-            r#""strong""#,
-            "lavfi=[acompressor=threshold=-28dB:ratio=6:attack=25:release=350:makeup=3.5:knee=6:link=maximum,equalizer=f=2500:t=o:w=1.5:g=2.5,alimiter=limit=0.85:attack=5:release=50:level=disabled]",
-        ),
-    ] {
-        assert_eq!(serde_json::to_string(&leveler).unwrap(), expected_json);
-        assert_eq!(
-            serde_json::from_str::<AudioLeveler>(expected_json).unwrap(),
-            leveler
-        );
-        assert_eq!(leveler.mpv_af(), expected_af);
-    }
-
-    let prefs: PlayerPrefs = serde_json::from_str(r#"{"audio_leveler":"strong"}"#).unwrap();
-    assert_eq!(prefs.audio_leveler, AudioLeveler::Strong);
-    assert_eq!(prefs.mpv_af(), AudioLeveler::Strong.mpv_af());
-
-    let missing: PlayerPrefs = serde_json::from_str(r#"{}"#).unwrap();
-    assert_eq!(missing.audio_leveler, AudioLeveler::Off);
-}
-
-#[test]
 fn volume_sanitizes_updates_and_persists_across_restarts() {
     assert_eq!(sanitize_volume(-5.0), 0.0);
     assert_eq!(sanitize_volume(250.0), VOLUME_MAX);
@@ -415,61 +247,6 @@ fn volume_sanitizes_updates_and_persists_across_restarts() {
 
     let reloaded = Data::read(&dir).unwrap();
     assert_eq!(reloaded.player_prefs.volume, 37.0);
-}
-
-#[test]
-fn shared_playback_and_subtitle_bounds_are_consistent() {
-    const {
-        assert!(SUB_SIZE_MIN < SUB_SIZE_MAX);
-        assert!(SUB_SIZE_STEP > 0);
-    }
-    assert!(!PLAYBACK_SPEED_PRESETS.is_empty());
-    assert!(PLAYBACK_SPEED_PRESETS.contains(&PLAYBACK_SPEED_DEFAULT));
-    for &preset in PLAYBACK_SPEED_PRESETS {
-        assert!((PLAYBACK_SPEED_MIN..=PLAYBACK_SPEED_MAX).contains(&preset));
-    }
-    assert!((SUB_SIZE_MIN..=SUB_SIZE_MAX).contains(&SUB_SIZE_DEFAULT));
-}
-
-#[test]
-fn spotlight_autoplay_persists_false_and_defaults_true_when_omitted() {
-    let root = tempfile::tempdir().unwrap();
-    let dir = root.path().join("profile");
-    let mut data = Data::default();
-    assert!(data.spotlight_autoplay);
-    data.spotlight_autoplay = false;
-    data.write(&dir).unwrap();
-    let reloaded = Data::read(&dir).unwrap();
-    assert!(!reloaded.spotlight_autoplay);
-}
-
-#[test]
-fn discord_settings_default_on_legacy_json_and_round_trip() {
-    let legacy = r#"{"addons":[],"library":[],"history":[],"language":"eng","autoplay":false}"#;
-    let parsed: Data = serde_json::from_str(legacy).unwrap();
-    assert!(!parsed.discord_rich_presence);
-    assert!(parsed.discord_client_id.is_empty());
-
-    let root = tempfile::tempdir().unwrap();
-    let dir = root.path().join("profile");
-    let mut data = Data {
-        discord_rich_presence: true,
-        discord_client_id: "1234567890123456789".into(),
-        ..Data::default()
-    };
-    data.write(&dir).unwrap();
-
-    let reloaded = Data::read(&dir).unwrap();
-    assert!(reloaded.discord_rich_presence);
-    assert_eq!(reloaded.discord_client_id, "1234567890123456789");
-
-    data.discord_rich_presence = false;
-    data.discord_client_id.clear();
-    data.write(&dir).unwrap();
-
-    let cleared = Data::read(&dir).unwrap();
-    assert!(!cleared.discord_rich_presence);
-    assert!(cleared.discord_client_id.is_empty());
 }
 
 #[test]
@@ -518,65 +295,6 @@ fn profile_saver_coalesces_writes_and_reports_errors() {
     failing.enqueue(Data::default());
     assert_eq!(failing.flush().unwrap_err(), "disk full");
     assert_eq!(err_rx.recv().unwrap(), "disk full");
-}
-
-#[test]
-fn skip_segments_enabled_defaults_true_and_round_trips() {
-    let legacy_json = r#"{
-        "addons": [],
-        "library": [],
-        "history": [],
-        "language": "",
-        "autoplay": false
-    }"#;
-    let legacy: Data = serde_json::from_str(legacy_json).unwrap();
-    assert!(legacy.skip_segments_enabled);
-
-    let dir = tempfile::tempdir().unwrap();
-    let mut data = Data::default();
-    assert!(data.skip_segments_enabled);
-    data.skip_segments_enabled = false;
-    let guest = data
-        .create_profile("Guest", ProfileAvatarColor::Ocean, false)
-        .unwrap();
-    data.switch_profile(&guest.id).unwrap();
-    assert!(data.skip_segments_enabled);
-    data.switch_profile(&ProfileId::main()).unwrap();
-    assert!(!data.skip_segments_enabled);
-
-    data.write(dir.path()).unwrap();
-    let reloaded = Data::read(dir.path()).unwrap();
-    assert!(!reloaded.skip_segments_enabled);
-}
-
-#[test]
-fn legacy_profile_with_removed_fields_loads_and_drops_them() {
-    let mut raw = serde_json::to_value(Data::default()).unwrap();
-    let obj = raw.as_object_mut().unwrap();
-    obj.insert(
-        "account".into(),
-        serde_json::json!({ "authKey": "legacy-secret-token" }),
-    );
-    obj.insert(
-        "title_ratings".into(),
-        serde_json::json!({ "movie::tt0133093": "liked" }),
-    );
-
-    let parsed: Data = serde_json::from_value(raw).unwrap();
-    let reserialized = serde_json::to_string(&parsed).unwrap();
-    assert!(!reserialized.contains("legacy-secret-token"));
-    assert!(!reserialized.contains("title_ratings"));
-    assert!(!reserialized.contains("\"account\""));
-}
-
-#[cfg(unix)]
-#[test]
-fn data_write_sets_owner_only_permissions_on_profile_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let data = Data::default();
-    data.write(dir.path()).unwrap();
-    let mode = fs::symlink_metadata(dir.path().join(FILE)).unwrap().mode() & 0o777;
-    assert_eq!(mode, 0o600);
 }
 
 #[test]

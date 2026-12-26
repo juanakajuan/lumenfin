@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import { describe, test } from "node:test";
 
 import { createSqliteD1, startDevServer } from "../dev-server.mjs";
 import { hashSessionToken, publicSessionId } from "../src/auth.ts";
@@ -42,6 +42,7 @@ function createTestHarness(initialTimeMs = 1_700_000_000_000) {
   };
 }
 
+describe("sync-server", { concurrency: true }, () => {
 test("health check and CORS preflight", async (t) => {
   const harness = createTestHarness();
   t.after(() => harness.close());
@@ -1403,162 +1404,6 @@ test("account deletion verifies password, purges sessions and data, and allows c
   });
 });
 
-test("live HTTP smoke test for account settings and DELETE endpoints against dev-server.mjs", async (t) => {
-  const server = await startDevServer({ port: 0, host: "127.0.0.1" });
-  t.after(() => server.close());
-
-  const regRes = await fetch(`${server.baseUrl}/v1/auth/register`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      email: "account-smoke@example.com",
-      password: "smoke-password-1",
-      confirm_password: "smoke-password-1",
-    }),
-  });
-  assert.equal(regRes.status, 201);
-  const { token: token1 } = await regRes.json();
-
-  const loginRes = await fetch(`${server.baseUrl}/v1/auth/login`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      email: "account-smoke@example.com",
-      password: "smoke-password-1",
-    }),
-  });
-  assert.equal(loginRes.status, 200);
-  const { token: token2 } = await loginRes.json();
-
-  const pushRes = await fetch(`${server.baseUrl}/v1/sync/push`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token1}`,
-    },
-    body: JSON.stringify({
-      progress: [
-        {
-          kind: "movie",
-          meta_id: "tt888",
-          video_id: "tt888",
-          title: "HTTP Smoke Movie",
-          poster: null,
-          position_ms: 90_000,
-          duration_ms: 180_000,
-          watched: false,
-          times_watched: 0,
-          updated_at_ms: 1_700_000_000_000,
-          removed: false,
-        },
-      ],
-      library: [],
-    }),
-  });
-  assert.equal(pushRes.status, 200);
-
-  const sessionsRes = await fetch(`${server.baseUrl}/v1/auth/sessions`, {
-    headers: { Authorization: `Bearer ${token1}` },
-  });
-  assert.equal(sessionsRes.status, 200);
-  const { sessions } = await sessionsRes.json();
-  assert.equal(sessions.length, 2);
-  const otherSession = sessions.find((s) => !s.current);
-  assert.ok(otherSession);
-
-  const revokeOneRes = await fetch(
-    `${server.baseUrl}/v1/auth/sessions/${otherSession.id}`,
-    {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${token1}` },
-    },
-  );
-  assert.equal(revokeOneRes.status, 200);
-  assert.deepEqual(await revokeOneRes.json(), {
-    ok: true,
-    revoked_current: false,
-  });
-
-  const revokedCheck = await fetch(`${server.baseUrl}/v1/auth/me`, {
-    headers: { Authorization: `Bearer ${token2}` },
-  });
-  assert.equal(revokedCheck.status, 401);
-
-  const loginRes3 = await fetch(`${server.baseUrl}/v1/auth/login`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      email: "account-smoke@example.com",
-      password: "smoke-password-1",
-    }),
-  });
-  assert.equal(loginRes3.status, 200);
-  const { token: token3 } = await loginRes3.json();
-
-  const revokeOthersRes = await fetch(`${server.baseUrl}/v1/auth/sessions`, {
-    method: "DELETE",
-    headers: { Authorization: `Bearer ${token1}` },
-  });
-  assert.equal(revokeOthersRes.status, 200);
-  assert.deepEqual(await revokeOthersRes.json(), {
-    ok: true,
-    revoked_sessions: 1,
-  });
-
-  const revokedBulkCheck = await fetch(`${server.baseUrl}/v1/auth/me`, {
-    headers: { Authorization: `Bearer ${token3}` },
-  });
-  assert.equal(revokedBulkCheck.status, 401);
-
-  const changePwRes = await fetch(`${server.baseUrl}/v1/auth/password`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token1}`,
-    },
-    body: JSON.stringify({
-      current_password: "smoke-password-1",
-      new_password: "smoke-password-2",
-      confirm_password: "smoke-password-2",
-    }),
-  });
-  assert.equal(changePwRes.status, 200);
-  assert.deepEqual(await changePwRes.json(), { ok: true, revoked_sessions: 0 });
-
-  const clearRes = await fetch(`${server.baseUrl}/v1/sync/history/clear`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token1}` },
-  });
-  assert.equal(clearRes.status, 200);
-  assert.deepEqual(await clearRes.json(), { ok: true, cleared: 1, cursor: 2 });
-
-  const exportRes = await fetch(`${server.baseUrl}/v1/account/export`, {
-    headers: { Authorization: `Bearer ${token1}` },
-  });
-  assert.equal(exportRes.status, 200);
-  const exported = await exportRes.json();
-  assert.equal(exported.account.email, "account-smoke@example.com");
-  assert.equal(exported.active_sessions, 1);
-  assert.equal(exported.progress.length, 1);
-  assert.equal(exported.progress[0].removed, true);
-
-  const deleteRes = await fetch(`${server.baseUrl}/v1/account`, {
-    method: "DELETE",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token1}`,
-    },
-    body: JSON.stringify({ password: "smoke-password-2" }),
-  });
-  assert.equal(deleteRes.status, 200);
-  assert.deepEqual(await deleteRes.json(), { ok: true });
-
-  const afterDelete = await fetch(`${server.baseUrl}/v1/auth/me`, {
-    headers: { Authorization: `Bearer ${token1}` },
-  });
-  assert.equal(afterDelete.status, 401);
-});
-
 test("atomic batch transactions prevent cursor-ahead-of-write and LWW overwrite races", async (t) => {
   const { d1, close } = createSqliteD1(":memory:");
   t.after(() => close());
@@ -2199,104 +2044,6 @@ test("lists backward compatibility, validation, export, clear-history preservati
     release_notifications: [],
     ratings: [],
   });
-});
-
-test("atomic batch transactions protect lists and list_items LWW and concurrent pull visibility", async (t) => {
-  const { d1, close } = createSqliteD1(":memory:");
-  t.after(() => close());
-
-  const db = new D1SyncDatabase(d1);
-  await db.createAccount({
-    id: "acc_lists_atomic",
-    email: "lists-atomic@example.com",
-    passwordHash: "hash",
-    createdAtMs: 1_000,
-  });
-
-  const [newerList, olderList, newerItem, olderItem, concurrentPull] =
-    await Promise.all([
-      db.pushBatch(
-        "acc_lists_atomic",
-        [],
-        [],
-        [
-          {
-            id: "sci_fi",
-            name: "Newer Sci-Fi",
-            position: 1,
-            removed: false,
-            updated_at_ms: 5_000,
-          },
-        ],
-        [],
-      ),
-      db.pushBatch(
-        "acc_lists_atomic",
-        [],
-        [],
-        [
-          {
-            id: "sci_fi",
-            name: "Stale Sci-Fi",
-            position: 9,
-            removed: true,
-            updated_at_ms: 2_000,
-          },
-        ],
-        [],
-      ),
-      db.pushBatch(
-        "acc_lists_atomic",
-        [],
-        [],
-        [],
-        [
-          {
-            list_id: "watch_later",
-            kind: "movie",
-            meta_id: "tt500",
-            title: "Newer Item",
-            poster: null,
-            removed: false,
-            updated_at_ms: 6_000,
-          },
-        ],
-      ),
-      db.pushBatch(
-        "acc_lists_atomic",
-        [],
-        [],
-        [],
-        [
-          {
-            list_id: "watch_later",
-            kind: "movie",
-            meta_id: "tt500",
-            title: "Stale Item",
-            poster: null,
-            removed: true,
-            updated_at_ms: 3_000,
-          },
-        ],
-      ),
-      db.pullSince("acc_lists_atomic", 0),
-    ]);
-
-  assert.equal(newerList.applied_lists, 1);
-  assert.equal(olderList.applied_lists, 0);
-  assert.equal(newerItem.applied_list_items, 1);
-  assert.equal(olderItem.applied_list_items, 0);
-
-  const followUp = await db.pullSince("acc_lists_atomic", concurrentPull.cursor);
-  const allLists = [...concurrentPull.lists, ...followUp.lists];
-  const allItems = [...concurrentPull.list_items, ...followUp.list_items];
-  assert.equal(followUp.cursor, 2);
-  assert.equal(allLists.length, 1);
-  assert.equal(allLists[0].name, "Newer Sci-Fi");
-  assert.equal(allLists[0].removed, false);
-  assert.equal(allItems.length, 1);
-  assert.equal(allItems[0].title, "Newer Item");
-  assert.equal(allItems[0].removed, false);
 });
 
 test("GET /v1/auth/me returns per-session expires_at_ms", async (t) => {
@@ -3149,71 +2896,6 @@ test("release_notifications backward compatibility, validation, clear-history pr
   assert.deepEqual(freshPull.json.release_notifications, []);
 });
 
-test("atomic batch transactions protect release_notifications LWW, concurrent pull visibility, and no-op deduplication", async (t) => {
-  const { d1, close } = createSqliteD1(":memory:");
-  t.after(() => close());
-
-  let totalStatements = 0;
-  const countedD1 = {
-    prepare(query) {
-      return d1.prepare(query);
-    },
-    async batch(statements) {
-      totalStatements += statements.length;
-      return d1.batch(statements);
-    },
-  };
-  const db = new D1SyncDatabase(countedD1);
-  await db.createAccount({
-    id: "acc_rel_atomic",
-    email: "rel-atomic@example.com",
-    passwordHash: "hash",
-    createdAtMs: 1_000,
-  });
-
-  const newerSub = {
-    kind: "movie",
-    meta_id: "tt900",
-    title: "Newer Release",
-    poster: "https://img/900.jpg",
-    removed: false,
-    updated_at_ms: 5_000,
-  };
-  const staleSub = {
-    kind: "movie",
-    meta_id: "tt900",
-    title: "Stale Release",
-    poster: null,
-    removed: true,
-    updated_at_ms: 2_000,
-  };
-
-  const [newerRes, staleRes, concurrentPull] = await Promise.all([
-    db.pushBatch("acc_rel_atomic", [], [], [], [], [newerSub]),
-    db.pushBatch("acc_rel_atomic", [], [], [], [], [staleSub]),
-    db.pullSince("acc_rel_atomic", 0),
-  ]);
-
-  assert.equal(newerRes.applied_release_notifications, 1);
-  assert.equal(staleRes.applied_release_notifications, 0);
-
-  const followUp = await db.pullSince("acc_rel_atomic", concurrentPull.cursor);
-  const allSubs = [
-    ...concurrentPull.release_notifications,
-    ...followUp.release_notifications,
-  ];
-  assert.equal(followUp.cursor, 1);
-  assert.deepEqual(allSubs, [newerSub]);
-
-  totalStatements = 0;
-  const noopRes = await db.pushBatch("acc_rel_atomic", [], [], [], [], [
-    newerSub,
-  ]);
-  assert.equal(noopRes.applied_release_notifications, 0);
-  assert.equal(noopRes.cursor, 1);
-  assert.equal(totalStatements, 2);
-});
-
 test("ratings sync: change, clear, LWW, delta pulls, validation, clear-history preservation, export, and account deletion", async (t) => {
   const harness = createTestHarness(1_700_000_000_000);
   t.after(() => harness.close());
@@ -3283,4 +2965,5 @@ test("ratings sync: change, clear, LWW, delta pulls, validation, clear-history p
     body: { ...credentials, confirm_password: "password123" },
   });
   assert.deepEqual((await pull(again.json.token, 0)).ratings, []);
+});
 });

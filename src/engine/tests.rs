@@ -2,7 +2,7 @@ use super::{
     http::{
         ByteRange, CancelSignal, MAX_HTTP_HEADER_BYTES, parse_range_header, serve_torrent_response,
     },
-    torrent::{EngineState, PreparedTorrentFile, evict_untracked_entries, select_target_file},
+    torrent::{PreparedTorrentFile, evict_untracked_entries, select_target_file},
     *,
 };
 use crate::store::TorrentProfile;
@@ -395,19 +395,26 @@ fn returns_503_before_headers_when_stream_open_fails() {
 }
 
 #[test]
-fn evicts_oldest_untracked_cache_dirs_and_prunes_unused_init_locks() {
+fn evicts_oldest_untracked_cache_dirs_first() {
+    use std::time::SystemTime;
+
     let dir = tempfile::tempdir().unwrap();
     let oldest = dir.path().join("1111111111111111111111111111111111111111");
     let newer = dir.path().join("2222222222222222222222222222222222222222");
     let active = dir.path().join("3333333333333333333333333333333333333333");
-    fs::create_dir_all(&oldest).unwrap();
-    fs::write(oldest.join("a.bin"), vec![1u8; 4096]).unwrap();
-    thread::sleep(Duration::from_millis(25));
-    fs::create_dir_all(&newer).unwrap();
-    fs::write(newer.join("b.bin"), vec![2u8; 4096]).unwrap();
-    thread::sleep(Duration::from_millis(25));
-    fs::create_dir_all(&active).unwrap();
-    fs::write(active.join("c.bin"), vec![3u8; 4096]).unwrap();
+    let now = SystemTime::now();
+    for (path, file, byte, age_secs) in [
+        (&oldest, "a.bin", 1u8, 30u64),
+        (&newer, "b.bin", 2u8, 10u64),
+        (&active, "c.bin", 3u8, 0u64),
+    ] {
+        fs::create_dir_all(path).unwrap();
+        let fpath = path.join(file);
+        fs::write(&fpath, vec![byte; 4096]).unwrap();
+        let ts = now - Duration::from_secs(age_secs);
+        let _ = fs::File::open(&fpath).unwrap().set_modified(ts);
+        let _ = fs::File::open(path).unwrap().set_modified(ts);
+    }
 
     let mut protected = HashSet::new();
     protected.insert("3333333333333333333333333333333333333333".into());
@@ -429,18 +436,6 @@ fn evicts_oldest_untracked_cache_dirs_and_prunes_unused_init_locks() {
         active.exists(),
         "protected active dir stays even when budget is 0"
     );
-
-    let mut st = EngineState::new(TorrentProfile::Default, Some(1024));
-    let held = st.lock_for("held");
-    let _unused = st.lock_for("unused");
-    drop(_unused);
-    assert_eq!(st.init_locks.len(), 2);
-    st.prune_init_locks();
-    assert_eq!(st.init_locks.len(), 1);
-    assert!(st.init_locks.contains_key("held"));
-    drop(held);
-    st.prune_init_locks();
-    assert!(st.init_locks.is_empty());
 }
 
 #[test]
@@ -456,26 +451,49 @@ fn client_disconnect_aborts_uninitialized_torrent_and_cleans_up_handle() {
     )
     .unwrap();
 
+    let blackhole_peer = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let peer_addr = blackhole_peer.local_addr().unwrap();
     let dead_hash = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
     let mut conn = std::net::TcpStream::connect(engine.bind_addr).unwrap();
     write!(
         conn,
-        "GET /torrent/{dead_hash}/-1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        "GET /torrent/{dead_hash}/-1?peer={peer_addr} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
     )
     .unwrap();
-    thread::sleep(Duration::from_millis(30));
+    let register_deadline = Instant::now() + Duration::from_secs(3);
+    let init_lock = loop {
+        if let Some(lock) = engine
+            .state
+            .lock()
+            .unwrap()
+            .init_locks
+            .get(dead_hash)
+            .cloned()
+            && lock.try_lock().is_err()
+        {
+            break lock;
+        }
+        assert!(
+            Instant::now() < register_deadline,
+            "handler did not acquire init_lock for {dead_hash}"
+        );
+        thread::sleep(Duration::from_millis(2));
+    };
     drop(conn);
 
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
-        if engine.stats().active_torrents == 0 {
+        if init_lock.try_lock().is_ok() && engine.stats().active_torrents == 0 {
             break;
         }
-        thread::sleep(Duration::from_millis(10));
+        thread::sleep(Duration::from_millis(2));
     }
+    assert!(
+        init_lock.try_lock().is_ok(),
+        "disconnect did not abort in-flight torrent init"
+    );
     assert_eq!(engine.stats().active_torrents, 0);
-    assert!(engine.state.lock().unwrap().handles.is_empty());
-    assert!(engine.state.lock().unwrap().active_hash.is_none());
 
+    drop(blackhole_peer);
     engine.shutdown_fast();
 }

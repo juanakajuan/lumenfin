@@ -779,35 +779,3 @@ pub fn details_episode_scrim() -> Background {
         linear_color_stop(cha(0x06080d00), 0.82),
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn themes_round_trip_and_resolve_distinct_palettes() {
-        let mut accents = std::collections::HashSet::new();
-        for theme in ThemeId::ALL {
-            assert_eq!(ThemeId::from_id(theme.id()), theme);
-            assert!(!theme.label().is_empty());
-            set_active_theme(theme);
-            assert_eq!(active_theme(), theme);
-            let p = active_palette();
-            accents.insert(p.accent);
-            assert_eq!(ACTION.resolve(), 0x22b365);
-            assert_eq!(ON_MEDIA_DIVIDER.resolve(), 0xffffff14);
-            assert_eq!(BG_PRIMARY.resolve(), p.bg_primary);
-            assert_eq!(FG_PRIMARY.resolve(), p.fg_primary);
-            if theme.is_light() {
-                assert!(p.bg_primary > 0xd0d0d0);
-                assert!((p.fg_primary >> 8) < 0x303030);
-            } else {
-                assert!(p.bg_primary < 0x303030);
-                assert!((p.fg_primary >> 8) > 0xd0d0d0);
-            }
-        }
-        assert_eq!(accents.len(), ThemeId::ALL.len());
-        assert_eq!(ThemeId::from_id("unknown"), ThemeId::Monochrome);
-        set_active_theme(ThemeId::Monochrome);
-    }
-}

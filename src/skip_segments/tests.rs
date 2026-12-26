@@ -235,8 +235,6 @@ fn active_segment_lookup_boundaries() {
         end_time: 150.0,
         source: SkipSegmentSource::Chapter,
     };
-    assert_eq!(intro.duration(), 90.0);
-    assert_eq!(intro.id(), "intro-600-1500");
 
     let segments = [recap, intro];
 

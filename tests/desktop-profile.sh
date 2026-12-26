@@ -1,28 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
 control=.agents/skills/verify/scripts/control-lumenfin
+evidence=$(mktemp -d)
 export LUMENFIN_VERIFY_RUN="profile-$$-$RANDOM"
-"$control" launch --run-id "$LUMENFIN_VERIFY_RUN" "$@"
-trap '"$control" cleanup' EXIT
+"$control" launch --run-id "$LUMENFIN_VERIFY_RUN" --evidence-dir "$evidence" "$@"
+trap '"$control" cleanup; rm -rf "$evidence"' EXIT
 "$control" batch <<'BATCH'
 doctor
-key --wait 0.15 ctrl+k
-type --wait 0.15 matrx
-key --wait 0.1 Left
-type --wait 0.15 i
+key --wait 0.05 ctrl+k
+type --wait 0.05 matrx
+key --wait 0.05 Left
+type --wait 0.05 i
 wait-request --path-contains /stremio/fixture/catalog/movie/verify-top/search=matrix.json --status 200
-key --wait 0.15 Return
+key --wait 0.05 Return
 wait-profile --check search-saved
-key --wait 0.15 Escape
-key --wait 0.15 6
-click --wait 0.2 860 650
+key --wait 0.05 Escape
+key --wait 0.05 6
+click --wait 0.05 860 650
 wait-profile --check standard-nav
-key --wait 0.15 ctrl+equal ctrl+equal
+key --wait 0.05 ctrl+equal ctrl+equal
 wait-profile --check zoom-120
 relaunch
 wait-profile --check zoom-120
 wait-profile --check standard-nav
-key --wait 0.15 ctrl+0
+key --wait 0.05 ctrl+0
 wait-profile --check zoom-reset
 wait-profile --check addon-removed
 BATCH

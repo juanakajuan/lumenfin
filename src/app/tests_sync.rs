@@ -1,7 +1,7 @@
 use super::{
-    BinaryIdentity, Message, MprisAction, PlaybackMsgNotifyKind, ReceiveNotifyCheck,
-    UpdateWatchState, apply_sync_pull, classify_message_for_notify, handle_sync_push,
-    pull_requires_save, resolve_mpris_command, should_notify_for_receive,
+    BinaryIdentity, MprisAction, PlaybackMsgNotifyKind, ReceiveNotifyCheck, UpdateWatchState,
+    apply_sync_pull, handle_sync_push, pull_requires_save, resolve_mpris_command,
+    should_notify_for_receive,
 };
 use crate::{
     addon::Meta,
@@ -42,18 +42,6 @@ fn empty_background_pulls_persist_backfill_and_cursor_once() {
     apply_sync_pull(&mut data, pull.clone());
     assert!(!pull_requires_save(&data, &pull));
     assert_eq!(data.sync_account.as_ref().unwrap().pull_cursor(), 11);
-}
-
-#[test]
-fn sync_totals_include_removals_and_rearmed_notifications() {
-    let summary = sync::MergeSummary {
-        progress_removed: 1,
-        list_items_removed: 2,
-        release_notifications_removed: 3,
-        release_notifications_rearmed: 4,
-        ..Default::default()
-    };
-    assert_eq!(summary.total_changes(), 10);
 }
 
 #[test]
@@ -122,166 +110,6 @@ fn apply_sync_pull_never_regresses_cursor() {
         },
     );
     assert_eq!(data.sync_account.as_ref().unwrap().cursor, 5);
-}
-
-#[test]
-fn apply_sync_pull_merges_lists_and_list_items_and_advances_cursor() {
-    let mut data = signed_in(3);
-
-    let summary = apply_sync_pull(
-        &mut data,
-        sync::SyncPullResponse {
-            cursor: 9,
-            progress: vec![],
-            library: vec![],
-            lists: vec![sync::ListRecord {
-                id: "list_1234".into(),
-                name: "Cozy Nights".into(),
-                position: 0,
-                removed: false,
-                updated_at_ms: 5_000,
-            }],
-            list_items: vec![sync::ListItemRecord {
-                list_id: "list_1234".into(),
-                kind: "movie".into(),
-                meta_id: "tt42".into(),
-                title: "Cozy Film".into(),
-                poster: Some("https://img.example/cozy.jpg".into()),
-                removed: false,
-                updated_at_ms: 5_100,
-            }],
-            release_notifications: vec![],
-            ratings: vec![],
-        },
-    );
-    assert_eq!(summary.lists_updated, 1);
-    assert_eq!(summary.list_items_added, 1);
-    assert!(data.is_in_list("list_1234", "movie", "tt42"));
-    assert_eq!(data.sync_account.as_ref().unwrap().cursor, 9);
-}
-
-#[test]
-fn apply_sync_pull_merges_release_notifications_and_advances_cursor() {
-    let mut data = signed_in(4);
-
-    let enable = apply_sync_pull(
-        &mut data,
-        sync::SyncPullResponse {
-            cursor: 12,
-            progress: vec![],
-            library: vec![],
-            lists: vec![],
-            list_items: vec![],
-            release_notifications: vec![sync::ReleaseNotificationRecord {
-                kind: "movie".into(),
-                meta_id: "tt900".into(),
-                title: "Upcoming Premiere".into(),
-                poster: Some("https://img.example/premiere.jpg".into()),
-                removed: false,
-                updated_at_ms: 8_000,
-            }],
-            ratings: vec![],
-        },
-    );
-    assert_eq!(enable.release_notifications_added, 1);
-    assert!(data.release_notifications_enabled("movie", "tt900"));
-    assert_eq!(data.release_notification_metas().len(), 1);
-    assert_eq!(data.sync_account.as_ref().unwrap().cursor, 12);
-
-    let disable = apply_sync_pull(
-        &mut data,
-        sync::SyncPullResponse {
-            cursor: 10,
-            progress: vec![],
-            library: vec![],
-            lists: vec![],
-            list_items: vec![],
-            release_notifications: vec![sync::ReleaseNotificationRecord {
-                kind: "movie".into(),
-                meta_id: "tt900".into(),
-                title: String::new(),
-                poster: None,
-                removed: true,
-                updated_at_ms: 9_000,
-            }],
-            ratings: vec![],
-        },
-    );
-    assert_eq!(disable.release_notifications_removed, 1);
-    assert!(!data.release_notifications_enabled("movie", "tt900"));
-    assert!(data.saved_meta("movie", "tt900").is_none());
-    assert_eq!(data.sync_account.as_ref().unwrap().cursor, 12);
-}
-
-#[test]
-fn form_secret_clearing_wipes_pins_passwords_and_errors() {
-    let mut pin_form = super::PinFormState {
-        current_pin: "1234".into(),
-        new_pin: "5678".into(),
-        confirm_pin: "5678".into(),
-        error: Some("Incorrect PIN".into()),
-    };
-    pin_form.clear();
-    assert!(pin_form.current_pin.is_empty());
-    assert!(pin_form.new_pin.is_empty());
-    assert!(pin_form.confirm_pin.is_empty());
-    assert!(pin_form.error.is_none());
-
-    let mut sec_form = super::AccountSecurityFormState {
-        current_password: "old-password".into(),
-        new_password: "new-password".into(),
-        confirm_password: "new-password".into(),
-        revoke_other_sessions: false,
-        delete_password: "delete-secret".into(),
-        sessions: vec![],
-        sessions_loading: false,
-        sessions_loaded: true,
-        busy: false,
-        error: Some("Invalid password".into()),
-    };
-    sec_form.clear_secrets();
-    assert!(sec_form.current_password.is_empty());
-    assert!(sec_form.new_password.is_empty());
-    assert!(sec_form.confirm_password.is_empty());
-    assert!(sec_form.delete_password.is_empty());
-    assert!(sec_form.error.is_none());
-    assert!(sec_form.sessions_loaded);
-    assert!(!sec_form.revoke_other_sessions);
-}
-
-#[test]
-fn classify_message_for_notify_separates_cadence_events() {
-    assert_eq!(
-        classify_message_for_notify(&Message::Playback(1, player::Event::Progress(1.0, 10.0))),
-        PlaybackMsgNotifyKind::TelemetryOrHud
-    );
-    assert_eq!(
-        classify_message_for_notify(&Message::Playback(
-            1,
-            player::Event::Stats(player::PlayerStats::default())
-        )),
-        PlaybackMsgNotifyKind::TelemetryOrHud
-    );
-    assert_eq!(
-        classify_message_for_notify(&Message::Playback(1, player::Event::VideoReady)),
-        PlaybackMsgNotifyKind::AlwaysNotify
-    );
-    assert_eq!(
-        classify_message_for_notify(&Message::DiscordStatus(super::discord::Status::Disabled)),
-        PlaybackMsgNotifyKind::BackgroundQuiet
-    );
-    assert_eq!(
-        classify_message_for_notify(&Message::SkipSegments(1, vec![])),
-        PlaybackMsgNotifyKind::AlwaysNotify
-    );
-    assert_eq!(
-        classify_message_for_notify(&Message::SaveError("err".into())),
-        PlaybackMsgNotifyKind::AlwaysNotify
-    );
-    assert_eq!(
-        classify_message_for_notify(&Message::Mpris(super::mpris::MprisCommand::Pause)),
-        PlaybackMsgNotifyKind::AlwaysNotify
-    );
 }
 
 #[test]

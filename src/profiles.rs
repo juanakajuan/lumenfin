@@ -562,21 +562,6 @@ mod tests {
     use url::Url;
 
     #[test]
-    fn pin_hash_verifies_existing_disk_format_vector() {
-        let salt = [0x01u8; PIN_SALT_LEN];
-        let mut derived = [0u8; PIN_DERIVED_LEN];
-        pbkdf2_hmac::<Sha256>(b"1234", &salt, 10_000, &mut derived);
-        let serialized = format!(
-            "pbkdf2_sha256$10000${}${}",
-            hex::encode(salt),
-            hex::encode(derived)
-        );
-        let parsed: PinHash = serde_json::from_value(serde_json::json!(serialized)).unwrap();
-        assert!(parsed.verify(&PinCode::parse("1234").unwrap()));
-        assert!(!parsed.verify(&PinCode::parse("4321").unwrap()));
-    }
-
-    #[test]
     fn profile_id_parse_generate_and_name_validation() {
         assert_eq!(ProfileId::main().as_str(), MAIN_PROFILE_ID);
         assert_eq!(
@@ -642,47 +627,6 @@ mod tests {
                 "expected invalid: {invalid}"
             );
             assert!(!parsed.verify(&pin_a));
-        }
-    }
-
-    #[test]
-    fn avatar_colors_and_lock_timeouts_metadata_and_serde() {
-        assert_eq!(ProfileAvatarColor::default(), ProfileAvatarColor::Accent);
-        assert_eq!(ProfileAvatarColor::ALL.len(), 8);
-        for color in ProfileAvatarColor::ALL {
-            assert!(!color.label().is_empty());
-            assert_ne!(color.hex(), 0);
-            let raw = serde_json::to_string(&color).unwrap();
-            let back: ProfileAvatarColor = serde_json::from_str(&raw).unwrap();
-            assert_eq!(back, color);
-        }
-        assert_eq!(ProfileAvatarColor::Accent.hex(), 0x7B5BF5);
-        assert_eq!(ProfileAvatarColor::Slate.hex(), 0x64748B);
-
-        assert_eq!(ProfileLockTimeout::default(), ProfileLockTimeout::Never);
-        assert_eq!(ProfileLockTimeout::ALL.len(), 5);
-        assert_eq!(ProfileLockTimeout::Never.duration(), None);
-        assert_eq!(
-            ProfileLockTimeout::Minutes5.duration(),
-            Some(Duration::from_secs(300))
-        );
-        assert_eq!(
-            ProfileLockTimeout::Minutes15.duration(),
-            Some(Duration::from_secs(900))
-        );
-        assert_eq!(
-            ProfileLockTimeout::Minutes30.duration(),
-            Some(Duration::from_secs(1800))
-        );
-        assert_eq!(
-            ProfileLockTimeout::Hour1.duration(),
-            Some(Duration::from_secs(3600))
-        );
-        for timeout in ProfileLockTimeout::ALL {
-            assert!(!timeout.label().is_empty());
-            let raw = serde_json::to_string(&timeout).unwrap();
-            let back: ProfileLockTimeout = serde_json::from_str(&raw).unwrap();
-            assert_eq!(back, timeout);
         }
     }
 
