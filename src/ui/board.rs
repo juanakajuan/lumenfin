@@ -347,10 +347,6 @@ impl Session {
         cw_width: f32,
         cx: &Context<Self>,
     ) -> Div {
-        if self.hydrated_cw_rev != Some(self.data_rev) {
-            self.hydrated_cw_rev = Some(self.data_rev);
-            self.hydrate_continue_watching_meta_if_needed();
-        }
         let entry_indices: Vec<usize> = self
             .ensure_board_history_cache()
             .continue_watching_indices
@@ -359,6 +355,7 @@ impl Session {
             .take(cw_cols)
             .collect();
 
+        self.hydrate_continue_watching_entries_if_needed(&entry_indices);
         self.request_continue_watching_art(&entry_indices);
 
         let header = row()

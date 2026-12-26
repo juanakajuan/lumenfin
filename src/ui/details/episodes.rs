@@ -6,7 +6,7 @@ use crate::{
     ActiveInput, Dropdown, SeasonDisplayMode, Session,
     addon::Meta,
     details_enrichment::DetailsEnrichment,
-    store::EpisodeWatchState,
+    store::{EpisodeWatchState, SeasonWatchSummary},
     ui::{
         components::{self, TooltipExt, art_cover_rounded_chain},
         icons,
@@ -63,6 +63,10 @@ fn season_actions(
 }
 
 impl Session {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Internal details series render helper"
+    )]
     pub(super) fn render_details_series_section(
         &mut self,
         meta: Arc<Meta>,
@@ -70,10 +74,10 @@ impl Session {
         current_season: u32,
         enrichment: Option<&DetailsEnrichment>,
         watch_states: &HashMap<String, EpisodeWatchState>,
+        season_summaries: &HashMap<u32, SeasonWatchSummary>,
         cx: &mut Context<Self>,
     ) -> Div {
         let mode = self.screen.details_season_mode;
-        let utc_today = chrono::Utc::now().date_naive();
         let mut section = div().w_full().flex().flex_col().gap(sp(16.));
 
         if !seasons.is_empty() {
@@ -129,14 +133,14 @@ impl Session {
                     seasons,
                     current_season,
                     enrichment,
-                    utc_today,
+                    season_summaries,
                     cx,
                 ),
                 SeasonDisplayMode::Chips => self.render_season_chips_row(
                     meta.clone(),
                     seasons,
                     current_season,
-                    utc_today,
+                    season_summaries,
                     cx,
                 ),
             };
@@ -166,7 +170,7 @@ impl Session {
         seasons: &[u32],
         current_season: u32,
         enrichment: Option<&DetailsEnrichment>,
-        utc_today: NaiveDate,
+        season_summaries: &HashMap<u32, SeasonWatchSummary>,
         cx: &mut Context<Self>,
     ) -> Div {
         if !self.screen.details_seasons_auto_scrolled {
@@ -197,10 +201,9 @@ impl Session {
         for &sec in seasons {
             let is_selected = sec == current_season;
             let is_hovered = hovered_season == Some(sec);
-            let all_watched = self
-                .data
-                .season_watch_summary(&meta, sec, utc_today)
-                .all_watched();
+            let all_watched = season_summaries
+                .get(&sec)
+                .is_some_and(|summary| summary.all_watched());
 
             let poster_art = art_cover_rounded_chain(
                 self,
@@ -345,16 +348,15 @@ impl Session {
         meta: Arc<Meta>,
         seasons: &[u32],
         current_season: u32,
-        utc_today: NaiveDate,
+        season_summaries: &HashMap<u32, SeasonWatchSummary>,
         cx: &Context<Self>,
     ) -> Div {
         let mut chips_row = components::row().flex_wrap().gap(sp(8.));
         for &sec in seasons {
             let is_selected = sec == current_season;
-            let all_watched = self
-                .data
-                .season_watch_summary(&meta, sec, utc_today)
-                .all_watched();
+            let all_watched = season_summaries
+                .get(&sec)
+                .is_some_and(|summary| summary.all_watched());
             chips_row = chips_row.child(season_actions(
                 div()
                     .id(("details-season-chip", sec))

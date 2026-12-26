@@ -32,8 +32,8 @@ pub use state::*;
 use sync::*;
 
 use crate::{
-    addon::Subtitle,
-    discord,
+    addon::{Meta, Subtitle},
+    calendar, discord,
     downloads::DownloadStatus,
     engine, i18n, mpris, player, profiles as user_profiles, release_notifications, skip_segments,
     store::{self, Data, Entry},
@@ -54,8 +54,88 @@ pub const APP_ID: &str = "lumenfin";
 pub const PLAYER_OVERLAY_IDLE_TIMEOUT: Duration = Duration::from_secs(3);
 pub const TOAST_AUTO_DISMISS: Duration = Duration::from_millis(3500);
 const VOLUME_SAVE_DEBOUNCE: Duration = Duration::from_millis(350);
+const HISTORY_META_SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 const MAX_NAV_HISTORY: usize = 64;
 const UPDATE_POLL_INTERVAL: Duration = Duration::from_secs(60);
+
+pub(crate) struct WatchStatsCache {
+    data_rev: u64,
+    sort: store::WatchSort,
+    today: chrono::NaiveDate,
+    stats: Arc<store::OwnedWatchStats>,
+}
+
+impl WatchStatsCache {
+    pub(crate) fn get_or_build(
+        slot: &mut Option<Self>,
+        data: &Data,
+        now: chrono::DateTime<chrono::Local>,
+        sort: store::WatchSort,
+    ) -> Arc<store::OwnedWatchStats> {
+        let data_rev = data.revision();
+        let today = now.date_naive();
+        if let Some(cached) = slot.as_ref()
+            && cached.data_rev == data_rev
+            && cached.sort == sort
+            && cached.today == today
+        {
+            return Arc::clone(&cached.stats);
+        }
+        let stats = Arc::new(store::OwnedWatchStats::build(data, now, sort));
+        *slot = Some(Self {
+            data_rev,
+            sort,
+            today,
+            stats: Arc::clone(&stats),
+        });
+        stats
+    }
+}
+
+pub(crate) struct CalendarCache {
+    data_rev: u64,
+    year: i32,
+    month: u32,
+    today: chrono::NaiveDate,
+    view: Arc<calendar::CalendarViewData>,
+}
+
+impl CalendarCache {
+    pub(crate) fn get_or_build(
+        slot: &mut Option<Self>,
+        data: &Data,
+        year: i32,
+        month: u32,
+        today: chrono::NaiveDate,
+    ) -> Arc<calendar::CalendarViewData> {
+        let data_rev = data.revision();
+        if let Some(cached) = slot.as_ref()
+            && cached.data_rev == data_rev
+            && cached.year == year
+            && cached.month == month
+            && cached.today == today
+        {
+            return Arc::clone(&cached.view);
+        }
+        let series = data.calendar_series_refs();
+        let view = Arc::new(calendar::collect_calendar_view(
+            &series,
+            &data.history,
+            year,
+            month,
+            today,
+            14,
+        ));
+        *slot = Some(Self {
+            data_rev,
+            year,
+            month,
+            today,
+            view: Arc::clone(&view),
+        });
+        view
+    }
+}
 
 pub struct Session {
     pub data: Data,
@@ -141,9 +221,7 @@ pub struct Session {
     pub(crate) search_state: ui::search::SearchState,
     pub(crate) spotlight: ui::spotlight::SpotlightState,
     pub(crate) spotlight_view: Entity<ui::spotlight::SpotlightView>,
-    pub(crate) data_rev: u64,
     pub(crate) board_history_cache: Option<ui::components::BoardHistoryCache>,
-    pub(crate) hydrated_cw_rev: Option<u64>,
     pub addon_url_input: String,
     pub list_name_input: String,
     pub list_modal_error: Option<String>,
@@ -177,6 +255,11 @@ pub struct Session {
     volume_save_dirty: bool,
     volume_save_gen: u64,
     volume_save_timer: Option<Task<()>>,
+    history_meta_save_dirty: bool,
+    history_meta_save_gen: u64,
+    history_meta_save_timer: Option<Task<()>>,
+    watch_stats_cache: Option<WatchStatsCache>,
+    calendar_cache: Option<CalendarCache>,
     profile_saver: store::ProfileSaver,
     applied_window_bg: WindowBackgroundAppearance,
 }
@@ -339,9 +422,7 @@ impl Session {
             search_state: Default::default(),
             spotlight: ui::spotlight::SpotlightState::new(spotlight_autoplay),
             spotlight_view,
-            data_rev: 0,
             board_history_cache: None,
-            hydrated_cw_rev: None,
             addon_url_input: String::new(),
             list_name_input: String::new(),
             list_modal_error: None,
@@ -375,6 +456,11 @@ impl Session {
             volume_save_dirty: false,
             volume_save_gen: 0,
             volume_save_timer: None,
+            history_meta_save_dirty: false,
+            history_meta_save_gen: 0,
+            history_meta_save_timer: None,
+            watch_stats_cache: None,
+            calendar_cache: None,
             profile_saver,
             applied_window_bg: WindowBackgroundAppearance::Blurred,
         };
@@ -401,11 +487,19 @@ impl Session {
                 if this
                     .update(cx, |s, cx| {
                         let vol_gen_before = s.volume_save_gen;
+                        let history_meta_gen_before = s.history_meta_save_gen;
                         let toast_seq_before = s.toast_seq;
                         let playing_before = s.playing.is_some();
                         let native_ready_before = s.native_video_ready;
                         let active_skip_before = s.active_skip_segment_id();
                         let mut should_notify = false;
+                        let mut pending_history_metas: Vec<Meta> = Vec::new();
+                        let flush_history_metas = |s: &mut Self, batch: &mut Vec<Meta>| {
+                            if !batch.is_empty() {
+                                s.receive_history_metas(batch);
+                                batch.clear();
+                            }
+                        };
                         let mut process = |s: &mut Self, msg: Message| {
                             let mut msg_kind = classify_message_for_notify(&msg);
                             if let Message::SyncPull(g, Ok(pulled)) = &msg
@@ -415,9 +509,21 @@ impl Session {
                                 msg_kind = PlaybackMsgNotifyKind::AlwaysNotify;
                             }
                             match msg {
-                                Message::Mpris(mpris::MprisCommand::Raise) => mpris_raise = true,
-                                Message::Mpris(mpris::MprisCommand::Quit) => mpris_quit = true,
-                                other => s.receive(other),
+                                Message::HistoryMeta(meta) => {
+                                    pending_history_metas.push(*meta);
+                                }
+                                Message::Mpris(mpris::MprisCommand::Raise) => {
+                                    flush_history_metas(s, &mut pending_history_metas);
+                                    mpris_raise = true;
+                                }
+                                Message::Mpris(mpris::MprisCommand::Quit) => {
+                                    flush_history_metas(s, &mut pending_history_metas);
+                                    mpris_quit = true;
+                                }
+                                other => {
+                                    flush_history_metas(s, &mut pending_history_metas);
+                                    s.receive(other);
+                                }
                             }
                             if s.should_notify_after_receive(
                                 msg_kind,
@@ -436,11 +542,18 @@ impl Session {
                                 Err(_) => break,
                             }
                         }
+                        flush_history_metas(s, &mut pending_history_metas);
                         if s.volume_save_dirty
                             && (vol_gen_before != s.volume_save_gen
                                 || s.volume_save_timer.is_none())
                         {
                             s.schedule_volume_save(cx);
+                        }
+                        if s.history_meta_save_dirty
+                            && (history_meta_gen_before != s.history_meta_save_gen
+                                || s.history_meta_save_timer.is_none())
+                        {
+                            s.schedule_history_meta_save(cx);
                         }
                         if s.playing.is_none() {
                             s.clear_frame();
@@ -762,24 +875,63 @@ impl Session {
         self.start_engine();
     }
 
+    pub(crate) fn cached_watch_stats(
+        &mut self,
+        sort: store::WatchSort,
+    ) -> Arc<store::OwnedWatchStats> {
+        WatchStatsCache::get_or_build(
+            &mut self.watch_stats_cache,
+            &self.data,
+            chrono::Local::now(),
+            sort,
+        )
+    }
+
+    pub(crate) fn cached_calendar_view(
+        &mut self,
+        year: i32,
+        month: u32,
+        today: chrono::NaiveDate,
+    ) -> Arc<calendar::CalendarViewData> {
+        CalendarCache::get_or_build(&mut self.calendar_cache, &self.data, year, month, today)
+    }
+
     pub(crate) fn ensure_board_history_cache(&mut self) -> &ui::components::BoardHistoryCache {
         let today = chrono::Utc::now().date_naive();
+        let data_rev = self.data.revision();
         let needs_rebuild = self
             .board_history_cache
             .as_ref()
-            .is_none_or(|c| c.data_rev != self.data_rev || c.today != today);
+            .is_none_or(|c| c.data_rev != data_rev || c.today != today);
         if needs_rebuild {
             self.board_history_cache = Some(ui::components::BoardHistoryCache::build(
-                &self.data,
-                self.data_rev,
-                today,
+                &self.data, data_rev, today,
             ));
         }
-        self.board_history_cache.as_ref().expect("initialized above")
+        self.board_history_cache
+            .as_ref()
+            .expect("initialized above")
+    }
+
+    fn schedule_history_meta_save(&mut self, cx: &Context<Self>) {
+        let save_gen = self.history_meta_save_gen;
+        self.history_meta_save_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(HISTORY_META_SAVE_DEBOUNCE)
+                .await;
+            let _ = this.update(cx, |s, _| {
+                if s.history_meta_save_dirty && s.history_meta_save_gen == save_gen {
+                    s.history_meta_save_dirty = false;
+                    s.history_meta_save_timer = None;
+                    s.save();
+                }
+            });
+        }));
     }
 
     pub fn save(&mut self) {
-        self.data_rev = self.data_rev.wrapping_add(1);
+        self.history_meta_save_dirty = false;
+        self.history_meta_save_timer = None;
         if self.read_only {
             self.status = "Could not load your profile. Changes are temporary.".into();
         } else {
@@ -787,7 +939,15 @@ impl Session {
         }
     }
 
-    pub fn flush_saves(&self) -> Result<(), String> {
+    pub fn flush_saves(&mut self) -> Result<(), String> {
+        let needs_save = self.history_meta_save_dirty || self.volume_save_dirty;
+        self.history_meta_save_dirty = false;
+        self.history_meta_save_timer = None;
+        self.volume_save_dirty = false;
+        self.volume_save_timer = None;
+        if needs_save {
+            self.save();
+        }
         self.profile_saver.flush()
     }
 }

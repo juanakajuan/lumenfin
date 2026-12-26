@@ -10,7 +10,13 @@ use crate::{
     sync,
 };
 use gpui::{NavigationDirection, Pixels, Point};
-use std::{collections::HashSet, sync::Arc, thread};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    thread,
+};
+
+const MAX_META_HYDRATION_WORKERS: usize = 4;
 
 pub(crate) fn should_hydrate_playing_meta(meta: &Meta, video_id: &str) -> bool {
     meta.local.is_none()
@@ -19,23 +25,34 @@ pub(crate) fn should_hydrate_playing_meta(meta: &Meta, video_id: &str) -> bool {
 }
 
 pub(crate) fn enrich_stored_meta(data: &mut Data, fresh: &Meta) -> bool {
+    enrich_stored_metas_batch(data, std::slice::from_ref(fresh))
+}
+
+pub(crate) fn enrich_stored_metas_batch(data: &mut Data, fresh_metas: &[Meta]) -> bool {
+    if fresh_metas.is_empty() {
+        return false;
+    }
+    let mut by_key: HashMap<(&str, &str), &Meta> = HashMap::with_capacity(fresh_metas.len());
+    for fresh in fresh_metas {
+        by_key.insert((fresh.kind.as_str(), fresh.id.as_str()), fresh);
+    }
     let mut changed = false;
-    if let Some(saved) = data.saved_meta_mut(&fresh.kind, &fresh.id)
-        && store::merge_meta_preserve_richer(saved, fresh.clone())
-    {
-        changed = true;
+    for (&(kind, id), &fresh) in &by_key {
+        if let Some(saved) = data.saved_meta_mut(kind, id)
+            && store::merge_meta_preserve_richer(saved, fresh.clone())
+        {
+            changed = true;
+        }
     }
     for saved in &mut data.local_files {
-        if saved.id == fresh.id
-            && saved.kind == fresh.kind
+        if let Some(&fresh) = by_key.get(&(saved.kind.as_str(), saved.id.as_str()))
             && store::merge_meta_preserve_richer(saved, fresh.clone())
         {
             changed = true;
         }
     }
     for entry in &mut data.history {
-        if entry.meta.id == fresh.id
-            && entry.meta.kind == fresh.kind
+        if let Some(&fresh) = by_key.get(&(entry.meta.kind.as_str(), entry.meta.id.as_str()))
             && store::merge_meta_preserve_richer(&mut entry.meta, fresh.clone())
         {
             changed = true;
@@ -195,11 +212,7 @@ impl Session {
                 }
             }
         }
-        let mut changed = false;
-        for fresh in &richer_from_saved {
-            changed |= enrich_stored_meta(&mut self.data, fresh);
-        }
-        if changed {
+        if enrich_stored_metas_batch(&mut self.data, &richer_from_saved) {
             self.save();
         }
 
@@ -249,7 +262,15 @@ impl Session {
                         .insert((kind.clone(), id.clone()))
             })
             .collect();
-        for batch in pending.chunks(pending.len().div_ceil(4).max(1)) {
+        self.spawn_meta_hydration_workers(pending);
+    }
+
+    fn spawn_meta_hydration_workers(&self, pending: Vec<(String, String)>) {
+        if pending.is_empty() {
+            return;
+        }
+        let chunk_size = pending.len().div_ceil(MAX_META_HYDRATION_WORKERS).max(1);
+        for batch in pending.chunks(chunk_size) {
             let batch = batch.to_vec();
             let addons = self.data.addons.clone();
             let tx = self.tx.clone();
@@ -267,12 +288,16 @@ impl Session {
         }
     }
 
-    pub(crate) fn hydrate_continue_watching_meta_if_needed(&mut self) {
-        let richer_from_saved: Vec<Meta> = self
-            .data
-            .history
+    pub(crate) fn hydrate_continue_watching_entries_if_needed(&mut self, entry_indices: &[usize]) {
+        if entry_indices.is_empty() {
+            return;
+        }
+        let mut seen_saved: HashSet<(&str, &str)> = HashSet::new();
+        let richer_from_saved: Vec<Meta> = entry_indices
             .iter()
+            .filter_map(|&idx| self.data.history.get(idx))
             .filter(|entry| entry_needs_continue_watching_meta_hydration(entry))
+            .filter(|entry| seen_saved.insert((entry.meta.kind.as_str(), entry.meta.id.as_str())))
             .filter_map(|entry| {
                 self.data
                     .saved_meta(&entry.meta.kind, &entry.meta.id)
@@ -280,42 +305,31 @@ impl Session {
                     .cloned()
             })
             .collect();
-        let mut changed = false;
-        for fresh in &richer_from_saved {
-            changed |= enrich_stored_meta(&mut self.data, fresh);
-        }
-        if changed {
+        if enrich_stored_metas_batch(&mut self.data, &richer_from_saved) {
             self.save();
         }
 
-        let to_fetch: Vec<(String, String)> = self
-            .data
-            .history
+        let mut seen_fetch: HashSet<(&str, &str)> = HashSet::new();
+        let to_fetch: Vec<(String, String)> = entry_indices
             .iter()
+            .filter_map(|&idx| self.data.history.get(idx))
             .filter(|entry| entry_needs_continue_watching_meta_hydration(entry))
+            .filter(|entry| seen_fetch.insert((entry.meta.kind.as_str(), entry.meta.id.as_str())))
             .map(|entry| (entry.meta.kind.clone(), entry.meta.id.clone()))
             .collect();
 
-        for (kind, id) in to_fetch {
-            if !self
-                .data
-                .addons
-                .iter()
-                .any(|a| a.supports("meta", &kind, &id))
-            {
-                continue;
-            }
-            if !self.hydrated_cw_meta.insert((kind.clone(), id.clone())) {
-                continue;
-            }
-            let addons = self.data.addons.clone();
-            let tx = self.tx.clone();
-            thread::spawn(move || {
-                if let Ok(meta) = fetch_meta_from_addons(&addons, &kind, &id) {
-                    let _ = tx.send_blocking(Message::HistoryMeta(Box::new(meta)));
-                }
-            });
-        }
+        let pending: Vec<(String, String)> = to_fetch
+            .into_iter()
+            .filter(|(kind, id)| {
+                self.data
+                    .addons
+                    .iter()
+                    .any(|a| a.supports("meta", kind, id))
+                    && self.hydrated_cw_meta.insert((kind.clone(), id.clone()))
+            })
+            .collect();
+
+        self.spawn_meta_hydration_workers(pending);
     }
 
     pub fn list_addons(&mut self, community: bool) {

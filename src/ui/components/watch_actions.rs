@@ -1,7 +1,7 @@
 use crate::{
     Session,
     addon::{Meta, Video},
-    store::{Data, WatchLaterTransition, released_episodes},
+    store::{Data, EpisodeWatchState, WatchLaterTransition, released_episodes},
 };
 use std::collections::{HashMap, HashSet};
 
@@ -317,18 +317,67 @@ impl Session {
         self.data.is_video_watched(kind, video_id)
     }
 
-    pub fn is_meta_watched(&self, meta: &Meta) -> bool {
-        let today = chrono::Utc::now().date_naive();
+    pub fn is_meta_watched_with_states(
+        &self,
+        meta: &Meta,
+        today: chrono::NaiveDate,
+        watch_states: &HashMap<String, EpisodeWatchState>,
+    ) -> bool {
         is_meta_watched_canonical(
             meta,
             today,
-            |kind, vid| self.data.is_video_watched(kind, vid),
-            |kind, vid| {
-                self.data
-                    .history_entry(kind, vid)
-                    .is_some_and(|e| !e.watched && e.position > 0.0)
+            |_, vid| {
+                watch_states
+                    .get(vid)
+                    .copied()
+                    .is_some_and(EpisodeWatchState::is_watched)
+            },
+            |_, vid| {
+                watch_states
+                    .get(vid)
+                    .is_some_and(|s| matches!(s, EpisodeWatchState::InProgress { .. }))
             },
             |kind, id| self.data.saved_meta(kind, id),
+        )
+    }
+
+    pub fn is_meta_watched(&self, meta: &Meta) -> bool {
+        let today = chrono::Utc::now().date_naive();
+        if meta.videos.is_empty() && meta.kind != "series" {
+            return self.data.is_video_watched(&meta.kind, meta.video_id());
+        }
+        let effective_videos: &[Video] = if !meta.videos.is_empty() {
+            &meta.videos
+        } else if let Some(saved) = self
+            .data
+            .saved_meta(&meta.kind, &meta.id)
+            .filter(|m| !m.videos.is_empty())
+        {
+            &saved.videos
+        } else {
+            return false;
+        };
+        let target_ids: HashSet<&str> = effective_videos.iter().map(|v| v.id.as_str()).collect();
+        let mut first_seen: HashMap<&str, (bool, bool)> = HashMap::with_capacity(target_ids.len());
+        for entry in &self.data.history {
+            if entry.meta.kind == meta.kind
+                && let Some(&vid) = target_ids.get(entry.video_id.as_str())
+            {
+                first_seen
+                    .entry(vid)
+                    .or_insert((entry.watched, !entry.watched && entry.position > 0.0));
+            }
+        }
+        is_episodes_meta_watched(
+            &meta.kind,
+            effective_videos,
+            today,
+            |_, vid| first_seen.get(vid).is_some_and(|&(watched, _)| watched),
+            |_, vid| {
+                first_seen
+                    .get(vid)
+                    .is_some_and(|&(_, in_progress)| in_progress)
+            },
         )
     }
 

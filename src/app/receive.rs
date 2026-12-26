@@ -1,11 +1,12 @@
 use super::{
     ART_NOT_FOUND_RETRY_COOLDOWN, ART_RETRY_COOLDOWN, AccountSecurityFormState, ActiveInput,
     ArtEntry, ArtFetchResult, Message, Page, PendingEngineAction, PlaybackMsgNotifyKind,
-    PlayerMenu, ReceiveNotifyCheck, Session, apply_sync_pull, enrich_stored_meta, handle_sync_push,
-    pull_requires_save, should_notify_for_receive,
+    PlayerMenu, ReceiveNotifyCheck, Session, apply_sync_pull, enrich_stored_meta,
+    enrich_stored_metas_batch, handle_sync_push, pull_requires_save, should_notify_for_receive,
 };
 use crate::{
-    calendar, details_enrichment, discord, downloads, engine, release_notifications, sync,
+    addon::Meta, calendar, details_enrichment, discord, downloads, engine, release_notifications,
+    sync,
 };
 use std::{sync::Arc, thread, time::Instant};
 
@@ -307,7 +308,6 @@ impl Session {
         if summary.progress_changes() > 0 || summary.list_changes() > 0 {
             self.hydrated_cw_meta.clear();
             self.hydrated_watched_meta.clear();
-            self.hydrate_continue_watching_meta_if_needed();
         }
         if summary.release_notifications_added > 0 || summary.release_notifications_rearmed > 0 {
             self.check_release_notifications(None);
@@ -765,9 +765,7 @@ impl Session {
                 }
             }
             Message::HistoryMeta(meta) => {
-                if enrich_stored_meta(&mut self.data, &meta) {
-                    self.save();
-                }
+                self.receive_history_metas(&[*meta]);
             }
             Message::Sources(g, provider, res) if g == self.streams_generation => {
                 self.screen.streams_pending = self.screen.streams_pending.saturating_sub(1);
@@ -817,6 +815,13 @@ impl Session {
                 self.start_selected();
             }
             _ => {}
+        }
+    }
+
+    pub(super) fn receive_history_metas(&mut self, metas: &[Meta]) {
+        if enrich_stored_metas_batch(&mut self.data, metas) {
+            self.history_meta_save_dirty = true;
+            self.history_meta_save_gen = self.history_meta_save_gen.wrapping_add(1);
         }
     }
 
