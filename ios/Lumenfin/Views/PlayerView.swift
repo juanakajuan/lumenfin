@@ -1054,11 +1054,13 @@ public struct PlayerView: View {
 
         let sessionId = session.id
         skipLookupTask = Task {
-            let fetched = await SkipSegmentService.shared.fetchSegments(for: query)
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                guard self.session.id == sessionId else { return }
-                self.remoteSkipSegments = fetched
+            let stream = await SkipSegmentService.shared.streamSegments(for: query)
+            for await fetched in stream {
+                guard !Task.isCancelled else { break }
+                await MainActor.run {
+                    guard self.session.id == sessionId else { return }
+                    self.remoteSkipSegments = fetched
+                }
             }
         }
     }

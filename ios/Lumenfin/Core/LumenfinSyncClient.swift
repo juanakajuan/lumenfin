@@ -599,6 +599,224 @@ public struct SyncPullResponse: Codable, Hashable, Sendable {
     }
 }
 
+public struct PendingProgressRecord: Codable, Hashable, Sendable {
+    public let seq: UInt64
+    public let record: SyncProgressRecord
+
+    public init(seq: UInt64, record: SyncProgressRecord) {
+        self.seq = seq
+        self.record = record
+    }
+}
+
+public struct SyncPushAck: Equatable, Sendable {
+    public var fullPushSeq: UInt64?
+    public var progress: [(key: String, seq: UInt64)]
+    public var progressOverrides: [(key: String, seq: UInt64)]
+    public var lists: [(key: String, seq: UInt64)]
+    public var listItems: [(key: String, seq: UInt64)]
+    public var releaseNotifications: [(key: String, seq: UInt64)]
+    public var markInitialized: Bool
+
+    public init(
+        fullPushSeq: UInt64? = nil,
+        progress: [(key: String, seq: UInt64)] = [],
+        progressOverrides: [(key: String, seq: UInt64)] = [],
+        lists: [(key: String, seq: UInt64)] = [],
+        listItems: [(key: String, seq: UInt64)] = [],
+        releaseNotifications: [(key: String, seq: UInt64)] = [],
+        markInitialized: Bool = false
+    ) {
+        self.fullPushSeq = fullPushSeq
+        self.progress = progress
+        self.progressOverrides = progressOverrides
+        self.lists = lists
+        self.listItems = listItems
+        self.releaseNotifications = releaseNotifications
+        self.markInitialized = markInitialized
+    }
+
+    public var isEmpty: Bool {
+        fullPushSeq == nil
+            && progress.isEmpty
+            && progressOverrides.isEmpty
+            && lists.isEmpty
+            && listItems.isEmpty
+            && releaseNotifications.isEmpty
+            && !markInitialized
+    }
+
+    public static func == (lhs: SyncPushAck, rhs: SyncPushAck) -> Bool {
+        lhs.fullPushSeq == rhs.fullPushSeq
+            && lhs.markInitialized == rhs.markInitialized
+            && pairsEqual(lhs.progress, rhs.progress)
+            && pairsEqual(lhs.progressOverrides, rhs.progressOverrides)
+            && pairsEqual(lhs.lists, rhs.lists)
+            && pairsEqual(lhs.listItems, rhs.listItems)
+            && pairsEqual(lhs.releaseNotifications, rhs.releaseNotifications)
+    }
+
+    private static func pairsEqual(
+        _ lhs: [(key: String, seq: UInt64)],
+        _ rhs: [(key: String, seq: UInt64)]
+    ) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for (a, b) in zip(lhs, rhs) where a.key != b.key || a.seq != b.seq {
+            return false
+        }
+        return true
+    }
+}
+
+public struct SyncDirtyState: Codable, Equatable, Sendable {
+    public var fullPush: Bool
+    public var fullPushSeq: UInt64
+    public var nextSeq: UInt64
+    public var progress: [String: UInt64]
+    public var progressOverrides: [String: PendingProgressRecord]
+    public var lists: [String: UInt64]
+    public var listItems: [String: UInt64]
+    public var releaseNotifications: [String: UInt64]
+
+    public init(
+        fullPush: Bool = false,
+        fullPushSeq: UInt64 = 0,
+        nextSeq: UInt64 = 0,
+        progress: [String: UInt64] = [:],
+        progressOverrides: [String: PendingProgressRecord] = [:],
+        lists: [String: UInt64] = [:],
+        listItems: [String: UInt64] = [:],
+        releaseNotifications: [String: UInt64] = [:]
+    ) {
+        self.fullPush = fullPush
+        self.fullPushSeq = fullPushSeq
+        self.nextSeq = nextSeq
+        self.progress = progress
+        self.progressOverrides = progressOverrides
+        self.lists = lists
+        self.listItems = listItems
+        self.releaseNotifications = releaseNotifications
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case fullPush = "full_push"
+        case fullPushSeq = "full_push_seq"
+        case nextSeq = "next_seq"
+        case progress
+        case progressOverrides = "progress_overrides"
+        case lists
+        case listItems = "list_items"
+        case releaseNotifications = "release_notifications"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.fullPush = try c.decodeIfPresent(Bool.self, forKey: .fullPush) ?? false
+        self.fullPushSeq = try c.decodeIfPresent(UInt64.self, forKey: .fullPushSeq) ?? 0
+        self.nextSeq = try c.decodeIfPresent(UInt64.self, forKey: .nextSeq) ?? 0
+        self.progress = try c.decodeIfPresent([String: UInt64].self, forKey: .progress) ?? [:]
+        self.progressOverrides = try c.decodeIfPresent([String: PendingProgressRecord].self, forKey: .progressOverrides) ?? [:]
+        self.lists = try c.decodeIfPresent([String: UInt64].self, forKey: .lists) ?? [:]
+        self.listItems = try c.decodeIfPresent([String: UInt64].self, forKey: .listItems) ?? [:]
+        self.releaseNotifications = try c.decodeIfPresent([String: UInt64].self, forKey: .releaseNotifications) ?? [:]
+    }
+
+    public var isEmpty: Bool {
+        !fullPush
+            && progress.isEmpty
+            && progressOverrides.isEmpty
+            && lists.isEmpty
+            && listItems.isEmpty
+            && releaseNotifications.isEmpty
+    }
+
+    private mutating func allocSeq() -> UInt64 {
+        nextSeq = nextSeq < UInt64.max ? nextSeq + 1 : UInt64.max
+        return nextSeq
+    }
+
+    public mutating func markFullPush() {
+        fullPush = true
+        fullPushSeq = allocSeq()
+    }
+
+    public mutating func markProgress(kind: String, videoId: String) {
+        let key = SyncProgressRecord.progressKey(kind: kind, videoId: videoId)
+        let seq = allocSeq()
+        progressOverrides.removeValue(forKey: key)
+        progress[key] = seq
+    }
+
+    public mutating func markProgressOverride(_ record: SyncProgressRecord) {
+        let key = record.progressKey
+        let seq = allocSeq()
+        progress.removeValue(forKey: key)
+        progressOverrides[key] = PendingProgressRecord(seq: seq, record: record)
+    }
+
+    public mutating func markList(id: String) {
+        let seq = allocSeq()
+        lists[id] = seq
+    }
+
+    public mutating func markListItem(key: String) {
+        let seq = allocSeq()
+        listItems[key] = seq
+    }
+
+    public mutating func markReleaseNotification(key: String) {
+        let seq = allocSeq()
+        releaseNotifications[key] = seq
+    }
+
+    public mutating func clearProgress() {
+        progress.removeAll()
+        progressOverrides.removeAll()
+    }
+
+    @discardableResult
+    public mutating func ack(_ ack: SyncPushAck) -> Bool {
+        var changed = false
+        if let seq = ack.fullPushSeq, fullPush, fullPushSeq <= seq {
+            fullPush = false
+            changed = true
+        }
+        if Self.ackSeqMap(&progress, acked: ack.progress) {
+            changed = true
+        }
+        for (key, seq) in ack.progressOverrides {
+            if let pending = progressOverrides[key], pending.seq <= seq {
+                progressOverrides.removeValue(forKey: key)
+                changed = true
+            }
+        }
+        if Self.ackSeqMap(&lists, acked: ack.lists) {
+            changed = true
+        }
+        if Self.ackSeqMap(&listItems, acked: ack.listItems) {
+            changed = true
+        }
+        if Self.ackSeqMap(&releaseNotifications, acked: ack.releaseNotifications) {
+            changed = true
+        }
+        return changed
+    }
+
+    private static func ackSeqMap(
+        _ map: inout [String: UInt64],
+        acked: [(key: String, seq: UInt64)]
+    ) -> Bool {
+        var changed = false
+        for (key, seq) in acked {
+            if let current = map[key], current <= seq {
+                map.removeValue(forKey: key)
+                changed = true
+            }
+        }
+        return changed
+    }
+}
+
 public enum LumenfinSyncLogic: Sendable {
     public static func mergeProgress(
         local: [SyncProgressRecord],
@@ -804,7 +1022,7 @@ public actor LumenfinSyncClient {
         )
     }
 
-    public static let pushBatchChunkSize = 20
+    public static let pushBatchChunkSize = 400
 
     public func pushBatch(
         progress: [SyncProgressRecord],

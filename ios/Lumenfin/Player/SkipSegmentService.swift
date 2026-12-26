@@ -558,16 +558,27 @@ public enum SkipSegmentResolver {
 
 public actor SkipSegmentService {
     public static let shared = SkipSegmentService()
+    public static let defaultFallbackGraceWindow: Duration = .milliseconds(150)
 
-    private static let introDBBase = "https://api.introdb.app"
-    private static let theIntroDBBase = "https://api.theintrodb.org"
-    private static let aniSkipBase = "https://api.aniskip.com"
-    private static let armBase = "https://arm.haglund.dev"
+    private let introDBBase: String
+    private let theIntroDBBase: String
+    private let aniSkipBase: String
+    private let armBase: String
 
     private let session: URLSession
     private var cache: [String: [SkipSegment]] = [:]
 
-    public init(session: URLSession? = nil) {
+    public init(
+        session: URLSession? = nil,
+        introDBBase: String = "https://api.introdb.app",
+        theIntroDBBase: String = "https://api.theintrodb.org",
+        aniSkipBase: String = "https://api.aniskip.com",
+        armBase: String = "https://arm.haglund.dev"
+    ) {
+        self.introDBBase = introDBBase
+        self.theIntroDBBase = theIntroDBBase
+        self.aniSkipBase = aniSkipBase
+        self.armBase = armBase
         if let session {
             self.session = session
         } else {
@@ -582,41 +593,179 @@ public actor SkipSegmentService {
         }
     }
 
+    public func streamSegments(
+        for query: SkipLookupQuery,
+        episodeLength: Double = 0,
+        fallbackGraceWindow: Duration = SkipSegmentService.defaultFallbackGraceWindow
+    ) -> AsyncStream<[SkipSegment]> {
+        AsyncStream { continuation in
+            let worker = Task {
+                guard query.hasRemoteLookupKey else {
+                    continuation.finish()
+                    return
+                }
+                let key = query.cacheKey
+                if let cached = self.cachedSegments(for: key) {
+                    if !cached.isEmpty {
+                        continuation.yield(cached)
+                    }
+                    continuation.finish()
+                    return
+                }
+
+                let finalMerged = await self.collectStreamingSegments(
+                    for: query,
+                    episodeLength: episodeLength,
+                    fallbackGraceWindow: fallbackGraceWindow
+                ) { partial in
+                    continuation.yield(partial)
+                }
+
+                if !Task.isCancelled {
+                    self.storeCachedSegments(finalMerged, for: key)
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in
+                worker.cancel()
+            }
+        }
+    }
+
     public func fetchSegments(
         for query: SkipLookupQuery,
-        episodeLength: Double = 0
+        episodeLength: Double = 0,
+        fallbackGraceWindow: Duration = SkipSegmentService.defaultFallbackGraceWindow
     ) async -> [SkipSegment] {
         guard query.hasRemoteLookupKey else { return [] }
-
         let key = query.cacheKey
         if let cached = cache[key] {
             return cached
         }
+        var latest: [SkipSegment] = []
+        for await batch in streamSegments(
+            for: query,
+            episodeLength: episodeLength,
+            fallbackGraceWindow: fallbackGraceWindow
+        ) {
+            latest = batch
+        }
+        return latest
+    }
 
+    private func cachedSegments(for key: String) -> [SkipSegment]? {
+        cache[key]
+    }
+
+    private func storeCachedSegments(_ segments: [SkipSegment], for key: String) {
+        cache[key] = segments
+    }
+
+    private enum StreamEvent: Sendable {
+        case primary([SkipSegment])
+        case fallback([SkipSegment])
+        case graceElapsed
+    }
+
+    private func collectStreamingSegments(
+        for query: SkipLookupQuery,
+        episodeLength: Double,
+        fallbackGraceWindow: Duration,
+        onUpdate: @Sendable ([SkipSegment]) -> Void
+    ) async -> [SkipSegment] {
         var collected: [SkipSegment] = []
+        var lastEmitted: [SkipSegment] = []
+
+        func emitIfChanged(current: [SkipSegment], previous: inout [SkipSegment]) {
+            let merged = SkipSegmentResolver.merge(
+                chapterSegments: [],
+                remoteSegments: current,
+                duration: episodeLength
+            )
+            if !merged.isEmpty && merged != previous {
+                previous = merged
+                onUpdate(merged)
+            }
+        }
 
         if let imdbId = query.imdbId,
            let season = query.season, season > 0,
-           let episode = query.episode, episode > 0 {
-            async let introDB = fetchIntroDB(imdbId: imdbId, season: season, episode: episode)
-            async let theIntroDB = fetchTheIntroDB(imdbId: imdbId, tmdbId: query.tmdbId, season: season, episode: episode)
-            let (idbResults, tidbResults) = await (introDB, theIntroDB)
-            collected.append(contentsOf: idbResults)
-            collected.append(contentsOf: tidbResults)
+           let episode = query.episode, episode > 0
+        {
+            await withTaskGroup(of: StreamEvent.self) { group in
+                var primaryPending = 2
+                var fallbackStarted = false
+                var graceTimerStarted = false
 
-            if !collected.contains(where: { $0.kind == .intro }) {
-                if let malId = await resolveMalIdFromImdb(imdbId: imdbId, season: season) {
-                    let aniResults = await fetchAniSkip(
-                        malId: malId,
-                        episode: episode,
-                        episodeLength: episodeLength
+                group.addTask {
+                    let results = await self.fetchIntroDB(imdbId: imdbId, season: season, episode: episode)
+                    return .primary(results)
+                }
+                group.addTask {
+                    let results = await self.fetchTheIntroDB(
+                        imdbId: imdbId,
+                        tmdbId: query.tmdbId,
+                        season: season,
+                        episode: episode
                     )
-                    collected.append(contentsOf: aniResults)
+                    return .primary(results)
+                }
+
+                for await event in group {
+                    switch event {
+                    case .primary(let segments):
+                        primaryPending = max(0, primaryPending - 1)
+                        collected.append(contentsOf: segments)
+                        emitIfChanged(current: collected, previous: &lastEmitted)
+                        let hasIntro = collected.contains(where: { $0.kind == .intro })
+                        if !hasIntro && !fallbackStarted {
+                            if primaryPending == 0 {
+                                fallbackStarted = true
+                                group.addTask {
+                                    guard let malId = await self.resolveMalIdFromImdb(imdbId: imdbId, season: season) else {
+                                        return .fallback([])
+                                    }
+                                    let aniResults = await self.fetchAniSkip(
+                                        malId: malId,
+                                        episode: episode,
+                                        episodeLength: episodeLength
+                                    )
+                                    return .fallback(aniResults)
+                                }
+                            } else if !graceTimerStarted {
+                                graceTimerStarted = true
+                                group.addTask {
+                                    try? await Task.sleep(for: fallbackGraceWindow)
+                                    return .graceElapsed
+                                }
+                            }
+                        }
+                    case .graceElapsed:
+                        let hasIntro = collected.contains(where: { $0.kind == .intro })
+                        if !hasIntro && !fallbackStarted {
+                            fallbackStarted = true
+                            group.addTask {
+                                guard let malId = await self.resolveMalIdFromImdb(imdbId: imdbId, season: season) else {
+                                    return .fallback([])
+                                }
+                                let aniResults = await self.fetchAniSkip(
+                                    malId: malId,
+                                    episode: episode,
+                                    episodeLength: episodeLength
+                                )
+                                return .fallback(aniResults)
+                            }
+                        }
+                    case .fallback(let segments):
+                        collected.append(contentsOf: segments)
+                        emitIfChanged(current: collected, previous: &lastEmitted)
+                    }
                 }
             }
         } else if let tmdbId = query.tmdbId,
                   let season = query.season, season > 0,
-                  let episode = query.episode, episode > 0 {
+                  let episode = query.episode, episode > 0
+        {
             let tidbResults = await fetchTheIntroDB(
                 imdbId: nil,
                 tmdbId: tmdbId,
@@ -624,47 +773,52 @@ public actor SkipSegmentService {
                 episode: episode
             )
             collected.append(contentsOf: tidbResults)
+            emitIfChanged(current: collected, previous: &lastEmitted)
         } else if let malId = query.malId,
-                  let episode = query.episode, episode > 0 {
+                  let episode = query.episode, episode > 0
+        {
             let aniResults = await fetchAniSkip(
                 malId: malId,
                 episode: episode,
                 episodeLength: episodeLength
             )
             collected.append(contentsOf: aniResults)
+            emitIfChanged(current: collected, previous: &lastEmitted)
         } else if let episode = query.episode, episode > 0,
-                  let (source, sourceId) = animeSourcePair(for: query) {
+                  let (source, sourceId) = animeSourcePair(for: query)
+        {
             if let mapping = await resolveArmSingle(source: source, id: sourceId) {
-                async let aniTask: [SkipSegment] = {
-                    guard let malId = mapping.myanimelist else { return [] }
-                    return await self.fetchAniSkip(
-                        malId: malId,
-                        episode: episode,
-                        episodeLength: episodeLength
-                    )
-                }()
-                async let introDBTask: [SkipSegment] = {
-                    guard let imdb = mapping.imdb, SkipLookupQuery.isValidImdbId(imdb) else { return [] }
-                    let resolvedSeason = mapping.thetvdbSeason ?? mapping.themoviedbSeason ?? 1
-                    guard resolvedSeason > 0 else { return [] }
-                    return await self.fetchIntroDB(imdbId: imdb, season: resolvedSeason, episode: episode)
-                }()
-                let (aniResults, idbResults) = await (aniTask, introDBTask)
-                collected.append(contentsOf: idbResults)
-                collected.append(contentsOf: aniResults)
+                await withTaskGroup(of: [SkipSegment].self) { group in
+                    if let malId = mapping.myanimelist {
+                        group.addTask {
+                            await self.fetchAniSkip(
+                                malId: malId,
+                                episode: episode,
+                                episodeLength: episodeLength
+                            )
+                        }
+                    }
+                    if let imdb = mapping.imdb, SkipLookupQuery.isValidImdbId(imdb) {
+                        let resolvedSeason = mapping.thetvdbSeason ?? mapping.themoviedbSeason ?? 1
+                        if resolvedSeason > 0 {
+                            group.addTask {
+                                await self.fetchIntroDB(imdbId: imdb, season: resolvedSeason, episode: episode)
+                            }
+                        }
+                    }
+                    for await segments in group {
+                        collected.append(contentsOf: segments)
+                        emitIfChanged(current: collected, previous: &lastEmitted)
+                    }
+                }
             }
         }
 
-        let merged = SkipSegmentResolver.merge(
+        return SkipSegmentResolver.merge(
             chapterSegments: [],
             remoteSegments: collected,
             duration: episodeLength
         )
-
-        if !Task.isCancelled {
-            cache[key] = merged
-        }
-        return merged
     }
 
     private func animeSourcePair(for query: SkipLookupQuery) -> (String, Int)? {
@@ -674,7 +828,7 @@ public actor SkipSegmentService {
     }
 
     private func fetchIntroDB(imdbId: String, season: Int, episode: Int) async -> [SkipSegment] {
-        var components = URLComponents(string: "\(Self.introDBBase)/segments")
+        var components = URLComponents(string: "\(introDBBase)/segments")
         components?.queryItems = [
             URLQueryItem(name: "imdb_id", value: imdbId),
             URLQueryItem(name: "season", value: String(season)),
@@ -692,7 +846,7 @@ public actor SkipSegmentService {
         season: Int,
         episode: Int
     ) async -> [SkipSegment] {
-        var components = URLComponents(string: "\(Self.theIntroDBBase)/v2/media")
+        var components = URLComponents(string: "\(theIntroDBBase)/v2/media")
         var items: [URLQueryItem] = []
         if let imdbId {
             items.append(URLQueryItem(name: "imdb_id", value: imdbId))
@@ -717,7 +871,7 @@ public actor SkipSegmentService {
         episodeLength: Double
     ) async -> [SkipSegment] {
         let len = episodeLength.isFinite && episodeLength > 1 ? Int(episodeLength.rounded()) : 0
-        var components = URLComponents(string: "\(Self.aniSkipBase)/v2/skip-times/\(malId)/\(episode)")
+        var components = URLComponents(string: "\(aniSkipBase)/v2/skip-times/\(malId)/\(episode)")
         components?.queryItems = [
             URLQueryItem(name: "types", value: "op"),
             URLQueryItem(name: "types", value: "mixed-op"),
@@ -747,7 +901,7 @@ public actor SkipSegmentService {
     }
 
     private func resolveArmSingle(source: String, id: Int) async -> ArmEntry? {
-        var components = URLComponents(string: "\(Self.armBase)/api/v2/ids")
+        var components = URLComponents(string: "\(armBase)/api/v2/ids")
         components?.queryItems = [
             URLQueryItem(name: "source", value: source),
             URLQueryItem(name: "id", value: String(id)),
@@ -759,7 +913,7 @@ public actor SkipSegmentService {
     }
 
     private func resolveMalIdFromImdb(imdbId: String, season: Int) async -> Int? {
-        var components = URLComponents(string: "\(Self.armBase)/api/v2/imdb")
+        var components = URLComponents(string: "\(armBase)/api/v2/imdb")
         components?.queryItems = [URLQueryItem(name: "id", value: imdbId)]
         guard let url = components?.url, let data = await fetchData(from: url) else {
             return nil

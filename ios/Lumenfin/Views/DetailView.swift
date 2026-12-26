@@ -1261,11 +1261,12 @@ public struct DetailView: View {
             if isLoadingMeta && fullMeta.seasons.isEmpty {
                 episodeSkeletonList
             } else if !fullMeta.seasons.isEmpty {
+                let watchSnapshot = store.detailWatchSnapshot(for: fullMeta, on: today)
                 if trimmedEpisodeQuery.isEmpty {
-                    seasonPickerRow
+                    seasonPickerRow(watchSnapshot: watchSnapshot)
 
                     if isSeasonPostersVisible {
-                        seasonPostersRail
+                        seasonPostersRail(watchSnapshot: watchSnapshot)
                     }
                 }
 
@@ -1290,6 +1291,7 @@ public struct DetailView: View {
                         ForEach(episodes) { episode in
                             episodeRow(
                                 episode,
+                                watchSnapshot: watchSnapshot,
                                 showSeasonCode: !trimmedEpisodeQuery.isEmpty,
                                 today: today,
                                 isFocused: focusInfo?.episode.id == episode.id && (focusInfo?.index ?? 0) > 0
@@ -1417,14 +1419,18 @@ public struct DetailView: View {
         .accessibilityValue(statusText)
     }
 
-    private var seasonPostersRail: some View {
+    private func seasonPostersRail(watchSnapshot: DetailWatchSnapshot) -> some View {
         let currentSeason = activeSeason
         return ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 10) {
                     ForEach(fullMeta.seasons, id: \.self) { season in
-                        seasonPosterCard(season: season, isSelected: season == currentSeason)
-                            .id(season)
+                        seasonPosterCard(
+                            season: season,
+                            isSelected: season == currentSeason,
+                            stats: watchSnapshot.seasonStats(for: season)
+                        )
+                        .id(season)
                     }
                 }
                 .padding(.vertical, 2)
@@ -1449,9 +1455,12 @@ public struct DetailView: View {
         }
     }
 
-    private func seasonPosterCard(season: Int, isSelected: Bool) -> some View {
+    private func seasonPosterCard(
+        season: Int,
+        isSelected: Bool,
+        stats: SeasonWatchSummary
+    ) -> some View {
         let posterURL = enrichment.seasonPosters[season] ?? fullMeta.poster
-        let stats = store.seasonWatchStats(for: fullMeta, season: season)
         let label = season == 0 ? "Specials" : "Season \(season)"
         let countSummary: String = {
             guard stats.total > 0 else { return "" }
@@ -1604,9 +1613,9 @@ public struct DetailView: View {
         .accessibilityHidden(true)
     }
 
-    private var seasonPickerRow: some View {
+    private func seasonPickerRow(watchSnapshot: DetailWatchSnapshot) -> some View {
         let currentSeason = activeSeason
-        let stats = currentSeason.map { store.seasonWatchStats(for: fullMeta, season: $0) }
+        let stats = currentSeason.map { watchSnapshot.seasonStats(for: $0) }
         let seasonTitle: String = {
             guard let currentSeason else { return "Season" }
             return currentSeason == 0 ? "Specials" : "Season \(currentSeason)"
@@ -1748,12 +1757,13 @@ public struct DetailView: View {
 
     private func episodeRow(
         _ episode: VideoEpisode,
+        watchSnapshot: DetailWatchSnapshot,
         showSeasonCode: Bool,
         today: CalendarYMD,
         isFocused: Bool
     ) -> some View {
-        let episodeHistory = store.historyEntry(for: fullMeta, episode: episode)
-        let watched = episodeHistory?.watched ?? store.isEpisodeWatched(for: fullMeta, episode: episode)
+        let episodeHistory = watchSnapshot.historyEntry(for: episode)
+        let watched = watchSnapshot.isWatched(episode)
         let episodeCompletions = episodeHistory?.completions ?? (watched ? 1 : 0)
         let rawProgress = episodeHistory?.progress ?? 0
         let inProgress: Double = (!watched && rawProgress > 0.01) ? rawProgress : 0
@@ -1764,8 +1774,8 @@ public struct DetailView: View {
         let badgeCode = showSeasonCode && !episode.shortCode.isEmpty
             ? episode.shortCode
             : String(format: "E%02d", episode.episode)
-        let hasEarlierUnwatched = store.hasUnwatchedEpisodesBefore(meta: fullMeta, episode: episode)
-        let seasonStats = store.seasonWatchStats(for: fullMeta, season: episode.season)
+        let hasEarlierUnwatched = watchSnapshot.hasUnwatchedEpisodesBefore(episode)
+        let seasonStats = watchSnapshot.seasonStats(for: episode.season)
         let seasonName = episode.season == 0 ? "Specials" : "Season \(episode.season)"
         let episodeKey = EpisodeKey(season: episode.season, episode: episode.episode)
         let episodeRating = enrichment.episodeRatings[episodeKey]

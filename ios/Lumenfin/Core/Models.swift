@@ -1900,6 +1900,8 @@ public struct ProfileData: Codable, Equatable, Sendable {
     public var localFiles: [MediaMeta]
     public var libraryMigratedV2: Bool
     public var lastSyncedAtMs: Int64?
+    public var syncDirtyInitialized: Bool
+    public var syncDirty: SyncDirtyState
 
     public init(
         addons: [Addon] = [],
@@ -1949,7 +1951,9 @@ public struct ProfileData: Codable, Equatable, Sendable {
         savedMetas: [String: MediaMeta] = [:],
         localFiles: [MediaMeta] = [],
         libraryMigratedV2: Bool = true,
-        lastSyncedAtMs: Int64? = nil
+        lastSyncedAtMs: Int64? = nil,
+        syncDirtyInitialized: Bool = false,
+        syncDirty: SyncDirtyState = SyncDirtyState()
     ) {
         self.addons = addons
         self.library = library
@@ -1999,6 +2003,8 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.localFiles = localFiles
         self.libraryMigratedV2 = libraryMigratedV2
         self.lastSyncedAtMs = lastSyncedAtMs
+        self.syncDirtyInitialized = syncDirtyInitialized
+        self.syncDirty = syncDirty
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -2015,7 +2021,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
         case releaseNotifications, notifiedReleases, releaseNotificationStates
         case libraryUpdatedAtMs, libraryRemovedAtMs
         case customLists, listItems, savedMetas, localFiles, libraryMigratedV2
-        case lastSyncedAtMs
+        case lastSyncedAtMs, syncDirtyInitialized, syncDirty
     }
 
     public init(from decoder: Decoder) throws {
@@ -2068,6 +2074,8 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.localFiles = try c.decodeIfPresent([MediaMeta].self, forKey: .localFiles) ?? []
         self.libraryMigratedV2 = try c.decodeIfPresent(Bool.self, forKey: .libraryMigratedV2) ?? false
         self.lastSyncedAtMs = try c.decodeIfPresent(Int64.self, forKey: .lastSyncedAtMs)
+        self.syncDirtyInitialized = try c.decodeIfPresent(Bool.self, forKey: .syncDirtyInitialized) ?? false
+        self.syncDirty = try c.decodeIfPresent(SyncDirtyState.self, forKey: .syncDirty) ?? SyncDirtyState()
     }
 }
 

@@ -7,7 +7,47 @@ public enum DigitalReleaseNotificationEngine: Sendable {
     public static let maxCheckCount = 20
     public static let identifierPrefix = "lumenfin.release."
     public static let backgroundTaskIdentifier = "com.juanix.lumenfin.release-check"
-    private static let maxConcurrentTargetProbes = 4
+    private static let maxConcurrentTargetProbes = 12
+    private static let maxConcurrentPerAddon = 6
+
+    private actor AddonConcurrencyLimiter {
+        private let limit: Int
+        private var inFlight: [String: Int] = [:]
+        private var waiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+
+        init(limit: Int) {
+            self.limit = max(1, limit)
+        }
+
+        func acquire(key: String) async {
+            if (inFlight[key] ?? 0) < limit {
+                inFlight[key, default: 0] += 1
+                return
+            }
+            await withCheckedContinuation { continuation in
+                waiters[key, default: []].append(continuation)
+            }
+        }
+
+        func release(key: String) {
+            if var queue = waiters[key], !queue.isEmpty {
+                let next = queue.removeFirst()
+                if queue.isEmpty {
+                    waiters.removeValue(forKey: key)
+                } else {
+                    waiters[key] = queue
+                }
+                next.resume()
+                return
+            }
+            let current = inFlight[key] ?? 0
+            if current <= 1 {
+                inFlight.removeValue(forKey: key)
+            } else {
+                inFlight[key] = current - 1
+            }
+        }
+    }
 
     public struct ReleaseTarget: Sendable, Hashable {
         public let key: String
@@ -228,15 +268,17 @@ public enum DigitalReleaseNotificationEngine: Sendable {
             return []
         }
 
+        let limiter = AddonConcurrencyLimiter(limit: maxConcurrentPerAddon)
         return await targets.concurrentCompactMap(maxConcurrency: maxConcurrentTargetProbes) { target in
-            await probeTarget(target, addons: addons, client: client)
+            await probeTarget(target, addons: addons, client: client, limiter: limiter)
         }
     }
 
     private static func probeTarget(
         _ target: ReleaseTarget,
         addons: [Addon],
-        client: AddonClient
+        client: AddonClient,
+        limiter: AddonConcurrencyLimiter
     ) async -> ReleaseAvailability? {
         guard !Task.isCancelled else { return nil }
         let checkAddons = selectCheckAddons(
@@ -248,27 +290,41 @@ public enum DigitalReleaseNotificationEngine: Sendable {
             return nil
         }
 
-        var indexedBatches: [(index: Int, addonName: String, streams: [StreamSource])] = []
-        await withTaskGroup(of: (Int, String, [StreamSource]).self) { group in
+        return await withTaskGroup(of: (Int, String, [StreamSource]).self) { group in
             for (index, addon) in checkAddons.enumerated() {
                 group.addTask {
-                    let streams = (try? await client.fetchStreams(
-                        addon: addon,
-                        kind: target.meta.kind,
-                        videoId: target.videoId
-                    )) ?? []
+                    let addonKey = addon.url.absoluteString
+                    await limiter.acquire(key: addonKey)
+                    let streams: [StreamSource]
+                    if Task.isCancelled {
+                        streams = []
+                    } else {
+                        streams = (try? await client.fetchReleaseStreams(
+                            addon: addon,
+                            kind: target.meta.kind,
+                            videoId: target.videoId
+                        )) ?? []
+                    }
+                    await limiter.release(key: addonKey)
                     return (index, addon.name, streams)
                 }
             }
 
+            var indexedBatches: [(index: Int, addonName: String, streams: [StreamSource])] = []
             for await batch in group {
                 indexedBatches.append(batch)
+                if batch.2.contains(where: \.isPlayableReleaseStream) {
+                    group.cancelAll()
+                    indexedBatches.sort { $0.index < $1.index }
+                    let batches = indexedBatches.map { (addonName: $0.addonName, streams: $0.streams) }
+                    return evaluateStreams(target: target, addonBatches: batches)
+                }
             }
-        }
 
-        indexedBatches.sort { $0.index < $1.index }
-        let batches = indexedBatches.map { (addonName: $0.addonName, streams: $0.streams) }
-        return evaluateStreams(target: target, addonBatches: batches)
+            indexedBatches.sort { $0.index < $1.index }
+            let batches = indexedBatches.map { (addonName: $0.addonName, streams: $0.streams) }
+            return evaluateStreams(target: target, addonBatches: batches)
+        }
     }
 
     private static func qualityRank(for stream: StreamSource) -> Int {

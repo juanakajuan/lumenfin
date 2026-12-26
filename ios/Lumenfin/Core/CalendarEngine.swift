@@ -192,7 +192,7 @@ public struct CalendarFetchReport: Sendable {
 
 public enum CalendarEngine {
     public static let maxSeriesFetch = 40
-    public static let maxConcurrentFetches = 4
+    public static let maxConcurrentFetches = 20
 
     struct PairKey: Hashable, Sendable {
         let first: String
@@ -331,7 +331,8 @@ public enum CalendarEngine {
     public static func fetchLibrarySeriesMetas(
         library: [MediaMeta],
         addons: [Addon],
-        client: AddonClient
+        client: AddonClient,
+        forceRefresh: Bool = false
     ) async -> CalendarFetchReport {
         var seen = Set<PairKey>()
         var targets: [PairKey] = []
@@ -361,7 +362,8 @@ public enum CalendarEngine {
                 kind: target.first,
                 id: target.second,
                 addons: addons,
-                client: client
+                client: client,
+                forceRefresh: forceRefresh
             ) else {
                 return nil
             }
@@ -380,17 +382,21 @@ public enum CalendarEngine {
         kind: String,
         id: String,
         addons: [Addon],
-        client: AddonClient
+        client: AddonClient,
+        forceRefresh: Bool
     ) async -> (kind: String, id: String, videos: [VideoEpisode])? {
-        for addon in addons where addon.supports(resource: "meta", kind: kind, id: id) {
-            guard !Task.isCancelled else { return nil }
-            if let fetched = try? await client.fetchMeta(addon: addon, kind: kind, id: id),
-               fetched.kind == kind,
-               fetched.id == id
-            {
-                return (kind: fetched.kind, id: fetched.id, videos: fetched.videos)
-            }
+        guard !Task.isCancelled else { return nil }
+        guard let fetched = try? await client.fetchMetaFromAddons(
+            addons: addons,
+            kind: kind,
+            id: id,
+            bypassCache: forceRefresh
+        ),
+        fetched.kind == kind,
+        fetched.id == id
+        else {
+            return nil
         }
-        return nil
+        return (kind: fetched.kind, id: fetched.id, videos: fetched.videos)
     }
 }

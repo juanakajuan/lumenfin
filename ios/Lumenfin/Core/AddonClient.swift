@@ -275,67 +275,365 @@ public enum JSONValue: Decodable, Hashable, Sendable {
     }
 }
 
+public enum AddonFetchKind: Hashable, Sendable {
+    case manifest
+    case directory
+    case catalog
+    case meta
+    case stream
+    case releaseStream
+    case subtitles
+
+    public var timeoutSeconds: TimeInterval {
+        switch self {
+        case .manifest: return 10
+        case .directory: return 12
+        case .catalog: return 10
+        case .meta: return 8
+        case .stream: return 15
+        case .releaseStream: return 8
+        case .subtitles: return 7
+        }
+    }
+
+    public var cacheTTL: Duration? {
+        switch self {
+        case .manifest, .releaseStream:
+            return nil
+        case .directory:
+            return .seconds(300)
+        case .catalog:
+            return .seconds(180)
+        case .meta:
+            return .seconds(300)
+        case .stream:
+            return .seconds(45)
+        case .subtitles:
+            return .seconds(60)
+        }
+    }
+}
+
+public enum AddonBreakerDecision: Equatable, Sendable {
+    case allow
+    case allowHalfOpenProbe
+    case rejectOpen
+}
+
+public actor AddonCircuitBreaker {
+    private static let failureThreshold = 2
+    private static let hedgeDeprioritizeThreshold = 2
+    private static let maxTrackedAddons = 256
+
+    private struct AddonHealth {
+        var consecutiveFailures: Int = 0
+        var openUntil: ContinuousClock.Instant?
+        var halfOpenProbeInFlight: Bool = false
+        var slowHedges: Int = 0
+        var deprioritizedUntil: ContinuousClock.Instant?
+    }
+
+    private let cooldown: Duration
+    private let deprioritizeDuration: Duration
+    private var entries: [String: AddonHealth] = [:]
+
+    public init(
+        cooldown: Duration = .seconds(30),
+        deprioritizeDuration: Duration = .seconds(30)
+    ) {
+        self.cooldown = cooldown
+        self.deprioritizeDuration = deprioritizeDuration
+    }
+
+    public func check(key: String, now: ContinuousClock.Instant = .now) -> AddonBreakerDecision {
+        guard var entry = entries[key] else {
+            return .allow
+        }
+        if let until = entry.openUntil {
+            if now < until {
+                return .rejectOpen
+            }
+            if entry.halfOpenProbeInFlight {
+                return .rejectOpen
+            }
+            entry.halfOpenProbeInFlight = true
+            entries[key] = entry
+            return .allowHalfOpenProbe
+        }
+        return .allow
+    }
+
+    public func healthRank(key: String, now: ContinuousClock.Instant = .now) -> Int {
+        guard let entry = entries[key] else {
+            return 0
+        }
+        if let until = entry.openUntil, now < until {
+            return 2
+        }
+        if entry.halfOpenProbeInFlight {
+            return 2
+        }
+        if let until = entry.deprioritizedUntil, now < until {
+            return 1
+        }
+        return 0
+    }
+
+    public func isOpen(key: String, now: ContinuousClock.Instant = .now) -> Bool {
+        guard let until = entries[key]?.openUntil else { return false }
+        return now < until
+    }
+
+    public func recordSuccess(key: String) {
+        guard var entry = entries[key] else { return }
+        entry.consecutiveFailures = 0
+        entry.openUntil = nil
+        entry.halfOpenProbeInFlight = false
+        entry.slowHedges = 0
+        entry.deprioritizedUntil = nil
+        entries[key] = entry
+    }
+
+    public func recordReachableClientError(key: String) {
+        guard var entry = entries[key] else { return }
+        entry.consecutiveFailures = 0
+        entry.openUntil = nil
+        entry.halfOpenProbeInFlight = false
+        entries[key] = entry
+    }
+
+    public func recordFailure(
+        key: String,
+        isTimeout: Bool,
+        now: ContinuousClock.Instant = .now
+    ) {
+        pruneIfNeeded(now: now)
+        var entry = entries[key] ?? AddonHealth()
+        if entry.halfOpenProbeInFlight {
+            entry.halfOpenProbeInFlight = false
+            entry.consecutiveFailures = Self.failureThreshold
+            entry.openUntil = now.advanced(by: cooldown)
+            entries[key] = entry
+            return
+        }
+        entry.consecutiveFailures += 1
+        if isTimeout || entry.consecutiveFailures >= Self.failureThreshold {
+            entry.openUntil = now.advanced(by: cooldown)
+        }
+        entries[key] = entry
+    }
+
+    public func recordSlowHedge(key: String, now: ContinuousClock.Instant = .now) {
+        pruneIfNeeded(now: now)
+        var entry = entries[key] ?? AddonHealth()
+        entry.slowHedges += 1
+        if entry.slowHedges >= Self.hedgeDeprioritizeThreshold {
+            entry.deprioritizedUntil = now.advanced(by: deprioritizeDuration)
+        }
+        entries[key] = entry
+    }
+
+    public func releaseProbe(key: String) {
+        guard var entry = entries[key] else { return }
+        entry.halfOpenProbeInFlight = false
+        entries[key] = entry
+    }
+
+    public func reset(key: String) {
+        entries.removeValue(forKey: key)
+    }
+
+    public func clear() {
+        entries.removeAll()
+    }
+
+    private func pruneIfNeeded(now: ContinuousClock.Instant) {
+        guard entries.count >= Self.maxTrackedAddons else { return }
+        entries = entries.filter { _, health in
+            health.halfOpenProbeInFlight
+                || (health.openUntil.map { now < $0 } ?? false)
+                || (health.deprioritizedUntil.map { now < $0 } ?? false)
+        }
+        if entries.count >= Self.maxTrackedAddons {
+            entries.removeAll(keepingCapacity: true)
+        }
+    }
+}
+
 private actor AddonResponseCache {
+    struct CacheKey: Hashable {
+        let kind: AddonFetchKind
+        let url: URL
+    }
+
     struct Entry {
         let value: JSONValue
         let expiresAt: ContinuousClock.Instant
+        var lastUsed: ContinuousClock.Instant
     }
 
-    private var entries: [URL: Entry] = [:]
-    private var inFlight: [URL: Task<JSONValue, any Error>] = [:]
-    private let maxEntries = 120
+    private struct InFlightRequest {
+        let token: UUID
+        let task: Task<Void, Never>
+        var waiters: [UUID: CheckedContinuation<JSONValue, any Error>]
+    }
 
-    func cachedValue(for url: URL) -> JSONValue? {
-        guard let entry = entries[url] else { return nil }
-        if ContinuousClock.now >= entry.expiresAt {
-            entries.removeValue(forKey: url)
+    private var entries: [CacheKey: Entry] = [:]
+    private var inFlight: [CacheKey: InFlightRequest] = [:]
+    private let maxEntries: Int
+    private let ttlOverride: Duration?
+
+    init(maxEntries: Int = 512, ttlOverride: Duration? = nil) {
+        self.maxEntries = max(1, maxEntries)
+        self.ttlOverride = ttlOverride
+    }
+
+    private func effectiveTTL(for kind: AddonFetchKind) -> Duration? {
+        guard let base = kind.cacheTTL else { return nil }
+        return ttlOverride ?? base
+    }
+
+    func cachedValue(kind: AddonFetchKind, for url: URL) -> JSONValue? {
+        guard effectiveTTL(for: kind) != nil else { return nil }
+        let key = CacheKey(kind: kind, url: url)
+        guard var entry = entries[key] else { return nil }
+        let now = ContinuousClock.now
+        if now >= entry.expiresAt {
+            entries.removeValue(forKey: key)
             return nil
         }
+        entry.lastUsed = now
+        entries[key] = entry
         return entry.value
     }
 
-    func store(_ value: JSONValue, for url: URL, ttl: Duration) {
+    func store(_ value: JSONValue, kind: AddonFetchKind, for url: URL, ttl: Duration) {
+        let key = CacheKey(kind: kind, url: url)
+        let now = ContinuousClock.now
         if entries.count >= maxEntries {
-            let now = ContinuousClock.now
             entries = entries.filter { $0.value.expiresAt > now }
-            if entries.count >= maxEntries, let oldestKey = entries.min(by: { $0.value.expiresAt < $1.value.expiresAt })?.key {
+            while entries.count >= maxEntries {
+                guard let oldestKey = entries.min(by: { $0.value.lastUsed < $1.value.lastUsed })?.key else {
+                    break
+                }
                 entries.removeValue(forKey: oldestKey)
             }
         }
-        entries[url] = Entry(value: value, expiresAt: ContinuousClock.now.advanced(by: ttl))
+        entries[key] = Entry(
+            value: value,
+            expiresAt: now.advanced(by: ttl),
+            lastUsed: now
+        )
+    }
+
+    func invalidate() {
+        entries.removeAll()
+    }
+
+    private func registerWaiter(
+        key: CacheKey,
+        ttl: Duration,
+        waiterId: UUID,
+        continuation: CheckedContinuation<JSONValue, any Error>,
+        loader: @escaping @Sendable () async throws -> JSONValue
+    ) {
+        if Task.isCancelled {
+            continuation.resume(throwing: CancellationError())
+            return
+        }
+        if var existing = inFlight[key] {
+            existing.waiters[waiterId] = continuation
+            inFlight[key] = existing
+            return
+        }
+        let token = UUID()
+        let task = Task {
+            let result: Result<JSONValue, any Error>
+            do {
+                result = .success(try await loader())
+            } catch {
+                result = .failure(error)
+            }
+            await self.finishInFlight(key: key, token: token, ttl: ttl, result: result)
+        }
+        inFlight[key] = InFlightRequest(
+            token: token,
+            task: task,
+            waiters: [waiterId: continuation]
+        )
+    }
+
+    private func cancelWaiter(key: CacheKey, waiterId: UUID) {
+        guard var existing = inFlight[key],
+              let continuation = existing.waiters.removeValue(forKey: waiterId)
+        else {
+            return
+        }
+        if existing.waiters.isEmpty {
+            inFlight.removeValue(forKey: key)
+            existing.task.cancel()
+        } else {
+            inFlight[key] = existing
+        }
+        continuation.resume(throwing: CancellationError())
+    }
+
+    private func finishInFlight(
+        key: CacheKey,
+        token: UUID,
+        ttl: Duration,
+        result: Result<JSONValue, any Error>
+    ) {
+        guard let existing = inFlight[key], existing.token == token else {
+            return
+        }
+        inFlight.removeValue(forKey: key)
+        if case .success(let value) = result {
+            store(value, kind: key.kind, for: key.url, ttl: ttl)
+        }
+        for continuation in existing.waiters.values {
+            continuation.resume(with: result)
+        }
     }
 
     func coalescedFetch(
+        kind: AddonFetchKind,
         for url: URL,
-        ttl: Duration?,
+        bypassCache: Bool = false,
         loader: @escaping @Sendable () async throws -> JSONValue
     ) async throws -> JSONValue {
-        if ttl != nil, let hit = cachedValue(for: url) {
+        guard !bypassCache, let ttl = effectiveTTL(for: kind) else {
+            return try await loader()
+        }
+        if let hit = cachedValue(kind: kind, for: url) {
             return hit
         }
-        if let existing = inFlight[url] {
-            return try await existing.value
+        if Task.isCancelled {
+            throw CancellationError()
         }
-        let task = Task<JSONValue, any Error> {
-            try await loader()
-        }
-        inFlight[url] = task
-        do {
-            let value = try await task.value
-            inFlight.removeValue(forKey: url)
-            if let ttl {
-                store(value, for: url, ttl: ttl)
+        let key = CacheKey(kind: kind, url: url)
+        let waiterId = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                registerWaiter(
+                    key: key,
+                    ttl: ttl,
+                    waiterId: waiterId,
+                    continuation: continuation,
+                    loader: loader
+                )
             }
-            return value
-        } catch {
-            inFlight.removeValue(forKey: url)
-            throw error
+        } onCancel: {
+            Task {
+                await self.cancelWaiter(key: key, waiterId: waiterId)
+            }
         }
     }
 }
 
 public final class AddonClient: Sendable {
     public static let defaultCinemetaManifestURL = "https://v3-cinemeta.strem.io/manifest.json"
+    public static let defaultMetaHedgeDelay: Duration = .milliseconds(250)
     private static let maxResponseBytes = 16 * 1024 * 1024
 
     private static let defaultSession: URLSession = {
@@ -362,10 +660,34 @@ public final class AddonClient: Sendable {
     }()
 
     private let session: URLSession
-    private let responseCache = AddonResponseCache()
+    private let responseCache: AddonResponseCache
+    private let circuitBreaker: AddonCircuitBreaker
 
-    public init(session: URLSession? = nil) {
+    public init(
+        session: URLSession? = nil,
+        circuitBreaker: AddonCircuitBreaker = AddonCircuitBreaker(),
+        cacheTTLOverride: Duration? = nil,
+        maxCacheEntries: Int = 512
+    ) {
         self.session = session ?? Self.defaultSession
+        self.circuitBreaker = circuitBreaker
+        self.responseCache = AddonResponseCache(
+            maxEntries: maxCacheEntries,
+            ttlOverride: cacheTTLOverride
+        )
+    }
+
+    public func invalidateCache() async {
+        await responseCache.invalidate()
+    }
+
+    public func resetAddonState(addonURL: URL) async {
+        await circuitBreaker.reset(key: addonURL.absoluteString)
+        await responseCache.invalidate()
+    }
+
+    public func isCircuitOpen(for addonURL: URL) async -> Bool {
+        await circuitBreaker.isOpen(key: addonURL.absoluteString)
     }
 
     public func normalizeManifestURL(_ input: String) throws -> URL {
@@ -409,7 +731,7 @@ public final class AddonClient: Sendable {
 
     public func installAddon(from rawInput: String) async throws -> Addon {
         let manifestURL = try normalizeManifestURL(rawInput)
-        let root = try await fetchJSON(from: manifestURL)
+        let root = try await fetchJSON(from: manifestURL, kind: .manifest, addonKey: nil)
         return try parseManifest(url: manifestURL, value: root)
     }
 
@@ -418,7 +740,8 @@ public final class AddonClient: Sendable {
         catalog: AddonCatalog,
         search: String? = nil,
         genre: String? = nil,
-        skip: Int = 0
+        skip: Int = 0,
+        bypassCache: Bool = false
     ) async throws -> [MediaMeta] {
         var extras: [(String, String)] = []
         if let search = search?.trimmingCharacters(in: .whitespacesAndNewlines), !search.isEmpty {
@@ -438,14 +761,24 @@ public final class AddonClient: Sendable {
             id: catalog.id,
             extras: extras
         )
-        let root = try await fetchJSON(from: url)
+        let root = try await fetchJSON(
+            from: url,
+            kind: .catalog,
+            addonKey: addon.url.absoluteString,
+            bypassCache: bypassCache
+        )
         guard let entries = root["metas"]?.arrayValue ?? root["metasDetailed"]?.arrayValue else {
             throw AddonClientError.missingPayload("catalog metas")
         }
         return entries.compactMap { parseMeta($0, fallbackKind: catalog.kind) }
     }
 
-    public func fetchMeta(addon: Addon, kind: String, id: String) async throws -> MediaMeta {
+    public func fetchMeta(
+        addon: Addon,
+        kind: String,
+        id: String,
+        bypassCache: Bool = false
+    ) async throws -> MediaMeta {
         let url = try buildEndpoint(
             for: addon,
             resource: "meta",
@@ -453,7 +786,12 @@ public final class AddonClient: Sendable {
             id: id,
             extras: []
         )
-        let root = try await fetchJSON(from: url, cacheTTL: .seconds(300))
+        let root = try await fetchJSON(
+            from: url,
+            kind: .meta,
+            addonKey: addon.url.absoluteString,
+            bypassCache: bypassCache
+        )
         guard let metaValue = root["meta"],
               let parsed = parseMeta(metaValue, fallbackKind: kind)
         else {
@@ -462,7 +800,196 @@ public final class AddonClient: Sendable {
         return parsed
     }
 
-    public func fetchStreams(addon: Addon, kind: String, videoId: String) async throws -> [StreamSource] {
+    public func fetchMetaFromAddons(
+        addons: [Addon],
+        kind: String,
+        id: String,
+        bypassCache: Bool = false,
+        hedgeDelay: Duration = AddonClient.defaultMetaHedgeDelay
+    ) async throws -> MediaMeta {
+        let supporting = addons.filter {
+            $0.supports(resource: "meta", kind: kind, id: id)
+        }
+        guard !supporting.isEmpty else {
+            throw AddonClientError.missingPayload("meta")
+        }
+
+        let now = ContinuousClock.now
+        var ranked: [(index: Int, rank: Int, addon: Addon)] = []
+        ranked.reserveCapacity(supporting.count)
+        for (index, addon) in supporting.enumerated() {
+            let rank = await circuitBreaker.healthRank(key: addon.url.absoluteString, now: now)
+            ranked.append((index: index, rank: rank, addon: addon))
+        }
+        ranked.sort { lhs, rhs in
+            if lhs.rank != rhs.rank {
+                return lhs.rank < rhs.rank
+            }
+            return lhs.index < rhs.index
+        }
+        let ordered = ranked.map(\.addon)
+
+        if !bypassCache {
+            for addon in ordered {
+                if let url = try? buildEndpoint(for: addon, resource: "meta", kind: kind, id: id, extras: []),
+                   let cached = await responseCache.cachedValue(kind: .meta, for: url),
+                   let metaValue = cached["meta"],
+                   let parsed = parseMeta(metaValue, fallbackKind: kind)
+                {
+                    return parsed
+                }
+            }
+        }
+
+        if ordered.count == 1 {
+            return try await fetchMeta(addon: ordered[0], kind: kind, id: id, bypassCache: bypassCache)
+        }
+
+        let primaryAddon = ordered[0]
+        let secondaryAddon = ordered[1]
+
+        enum HedgedOutcome: Sendable {
+            case primary(Result<MediaMeta, any Error>)
+            case secondary(Result<MediaMeta, any Error>)
+            case hedgeTimer
+        }
+
+        var firstError: (any Error)?
+        let hedgedResult: MediaMeta? = await withTaskGroup(of: HedgedOutcome.self) { group in
+            group.addTask {
+                do {
+                    let meta = try await self.fetchMeta(
+                        addon: primaryAddon,
+                        kind: kind,
+                        id: id,
+                        bypassCache: bypassCache
+                    )
+                    return .primary(.success(meta))
+                } catch {
+                    return .primary(.failure(error))
+                }
+            }
+
+            group.addTask {
+                try? await Task.sleep(for: hedgeDelay)
+                return .hedgeTimer
+            }
+
+            var secondaryStarted = false
+            var primaryFinished = false
+
+            while let event = await group.next() {
+                switch event {
+                case .primary(.success(let meta)):
+                    group.cancelAll()
+                    return meta
+                case .primary(.failure(let error)):
+                    primaryFinished = true
+                    if firstError == nil {
+                        firstError = error
+                    }
+                    if !secondaryStarted {
+                        secondaryStarted = true
+                        group.addTask {
+                            do {
+                                let meta = try await self.fetchMeta(
+                                    addon: secondaryAddon,
+                                    kind: kind,
+                                    id: id,
+                                    bypassCache: bypassCache
+                                )
+                                return .secondary(.success(meta))
+                            } catch {
+                                return .secondary(.failure(error))
+                            }
+                        }
+                    }
+                case .hedgeTimer:
+                    if !primaryFinished && !secondaryStarted {
+                        secondaryStarted = true
+                        group.addTask {
+                            do {
+                                let meta = try await self.fetchMeta(
+                                    addon: secondaryAddon,
+                                    kind: kind,
+                                    id: id,
+                                    bypassCache: bypassCache
+                                )
+                                return .secondary(.success(meta))
+                            } catch {
+                                return .secondary(.failure(error))
+                            }
+                        }
+                    }
+                case .secondary(.success(let meta)):
+                    if !primaryFinished {
+                        await self.circuitBreaker.recordSlowHedge(key: primaryAddon.url.absoluteString)
+                    }
+                    group.cancelAll()
+                    return meta
+                case .secondary(.failure(let error)):
+                    if firstError == nil {
+                        firstError = error
+                    }
+                }
+            }
+            return nil
+        }
+
+        if let hedgedResult {
+            return hedgedResult
+        }
+
+        for addon in ordered.dropFirst(2) {
+            guard !Task.isCancelled else { throw CancellationError() }
+            do {
+                return try await fetchMeta(addon: addon, kind: kind, id: id, bypassCache: bypassCache)
+            } catch {
+                if firstError == nil {
+                    firstError = error
+                }
+            }
+        }
+
+        throw firstError ?? AddonClientError.missingPayload("meta")
+    }
+
+    public func fetchStreams(
+        addon: Addon,
+        kind: String,
+        videoId: String,
+        bypassCache: Bool = false
+    ) async throws -> [StreamSource] {
+        try await fetchStreamsInternal(
+            addon: addon,
+            kind: kind,
+            videoId: videoId,
+            fetchKind: .stream,
+            bypassCache: bypassCache
+        )
+    }
+
+    public func fetchReleaseStreams(
+        addon: Addon,
+        kind: String,
+        videoId: String
+    ) async throws -> [StreamSource] {
+        try await fetchStreamsInternal(
+            addon: addon,
+            kind: kind,
+            videoId: videoId,
+            fetchKind: .releaseStream,
+            bypassCache: true
+        )
+    }
+
+    private func fetchStreamsInternal(
+        addon: Addon,
+        kind: String,
+        videoId: String,
+        fetchKind: AddonFetchKind,
+        bypassCache: Bool
+    ) async throws -> [StreamSource] {
         let url = try buildEndpoint(
             for: addon,
             resource: "stream",
@@ -470,7 +997,12 @@ public final class AddonClient: Sendable {
             id: videoId,
             extras: []
         )
-        let root = try await fetchJSON(from: url)
+        let root = try await fetchJSON(
+            from: url,
+            kind: fetchKind,
+            addonKey: addon.url.absoluteString,
+            bypassCache: bypassCache
+        )
         guard let entries = root["streams"]?.arrayValue else {
             throw AddonClientError.missingPayload("streams")
         }
@@ -486,7 +1018,7 @@ public final class AddonClient: Sendable {
         guard let url = URL(string: "https://v3-cinemeta.strem.io/addon_catalog/all/\(group).json") else {
             throw AddonClientError.invalidEndpointURL
         }
-        let root = try await fetchJSON(from: url, cacheTTL: .seconds(600))
+        let root = try await fetchJSON(from: url, kind: .directory, addonKey: nil)
         guard let entries = root["addons"]?.arrayValue else {
             throw AddonClientError.missingPayload("addons")
         }
@@ -534,7 +1066,12 @@ public final class AddonClient: Sendable {
         return components.url
     }
 
-    public func fetchSubtitles(addon: Addon, kind: String, videoId: String) async throws -> [SubtitleTrack] {
+    public func fetchSubtitles(
+        addon: Addon,
+        kind: String,
+        videoId: String,
+        bypassCache: Bool = false
+    ) async throws -> [SubtitleTrack] {
         let url = try buildEndpoint(
             for: addon,
             resource: "subtitles",
@@ -542,17 +1079,41 @@ public final class AddonClient: Sendable {
             id: videoId,
             extras: []
         )
-        let root = try await fetchJSON(from: url)
+        let root = try await fetchJSON(
+            from: url,
+            kind: .subtitles,
+            addonKey: addon.url.absoluteString,
+            bypassCache: bypassCache
+        )
         guard let entries = root["subtitles"]?.arrayValue else {
             return []
         }
         return entries.compactMap { parseSubtitle($0) }
     }
 
-    private func fetchJSON(from url: URL, cacheTTL: Duration? = nil) async throws -> JSONValue {
-        return try await responseCache.coalescedFetch(for: url, ttl: cacheTTL) { [session] in
+    private func fetchJSON(
+        from url: URL,
+        kind: AddonFetchKind,
+        addonKey: String?,
+        bypassCache: Bool = false
+    ) async throws -> JSONValue {
+        try await responseCache.coalescedFetch(kind: kind, for: url, bypassCache: bypassCache) { [session, circuitBreaker] in
+            var isHalfOpenProbe = false
+            if let addonKey {
+                let decision = await circuitBreaker.check(key: addonKey)
+                switch decision {
+                case .allow:
+                    break
+                case .allowHalfOpenProbe:
+                    isHalfOpenProbe = true
+                case .rejectOpen:
+                    throw AddonClientError.networkFailure("Add-on temporarily unavailable.")
+                }
+            }
+
             var request = URLRequest(url: url)
             request.httpMethod = "GET"
+            request.timeoutInterval = kind.timeoutSeconds
             request.setValue("application/json", forHTTPHeaderField: "Accept")
 
             let redirectGuard = AddonRedirectGuard(initialURL: url)
@@ -561,12 +1122,24 @@ public final class AddonClient: Sendable {
             do {
                 (data, response) = try await session.data(for: request, delegate: redirectGuard)
             } catch is CancellationError {
+                if let addonKey, isHalfOpenProbe {
+                    await circuitBreaker.releaseProbe(key: addonKey)
+                }
                 throw CancellationError()
             } catch let error as URLError where error.code == .cancelled {
+                if let addonKey, isHalfOpenProbe {
+                    await circuitBreaker.releaseProbe(key: addonKey)
+                }
                 throw CancellationError()
             } catch let error as URLError where error.code == .timedOut {
+                if let addonKey {
+                    await circuitBreaker.recordFailure(key: addonKey, isTimeout: true)
+                }
                 throw AddonClientError.networkFailure("Add-on timed out.")
             } catch {
+                if let addonKey {
+                    await circuitBreaker.recordFailure(key: addonKey, isTimeout: false)
+                }
                 if let blocked = redirectGuard.blockedReason {
                     throw AddonClientError.networkFailure(blocked)
                 }
@@ -574,22 +1147,46 @@ public final class AddonClient: Sendable {
             }
 
             if let blocked = redirectGuard.blockedReason {
+                if let addonKey {
+                    await circuitBreaker.recordFailure(key: addonKey, isTimeout: false)
+                }
                 throw AddonClientError.networkFailure(blocked)
             }
 
             guard let http = response as? HTTPURLResponse else {
+                if let addonKey {
+                    await circuitBreaker.recordFailure(key: addonKey, isTimeout: false)
+                }
                 throw AddonClientError.invalidResponse
             }
             guard (200...299).contains(http.statusCode) else {
+                if let addonKey {
+                    let code = http.statusCode
+                    if code >= 500 || code == 408 || code == 429 {
+                        await circuitBreaker.recordFailure(key: addonKey, isTimeout: code == 408)
+                    } else {
+                        await circuitBreaker.recordReachableClientError(key: addonKey)
+                    }
+                }
                 throw AddonClientError.httpStatus(http.statusCode)
             }
             if http.expectedContentLength > Int64(Self.maxResponseBytes) || data.count > Self.maxResponseBytes {
+                if let addonKey {
+                    await circuitBreaker.recordReachableClientError(key: addonKey)
+                }
                 throw AddonClientError.responseTooLarge
             }
 
             do {
-                return try JSONValue.parse(from: data)
+                let parsed = try JSONValue.parse(from: data)
+                if let addonKey {
+                    await circuitBreaker.recordSuccess(key: addonKey)
+                }
+                return parsed
             } catch {
+                if let addonKey {
+                    await circuitBreaker.recordFailure(key: addonKey, isTimeout: false)
+                }
                 throw AddonClientError.invalidResponse
             }
         }

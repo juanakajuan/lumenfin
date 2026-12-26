@@ -653,7 +653,9 @@ final class WatchlistAndSyncTests: XCTestCase {
             authToken: "tok_chunk",
             session: session
         )
-        let progress = (0..<25).map { idx in
+        let chunkSize = LumenfinSyncClient.pushBatchChunkSize
+        let progressCount = chunkSize + 5
+        let progress = (0..<progressCount).map { idx in
             SyncProgressRecord(
                 kind: "series",
                 metaId: "tt1",
@@ -687,7 +689,7 @@ final class WatchlistAndSyncTests: XCTestCase {
             lists: lists,
             listItems: listItems
         )
-        XCTAssertEqual(response.appliedProgress, 25)
+        XCTAssertEqual(response.appliedProgress, progressCount)
         XCTAssertEqual(response.appliedLists, 1)
         XCTAssertEqual(response.appliedListItems, 3)
         XCTAssertEqual(response.cursor, 20)
@@ -696,7 +698,7 @@ final class WatchlistAndSyncTests: XCTestCase {
         XCTAssertEqual(chunks.count, 2)
         XCTAssertEqual(chunks[0]["lists"], 1)
         XCTAssertEqual(chunks[0]["list_items"], 3)
-        XCTAssertEqual(chunks[0]["progress"], 16)
+        XCTAssertEqual(chunks[0]["progress"], chunkSize - 4)
         XCTAssertEqual(chunks[1]["lists"], 0)
         XCTAssertEqual(chunks[1]["list_items"], 0)
         XCTAssertEqual(chunks[1]["progress"], 9)
@@ -826,7 +828,9 @@ final class WatchlistAndSyncTests: XCTestCase {
             authToken: "tok_rel_chunk",
             session: session
         )
-        let releaseNotifications = (0..<24).map { idx in
+        let chunkSize = LumenfinSyncClient.pushBatchChunkSize
+        let releaseCount = chunkSize + 4
+        let releaseNotifications = (0..<releaseCount).map { idx in
             SyncReleaseNotificationRecord(
                 kind: "movie",
                 metaId: "tt_rel_\(idx)",
@@ -843,11 +847,11 @@ final class WatchlistAndSyncTests: XCTestCase {
             listItems: [],
             releaseNotifications: releaseNotifications
         )
-        XCTAssertEqual(response.appliedReleaseNotifications, 24)
+        XCTAssertEqual(response.appliedReleaseNotifications, releaseCount)
         XCTAssertEqual(response.cursor, 10)
         let chunks = recorder.snapshot()
         XCTAssertEqual(chunks.count, 2)
-        XCTAssertEqual(chunks[0]["release_notifications"], 20)
+        XCTAssertEqual(chunks[0]["release_notifications"], chunkSize)
         XCTAssertEqual(chunks[1]["release_notifications"], 4)
     }
 

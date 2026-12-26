@@ -73,6 +73,58 @@ public enum AppStoreProfileError: LocalizedError, Sendable, Equatable {
     }
 }
 
+public struct SeasonWatchSummary: Equatable, Sendable {
+    public let watched: Int
+    public let total: Int
+    public let allReleasedWatched: Bool
+
+    public static let empty = SeasonWatchSummary(watched: 0, total: 0, allReleasedWatched: false)
+}
+
+public struct DetailWatchSnapshot: Sendable {
+    public let seasonStats: [Int: SeasonWatchSummary]
+    public let watchedVideoIds: Set<String>
+    public let historyByVideoId: [String: WatchHistoryEntry]
+    private let minUnwatchedRegularSE: (season: Int, episode: Int)?
+    private let minUnwatchedSpecialEpisode: Int?
+
+    public init(
+        seasonStats: [Int: SeasonWatchSummary],
+        watchedVideoIds: Set<String>,
+        historyByVideoId: [String: WatchHistoryEntry],
+        minUnwatchedRegularSE: (season: Int, episode: Int)?,
+        minUnwatchedSpecialEpisode: Int?
+    ) {
+        self.seasonStats = seasonStats
+        self.watchedVideoIds = watchedVideoIds
+        self.historyByVideoId = historyByVideoId
+        self.minUnwatchedRegularSE = minUnwatchedRegularSE
+        self.minUnwatchedSpecialEpisode = minUnwatchedSpecialEpisode
+    }
+
+    public func seasonStats(for season: Int) -> SeasonWatchSummary {
+        seasonStats[season] ?? .empty
+    }
+
+    public func historyEntry(for episode: VideoEpisode) -> WatchHistoryEntry? {
+        historyByVideoId[episode.id]
+    }
+
+    public func isWatched(_ episode: VideoEpisode) -> Bool {
+        watchedVideoIds.contains(episode.id)
+    }
+
+    public func hasUnwatchedEpisodesBefore(_ episode: VideoEpisode) -> Bool {
+        if episode.season > 0 {
+            guard let earliest = minUnwatchedRegularSE else { return false }
+            return earliest.season < episode.season
+                || (earliest.season == episode.season && earliest.episode < episode.episode)
+        }
+        guard let earliest = minUnwatchedSpecialEpisode else { return false }
+        return earliest < episode.episode
+    }
+}
+
 @MainActor
 @Observable
 public final class AppStore {
@@ -80,6 +132,8 @@ public final class AppStore {
     public static let coreCinemetaManifestId = "com.linvo.cinemeta"
     private static let maxSearchHistoryCount = 12
     private static let releaseCheckCooldownSeconds: TimeInterval = 15 * 60
+    public static let maxInitialContinueWatchingHydration = 12
+    public static let maxContinueWatchingHydrationConcurrency = 4
 
     public private(set) var profiles: [StoredProfile] = [StoredProfile(meta: .mainDefault())]
     public private(set) var activeProfileId: ProfileId = .main
@@ -97,21 +151,42 @@ public final class AppStore {
         }
     }
     public private(set) var library: [MediaMeta] = []
-    public private(set) var customLists: [CustomList] = []
-    public private(set) var listItems: [String: ListMembership] = [:]
-    public private(set) var savedMetas: [String: MediaMeta] = [:]
+    public private(set) var customLists: [CustomList] = [] {
+        didSet {
+            dataRevision &+= 1
+        }
+    }
+    public private(set) var listItems: [String: ListMembership] = [:] {
+        didSet {
+            dataRevision &+= 1
+        }
+    }
+    public private(set) var savedMetas: [String: MediaMeta] = [:] {
+        didSet {
+            dataRevision &+= 1
+        }
+    }
     public private(set) var localFiles: [MediaMeta] = []
     public private(set) var libraryMigratedV2: Bool = true
     public private(set) var history: [WatchHistoryEntry] = [] {
         didSet {
             historyIndexDirty = true
+            dataRevision &+= 1
         }
     }
     public private(set) var searchHistory: [String] = []
     public private(set) var rememberedSeasons: [String: Int] = [:]
-    public private(set) var episodeNotifications: Set<String> = []
+    public private(set) var episodeNotifications: Set<String> = [] {
+        didSet {
+            dataRevision &+= 1
+        }
+    }
     public private(set) var notifiedEpisodes: Set<String> = []
-    public private(set) var releaseNotifications: Set<String> = []
+    public private(set) var releaseNotifications: Set<String> = [] {
+        didSet {
+            dataRevision &+= 1
+        }
+    }
     public private(set) var notifiedReleases: Set<String> = []
     public private(set) var releaseNotificationStates: [String: ReleaseNotificationState] = [:]
     public let downloadManager = DownloadManager()
@@ -356,8 +431,59 @@ public final class AppStore {
     private var syncToken: String?
     private var syncAccountId: String?
     private var syncCursor: Int64 = 0
-    private var calendarEpisodeCache: [String: [VideoEpisode]] = [:]
-    private var seriesVideosCache: [String: [VideoEpisode]] = [:]
+    @ObservationIgnored private var syncDirtyInitialized: Bool = false
+    @ObservationIgnored private var syncDirty: SyncDirtyState = SyncDirtyState()
+    private var calendarEpisodeCache: [String: [VideoEpisode]] = [:] {
+        didSet {
+            dataRevision &+= 1
+        }
+    }
+    private var seriesVideosCache: [String: [VideoEpisode]] = [:] {
+        didSet {
+            dataRevision &+= 1
+        }
+    }
+
+    private struct WatchStatsCacheKey: Hashable {
+        let revision: UInt64
+        let sort: WatchSort
+        let today: CalendarYMD
+    }
+
+    private struct MonthCalendarCacheKey: Hashable {
+        let revision: UInt64
+        let year: Int
+        let month: Int
+    }
+
+    private struct UpcomingRecentCalendarCacheKey: Hashable {
+        let revision: UInt64
+        let windowDays: Int
+        let today: CalendarYMD
+    }
+
+    private struct DetailWatchSnapshotCacheKey: Hashable {
+        let revision: UInt64
+        let kind: String
+        let id: String
+        let videoCount: Int
+        let today: CalendarYMD
+    }
+
+    @ObservationIgnored private var dataRevision: UInt64 = 0
+    @ObservationIgnored private var cachedWatchStats: (key: WatchStatsCacheKey, value: WatchStats)?
+    @ObservationIgnored private var cachedMonthCalendar: (key: MonthCalendarCacheKey, value: [Int: [CalendarEpisode]])?
+    @ObservationIgnored private var cachedUpcomingRecentCalendar: (
+        key: UpcomingRecentCalendarCacheKey,
+        value: (upcoming: [CalendarEpisode], recent: [CalendarEpisode])
+    )?
+    @ObservationIgnored private var cachedDetailWatchSnapshot: (
+        key: DetailWatchSnapshotCacheKey,
+        value: DetailWatchSnapshot
+    )?
+    @ObservationIgnored internal private(set) var watchStatsBuildCountForTesting: Int = 0
+    @ObservationIgnored internal private(set) var detailSnapshotBuildCountForTesting: Int = 0
+    @ObservationIgnored internal private(set) var calendarBuildCountForTesting: Int = 0
 
     @ObservationIgnored internal let addonClient: AddonClient
     @ObservationIgnored private let profileURL: URL
@@ -476,6 +602,14 @@ public final class AppStore {
         activeProfileId = id
         let target = profiles[targetIndex]
         applyProfileData(target.data, preserveGlobalTheme: true)
+        cachedWatchStats = nil
+        cachedMonthCalendar = nil
+        cachedUpcomingRecentCalendar = nil
+        cachedDetailWatchSnapshot = nil
+        let client = addonClient
+        Task {
+            await client.invalidateCache()
+        }
         lockState = ProfileLockState.initial(for: target.meta)
         saveProfile()
 
@@ -1254,51 +1388,37 @@ public final class AppStore {
 
         let remainingEntries = continueWatchingEntries
         var metasToFetchByKey: [String: MediaMeta] = [:]
+        var orderedTargetKeys: [String] = []
         var newlyAttemptedKeys: [String] = []
         for entry in remainingEntries where entry.needsContinueWatchingMetadataHydration {
             guard !attemptedContinueWatchingHydrationKeys.contains(entry.id) else { continue }
-            newlyAttemptedKeys.append(entry.id)
             let mediaKey = Self.libraryKey(kind: entry.meta.kind, id: entry.meta.id)
             if metasToFetchByKey[mediaKey] == nil {
+                guard orderedTargetKeys.count < Self.maxInitialContinueWatchingHydration else {
+                    break
+                }
+                orderedTargetKeys.append(mediaKey)
                 metasToFetchByKey[mediaKey] = entry.meta
             }
+            newlyAttemptedKeys.append(entry.id)
         }
 
-        guard !metasToFetchByKey.isEmpty else { return }
+        guard !orderedTargetKeys.isEmpty else { return }
         for key in newlyAttemptedKeys {
             attemptedContinueWatchingHydrationKeys.insert(key)
         }
 
         let addonsSnapshot = addons
         let client = addonClient
-        let targets = Array(metasToFetchByKey.values)
-        var fetchedMetas: [MediaMeta] = []
-
-        await withTaskGroup(of: MediaMeta?.self) { group in
-            for targetMeta in targets {
-                let supporting = addonsSnapshot.filter {
-                    $0.supports(resource: "meta", kind: targetMeta.kind, id: targetMeta.id)
-                }
-                guard !supporting.isEmpty else { continue }
-                group.addTask {
-                    for addon in supporting {
-                        if let full = try? await client.fetchMeta(
-                            addon: addon,
-                            kind: targetMeta.kind,
-                            id: targetMeta.id
-                        ) {
-                            return full
-                        }
-                    }
-                    return nil
-                }
-            }
-
-            for await result in group {
-                if let full = result {
-                    fetchedMetas.append(full)
-                }
-            }
+        let targets = orderedTargetKeys.compactMap { metasToFetchByKey[$0] }
+        let fetchedMetas = await targets.concurrentCompactMap(
+            maxConcurrency: Self.maxContinueWatchingHydrationConcurrency
+        ) { targetMeta -> MediaMeta? in
+            try? await client.fetchMetaFromAddons(
+                addons: addonsSnapshot,
+                kind: targetMeta.kind,
+                id: targetMeta.id
+            )
         }
 
         if !fetchedMetas.isEmpty {
@@ -1474,6 +1594,7 @@ public final class AppStore {
         }
         addonStatusMessage = "Refreshed \(refreshed.name)."
         addonErrorMessage = nil
+        await addonClient.resetAddonState(addonURL: target.url)
         resetMetadataHydrationAttempts()
         saveProfile()
         await refreshBoard()
@@ -1494,6 +1615,7 @@ public final class AppStore {
                 addons.append(addon)
                 addonStatusMessage = "Installed \(addon.name)."
             }
+            await addonClient.resetAddonState(addonURL: addon.url)
             resetMetadataHydrationAttempts()
             saveProfile()
             await refreshBoard()
@@ -1507,7 +1629,10 @@ public final class AppStore {
         addons.removeAll { $0.id == addon.id }
         resetMetadataHydrationAttempts()
         saveProfile()
+        let client = addonClient
+        let removedURL = addon.url
         Task { [weak self] in
+            await client.resetAddonState(addonURL: removedURL)
             await self?.refreshBoard()
         }
     }
@@ -1521,7 +1646,8 @@ public final class AppStore {
         let report = await CalendarEngine.fetchLibrarySeriesMetas(
             library: calendarSeries(),
             addons: addons,
-            client: addonClient
+            client: addonClient,
+            forceRefresh: true
         )
 
         var didUpdateSaved = false
@@ -1696,6 +1822,7 @@ public final class AppStore {
                 updatedAtMs: updatedTs,
                 removed: true
             )
+            syncDirty.markReleaseNotification(key: key)
             pruneSavedMetaIfOrphaned(kind: meta.kind, id: meta.id)
             scheduleSave()
             requestReleaseNotificationSync(includeLists: false)
@@ -1713,6 +1840,7 @@ public final class AppStore {
             updatedAtMs: updatedTs,
             removed: false
         )
+        syncDirty.markReleaseNotification(key: key)
         var addedToWatchLater = false
         if !isInWatchLater(kind: meta.kind, id: meta.id) {
             addedToWatchLater = addToList(WatchlistConstants.watchLaterId, meta: meta, nowMs: nowMs, sync: false)
@@ -1949,22 +2077,42 @@ public final class AppStore {
     }
 
     public func monthCalendarEpisodes(year: Int, month: Int) -> [Int: [CalendarEpisode]] {
-        CalendarEngine.collectMonthEpisodes(
+        let key = MonthCalendarCacheKey(revision: dataRevision, year: year, month: month)
+        if let cached = cachedMonthCalendar, cached.key == key {
+            return cached.value
+        }
+        calendarBuildCountForTesting += 1
+        let computed = CalendarEngine.collectMonthEpisodes(
             library: calendarSeries(),
             history: history,
             year: year,
             month: month
         )
+        cachedMonthCalendar = (key, computed)
+        return computed
     }
 
     public func upcomingAndRecentCalendarEpisodes(
-        windowDays: Int = 14
+        windowDays: Int = 14,
+        today: CalendarYMD = .today()
     ) -> (upcoming: [CalendarEpisode], recent: [CalendarEpisode]) {
-        CalendarEngine.collectUpcomingAndRecent(
+        let key = UpcomingRecentCalendarCacheKey(
+            revision: dataRevision,
+            windowDays: windowDays,
+            today: today
+        )
+        if let cached = cachedUpcomingRecentCalendar, cached.key == key {
+            return cached.value
+        }
+        calendarBuildCountForTesting += 1
+        let computed = CalendarEngine.collectUpcomingAndRecent(
             library: calendarSeries(),
             history: history,
+            today: today,
             windowDays: windowDays
         )
+        cachedUpcomingRecentCalendar = (key, computed)
+        return computed
     }
 
     public func isActiveListId(_ listId: String) -> Bool {
@@ -2179,6 +2327,7 @@ public final class AppStore {
             updatedAtMs: updatedTs,
             removed: false
         )
+        syncDirty.markListItem(key: key)
         if listId == WatchlistConstants.followingId {
             calendarLastUpdated = nil
         }
@@ -2203,6 +2352,7 @@ public final class AppStore {
         existing.removed = true
         existing.updatedAtMs = max(ts, existing.updatedAtMs &+ 1)
         listItems[key] = existing
+        syncDirty.markListItem(key: key)
         pruneSavedMetaIfOrphaned(kind: kind, id: id)
         if listId == WatchlistConstants.followingId {
             calendarLastUpdated = nil
@@ -2263,6 +2413,7 @@ public final class AppStore {
             removed: false
         )
         customLists.append(list)
+        syncDirty.markList(id: list.id)
         if let attachMeta {
             _ = addToList(list.id, meta: attachMeta, nowMs: ts, sync: false)
         }
@@ -2286,6 +2437,7 @@ public final class AppStore {
         let ts = Self.resolvedTimestampMs(nowMs)
         customLists[index].name = cleanName
         customLists[index].updatedAtMs = max(ts, customLists[index].updatedAtMs &+ 1)
+        syncDirty.markList(id: id)
         saveProfile()
         requestListSync()
     }
@@ -2302,12 +2454,14 @@ public final class AppStore {
         let ts = Self.resolvedTimestampMs(nowMs)
         customLists[index].removed = true
         customLists[index].updatedAtMs = max(ts, customLists[index].updatedAtMs &+ 1)
+        syncDirty.markList(id: id)
 
         var affected: [(kind: String, id: String)] = []
         for (key, var item) in listItems where item.listId == id && !item.removed {
             item.removed = true
             item.updatedAtMs = max(ts, item.updatedAtMs &+ 1)
             listItems[key] = item
+            syncDirty.markListItem(key: key)
             affected.append((kind: item.kind, id: item.metaId))
         }
         for pair in affected {
@@ -2773,41 +2927,170 @@ public final class AppStore {
         return isEpisodeWatched(kind: meta.kind, metaId: meta.id, videoId: meta.primaryVideoId)
     }
 
+    public func detailWatchSnapshot(
+        for meta: MediaMeta,
+        on today: CalendarYMD = .today()
+    ) -> DetailWatchSnapshot {
+        let cacheKey = DetailWatchSnapshotCacheKey(
+            revision: dataRevision,
+            kind: meta.kind,
+            id: meta.id,
+            videoCount: meta.videos.count,
+            today: today
+        )
+        if let cached = cachedDetailWatchSnapshot, cached.key == cacheKey {
+            return cached.value
+        }
+        detailSnapshotBuildCountForTesting += 1
+        ensureHistoryIndex()
+
+        let mediaKey = Self.libraryKey(kind: meta.kind, id: meta.id)
+        let watchedByKey = cachedWatchedVideoIdsByMediaKey[mediaKey]
+
+        var watchedVideoIds = Set<String>()
+        watchedVideoIds.reserveCapacity(meta.videos.count)
+        var historyByVideoId: [String: WatchHistoryEntry] = [:]
+        historyByVideoId.reserveCapacity(meta.videos.count)
+
+        struct SeasonAccumulator {
+            var watched: Int = 0
+            var total: Int = 0
+            var releasedTotal: Int = 0
+            var releasedWatched: Int = 0
+        }
+        var accumulators: [Int: SeasonAccumulator] = [:]
+        var minUnwatchedRegularSE: (season: Int, episode: Int)?
+        var minUnwatchedSpecialEpisode: Int?
+
+        for episode in meta.videos {
+            let entry = historyEntry(for: meta, episode: episode)
+            if let entry {
+                historyByVideoId[episode.id] = entry
+            }
+            let watched: Bool
+            if let entry {
+                watched = entry.watched
+            } else {
+                watched = watchedByKey?.contains(episode.id) == true
+            }
+            if watched {
+                watchedVideoIds.insert(episode.id)
+            }
+
+            let isReleased: Bool
+            if let raw = episode.released, let date = CalendarYMD.parse(raw) {
+                isReleased = date <= today
+            } else {
+                isReleased = true
+            }
+
+            var acc = accumulators[episode.season] ?? SeasonAccumulator()
+            acc.total += 1
+            if watched {
+                acc.watched += 1
+            }
+            if isReleased {
+                acc.releasedTotal += 1
+                if watched {
+                    acc.releasedWatched += 1
+                }
+            }
+            accumulators[episode.season] = acc
+
+            if isReleased && !watched {
+                if episode.season > 0 {
+                    if let current = minUnwatchedRegularSE {
+                        if episode.season < current.season
+                            || (episode.season == current.season && episode.episode < current.episode)
+                        {
+                            minUnwatchedRegularSE = (episode.season, episode.episode)
+                        }
+                    } else {
+                        minUnwatchedRegularSE = (episode.season, episode.episode)
+                    }
+                } else {
+                    if let current = minUnwatchedSpecialEpisode {
+                        if episode.episode < current {
+                            minUnwatchedSpecialEpisode = episode.episode
+                        }
+                    } else {
+                        minUnwatchedSpecialEpisode = episode.episode
+                    }
+                }
+            }
+        }
+
+        var seasonStats: [Int: SeasonWatchSummary] = [:]
+        seasonStats.reserveCapacity(accumulators.count)
+        for (season, acc) in accumulators {
+            let allReleasedWatched: Bool
+            if acc.releasedTotal > 0 {
+                allReleasedWatched = acc.releasedWatched == acc.releasedTotal
+            } else {
+                allReleasedWatched = acc.total > 0 && acc.watched == acc.total
+            }
+            seasonStats[season] = SeasonWatchSummary(
+                watched: acc.watched,
+                total: acc.total,
+                allReleasedWatched: allReleasedWatched
+            )
+        }
+
+        let snapshot = DetailWatchSnapshot(
+            seasonStats: seasonStats,
+            watchedVideoIds: watchedVideoIds,
+            historyByVideoId: historyByVideoId,
+            minUnwatchedRegularSE: minUnwatchedRegularSE,
+            minUnwatchedSpecialEpisode: minUnwatchedSpecialEpisode
+        )
+        cachedDetailWatchSnapshot = (cacheKey, snapshot)
+        return snapshot
+    }
+
     public func seasonWatchStats(for meta: MediaMeta, season: Int) -> (watched: Int, total: Int, allReleasedWatched: Bool) {
-        let episodes = meta.episodes(in: season)
-        guard !episodes.isEmpty else { return (0, 0, false) }
-        let watchedCount = episodes.filter { isEpisodeWatched(for: meta, episode: $0) }.count
-        let released = Self.releasedEpisodes(in: episodes)
-        let targetForAll = released.isEmpty ? episodes : released
-        let allReleasedWatched = !targetForAll.isEmpty
-            && targetForAll.allSatisfy { isEpisodeWatched(for: meta, episode: $0) }
-        return (watched: watchedCount, total: episodes.count, allReleasedWatched: allReleasedWatched)
+        let summary = detailWatchSnapshot(for: meta).seasonStats(for: season)
+        return (watched: summary.watched, total: summary.total, allReleasedWatched: summary.allReleasedWatched)
     }
 
     public func hasUnwatchedEpisodesBefore(meta: MediaMeta, episode: VideoEpisode) -> Bool {
-        let predecessors = Self.episodesBefore(episode, in: meta)
-        return predecessors.contains { !isEpisodeWatched(for: meta, episode: $0) }
+        detailWatchSnapshot(for: meta).hasUnwatchedEpisodesBefore(episode)
     }
 
     public func watchStats(
         sort: WatchSort = .mostRewatched,
-        now: Date = Date(),
+        now: Date? = nil,
         calendar: Calendar = .current
     ) -> WatchStats {
+        let resolvedNow = now ?? Date()
+        let useCache = now == nil && calendar == .current
+        let today = CalendarYMD.today(calendar: calendar)
+        if useCache {
+            let key = WatchStatsCacheKey(revision: dataRevision, sort: sort, today: today)
+            if let cached = cachedWatchStats, cached.key == key {
+                return cached.value
+            }
+        }
+
+        watchStatsBuildCountForTesting += 1
         var mergedVideos = seriesVideosCache
         for (key, videos) in calendarEpisodeCache {
             if videos.count > (mergedVideos[key]?.count ?? 0) {
                 mergedVideos[key] = videos
             }
         }
-        return WatchStats.build(
+        let built = WatchStats.build(
             history: history,
             savedMetas: savedMetas,
             cachedVideos: mergedVideos,
-            now: now,
+            now: resolvedNow,
             calendar: calendar,
             sort: sort
         )
+        if useCache {
+            let key = WatchStatsCacheKey(revision: dataRevision, sort: sort, today: today)
+            cachedWatchStats = (key, built)
+        }
+        return built
     }
 
     public func titleStats(
@@ -2904,6 +3187,9 @@ public final class AppStore {
         pendingRemovedProgress.removeValue(
             forKey: SyncProgressRecord.progressKey(kind: entry.meta.kind, videoId: entry.videoId)
         )
+        if !entry.meta.kind.isEmpty && entry.meta.kind != "local" && !entry.meta.id.isEmpty && !entry.videoId.isEmpty {
+            syncDirty.markProgress(kind: entry.meta.kind, videoId: entry.videoId)
+        }
 
         let startedOrWatched = resolvedWatched || sanitizedPosition > 0
         let transition = applyWatchLaterAutoTransition(
@@ -2919,6 +3205,7 @@ public final class AppStore {
 
         if transition != .none {
             requestListSync()
+            pushProgressIfNeeded(for: entry, immediate: immediateSync)
         } else {
             pushProgressIfNeeded(for: entry, immediate: immediateSync)
         }
@@ -2953,9 +3240,9 @@ public final class AppStore {
             pendingRemovedProgress.removeValue(
                 forKey: SyncProgressRecord.progressKey(kind: meta.kind, videoId: videoId)
             )
-            scheduleSave()
-            if isSyncSignedIn && !meta.kind.isEmpty && meta.kind != "local" && !meta.id.isEmpty && !videoId.isEmpty {
-                let clearRecord = SyncProgressRecord(
+            var clearRecord: SyncProgressRecord?
+            if !meta.kind.isEmpty && meta.kind != "local" && !meta.id.isEmpty && !videoId.isEmpty {
+                let record = SyncProgressRecord(
                     kind: meta.kind,
                     metaId: meta.id,
                     videoId: videoId,
@@ -2969,6 +3256,11 @@ public final class AppStore {
                     updatedAtMs: Self.epochMilliseconds(updatedAt),
                     removed: false
                 )
+                syncDirty.markProgressOverride(record)
+                clearRecord = record
+            }
+            scheduleSave()
+            if isSyncSignedIn, let clearRecord {
                 pushProgressRecordInBackground(clearRecord)
             }
             return
@@ -3024,6 +3316,9 @@ public final class AppStore {
         pendingRemovedProgress.removeValue(
             forKey: SyncProgressRecord.progressKey(kind: entry.meta.kind, videoId: entry.videoId)
         )
+        if !entry.meta.kind.isEmpty && entry.meta.kind != "local" && !entry.meta.id.isEmpty && !entry.videoId.isEmpty {
+            syncDirty.markProgress(kind: entry.meta.kind, videoId: entry.videoId)
+        }
 
         let transition: WatchLaterTransition = watched
             ? applyWatchLaterAutoTransition(meta: meta, startedOrWatched: true, watched: true)
@@ -3031,6 +3326,7 @@ public final class AppStore {
         if transition != .none {
             saveProfile()
             requestListSync()
+            pushProgressIfNeeded(for: entry, immediate: true)
         } else {
             scheduleSave()
             pushProgressIfNeeded(for: entry, immediate: true)
@@ -3097,22 +3393,22 @@ public final class AppStore {
                     forKey: SyncProgressRecord.progressKey(kind: meta.kind, videoId: episode.id)
                 )
                 if !meta.kind.isEmpty && meta.kind != "local" && !meta.id.isEmpty && !episode.id.isEmpty {
-                    syncRecords.append(
-                        SyncProgressRecord(
-                            kind: meta.kind,
-                            metaId: meta.id,
-                            videoId: episode.id,
-                            title: meta.name,
-                            poster: meta.poster?.absoluteString,
-                            positionMs: 0,
-                            durationMs: 0,
-                            watched: false,
-                            timesWatched: 0,
-                            watchPeriods: nil,
-                            updatedAtMs: Self.epochMilliseconds(now),
-                            removed: false
-                        )
+                    let record = SyncProgressRecord(
+                        kind: meta.kind,
+                        metaId: meta.id,
+                        videoId: episode.id,
+                        title: meta.name,
+                        poster: meta.poster?.absoluteString,
+                        positionMs: 0,
+                        durationMs: 0,
+                        watched: false,
+                        timesWatched: 0,
+                        watchPeriods: nil,
+                        updatedAtMs: Self.epochMilliseconds(now),
+                        removed: false
                     )
+                    syncDirty.markProgressOverride(record)
+                    syncRecords.append(record)
                 }
                 continue
             }
@@ -3161,6 +3457,9 @@ public final class AppStore {
             pendingRemovedProgress.removeValue(
                 forKey: SyncProgressRecord.progressKey(kind: entry.meta.kind, videoId: entry.videoId)
             )
+            if !entry.meta.kind.isEmpty && entry.meta.kind != "local" && !entry.meta.id.isEmpty && !entry.videoId.isEmpty {
+                syncDirty.markProgress(kind: entry.meta.kind, videoId: entry.videoId)
+            }
             newEntries.append(entry)
             syncRecords.append(makeSyncProgressRecord(from: entry, removed: false))
         }
@@ -3181,10 +3480,15 @@ public final class AppStore {
         if transition != .none {
             saveProfile()
             requestListSync()
+            if isSyncSignedIn && !syncRecords.isEmpty {
+                let ack = ackForProgressRecords(syncRecords)
+                pushBatchInBackground(progress: syncRecords, ack: ack)
+            }
         } else {
             scheduleSave()
             if isSyncSignedIn && !syncRecords.isEmpty {
-                pushBatchInBackground(progress: syncRecords)
+                let ack = ackForProgressRecords(syncRecords)
+                pushBatchInBackground(progress: syncRecords, ack: ack)
             }
         }
     }
@@ -3195,7 +3499,6 @@ public final class AppStore {
 
     public func removeHistoryEntry(_ entry: WatchHistoryEntry) {
         history.removeAll { $0.id == entry.id }
-        saveProfile()
 
         let tombstone = SyncProgressRecord(
             kind: entry.meta.kind,
@@ -3212,6 +3515,10 @@ public final class AppStore {
             removed: true
         )
         pendingRemovedProgress[tombstone.progressKey] = tombstone
+        if !tombstone.kind.isEmpty && tombstone.kind != "local" && !tombstone.metaId.isEmpty && !tombstone.videoId.isEmpty {
+            syncDirty.markProgressOverride(tombstone)
+        }
+        saveProfile()
 
         guard isSyncSignedIn else { return }
         pushProgressRecordInBackground(tombstone)
@@ -3222,9 +3529,11 @@ public final class AppStore {
         history = []
         seriesVideosCache.removeAll()
         resetMetadataHydrationAttempts()
-        saveProfile()
 
-        guard !removedEntries.isEmpty else { return }
+        guard !removedEntries.isEmpty else {
+            saveProfile()
+            return
+        }
         let nowMs = Self.epochMilliseconds(Date())
         let tombstones = removedEntries.map { entry in
             SyncProgressRecord(
@@ -3244,10 +3553,15 @@ public final class AppStore {
         }
         for tombstone in tombstones {
             pendingRemovedProgress[tombstone.progressKey] = tombstone
+            if !tombstone.kind.isEmpty && tombstone.kind != "local" && !tombstone.metaId.isEmpty && !tombstone.videoId.isEmpty {
+                syncDirty.markProgressOverride(tombstone)
+            }
         }
+        saveProfile()
 
         guard isSyncSignedIn else { return }
-        pushBatchInBackground(progress: tombstones)
+        let ack = ackForProgressRecords(tombstones)
+        pushBatchInBackground(progress: tombstones, ack: ack)
     }
 
     @discardableResult
@@ -3468,9 +3782,11 @@ public final class AppStore {
             await client.setAuthToken(token)
 
             let initialCursor = syncCursor
-            let payload = buildPushPayload()
+            let (payload, ack) = buildSyncPushPayload()
             var didPush = false
             var resolvedDelta: SyncPullResponse
+            var effectiveAck = SyncPushAck()
+            var followupFullPush = false
 
             if initialCursor == 0 {
                 let initialPull = try await client.pull(since: 0)
@@ -3486,14 +3802,19 @@ public final class AppStore {
                     )
                     guard syncGeneration == generation else { return }
                     didPush = true
+                    effectiveAck = ack
                     resolvedDelta = try await client.pull(since: 0)
                     guard syncGeneration == generation else { return }
                 } else {
                     resolvedDelta = initialPull
-                    needsFollowupPush = !payload.isEmpty
-                        || (initialPull.lists.isEmpty
-                            && initialPull.listItems.isEmpty
-                            && !initialPull.library.isEmpty)
+                    let legacyMigrated = initialPull.lists.isEmpty
+                        && initialPull.listItems.isEmpty
+                        && !initialPull.library.isEmpty
+                    needsFollowupPush = !payload.isEmpty || legacyMigrated
+                    followupFullPush = legacyMigrated || !payload.isEmpty
+                    if !needsFollowupPush {
+                        effectiveAck = ack
+                    }
                 }
             } else {
                 if pushLocal && !payload.isEmpty {
@@ -3506,6 +3827,9 @@ public final class AppStore {
                     )
                     guard syncGeneration == generation else { return }
                     didPush = true
+                    effectiveAck = ack
+                } else if pushLocal && ack.markInitialized {
+                    effectiveAck = ack
                 }
                 resolvedDelta = try await client.pull(since: initialCursor)
                 guard syncGeneration == generation else { return }
@@ -3518,6 +3842,7 @@ public final class AppStore {
                 || !resolvedDelta.releaseNotifications.isEmpty
             let cursorAdvanced = resolvedDelta.cursor > syncCursor
             let summary = applySyncPull(resolvedDelta)
+            let dirtyChanged = applySyncPushAck(effectiveAck, followupFullPush: followupFullPush)
             let listsChanged = summary.listsUpdated > 0
                 || summary.listItemsAdded > 0
                 || summary.listItemsRemoved > 0
@@ -3543,12 +3868,12 @@ public final class AppStore {
                 shouldDrainFollowup = true
             }
 
-            if !(backgroundPoll && !hadChanges && !cursorAdvanced && !didPush) {
+            if !(backgroundPoll && !hadChanges && !cursorAdvanced && !didPush && !dirtyChanged) {
                 let now = Date()
                 lastSyncDate = now
                 lastSyncedAtMs = Self.epochMilliseconds(now)
                 syncErrorMessage = nil
-                if hadChanges || cursorAdvanced || didPush {
+                if hadChanges || cursorAdvanced || didPush || dirtyChanged {
                     scheduleSave()
                 }
                 if !backgroundPoll {
@@ -3581,16 +3906,24 @@ public final class AppStore {
 
     private func requestListSync() {
         pullFirstIfNeeded {
-            pushBatchInBackground(lists: localListRecords(), listItems: localListItemRecords())
+            let (lists, listItems, ack) = buildDirtyListRecords()
+            pushBatchInBackground(lists: lists, listItems: listItems, ack: ack)
         }
     }
 
     private func requestReleaseNotificationSync(includeLists: Bool) {
         pullFirstIfNeeded {
+            let (lists, listItems, listAck) = includeLists
+                ? buildDirtyListRecords()
+                : ([], [], SyncPushAck())
+            let (releaseRecords, releaseAck) = buildDirtyReleaseNotificationRecords()
+            var combinedAck = listAck
+            combinedAck.releaseNotifications.append(contentsOf: releaseAck.releaseNotifications)
             pushBatchInBackground(
-                lists: includeLists ? localListRecords() : [],
-                listItems: includeLists ? localListItemRecords() : [],
-                releaseNotifications: localReleaseNotificationRecords()
+                lists: lists,
+                listItems: listItems,
+                releaseNotifications: releaseRecords,
+                ack: combinedAck
             )
         }
     }
@@ -3610,7 +3943,8 @@ public final class AppStore {
         progress: [SyncProgressRecord] = [],
         lists: [SyncListRecord] = [],
         listItems: [SyncListItemRecord] = [],
-        releaseNotifications: [SyncReleaseNotificationRecord] = []
+        releaseNotifications: [SyncReleaseNotificationRecord] = [],
+        ack: SyncPushAck = SyncPushAck()
     ) {
         guard !progress.isEmpty || !lists.isEmpty || !listItems.isEmpty || !releaseNotifications.isEmpty else {
             return
@@ -3623,6 +3957,8 @@ public final class AppStore {
                 listItems: listItems,
                 releaseNotifications: releaseNotifications
             )
+        } onResponse: { store, _ in
+            store.applySyncPushAck(ack, followupFullPush: false)
         }
     }
 
@@ -3740,6 +4076,7 @@ public final class AppStore {
         history = []
         pendingRemovedProgress = [:]
         lastProgressPushTimes = [:]
+        syncDirty.clearProgress()
         let now = Date()
         lastSyncDate = now
         lastSyncedAtMs = Self.epochMilliseconds(now)
@@ -3876,6 +4213,8 @@ public final class AppStore {
         syncEmail = nil
         syncAccountId = nil
         syncCursor = 0
+        syncDirtyInitialized = false
+        syncDirty = SyncDirtyState()
         isSyncing = false
         syncPending = false
         syncPendingBackgroundPoll = true
@@ -3904,6 +4243,8 @@ public final class AppStore {
         syncEmail = Self.normalizedOptionalString(session.account.email)
         syncAccountId = Self.normalizedOptionalString(session.account.id)
         syncCursor = 0
+        syncDirtyInitialized = false
+        syncDirty = SyncDirtyState()
         syncPending = false
         syncPendingBackgroundPoll = true
         syncPendingPushLocal = false
@@ -3933,6 +4274,286 @@ public final class AppStore {
             listItems: localListItemRecords(),
             releaseNotifications: localReleaseNotificationRecords()
         )
+    }
+
+    @discardableResult
+    private func applySyncPushAck(_ ack: SyncPushAck, followupFullPush: Bool) -> Bool {
+        var changed = syncDirty.ack(ack)
+        if ack.markInitialized && !syncDirtyInitialized {
+            syncDirtyInitialized = true
+            changed = true
+        }
+        if followupFullPush && !syncDirty.fullPush {
+            syncDirty.markFullPush()
+            changed = true
+        }
+        return changed
+    }
+
+    private func ackForProgressRecords(_ records: [SyncProgressRecord]) -> SyncPushAck {
+        var ack = SyncPushAck()
+        for record in records {
+            let key = record.progressKey
+            if let seq = syncDirty.progress[key] {
+                ack.progress.append((key: key, seq: seq))
+            }
+            if let pending = syncDirty.progressOverrides[key] {
+                ack.progressOverrides.append((key: key, seq: pending.seq))
+            }
+        }
+        return ack
+    }
+
+    private func buildFullSyncPushPayload() -> (SyncPushPayload, SyncPushAck) {
+        let base = buildPushPayload()
+        var progress = base.progress
+        var existingProgressKeys = Set(progress.map(\.progressKey))
+        var ack = SyncPushAck(
+            fullPushSeq: syncDirty.fullPush ? syncDirty.fullPushSeq : nil,
+            progress: syncDirty.progress.map { (key: $0.key, seq: $0.value) },
+            progressOverrides: syncDirty.progressOverrides.map { (key: $0.key, seq: $0.value.seq) },
+            lists: syncDirty.lists.map { (key: $0.key, seq: $0.value) },
+            listItems: syncDirty.listItems.map { (key: $0.key, seq: $0.value) },
+            releaseNotifications: syncDirty.releaseNotifications.map { (key: $0.key, seq: $0.value) },
+            markInitialized: true
+        )
+        for (key, pending) in syncDirty.progressOverrides where !existingProgressKeys.contains(key) {
+            existingProgressKeys.insert(key)
+            progress.append(pending.record)
+        }
+        if !syncDirty.fullPush {
+            ack.fullPushSeq = nil
+        }
+        let payload = SyncPushPayload(
+            progress: progress,
+            library: base.library,
+            lists: base.lists,
+            listItems: base.listItems,
+            releaseNotifications: base.releaseNotifications
+        )
+        return (payload, ack)
+    }
+
+    public func buildSyncPushPayload() -> (SyncPushPayload, SyncPushAck) {
+        if syncCursor == 0 || syncDirty.fullPush {
+            return buildFullSyncPushPayload()
+        }
+
+        if !syncDirtyInitialized {
+            let cutoff = lastSyncedAtMs ?? 0
+            let allProgress = localProgressRecords()
+            var progressByKey: [String: SyncProgressRecord] = [:]
+            progressByKey.reserveCapacity(allProgress.count + syncDirty.progressOverrides.count)
+            for rec in allProgress {
+                let key = rec.progressKey
+                if rec.updatedAtMs > cutoff || syncDirty.progress[key] != nil {
+                    progressByKey[key] = rec
+                }
+            }
+            for (key, pending) in syncDirty.progressOverrides {
+                progressByKey[key] = pending.record
+            }
+
+            let lists = localListRecords().filter {
+                $0.updatedAtMs > cutoff || syncDirty.lists[$0.id] != nil
+            }
+            let listItems = localListItemRecords().filter {
+                $0.updatedAtMs > cutoff || syncDirty.listItems[$0.listItemKey] != nil
+            }
+            let releaseNotifications = localReleaseNotificationRecords().filter {
+                $0.updatedAtMs > cutoff || syncDirty.releaseNotifications[$0.releaseNotificationKey] != nil
+            }
+
+            let payload = SyncPushPayload(
+                progress: Array(progressByKey.values),
+                library: [],
+                lists: lists,
+                listItems: listItems,
+                releaseNotifications: releaseNotifications
+            )
+            let ack = SyncPushAck(
+                fullPushSeq: nil,
+                progress: syncDirty.progress.map { (key: $0.key, seq: $0.value) },
+                progressOverrides: syncDirty.progressOverrides.map { (key: $0.key, seq: $0.value.seq) },
+                lists: syncDirty.lists.map { (key: $0.key, seq: $0.value) },
+                listItems: syncDirty.listItems.map { (key: $0.key, seq: $0.value) },
+                releaseNotifications: syncDirty.releaseNotifications.map { (key: $0.key, seq: $0.value) },
+                markInitialized: true
+            )
+            return (payload, ack)
+        }
+
+        if syncDirty.isEmpty {
+            return (
+                SyncPushPayload(
+                    progress: [],
+                    library: [],
+                    lists: [],
+                    listItems: [],
+                    releaseNotifications: []
+                ),
+                SyncPushAck()
+            )
+        }
+
+        var ack = SyncPushAck()
+        var progressByKey: [String: SyncProgressRecord] = [:]
+        if !syncDirty.progress.isEmpty {
+            for entry in history {
+                guard !entry.meta.kind.isEmpty,
+                      entry.meta.kind != "local",
+                      !entry.meta.id.isEmpty,
+                      !entry.videoId.isEmpty
+                else {
+                    continue
+                }
+                let key = SyncProgressRecord.progressKey(kind: entry.meta.kind, videoId: entry.videoId)
+                guard syncDirty.progress[key] != nil else { continue }
+                if progressByKey[key] == nil {
+                    progressByKey[key] = makeSyncProgressRecord(from: entry, removed: false)
+                }
+            }
+            for (key, seq) in syncDirty.progress {
+                if progressByKey[key] == nil, let tombstone = pendingRemovedProgress[key] {
+                    progressByKey[key] = tombstone
+                }
+                ack.progress.append((key: key, seq: seq))
+            }
+        }
+        for (key, pending) in syncDirty.progressOverrides {
+            progressByKey[key] = pending.record
+            ack.progressOverrides.append((key: key, seq: pending.seq))
+        }
+
+        let (lists, listItemRecords, listAck) = buildDirtyListRecords()
+        ack.lists = listAck.lists
+        ack.listItems = listAck.listItems
+
+        let (releaseRecords, releaseAck) = buildDirtyReleaseNotificationRecords()
+        ack.releaseNotifications = releaseAck.releaseNotifications
+
+        let payload = SyncPushPayload(
+            progress: Array(progressByKey.values),
+            library: [],
+            lists: lists,
+            listItems: listItemRecords,
+            releaseNotifications: releaseRecords
+        )
+        return (payload, ack)
+    }
+
+    private func buildDirtyListRecords() -> ([SyncListRecord], [SyncListItemRecord], SyncPushAck) {
+        var ack = SyncPushAck()
+        var lists: [SyncListRecord] = []
+        if !syncDirty.lists.isEmpty {
+            var listsById: [String: CustomList] = [:]
+            listsById.reserveCapacity(customLists.count)
+            for list in customLists where !list.id.isEmpty && !WatchlistConstants.isBuiltinListId(list.id) {
+                listsById[list.id] = list
+            }
+            for (id, seq) in syncDirty.lists {
+                ack.lists.append((key: id, seq: seq))
+                if let list = listsById[id] {
+                    lists.append(
+                        SyncListRecord(
+                            id: list.id,
+                            name: list.name,
+                            position: list.position,
+                            removed: list.removed,
+                            updatedAtMs: list.updatedAtMs
+                        )
+                    )
+                }
+            }
+        }
+
+        var items: [SyncListItemRecord] = []
+        if !syncDirty.listItems.isEmpty {
+            for (key, seq) in syncDirty.listItems {
+                ack.listItems.append((key: key, seq: seq))
+                guard let item = listItems[key],
+                      !item.listId.isEmpty,
+                      !item.kind.isEmpty,
+                      item.kind != "local",
+                      !item.metaId.isEmpty
+                else {
+                    continue
+                }
+                let title: String
+                let poster: String?
+                if item.removed {
+                    title = ""
+                    poster = nil
+                } else if let meta = savedMeta(kind: item.kind, id: item.metaId) {
+                    title = meta.name
+                    poster = meta.poster?.absoluteString
+                } else if let entry = history.first(where: { $0.meta.kind == item.kind && $0.meta.id == item.metaId }) {
+                    title = entry.meta.name
+                    poster = entry.meta.poster?.absoluteString
+                } else {
+                    title = ""
+                    poster = nil
+                }
+                items.append(
+                    SyncListItemRecord(
+                        listId: item.listId,
+                        kind: item.kind,
+                        metaId: item.metaId,
+                        title: title,
+                        poster: poster,
+                        removed: item.removed,
+                        updatedAtMs: item.updatedAtMs
+                    )
+                )
+            }
+        }
+
+        return (lists, items, ack)
+    }
+
+    private func buildDirtyReleaseNotificationRecords() -> ([SyncReleaseNotificationRecord], SyncPushAck) {
+        var ack = SyncPushAck()
+        var records: [SyncReleaseNotificationRecord] = []
+        guard !syncDirty.releaseNotifications.isEmpty else {
+            return (records, ack)
+        }
+
+        for (key, seq) in syncDirty.releaseNotifications {
+            ack.releaseNotifications.append((key: key, seq: seq))
+            if let state = releaseNotificationStates[key],
+               !state.kind.isEmpty,
+               state.kind != "local",
+               !state.metaId.isEmpty
+            {
+                let title: String
+                let poster: String?
+                if state.removed {
+                    title = ""
+                    poster = nil
+                } else if let meta = savedMeta(kind: state.kind, id: state.metaId) {
+                    title = meta.name
+                    poster = meta.poster?.absoluteString
+                } else if let entry = history.first(where: { $0.meta.kind == state.kind && $0.meta.id == state.metaId }) {
+                    title = entry.meta.name
+                    poster = entry.meta.poster?.absoluteString
+                } else {
+                    title = ""
+                    poster = nil
+                }
+                records.append(
+                    SyncReleaseNotificationRecord(
+                        kind: state.kind,
+                        metaId: state.metaId,
+                        title: title,
+                        poster: poster,
+                        removed: state.removed,
+                        updatedAtMs: state.updatedAtMs
+                    )
+                )
+            }
+        }
+
+        return (records, ack)
     }
 
     private func localProgressRecords() -> [SyncProgressRecord] {
@@ -4132,12 +4753,21 @@ public final class AppStore {
     public func applySyncPull(_ delta: SyncPullResponse) -> SyncMergeSummary {
         var summary = SyncMergeSummary()
         let hadRemoteListsOrItems = !delta.lists.isEmpty || !delta.listItems.isEmpty
+        var orphanCandidates = Set<String>()
+
+        var customListIndexById: [String: Int] = [:]
+        customListIndexById.reserveCapacity(customLists.count + delta.lists.count)
+        for (idx, list) in customLists.enumerated() {
+            customListIndexById[list.id] = idx
+        }
+
+        var listItemKeysByListId: [String: [String]]?
 
         for rec in delta.lists {
             guard !rec.id.isEmpty, !WatchlistConstants.isBuiltinListId(rec.id) else {
                 continue
             }
-            if let index = customLists.firstIndex(where: { $0.id == rec.id }) {
+            if let index = customListIndexById[rec.id] {
                 if rec.updatedAtMs > customLists[index].updatedAtMs {
                     customLists[index].name = rec.name
                     customLists[index].position = rec.position
@@ -4145,19 +4775,32 @@ public final class AppStore {
                     customLists[index].updatedAtMs = rec.updatedAtMs
                     summary.listsUpdated += 1
                     if rec.removed {
-                        var affected: [(kind: String, id: String)] = []
-                        for (key, var item) in listItems where item.listId == rec.id && !item.removed && item.updatedAtMs <= rec.updatedAtMs {
-                            item.removed = true
-                            item.updatedAtMs = rec.updatedAtMs
-                            listItems[key] = item
-                            affected.append((kind: item.kind, id: item.metaId))
+                        if listItemKeysByListId == nil {
+                            var grouped: [String: [String]] = [:]
+                            grouped.reserveCapacity(customLists.count + 3)
+                            for (key, item) in listItems where !item.removed {
+                                grouped[item.listId, default: []].append(key)
+                            }
+                            listItemKeysByListId = grouped
                         }
-                        for pair in affected {
-                            pruneSavedMetaIfOrphaned(kind: pair.kind, id: pair.id)
+                        if let keys = listItemKeysByListId?[rec.id] {
+                            for key in keys {
+                                guard var item = listItems[key],
+                                      !item.removed,
+                                      item.updatedAtMs <= rec.updatedAtMs
+                                else {
+                                    continue
+                                }
+                                item.removed = true
+                                item.updatedAtMs = rec.updatedAtMs
+                                listItems[key] = item
+                                orphanCandidates.insert(WatchlistConstants.savedMetaKey(kind: item.kind, id: item.metaId))
+                            }
                         }
                     }
                 }
             } else {
+                customListIndexById[rec.id] = customLists.count
                 customLists.append(
                     CustomList(
                         id: rec.id,
@@ -4198,7 +4841,7 @@ public final class AppStore {
                     updatedAtMs: rec.updatedAtMs,
                     removed: true
                 )
-                pruneSavedMetaIfOrphaned(kind: rec.kind, id: rec.metaId)
+                orphanCandidates.insert(WatchlistConstants.savedMetaKey(kind: rec.kind, id: rec.metaId))
                 if wasActive {
                     summary.listItemsRemoved += 1
                 }
@@ -4230,7 +4873,25 @@ public final class AppStore {
             summary.progressRemoved = progressResult.removed
         }
 
-        if !hadRemoteListsOrItems {
+        if !hadRemoteListsOrItems && !delta.library.isEmpty {
+            var existingListItemMediaKeys = Set<String>()
+            existingListItemMediaKeys.reserveCapacity(listItems.count)
+            for item in listItems.values {
+                existingListItemMediaKeys.insert(WatchlistConstants.savedMetaKey(kind: item.kind, id: item.metaId))
+            }
+
+            var historyMediaKeys = Set<String>()
+            var watchedMovieKeys = Set<String>()
+            historyMediaKeys.reserveCapacity(history.count)
+            for entry in history {
+                let mediaKey = WatchlistConstants.savedMetaKey(kind: entry.meta.kind, id: entry.meta.id)
+                historyMediaKeys.insert(mediaKey)
+                if entry.watched {
+                    watchedMovieKeys.insert(mediaKey)
+                    watchedMovieKeys.insert(WatchlistConstants.savedMetaKey(kind: entry.meta.kind, id: entry.videoId))
+                }
+            }
+
             for rec in delta.library {
                 guard !rec.removed,
                       !rec.kind.isEmpty,
@@ -4239,29 +4900,20 @@ public final class AppStore {
                 else {
                     continue
                 }
-                let hasLocalItem = listItems.values.contains {
-                    $0.kind == rec.kind && $0.metaId == rec.metaId
-                }
-                if hasLocalItem {
+                let colonKey = WatchlistConstants.savedMetaKey(kind: rec.kind, id: rec.metaId)
+                if existingListItemMediaKeys.contains(colonKey) {
                     continue
                 }
                 let isSeries = rec.kind == "series" || rec.kind == "anime"
-                let colonKey = WatchlistConstants.savedMetaKey(kind: rec.kind, id: rec.metaId)
                 let doubleColonKey = Self.libraryKey(kind: rec.kind, id: rec.metaId)
                 let targetList: String
                 if isSeries
-                    && (history.contains { $0.meta.kind == rec.kind && $0.meta.id == rec.metaId }
+                    && (historyMediaKeys.contains(colonKey)
                         || episodeNotifications.contains(doubleColonKey)
                         || episodeNotifications.contains(colonKey))
                 {
                     targetList = WatchlistConstants.followingId
-                } else if !isSeries
-                    && history.contains(where: {
-                        $0.watched
-                            && $0.meta.kind == rec.kind
-                            && ($0.videoId == rec.metaId || $0.meta.id == rec.metaId)
-                    })
-                {
+                } else if !isSeries && watchedMovieKeys.contains(colonKey) {
                     targetList = WatchlistConstants.favoritesId
                 } else {
                     targetList = WatchlistConstants.watchLaterId
@@ -4276,6 +4928,7 @@ public final class AppStore {
                     updatedAtMs: rec.updatedAtMs,
                     removed: false
                 )
+                existingListItemMediaKeys.insert(colonKey)
                 summary.listItemsAdded += 1
             }
         }
@@ -4322,7 +4975,7 @@ public final class AppStore {
                     updatedAtMs: rec.updatedAtMs,
                     removed: true
                 )
-                pruneSavedMetaIfOrphaned(kind: rec.kind, id: rec.metaId)
+                orphanCandidates.insert(legacyColonKey)
                 if wasActive {
                     summary.releaseNotificationsRemoved += 1
                 }
@@ -4348,6 +5001,10 @@ public final class AppStore {
             }
         }
 
+        if !orphanCandidates.isEmpty {
+            pruneSavedMetasIfOrphaned(candidates: orphanCandidates)
+        }
+
         if delta.cursor > syncCursor {
             syncCursor = delta.cursor
         }
@@ -4357,6 +5014,35 @@ public final class AppStore {
         }
 
         return summary
+    }
+
+    private func pruneSavedMetasIfOrphaned(candidates: Set<String>) {
+        guard !candidates.isEmpty else { return }
+        var activeCustomListIds = Set<String>()
+        for list in customLists where !list.removed {
+            activeCustomListIds.insert(list.id)
+        }
+        var liveKeys = Set<String>()
+        liveKeys.reserveCapacity(listItems.count)
+        for item in listItems.values where !item.removed {
+            if WatchlistConstants.isBuiltinListId(item.listId) || activeCustomListIds.contains(item.listId) {
+                liveKeys.insert(WatchlistConstants.savedMetaKey(kind: item.kind, id: item.metaId))
+            }
+        }
+        for colonKey in candidates {
+            if liveKeys.contains(colonKey) {
+                continue
+            }
+            let doubleColonKey = colonKey.replacingOccurrences(of: ":", with: "::", options: [], range: colonKey.range(of: ":"))
+            if episodeNotifications.contains(doubleColonKey)
+                || episodeNotifications.contains(colonKey)
+                || releaseNotifications.contains(doubleColonKey)
+                || releaseNotifications.contains(colonKey)
+            {
+                continue
+            }
+            savedMetas.removeValue(forKey: colonKey)
+        }
     }
 
     private func ensureRemoteSavedMeta(kind: String, metaId: String, title: String, poster: String?) {
@@ -4382,12 +5068,23 @@ public final class AppStore {
         syncCursor
     }
 
+    internal var currentSyncDirtyStateForTesting: SyncDirtyState {
+        syncDirty
+    }
+
+    internal var currentSyncDirtyInitializedForTesting: Bool {
+        syncDirtyInitialized
+    }
+
     internal func configureSyncSessionForTesting(
         serverURL: String,
         token: String,
         email: String = "test@example.com",
         accountId: String = "acc_test",
         cursor: Int64 = 0,
+        lastSyncedAtMs: Int64? = nil,
+        dirtyInitialized: Bool = false,
+        dirty: SyncDirtyState = SyncDirtyState(),
         client: LumenfinSyncClient? = nil
     ) {
         syncServerURL = serverURL
@@ -4395,8 +5092,15 @@ public final class AppStore {
         syncEmail = email
         syncAccountId = accountId
         syncCursor = cursor
+        self.lastSyncedAtMs = lastSyncedAtMs
+        syncDirtyInitialized = dirtyInitialized
+        syncDirty = dirty
         cachedSyncClient = client
         cachedSyncClientURL = (try? Self.parseSyncBaseURL(serverURL).normalized) ?? serverURL
+    }
+
+    internal func setAddonsForTesting(_ newAddons: [Addon]) {
+        addons = newAddons
     }
 
     private func makeSyncProgressRecord(
@@ -4430,21 +5134,35 @@ public final class AppStore {
     private func applyRemoteProgress(_ remote: [SyncProgressRecord]) -> (updated: Int, removed: Int) {
         guard !remote.isEmpty else { return (0, 0) }
 
-        var existingByKey: [String: WatchHistoryEntry] = [:]
-        existingByKey.reserveCapacity(history.count)
+        var remoteByKey: [String: SyncProgressRecord] = [:]
+        remoteByKey.reserveCapacity(remote.count)
+        for record in remote {
+            let key = record.progressKey
+            if let existing = remoteByKey[key] {
+                if record.updatedAtMs >= existing.updatedAtMs {
+                    remoteByKey[key] = record
+                }
+            } else {
+                remoteByKey[key] = record
+            }
+        }
+
+        var existingIndexByKey: [String: Int] = [:]
+        existingIndexByKey.reserveCapacity(history.count)
         var richMetaByKey: [String: MediaMeta] = [:]
+        richMetaByKey.reserveCapacity(savedMetas.count + history.count)
 
         for meta in savedMetas.values {
             richMetaByKey[Self.libraryKey(kind: meta.kind, id: meta.id)] = meta
         }
-        for entry in history {
+        for (index, entry) in history.enumerated() {
             let progressKey = SyncProgressRecord.progressKey(kind: entry.meta.kind, videoId: entry.videoId)
-            if let existing = existingByKey[progressKey] {
-                if entry.updatedAt >= existing.updatedAt {
-                    existingByKey[progressKey] = entry
+            if let prevIndex = existingIndexByKey[progressKey] {
+                if entry.updatedAt >= history[prevIndex].updatedAt {
+                    existingIndexByKey[progressKey] = index
                 }
             } else {
-                existingByKey[progressKey] = entry
+                existingIndexByKey[progressKey] = index
             }
             let metaKey = Self.libraryKey(kind: entry.meta.kind, id: entry.meta.id)
             if let current = richMetaByKey[metaKey] {
@@ -4456,40 +5174,37 @@ public final class AppStore {
             }
         }
 
-        let merged = LumenfinSyncLogic.mergeProgress(
-            local: localProgressRecords(),
-            remote: remote
-        )
-
-        var rebuilt: [WatchHistoryEntry] = []
-        rebuilt.reserveCapacity(merged.count)
+        var updatedHistory = history
+        var indicesToRemove = Set<Int>()
         var updatedCount = 0
         var removedCount = 0
+        var didMutateHistory = false
 
-        for record in merged {
-            if record.removed {
-                pendingRemovedProgress[record.progressKey] = record
-                if existingByKey[record.progressKey] != nil {
-                    removedCount += 1
+        for (key, record) in remoteByKey {
+            if let existingIndex = existingIndexByKey[key] {
+                var existing = updatedHistory[existingIndex]
+                let localUpdatedMs = Self.epochMilliseconds(existing.updatedAt)
+                if record.updatedAtMs < localUpdatedMs {
+                    continue
                 }
-                continue
-            }
-            pendingRemovedProgress.removeValue(forKey: record.progressKey)
+                if record.removed {
+                    pendingRemovedProgress[key] = record
+                    indicesToRemove.insert(existingIndex)
+                    removedCount += 1
+                    didMutateHistory = true
+                    continue
+                }
+                pendingRemovedProgress.removeValue(forKey: key)
 
-            guard !record.kind.isEmpty,
-                  record.kind != "local",
-                  !record.metaId.isEmpty,
-                  !record.videoId.isEmpty
-            else {
-                continue
-            }
+                guard !record.kind.isEmpty,
+                      record.kind != "local",
+                      !record.metaId.isEmpty,
+                      !record.videoId.isEmpty
+                else {
+                    continue
+                }
 
-            let positionSeconds = Double(record.positionMs) / 1000.0
-            let durationSeconds = Double(record.durationMs) / 1000.0
-            let updatedAt = Date(timeIntervalSince1970: Double(record.updatedAtMs) / 1000.0)
-
-            if var existing = existingByKey[record.progressKey] {
-                let unchanged = Self.epochMilliseconds(existing.updatedAt) == record.updatedAtMs
+                let unchanged = localUpdatedMs == record.updatedAtMs
                     && Self.secondsToMilliseconds(existing.positionSeconds) == record.positionMs
                     && Self.secondsToMilliseconds(existing.durationSeconds) == record.durationMs
                     && existing.watched == record.watched
@@ -4497,10 +5212,12 @@ public final class AppStore {
                     && existing.watchPeriods == record.watchPeriods
 
                 if unchanged {
-                    rebuilt.append(existing)
                     continue
                 }
 
+                let positionSeconds = Double(record.positionMs) / 1000.0
+                let durationSeconds = Double(record.durationMs) / 1000.0
+                let updatedAt = Date(timeIntervalSince1970: Double(record.updatedAtMs) / 1000.0)
                 let upgradedMeta = Self.mergeMeta(
                     existing: existing.meta,
                     title: record.title,
@@ -4521,9 +5238,30 @@ public final class AppStore {
                 existing.season = existing.season ?? matchedVideo?.season ?? parsedEpisode?.season
                 existing.episode = existing.episode ?? matchedVideo?.episode ?? parsedEpisode?.episode
                 existing.episodeRuntime = existing.episodeRuntime ?? matchedVideo?.runtime
-                rebuilt.append(existing)
+                updatedHistory[existingIndex] = existing
                 updatedCount += 1
+                didMutateHistory = true
             } else {
+                if let localTombstone = pendingRemovedProgress[key], record.updatedAtMs < localTombstone.updatedAtMs {
+                    continue
+                }
+                if record.removed {
+                    pendingRemovedProgress[key] = record
+                    continue
+                }
+                pendingRemovedProgress.removeValue(forKey: key)
+
+                guard !record.kind.isEmpty,
+                      record.kind != "local",
+                      !record.metaId.isEmpty,
+                      !record.videoId.isEmpty
+                else {
+                    continue
+                }
+
+                let positionSeconds = Double(record.positionMs) / 1000.0
+                let durationSeconds = Double(record.durationMs) / 1000.0
+                let updatedAt = Date(timeIntervalSince1970: Double(record.updatedAtMs) / 1000.0)
                 let metaKey = Self.libraryKey(kind: record.kind, id: record.metaId)
                 let meta: MediaMeta
                 if let existingMeta = richMetaByKey[metaKey] {
@@ -4544,7 +5282,7 @@ public final class AppStore {
                 let matchedVideo = meta.videos.first(where: { $0.id == record.videoId })
                 let parsedEpisode = Self.parseSeasonEpisode(from: record.videoId, metaId: record.metaId)
 
-                rebuilt.append(
+                updatedHistory.append(
                     WatchHistoryEntry(
                         meta: meta,
                         videoId: record.videoId,
@@ -4563,11 +5301,19 @@ public final class AppStore {
                     )
                 )
                 updatedCount += 1
+                didMutateHistory = true
             }
         }
 
-        rebuilt.sort { $0.updatedAt > $1.updatedAt }
-        history = rebuilt
+        if didMutateHistory {
+            if !indicesToRemove.isEmpty {
+                updatedHistory = updatedHistory.enumerated().compactMap { index, entry in
+                    indicesToRemove.contains(index) ? nil : entry
+                }
+            }
+            updatedHistory.sort { $0.updatedAt > $1.updatedAt }
+            history = updatedHistory
+        }
         return (updatedCount, removedCount)
     }
 
@@ -4586,9 +5332,11 @@ public final class AppStore {
     }
 
     private func pushProgressRecordInBackground(_ record: SyncProgressRecord) {
+        let ack = ackForProgressRecords([record])
         pushInBackground { client in
             try await client.pushProgress(record)
         } onResponse: { store, response in
+            store.applySyncPushAck(ack, followupFullPush: false)
             if !response.applied, let remoteRecord = response.record {
                 store.applyRemoteProgress([remoteRecord])
             }
@@ -5160,7 +5908,9 @@ public final class AppStore {
             savedMetas: savedMetas,
             localFiles: localFiles,
             libraryMigratedV2: libraryMigratedV2,
-            lastSyncedAtMs: lastSyncedAtMs
+            lastSyncedAtMs: lastSyncedAtMs,
+            syncDirtyInitialized: syncDirtyInitialized,
+            syncDirty: syncDirty
         )
     }
 
@@ -5227,6 +5977,8 @@ public final class AppStore {
         syncEmail = Self.normalizedOptionalString(profile.syncEmail)
         syncAccountId = Self.normalizedOptionalString(profile.syncAccountId)
         syncCursor = max(0, profile.syncCursor)
+        syncDirtyInitialized = profile.syncDirtyInitialized
+        syncDirty = profile.syncDirty
 
         if !preserveGlobalTheme {
             themeId = profile.themeId
