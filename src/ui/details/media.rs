@@ -381,6 +381,7 @@ impl Session {
                     .cursor_pointer()
                     .child(
                         div()
+                            .id(("details-trailer-thumb", idx))
                             .relative()
                             .w(sp(260.))
                             .h(sp(146.))
@@ -395,6 +396,7 @@ impl Session {
                             .child(thumb)
                             .child(
                                 div()
+                                    .id(("details-trailer-overlay", idx))
                                     .absolute()
                                     .inset_0()
                                     .bg(ca(ON_MEDIA_HOVER_SCRIM))
