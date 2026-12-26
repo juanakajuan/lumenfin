@@ -1,10 +1,13 @@
 use super::{
     ART_NOT_FOUND_RETRY_COOLDOWN, ART_RETRY_COOLDOWN, AccountSecurityFormState, ActiveInput,
-    ArtEntry, ArtFetchResult, Message, Page, PlaybackMsgNotifyKind, PlayerMenu, ReceiveNotifyCheck,
-    Session, apply_sync_pull, enrich_stored_meta, handle_sync_push, pull_requires_save,
-    should_notify_for_receive,
+    ArtEntry, ArtFetchResult, Message, Page, PendingEngineAction, PlaybackMsgNotifyKind,
+    PlayerMenu, ReceiveNotifyCheck, Session, apply_sync_pull, enrich_stored_meta,
+    enrich_stored_metas_batch, handle_sync_push, pull_requires_save, should_notify_for_receive,
 };
-use crate::{addon, calendar, details_enrichment, downloads, engine, player, release_notifications, sync};
+use crate::{
+    addon::{self, Meta},
+    calendar, details_enrichment, discord, downloads, engine, player, release_notifications, sync,
+};
 use std::{sync::Arc, thread, time::Instant};
 
 impl Session {
@@ -32,6 +35,8 @@ impl Session {
                 || self.player_menu != PlayerMenu::None
                 || self.player_stats_open
                 || self.has_visible_next_episode_card(),
+            on_downloads_page: self.screen.page == Page::Downloads,
+            player_pip: self.player_pip,
         })
     }
 
@@ -81,7 +86,14 @@ impl Session {
             Message::Playback(..) | Message::SkipSegments(..) => {
                 self.receive_playback(msg);
             }
-            Message::DiscordStatus(status) => self.discord_status = status,
+            Message::DiscordStatus(status) => {
+                let became_connected = self.discord_status != discord::Status::Connected
+                    && status == discord::Status::Connected;
+                self.discord_status = status;
+                if became_connected && self.playing.is_some() {
+                    self.sync_discord_presence();
+                }
+            }
             Message::Mpris(cmd) => self.handle_mpris_command(cmd),
             Message::SaveError(err) => self.status = err,
         }
@@ -94,18 +106,51 @@ impl Session {
                 match result {
                     Ok(eng) => {
                         self.engine_stats = eng.stats();
-                        if let Some(old) = self.engine.replace(eng) {
+                        if let Some(old) = self.engine.replace(eng.clone()) {
                             thread::spawn(move || old.shutdown());
                         }
                         self.server_online = Some(true);
+                        if let Some(action) = self.pending_engine_action.take() {
+                            match action {
+                                PendingEngineAction::PlayStream {
+                                    meta,
+                                    video_id,
+                                    stream,
+                                    provider_url,
+                                } => {
+                                    self.start_playback(meta, video_id, stream, provider_url);
+                                }
+                                PendingEngineAction::PlayMagnet(magnet) => {
+                                    self.play_direct_url(&magnet);
+                                }
+                                PendingEngineAction::CastTorrent {
+                                    device,
+                                    info_hash,
+                                    file_idx,
+                                    trackers,
+                                    file_filters,
+                                } => {
+                                    let resolved = eng.url_for_torrent(
+                                        &info_hash,
+                                        file_idx,
+                                        &trackers,
+                                        &file_filters,
+                                    );
+                                    self.cast_to_device(device, resolved);
+                                }
+                            }
+                        }
                     }
                     Err(err) => {
                         self.server_online = Some(false);
                         self.engine_stats = engine::EngineStats {
                             online: false,
-                            error: Some(err),
+                            error: Some(err.clone()),
                             ..Default::default()
                         };
+                        if self.pending_engine_action.take().is_some() {
+                            self.show_toast(err);
+                        }
                     }
                 }
             }
@@ -263,7 +308,6 @@ impl Session {
         if summary.progress_changes() > 0 || summary.list_changes() > 0 {
             self.hydrated_cw_meta.clear();
             self.hydrated_watched_meta.clear();
-            self.hydrate_continue_watching_meta_if_needed();
         }
         if summary.release_notifications_added > 0 || summary.release_notifications_rearmed > 0 {
             self.check_release_notifications(None);
@@ -722,9 +766,7 @@ impl Session {
                 }
             }
             Message::HistoryMeta(meta) => {
-                if enrich_stored_meta(&mut self.data, &meta) {
-                    self.save();
-                }
+                self.receive_history_metas(&[*meta]);
             }
             Message::Sources(g, provider, res) if g == self.streams_generation => {
                 self.screen.streams_pending = self.screen.streams_pending.saturating_sub(1);
@@ -793,6 +835,13 @@ impl Session {
                 }
             }
             _ => {}
+        }
+    }
+
+    pub(super) fn receive_history_metas(&mut self, metas: &[Meta]) {
+        if enrich_stored_metas_batch(&mut self.data, metas) {
+            self.history_meta_save_dirty = true;
+            self.history_meta_save_gen = self.history_meta_save_gen.wrapping_add(1);
         }
     }
 

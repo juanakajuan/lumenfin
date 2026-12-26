@@ -1,9 +1,9 @@
 use super::{
     AutoWatchState, ContinueWatchingResumePlan, ContinueWatchingTarget, Message, Page,
-    PendingEpisodeTransition, PlaybackStopReason, PlayerMenu, Session, apply_playback_state,
-    apply_playback_watch_completion, fetch_meta_from_addons, is_advancing_to_next_episode,
-    pick_fallback_stream, resolve_continue_watching_resume, should_hydrate_playing_meta,
-    should_pause_for_window_visibility, should_prompt_rating,
+    PendingEngineAction, PendingEpisodeTransition, PlaybackStopReason, PlayerMenu, Session,
+    apply_playback_state, apply_playback_watch_completion, fetch_meta_from_addons,
+    is_advancing_to_next_episode, pick_fallback_stream, resolve_continue_watching_resume,
+    should_hydrate_playing_meta, should_pause_for_window_visibility, should_prompt_rating,
 };
 use crate::{
     addon::{self, Meta, Stream},
@@ -100,9 +100,10 @@ impl Session {
         let trimmed = raw.trim();
         let (url, canonical_id, label) = if trimmed.to_ascii_lowercase().starts_with("magnet:") {
             let Some(eng) = &self.engine else {
-                self.show_toast(
-                    "Built-in streaming engine is still starting. Try again in a moment.",
-                );
+                self.pending_engine_action =
+                    Some(PendingEngineAction::PlayMagnet(trimmed.to_owned()));
+                self.start_engine();
+                self.show_toast("Starting built-in streaming engine…");
                 return;
             };
             match eng.resolve_magnet(trimmed) {
@@ -342,6 +343,7 @@ impl Session {
         stream: &Stream,
         prefs: &store::PlayerPrefs,
     ) -> u64 {
+        self.clear_spotlight_backdrops();
         self.playback_generation = self.playback_generation.wrapping_add(1);
         let playback_gen = self.playback_generation;
         self.clear_frame();
@@ -457,6 +459,18 @@ impl Session {
         }
         self.card_context_menu = None;
         self.pending_episode = None;
+        if matches!(stream.source, addon::StreamSource::Torrent { .. }) && self.engine.is_none() {
+            self.pending_engine_action = Some(PendingEngineAction::PlayStream {
+                meta,
+                video_id: id,
+                stream,
+                provider_url,
+            });
+            self.start_engine();
+            self.show_toast("Starting built-in streaming engine…");
+            return;
+        }
+        self.pending_engine_action = None;
         let hydrate_meta = should_hydrate_playing_meta(&meta, &id);
         let saved_stream = store::SavedStream::from_stream(&stream, provider_url);
         let playback_url = match self.resolve_playback_url(&stream) {
@@ -702,8 +716,8 @@ impl Session {
                 if dur <= 0.0 {
                     e.position = pos;
                     self.playing = Some(e);
-                    self.sync_discord_presence();
-                    self.sync_mpris();
+                    self.sync_discord_presence_on_progress();
+                    self.sync_mpris_on_progress(pos, dur);
                     return;
                 }
                 e.position = pos;
@@ -725,8 +739,8 @@ impl Session {
                                 || (h.duration == 0. && dur > 0.)
                         });
                 self.playing = Some(e.clone());
-                self.sync_discord_presence();
-                self.sync_mpris();
+                self.sync_discord_presence_on_progress();
+                self.sync_mpris_on_progress(pos, dur);
                 if !save {
                     return;
                 }

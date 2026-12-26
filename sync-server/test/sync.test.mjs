@@ -2722,9 +2722,28 @@ test("pushBatch, exportAccountData, deleteOtherSessions, and deleteAccount execu
   }));
   resetCounts();
   const chunkedPush = await db.pushBatch("acc_spy", manyProgress, []);
-  assert.deepEqual(counts, { batch: 3, first: 0, all: 0, run: 0 });
+  assert.deepEqual(counts, { batch: 2, first: 0, all: 0, run: 0 });
   assert.equal(chunkedPush.applied_progress, 45);
   assert.equal(chunkedPush.cursor, 51);
+
+  const largeProgress = Array.from({ length: 1_005 }, (_, index) => ({
+    kind: "movie",
+    meta_id: `tt_large_${index}`,
+    video_id: `tt_large_${index}`,
+    title: `Large ${index}`,
+    poster: null,
+    position_ms: index * 10,
+    duration_ms: 10_000,
+    watched: false,
+    times_watched: 0,
+    updated_at_ms: 5_000 + index,
+    removed: false,
+  }));
+  resetCounts();
+  const multiChunkPush = await db.pushBatch("acc_spy", largeProgress, []);
+  assert.deepEqual(counts, { batch: 3, first: 0, all: 0, run: 0 });
+  assert.equal(multiChunkPush.applied_progress, 1_005);
+  assert.equal(multiChunkPush.cursor, 1_056);
 
   resetCounts();
   const revoked = await db.deleteOtherSessions("acc_spy", "tok_keep", 2_000);
@@ -2734,9 +2753,9 @@ test("pushBatch, exportAccountData, deleteOtherSessions, and deleteAccount execu
   resetCounts();
   const exported = await db.exportAccountData("acc_spy", 2_000);
   assert.deepEqual(counts, { batch: 1, first: 0, all: 0, run: 0 });
-  assert.equal(exported.cursor, 51);
+  assert.equal(exported.cursor, 1_056);
   assert.equal(exported.active_sessions, 1);
-  assert.equal(exported.progress.length, 47);
+  assert.equal(exported.progress.length, 1_052);
   assert.equal(exported.library.length, 1);
   assert.equal(exported.lists.length, 1);
   assert.equal(exported.list_items.length, 1);
@@ -3283,4 +3302,223 @@ test("ratings sync: change, clear, LWW, delta pulls, validation, clear-history p
     body: { ...credentials, confirm_password: "password123" },
   });
   assert.deepEqual((await pull(again.json.token, 0)).ratings, []);
+});
+
+test("GET /v1/sync/pull short-circuits idle polls without running pullSince batch", async (t) => {
+  const { d1, close } = createSqliteD1(":memory:");
+  t.after(() => close());
+
+  const counts = { batch: 0, first: 0, all: 0, run: 0 };
+  const resetCounts = () => {
+    counts.batch = 0;
+    counts.first = 0;
+    counts.all = 0;
+    counts.run = 0;
+  };
+  const wrapStmt = (inner) => ({
+    bind(...values) {
+      return wrapStmt(inner.bind(...values));
+    },
+    async first() {
+      counts.first += 1;
+      return inner.first();
+    },
+    async all() {
+      counts.all += 1;
+      return inner.all();
+    },
+    async run() {
+      counts.run += 1;
+      return inner.run();
+    },
+    _inner: inner,
+  });
+  const spyD1 = {
+    prepare(query) {
+      return wrapStmt(d1.prepare(query));
+    },
+    async batch(statements) {
+      counts.batch += 1;
+      return d1.batch(statements.map((s) => s._inner ?? s));
+    },
+  };
+
+  const db = new D1SyncDatabase(spyD1);
+  const router = createRouter(db, () => 1_700_000_000_000);
+  const req = async (method, path, { body, token } = {}) => {
+    const headers = new Headers();
+    if (body !== undefined) headers.set("Content-Type", "application/json");
+    if (token !== undefined) headers.set("Authorization", `Bearer ${token}`);
+    const res = await router(
+      new Request(`https://sync.lumenfin.test${path}`, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      }),
+    );
+    return { status: res.status, json: await res.json() };
+  };
+
+  const reg = await req("POST", "/v1/auth/register", {
+    body: {
+      email: "idle-poll@example.com",
+      password: "password123",
+      confirm_password: "password123",
+    },
+  });
+  const token = reg.json.token;
+
+  resetCounts();
+  const freshPull = await req("GET", "/v1/sync/pull?since=0", { token });
+  assert.equal(freshPull.status, 200);
+  assert.equal(freshPull.json.cursor, 0);
+  assert.deepEqual(counts, { batch: 0, first: 1, all: 0, run: 0 });
+
+  await req("PUT", "/v1/sync/progress", {
+    token,
+    body: {
+      kind: "movie",
+      meta_id: "tt1",
+      video_id: "tt1",
+      title: "Movie",
+      poster: null,
+      position_ms: 100,
+      duration_ms: 200,
+      watched: false,
+      times_watched: 0,
+      updated_at_ms: 10_000,
+      removed: false,
+    },
+  });
+
+  resetCounts();
+  const catchupPull = await req("GET", "/v1/sync/pull?since=0", { token });
+  assert.equal(catchupPull.status, 200);
+  assert.equal(catchupPull.json.cursor, 1);
+  assert.equal(catchupPull.json.progress.length, 1);
+  assert.deepEqual(counts, { batch: 1, first: 1, all: 0, run: 0 });
+
+  resetCounts();
+  const idlePull = await req("GET", "/v1/sync/pull?since=1", { token });
+  assert.equal(idlePull.status, 200);
+  assert.deepEqual(idlePull.json, {
+    cursor: 1,
+    progress: [],
+    library: [],
+    lists: [],
+    list_items: [],
+    release_notifications: [],
+    ratings: [],
+  });
+  assert.deepEqual(counts, { batch: 0, first: 1, all: 0, run: 0 });
+
+  resetCounts();
+  const aheadPull = await req("GET", "/v1/sync/pull?since=99", { token });
+  assert.equal(aheadPull.status, 200);
+  assert.equal(aheadPull.json.cursor, 1);
+  assert.deepEqual(counts, { batch: 0, first: 1, all: 0, run: 0 });
+
+  const me = await req("GET", "/v1/auth/me", { token });
+  assert.equal("sync_cursor" in me.json, false);
+});
+
+test("pushBatch deduplicates duplicate keys, survives concurrent LWW races, and preserves unique server_seq", async (t) => {
+  const { d1, close } = createSqliteD1(":memory:");
+  t.after(() => close());
+
+  const db = new D1SyncDatabase(d1);
+  await db.createAccount({
+    id: "acc_dedupe",
+    email: "dedupe@example.com",
+    passwordHash: "hash",
+    createdAtMs: 1_000,
+  });
+
+  const makeProg = (id, pos, ts, title = `T-${id}`) => ({
+    kind: "movie",
+    meta_id: id,
+    video_id: id,
+    title,
+    poster: null,
+    position_ms: pos,
+    duration_ms: 10_000,
+    watched: false,
+    times_watched: 0,
+    updated_at_ms: ts,
+    removed: false,
+  });
+
+  const first = await db.pushBatch(
+    "acc_dedupe",
+    [
+      makeProg("m1", 100, 1_000, "v1"),
+      makeProg("m1", 300, 3_000, "v3"),
+      makeProg("m1", 200, 2_000, "v2-stale"),
+      makeProg("m2", 500, 2_000, "tied-a"),
+      makeProg("m2", 600, 2_000, "tied-b"),
+    ],
+    [],
+  );
+  assert.equal(first.applied_progress, 2);
+  assert.equal(first.cursor, 2);
+
+  const retryWithOverlap = await db.pushBatch(
+    "acc_dedupe",
+    [
+      makeProg("m1", 300, 3_000, "v3"),
+      makeProg("m2", 600, 2_000, "tied-b"),
+      makeProg("m3", 700, 4_000, "new-m3"),
+    ],
+    [],
+  );
+  assert.equal(retryWithOverlap.applied_progress, 1);
+  assert.equal(retryWithOverlap.cursor, 3);
+
+  let batchIdx = 0;
+  const pausedD1 = {
+    prepare: (q) => d1.prepare(q),
+    async batch(statements) {
+      batchIdx += 1;
+      if (batchIdx === 2) {
+        await db.upsertProgress(
+          "acc_dedupe",
+          makeProg("m4", 9_999, 9_000, "concurrent-winner"),
+        );
+      }
+      return d1.batch(statements);
+    },
+  };
+  const racingDb = new D1SyncDatabase(pausedD1);
+  const raced = await racingDb.pushBatch(
+    "acc_dedupe",
+    [
+      makeProg("m4", 111, 5_000, "stale-loser"),
+      makeProg("m5", 222, 5_000, "clean-winner"),
+    ],
+    [],
+  );
+  assert.equal(raced.applied_progress, 1);
+  assert.equal(raced.cursor, 5);
+
+  const pulled = await db.pullSince("acc_dedupe", 0);
+  assert.equal(pulled.cursor, 5);
+  const byId = new Map(pulled.progress.map((r) => [r.video_id, r]));
+  assert.equal(byId.get("m1").title, "v3");
+  assert.equal(byId.get("m2").title, "tied-b");
+  assert.equal(byId.get("m3").title, "new-m3");
+  assert.equal(byId.get("m4").title, "concurrent-winner");
+  assert.equal(byId.get("m5").title, "clean-winner");
+
+  const seqRows = (
+    await d1
+      .prepare(
+        `SELECT server_seq FROM progress WHERE account_id = ? ORDER BY server_seq ASC`,
+      )
+      .bind("acc_dedupe")
+      .all()
+  ).results;
+  assert.deepEqual(
+    seqRows.map((r) => r.server_seq),
+    [1, 2, 3, 4, 5],
+  );
 });

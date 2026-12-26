@@ -14,6 +14,7 @@ class Fixture(BaseHTTPRequestHandler):
             response = {"id":"test.nightly","name":"AIOStreams Nightly", "resources":["stream","subtitles"], "types":["movie","series"], "idPrefixes":["tt"]}
         elif self.path == "/stremio/demo/token/stream/movie/tt0133093.json":
             response = {"streams":[{"name":"TorBox test", "description":"Synthetic clip", "url":base + "/resolve", "behaviorHints":{"proxyHeaders":{"request":{"X-Fixture":"ok"}}}}]}
+            Path(sys.argv[1]).with_suffix(".streams-loaded").touch()
         elif self.path == "/stremio/demo/token/subtitles/movie/tt0133093.json":
             response = {"subtitles":[{"lang":"eng","url":base+"/demo.vtt"}]}
         elif self.path == "/demo.vtt":
@@ -65,4 +66,5 @@ base = f"http://127.0.0.1:{server.server_port}"
 threading.Thread(target=server.serve_forever,daemon=True).start()
 app = QApplication([])
 app.clipboard().setText(base+"/stremio/demo/token/manifest.json")
+Path(sys.argv[1]).with_suffix(".ready").touch()
 app.exec()

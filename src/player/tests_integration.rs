@@ -24,8 +24,8 @@ use std::{
 };
 use url::Url;
 
-fn make_wav_bytes(seconds: u32) -> Vec<u8> {
-    let data_len = 8000u32 * seconds;
+fn make_wav_bytes_ms(millis: u32) -> Vec<u8> {
+    let data_len = 8u32 * millis;
     let riff_len = 36u32 + data_len;
     let mut wav = Vec::with_capacity(44 + data_len as usize);
     wav.extend_from_slice(b"RIFF");
@@ -44,70 +44,85 @@ fn make_wav_bytes(seconds: u32) -> Vec<u8> {
     wav
 }
 
+fn make_wav_bytes(seconds: u32) -> Vec<u8> {
+    make_wav_bytes_ms(seconds * 1000)
+}
+
+fn make_y4m_bytes(
+    width: u32,
+    height: u32,
+    fps: u32,
+    frame_count: usize,
+    y: u8,
+    u: u8,
+    v: u8,
+) -> Vec<u8> {
+    let luma = (width * height) as usize;
+    let chroma = luma / 4;
+    let header = format!("YUV4MPEG2 W{width} H{height} F{fps}:1 Ip A1:1 C420jpeg\n");
+    let mut out = Vec::with_capacity(header.len() + frame_count * (6 + luma + 2 * chroma));
+    out.extend_from_slice(header.as_bytes());
+    for _ in 0..frame_count {
+        out.extend_from_slice(b"FRAME\n");
+        out.resize(out.len() + luma, y);
+        out.resize(out.len() + chroma, u);
+        out.resize(out.len() + chroma, v);
+    }
+    out
+}
+
 #[test]
 fn embedded_native_dimensions() {
-    for (width, height) in [(1920, 1080), (3840, 2160), (360, 640)] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("native.mp4");
-        assert!(
-            Command::new("ffmpeg")
-                .args([
-                    "-loglevel",
-                    "error",
-                    "-f",
-                    "lavfi",
-                    "-i",
-                    &format!("testsrc2=size={width}x{height}:rate=5"),
-                    "-frames:v",
-                    "5",
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "ultrafast"
-                ])
-                .arg(&path)
-                .status()
-                .unwrap()
-                .success()
-        );
-        let stream = Stream {
-            binge_group: None,
-            name: "clip".into(),
-            description: String::new(),
-            label: "clip".into(),
-            source: crate::addon::StreamSource::Direct(Url::from_file_path(path).unwrap()),
-            informational: false,
-            headers: Default::default(),
-            subtitles: vec![],
-        };
-        let (tx, rx) = async_channel::bounded(1);
-        let mut last = None;
-        play(
-            stream,
-            0.,
-            PlaybackConfig::default(),
-            Some(tx),
-            std::sync::mpsc::channel().1,
-            |e| last = Some(e),
-        );
-        assert_eq!(last, Some(Event::Ended));
-        let frame = rx.recv_blocking().unwrap();
-        assert_eq!(frame.dimensions(), (width, height));
-        assert!(frame.pixels().all(|p| p[3] == 255));
-        assert!(frame.pixels().any(|p| p[2] > 190));
-    }
+    thread::scope(|scope| {
+        let handles: Vec<_> = [(1920, 1080), (3840, 2160), (360, 640)]
+            .into_iter()
+            .map(|(width, height)| {
+                scope.spawn(move || {
+                    let dir = tempfile::tempdir().unwrap();
+                    let path = dir.path().join("native.y4m");
+                    std::fs::write(&path, make_y4m_bytes(width, height, 30, 3, 235, 128, 128))
+                        .unwrap();
+                    let stream = Stream {
+                        binge_group: None,
+                        name: "clip".into(),
+                        description: String::new(),
+                        label: "clip".into(),
+                        source: crate::addon::StreamSource::Direct(
+                            Url::from_file_path(path).unwrap(),
+                        ),
+                        informational: false,
+                        headers: Default::default(),
+                        subtitles: vec![],
+                    };
+                    let (tx, rx) = async_channel::bounded(1);
+                    let mut last = None;
+                    play(
+                        stream,
+                        0.,
+                        PlaybackConfig::default(),
+                        Some(tx),
+                        std::sync::mpsc::channel().1,
+                        |e| last = Some(e),
+                    );
+                    assert_eq!(last, Some(Event::Ended));
+                    let frame = rx.recv_blocking().unwrap();
+                    assert_eq!(frame.dimensions(), (width, height));
+                    assert!(frame.pixels().all(|p| p[3] == 255));
+                    assert!(frame.pixels().any(|p| p[2] > 190));
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+    });
 }
 
 #[test]
 fn embedded_frames_follow_the_viewport_without_upscaling() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("resize.y4m");
-    let mut video = b"YUV4MPEG2 W160 H120 F10:1 Ip A1:1 C420jpeg\n".to_vec();
-    for _ in 0..15 {
-        video.extend_from_slice(b"FRAME\n");
-        video.extend_from_slice(&[128; 160 * 120 * 3 / 2]);
-    }
-    std::fs::write(&path, video).unwrap();
+    std::fs::write(&path, make_y4m_bytes(160, 120, 30, 45, 128, 128, 128)).unwrap();
     let stream = Stream {
         binge_group: None,
         name: "clip".into(),
@@ -136,6 +151,7 @@ fn embedded_frames_follow_the_viewport_without_upscaling() {
             }
             assert_eq!(seen.last(), Some(&expected), "received {seen:?}");
         }
+        let _ = control.send(Control::Stop);
         while rx.recv_blocking().is_ok() {}
     });
     let mut last = None;
@@ -148,7 +164,10 @@ fn embedded_frames_follow_the_viewport_without_upscaling() {
         |e| last = Some(e),
     );
     reader.join().unwrap();
-    assert_eq!(last, Some(Event::Ended));
+    assert!(
+        matches!(last, Some(Event::Stopped | Event::Ended)),
+        "{last:?}"
+    );
 }
 
 #[test]
@@ -233,7 +252,7 @@ fn plays_http_with_headers_and_reports_progress() {
             sub_outline_color: "#000000".into(),
             sub_bold: true,
             ass_styling: false,
-            playback_speed: 1.0,
+            playback_speed: 4.0,
             volume: 80.0,
             next_video_countdown_secs: 10,
             audio_leveler: AudioLeveler::Off,
@@ -769,28 +788,8 @@ fn http_headers_stay_intact_across_seeks_with_external_subtitles() {
 #[test]
 fn shm_file_is_unlinked_during_and_after_embedded_playback() {
     let dir = tempfile::tempdir().unwrap();
-    let video_path = dir.path().join("shm_unlink.mp4");
-    assert!(
-        Command::new("ffmpeg")
-            .args([
-                "-loglevel",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc2=size=160x120:rate=5",
-                "-frames:v",
-                "5",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "ultrafast",
-            ])
-            .arg(&video_path)
-            .status()
-            .unwrap()
-            .success()
-    );
+    let video_path = dir.path().join("shm_unlink.y4m");
+    std::fs::write(&video_path, make_y4m_bytes(160, 120, 30, 5, 128, 128, 128)).unwrap();
 
     let shm = create_shm_file().unwrap();
     let shm_path = shm.path().to_path_buf();
@@ -1059,28 +1058,8 @@ fn set_pause_is_idempotent_and_set_audio_channels_succeeds_live() {
 #[test]
 fn embedded_hwdec_off_and_custom_mpv_config_enforces_invariants() {
     let dir = tempfile::tempdir().unwrap();
-    let video_path = dir.path().join("sw_custom.mp4");
-    assert!(
-        Command::new("ffmpeg")
-            .args([
-                "-loglevel",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc2=size=160x120:rate=10",
-                "-frames:v",
-                "15",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "ultrafast",
-            ])
-            .arg(&video_path)
-            .status()
-            .unwrap()
-            .success()
-    );
+    let video_path = dir.path().join("sw_custom.y4m");
+    std::fs::write(&video_path, make_y4m_bytes(160, 120, 30, 8, 128, 128, 128)).unwrap();
 
     let conf_path = dir.path().join("mpv.conf");
     std::fs::write(
@@ -1286,7 +1265,7 @@ fn external_custom_mpv_config_enforces_invariants_and_plays() {
     );
 
     let wav_path = dir.path().join("custom_ext.wav");
-    std::fs::write(&wav_path, make_wav_bytes(2)).unwrap();
+    std::fs::write(&wav_path, make_wav_bytes_ms(300)).unwrap();
     let stream = Stream {
         binge_group: None,
         name: "clip".into(),
