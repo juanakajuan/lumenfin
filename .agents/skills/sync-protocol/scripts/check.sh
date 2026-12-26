@@ -30,7 +30,7 @@ META_DIR="$(mktemp -d "${TMPDIR:-/tmp}/lumenfin-sync-tlc.XXXXXX")"
 trap 'rm -rf "$META_DIR"' EXIT
 
 exec "$JAVA_BIN" -XX:+UseParallelGC -cp "$JAR" tlc2.TLC \
-  -workers 1 \
+  -workers "${TLC_WORKERS:-auto}" \
   -fp 0 \
   -lncheck final \
   -metadir "$META_DIR" \

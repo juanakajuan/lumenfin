@@ -1,6 +1,6 @@
 use crate::{
     Page, Session,
-    store::{TitleStats, WatchSort, WatchStats},
+    store::{TitleStats, WatchSort},
     ui::{components::*, discover_library::kind_label, icons, theme::*},
 };
 use gpui::{prelude::*, *};
@@ -63,7 +63,7 @@ fn panel() -> Div {
         .border_color(ca(BORDER_SUBTLE))
 }
 
-fn breakdown(heading: &'static str, values: &[(&str, u64)], max: u64) -> Div {
+fn breakdown<S: AsRef<str>>(heading: &'static str, values: &[(S, u64)], max: u64) -> Div {
     let mut panel = panel()
         .flex_1()
         .min_w_0()
@@ -73,12 +73,16 @@ fn breakdown(heading: &'static str, values: &[(&str, u64)], max: u64) -> Div {
             "Genre data will appear as title details become available.",
         ));
     }
-    for &(label, time) in values {
+    for (label, time) in values {
         let ratio = time.to_f32().unwrap_or_default() / max.max(1).to_f32().unwrap_or(1.);
         panel = panel.child(
             row()
                 .gap(sp(14.))
-                .child(caption(label.to_owned()).truncate().w(relative(0.32)))
+                .child(
+                    caption(label.as_ref().to_owned())
+                        .truncate()
+                        .w(relative(0.32)),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -98,7 +102,7 @@ fn breakdown(heading: &'static str, values: &[(&str, u64)], max: u64) -> Div {
                         .text_sm()
                         .w(sp(84.))
                         .text_right()
-                        .child(watch_time(time)),
+                        .child(watch_time(*time)),
                 ),
         );
     }
@@ -109,7 +113,7 @@ impl Session {
     pub(super) fn render_watch_stats(&mut self, width: f32, cx: &Context<Self>) -> Div {
         self.hydrate_watched_meta_if_needed();
         let sort = self.screen.watch_sort;
-        let stats = WatchStats::build(&self.data, chrono::Local::now(), sort);
+        let stats = self.cached_watch_stats(sort);
         let mut body = column()
             .w_full()
             .gap(sp(20.))
@@ -193,12 +197,17 @@ impl Session {
         let mut missing_art = Vec::new();
         for (idx, (meta, title)) in stats.titles.iter().take(self.screen.limit).enumerate() {
             let candidates = [meta.poster.as_ref(), meta.background.as_ref()];
-            if let Some(url) = self.next_art_to_request(&candidates) {
+            if let Some(url) = self.next_art_to_request_in(&candidates, crate::ArtBucket::Poster) {
                 missing_art.push(url.to_owned());
             }
-            let art =
-                art_cover_rounded_chain_loaded(self, &candidates, 6., Some((icons::PLAY, 16.)));
-            let target = (*meta).clone();
+            let art = art_cover_rounded_chain_loaded_in(
+                self,
+                &candidates,
+                crate::ArtBucket::Poster,
+                6.,
+                Some((icons::PLAY, 16.)),
+            );
+            let target = meta.clone();
             let name = if meta.name.trim().is_empty() {
                 &meta.id
             } else {
@@ -259,7 +268,7 @@ impl Session {
             ));
         }
         for url in missing_art {
-            self.request_art(&url);
+            self.request_art_in(&url, crate::ArtBucket::Poster);
         }
         div().size_full().px(sp(28.)).child(
             div()

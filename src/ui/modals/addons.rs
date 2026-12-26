@@ -235,8 +235,8 @@ impl Session {
         }
 
         let logo_inner = if let Some(url) = logo.as_ref() {
-            self.request_art(url);
-            if let Some(image) = self.loaded_art(url).cloned() {
+            self.request_art_in(url, crate::ArtBucket::Poster);
+            if let Some(image) = self.loaded_art_in(url, crate::ArtBucket::Poster).cloned() {
                 div()
                     .size_full()
                     .rounded(sp(12.))

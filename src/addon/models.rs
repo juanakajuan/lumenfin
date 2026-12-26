@@ -201,7 +201,7 @@ pub struct Stream {
     pub subtitles: Vec<Subtitle>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Subtitle {
     pub lang: String,
     pub url: Url,

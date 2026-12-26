@@ -8,7 +8,14 @@ use super::{
     },
 };
 use crate::{addon::Meta, profiles::generate_random_hex_id};
-use std::collections::{BTreeSet, HashMap};
+use std::{
+    borrow::Cow,
+    collections::{BTreeSet, HashMap, HashSet},
+};
+
+fn list_item_key_bounds(list_id: &str) -> (String, String) {
+    (format!("{list_id}|"), format!("{list_id}}}"))
+}
 
 pub fn classify_legacy_library_target(
     kind: &str,
@@ -49,53 +56,75 @@ impl ProfilePayload {
         } else {
             chrono::Utc::now().timestamp_millis().max(1)
         };
-        for meta in std::mem::take(&mut self.library) {
-            if meta.kind == "local" || meta.local.is_some() {
-                if !self
-                    .local_files
-                    .iter()
-                    .any(|existing| existing.kind == meta.kind && existing.id == meta.id)
-                {
-                    self.local_files.push(meta);
+        let legacy = std::mem::take(&mut self.library);
+        if !legacy.is_empty() {
+            let mut history_titles: HashSet<(&str, &str)> =
+                HashSet::with_capacity(self.history.len());
+            let mut watched_by_video: HashSet<(&str, &str)> = HashSet::new();
+            let mut watched_by_meta: HashSet<(&str, &str)> = HashSet::new();
+            for entry in &self.history {
+                history_titles.insert((entry.meta.kind.as_str(), entry.meta.id.as_str()));
+                if entry.watched {
+                    watched_by_video.insert((entry.meta.kind.as_str(), entry.video_id.as_str()));
+                    watched_by_meta.insert((entry.meta.kind.as_str(), entry.meta.id.as_str()));
                 }
-                continue;
             }
-            if meta.kind.is_empty() || meta.id.is_empty() {
-                continue;
-            }
-            let key = library_key(&meta.kind, &meta.id);
-            let ts = self
-                .library_updated_at
-                .get(&key)
-                .copied()
-                .filter(|&t| t > 0)
-                .unwrap_or(fallback_ts);
-            let target_list = classify_legacy_library_target(
-                &meta.kind,
-                &meta.id,
-                meta.video_id(),
-                meta.is_episodic(),
-                &self.history,
-                &self.episode_notifications,
-            );
-            let kind = meta.kind.clone();
-            let meta_id = meta.id.clone();
-            upsert_meta_into_map(&mut self.saved_metas, meta);
-            let item_key = list_item_key(target_list, &kind, &meta_id);
-            match self.list_items.get(&item_key) {
-                Some(existing) if existing.updated_at_ms >= ts => {}
-                _ => {
-                    self.list_items.insert(
-                        item_key,
-                        ListMembership {
-                            list_id: target_list.to_owned(),
-                            kind,
-                            meta_id,
-                            added_at_ms: ts,
-                            updated_at_ms: ts,
-                            removed: false,
-                        },
-                    );
+            let mut existing_locals: HashSet<(String, String)> = self
+                .local_files
+                .iter()
+                .map(|existing| (existing.kind.clone(), existing.id.clone()))
+                .collect();
+
+            for meta in legacy {
+                if meta.kind == "local" || meta.local.is_some() {
+                    if existing_locals.insert((meta.kind.clone(), meta.id.clone())) {
+                        self.local_files.push(meta);
+                    }
+                    continue;
+                }
+                if meta.kind.is_empty() || meta.id.is_empty() {
+                    continue;
+                }
+                let key = library_key(&meta.kind, &meta.id);
+                let ts = self
+                    .library_updated_at
+                    .get(&key)
+                    .copied()
+                    .filter(|&t| t > 0)
+                    .unwrap_or(fallback_ts);
+                let is_series = meta.is_episodic();
+                let target_list = if is_series
+                    && (history_titles.contains(&(meta.kind.as_str(), meta.id.as_str()))
+                        || self.episode_notifications.contains(&key))
+                {
+                    LIST_FOLLOWING
+                } else if !is_series
+                    && (watched_by_video.contains(&(meta.kind.as_str(), meta.video_id()))
+                        || watched_by_meta.contains(&(meta.kind.as_str(), meta.id.as_str())))
+                {
+                    LIST_FAVORITES
+                } else {
+                    LIST_WATCH_LATER
+                };
+                let kind = meta.kind.clone();
+                let meta_id = meta.id.clone();
+                upsert_meta_into_map(&mut self.saved_metas, meta);
+                let item_key = list_item_key(target_list, &kind, &meta_id);
+                match self.list_items.get(&item_key) {
+                    Some(existing) if existing.updated_at_ms >= ts => {}
+                    _ => {
+                        self.list_items.insert(
+                            item_key,
+                            ListMembership {
+                                list_id: target_list.to_owned(),
+                                kind,
+                                meta_id,
+                                added_at_ms: ts,
+                                updated_at_ms: ts,
+                                removed: false,
+                            },
+                        );
+                    }
                 }
             }
         }
@@ -164,14 +193,23 @@ impl Data {
             .find(|list| list.id == id && !list.removed)
     }
 
+    fn active_list_memberships<'a>(
+        &'a self,
+        list_id: &'a str,
+    ) -> impl Iterator<Item = &'a ListMembership> + 'a {
+        let (start, end) = list_item_key_bounds(list_id);
+        self.list_items
+            .range(start..end)
+            .map(|(_, item)| item)
+            .filter(move |item| !item.removed && item.list_id == list_id)
+    }
+
     pub fn list_metas(&self, list_id: &str) -> Vec<(Meta, i64)> {
         if !is_active_list_id(&self.custom_lists, list_id) {
             return Vec::new();
         }
         let mut items: Vec<(Meta, i64)> = self
-            .list_items
-            .values()
-            .filter(|item| !item.removed && item.list_id == list_id)
+            .active_list_memberships(list_id)
             .map(|item| {
                 (
                     self.stored_or_stub_meta(&item.kind, &item.meta_id),
@@ -186,6 +224,14 @@ impl Data {
                 .then_with(|| meta_a.kind.cmp(&meta_b.kind))
         });
         items
+    }
+
+    pub fn list_has_kind(&self, list_id: &str, kind: &str) -> bool {
+        if !is_active_list_id(&self.custom_lists, list_id) {
+            return false;
+        }
+        self.active_list_memberships(list_id)
+            .any(|item| item.kind == kind)
     }
 
     pub(super) fn stored_or_stub_meta(&self, kind: &str, id: &str) -> Meta {
@@ -208,10 +254,7 @@ impl Data {
         if !is_active_list_id(&self.custom_lists, list_id) {
             return 0;
         }
-        self.list_items
-            .values()
-            .filter(|item| !item.removed && item.list_id == list_id)
-            .count()
+        self.active_list_memberships(list_id).count()
     }
 
     pub fn saved_meta(&self, kind: &str, id: &str) -> Option<&Meta> {
@@ -369,8 +412,9 @@ impl Data {
         removed_at_ms: i64,
         max_item_ts: Option<i64>,
     ) {
+        let (start, end) = list_item_key_bounds(list_id);
         let mut affected = Vec::new();
-        for item in self.list_items.values_mut() {
+        for (_, item) in self.list_items.range_mut(start..end) {
             if item.list_id == list_id
                 && !item.removed
                 && max_item_ts.is_none_or(|limit| item.updated_at_ms <= limit)
@@ -384,8 +428,42 @@ impl Data {
                 affected.push((item.kind.clone(), item.meta_id.clone()));
             }
         }
-        for (kind, meta_id) in affected {
-            self.prune_saved_meta_if_orphaned(&kind, &meta_id);
+        if affected.is_empty() {
+            return;
+        }
+        let active_custom: HashSet<&str> = self
+            .custom_lists
+            .iter()
+            .filter(|list| !list.removed)
+            .map(|list| list.id.as_str())
+            .collect();
+        let mut orphaned: HashSet<(&str, &str)> = affected
+            .iter()
+            .map(|(kind, meta_id)| (kind.as_str(), meta_id.as_str()))
+            .collect();
+        for item in self.list_items.values() {
+            if !item.removed
+                && (is_builtin_list_id(&item.list_id)
+                    || active_custom.contains(item.list_id.as_str()))
+            {
+                orphaned.remove(&(item.kind.as_str(), item.meta_id.as_str()));
+                if orphaned.is_empty() {
+                    return;
+                }
+            }
+        }
+        let keys_to_remove: Vec<String> = orphaned
+            .into_iter()
+            .filter_map(|(kind, meta_id)| {
+                let key = library_key(kind, meta_id);
+                let keep = self.release_notifications.contains(&key)
+                    || self.episode_notifications.contains(&key)
+                    || self.rating(kind, meta_id).is_some();
+                (!keep).then_some(key)
+            })
+            .collect();
+        for key in keys_to_remove {
+            self.saved_metas.remove(&key);
         }
     }
 
@@ -447,36 +525,63 @@ impl Data {
         }
     }
 
-    pub fn calendar_series(&self) -> Vec<Meta> {
-        let mut order: Vec<(String, String)> = Vec::new();
-        let mut best: HashMap<(String, String), (Meta, bool)> = HashMap::new();
+    pub fn calendar_series_refs(&self) -> Vec<Cow<'_, Meta>> {
+        let mut order: Vec<(&str, &str)> = Vec::new();
+        let mut best: HashMap<(&str, &str), (Cow<'_, Meta>, bool)> = HashMap::new();
 
-        let mut consider = |meta: Meta, from_saved: bool| {
+        let mut following_items: Vec<&ListMembership> =
+            self.active_list_memberships(LIST_FOLLOWING).collect();
+        following_items.sort_by(|a, b| {
+            b.added_at_ms
+                .cmp(&a.added_at_ms)
+                .then_with(|| a.meta_id.cmp(&b.meta_id))
+                .then_with(|| a.kind.cmp(&b.kind))
+        });
+
+        let mut history_lookup: Option<HashMap<(&str, &str), &Meta>> = None;
+        for item in following_items {
+            let meta = if let Some(saved) = self.saved_meta(&item.kind, &item.meta_id) {
+                Cow::Borrowed(saved)
+            } else {
+                let by_title = history_lookup.get_or_insert_with(|| {
+                    let mut map = HashMap::new();
+                    for entry in &self.history {
+                        map.entry((entry.meta.kind.as_str(), entry.meta.id.as_str()))
+                            .or_insert(&entry.meta);
+                    }
+                    map
+                });
+                if let Some(&hist_meta) = by_title.get(&(item.kind.as_str(), item.meta_id.as_str()))
+                {
+                    Cow::Borrowed(hist_meta)
+                } else {
+                    Cow::Owned(Meta {
+                        id: item.meta_id.clone(),
+                        kind: item.kind.clone(),
+                        ..Default::default()
+                    })
+                }
+            };
             if !meta.is_episodic() {
-                return;
+                continue;
             }
-            let key = (meta.kind.clone(), meta.id.clone());
+            let key = (item.kind.as_str(), item.meta_id.as_str());
             match best.get_mut(&key) {
                 None => {
-                    order.push(key.clone());
-                    best.insert(key, (meta, from_saved));
+                    order.push(key);
+                    best.insert(key, (meta, true));
                 }
                 Some((existing, existing_from_saved)) => {
                     let is_better = meta.videos.len() > existing.videos.len()
-                        || (meta.videos.len() == existing.videos.len()
-                            && from_saved
-                            && !*existing_from_saved);
+                        || (meta.videos.len() == existing.videos.len() && !*existing_from_saved);
                     if is_better {
                         *existing = meta;
-                        *existing_from_saved = from_saved;
+                        *existing_from_saved = true;
                     }
                 }
             }
-        };
-
-        for (meta, _) in self.list_metas(LIST_FOLLOWING) {
-            consider(meta, true);
         }
+
         for entry in &self.history {
             if entry.watched {
                 continue;
@@ -485,15 +590,44 @@ impl Data {
             if !entry.meta.is_episodic() && !saved.is_some_and(Meta::is_episodic) {
                 continue;
             }
-            consider(entry.meta.clone(), false);
-            if let Some(saved) = saved {
-                consider(saved.clone(), true);
+            let key = (entry.meta.kind.as_str(), entry.meta.id.as_str());
+            let candidates = [(Some(&entry.meta), false), (saved, true)];
+            for (cand, from_saved) in candidates {
+                let Some(meta) = cand else {
+                    continue;
+                };
+                if !meta.is_episodic() {
+                    continue;
+                }
+                match best.get_mut(&key) {
+                    None => {
+                        order.push(key);
+                        best.insert(key, (Cow::Borrowed(meta), from_saved));
+                    }
+                    Some((existing, existing_from_saved)) => {
+                        let is_better = meta.videos.len() > existing.videos.len()
+                            || (meta.videos.len() == existing.videos.len()
+                                && from_saved
+                                && !*existing_from_saved);
+                        if is_better {
+                            *existing = Cow::Borrowed(meta);
+                            *existing_from_saved = from_saved;
+                        }
+                    }
+                }
             }
         }
 
         order
             .into_iter()
             .filter_map(|key| best.remove(&key).map(|(meta, _)| meta))
+            .collect()
+    }
+
+    pub fn calendar_series(&self) -> Vec<Meta> {
+        self.calendar_series_refs()
+            .into_iter()
+            .map(Cow::into_owned)
             .collect()
     }
 

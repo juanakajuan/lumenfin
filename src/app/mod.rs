@@ -32,8 +32,8 @@ pub use state::*;
 use sync::*;
 
 use crate::{
-    addon::Subtitle,
-    discord,
+    addon::{Meta, Subtitle},
+    calendar, discord,
     downloads::DownloadStatus,
     engine, i18n, mpris, player, profiles as user_profiles, release_notifications, skip_segments,
     store::{self, Data, Entry},
@@ -42,7 +42,7 @@ use crate::{
 use async_channel::{Receiver, Sender};
 use gpui::{prelude::*, *};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet},
     rc::Rc,
     sync::{Arc, Mutex, atomic::AtomicBool},
     thread,
@@ -54,8 +54,88 @@ pub const APP_ID: &str = "lumenfin";
 pub const PLAYER_OVERLAY_IDLE_TIMEOUT: Duration = Duration::from_secs(3);
 pub const TOAST_AUTO_DISMISS: Duration = Duration::from_millis(3500);
 const VOLUME_SAVE_DEBOUNCE: Duration = Duration::from_millis(350);
+const HISTORY_META_SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 const MAX_NAV_HISTORY: usize = 64;
-const UPDATE_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const UPDATE_POLL_INTERVAL: Duration = Duration::from_secs(60);
+
+pub(crate) struct WatchStatsCache {
+    data_rev: u64,
+    sort: store::WatchSort,
+    today: chrono::NaiveDate,
+    stats: Arc<store::OwnedWatchStats>,
+}
+
+impl WatchStatsCache {
+    pub(crate) fn get_or_build(
+        slot: &mut Option<Self>,
+        data: &Data,
+        now: chrono::DateTime<chrono::Local>,
+        sort: store::WatchSort,
+    ) -> Arc<store::OwnedWatchStats> {
+        let data_rev = data.revision();
+        let today = now.date_naive();
+        if let Some(cached) = slot.as_ref()
+            && cached.data_rev == data_rev
+            && cached.sort == sort
+            && cached.today == today
+        {
+            return Arc::clone(&cached.stats);
+        }
+        let stats = Arc::new(store::OwnedWatchStats::build(data, now, sort));
+        *slot = Some(Self {
+            data_rev,
+            sort,
+            today,
+            stats: Arc::clone(&stats),
+        });
+        stats
+    }
+}
+
+pub(crate) struct CalendarCache {
+    data_rev: u64,
+    year: i32,
+    month: u32,
+    today: chrono::NaiveDate,
+    view: Arc<calendar::CalendarViewData>,
+}
+
+impl CalendarCache {
+    pub(crate) fn get_or_build(
+        slot: &mut Option<Self>,
+        data: &Data,
+        year: i32,
+        month: u32,
+        today: chrono::NaiveDate,
+    ) -> Arc<calendar::CalendarViewData> {
+        let data_rev = data.revision();
+        if let Some(cached) = slot.as_ref()
+            && cached.data_rev == data_rev
+            && cached.year == year
+            && cached.month == month
+            && cached.today == today
+        {
+            return Arc::clone(&cached.view);
+        }
+        let series = data.calendar_series_refs();
+        let view = Arc::new(calendar::collect_calendar_view(
+            &series,
+            &data.history,
+            year,
+            month,
+            today,
+            14,
+        ));
+        *slot = Some(Self {
+            data_rev,
+            year,
+            month,
+            today,
+            view: Arc::clone(&view),
+        });
+        view
+    }
+}
 
 pub struct Session {
     pub data: Data,
@@ -72,6 +152,7 @@ pub struct Session {
     pub discord_status: discord::Status,
     discord: discord::DiscordPresence,
     mpris: mpris::MprisService,
+    mpris_last_sync: Option<MprisSyncAnchor>,
     sync_generation: u64,
     last_sync_push_at: Option<Instant>,
     pub calendar_loading: bool,
@@ -90,9 +171,8 @@ pub struct Session {
     pub cast_generation: u64,
     pub focus: FocusHandle,
     pub tx: Sender<Message>,
-    pub art_tx: Sender<String>,
-    pub art: HashMap<String, ArtEntry>,
-    art_order: VecDeque<String>,
+    pub(super) art_queue: Arc<ArtQueue>,
+    pub(crate) art: ArtCache,
     hydrated_cw_meta: HashSet<(String, String)>,
     hydrated_watched_meta: HashSet<(String, String)>,
     pub status: String,
@@ -140,6 +220,8 @@ pub struct Session {
     pub input: String,
     pub(crate) search_state: ui::search::SearchState,
     pub(crate) spotlight: ui::spotlight::SpotlightState,
+    pub(crate) spotlight_view: Entity<ui::spotlight::SpotlightView>,
+    pub(crate) board_history_cache: Option<ui::components::BoardHistoryCache>,
     pub addon_url_input: String,
     pub list_name_input: String,
     pub list_modal_error: Option<String>,
@@ -159,15 +241,25 @@ pub struct Session {
     pub engine: Option<Arc<engine::StreamingEngine>>,
     pub engine_starting: bool,
     pub engine_stats: engine::EngineStats,
+    pending_engine_action: Option<PendingEngineAction>,
+    profile_inactivity_timer: Option<Task<()>>,
+    sync_pull_timer: Option<Task<()>>,
+    engine_stats_timer: Option<Task<()>>,
     pub read_only: bool,
     opened_at: Instant,
     awaiting_initial_maximize: bool,
     pub(crate) window_visibility: WindowVisibility,
+    pub(crate) window_active: bool,
     window_save_dirty: bool,
     window_save_gen: u64,
     volume_save_dirty: bool,
     volume_save_gen: u64,
     volume_save_timer: Option<Task<()>>,
+    history_meta_save_dirty: bool,
+    history_meta_save_gen: u64,
+    history_meta_save_timer: Option<Task<()>>,
+    watch_stats_cache: Option<WatchStatsCache>,
+    calendar_cache: Option<CalendarCache>,
     profile_saver: store::ProfileSaver,
     applied_window_bg: WindowBackgroundAppearance,
 }
@@ -204,8 +296,8 @@ impl Session {
         cx: &mut Context<Self>,
     ) -> Self {
         let (tx, rx) = async_channel::unbounded();
-        let (art_tx, requests) = async_channel::bounded::<String>(256);
-        art_cache::spawn_art_workers(requests, tx.clone(), cx.svg_renderer());
+        let art_queue = art_cache::new_art_queue();
+        art_cache::spawn_art_workers(Arc::clone(&art_queue), tx.clone(), cx.svg_renderer());
         Self::spawn_message_loop(rx, cx);
 
         let focus = cx.focus_handle();
@@ -240,6 +332,8 @@ impl Session {
         });
         let initial_profile_lock =
             user_profiles::ProfileLockState::initial_for(data.active_profile(), Instant::now());
+        let session_weak = cx.weak_entity();
+        let spotlight_view = cx.new(|_| ui::spotlight::SpotlightView::new(session_weak));
 
         let mut s = Self {
             data,
@@ -256,6 +350,7 @@ impl Session {
             discord_status: discord::Status::Disabled,
             discord,
             mpris,
+            mpris_last_sync: None,
             sync_generation: 0,
             last_sync_push_at: None,
             calendar_loading: false,
@@ -274,9 +369,8 @@ impl Session {
             cast_generation: 0,
             focus,
             tx,
-            art_tx,
-            art: HashMap::new(),
-            art_order: VecDeque::new(),
+            art_queue,
+            art: ArtCache::with_default_budget(),
             hydrated_cw_meta: HashSet::new(),
             hydrated_watched_meta: HashSet::new(),
             status,
@@ -327,6 +421,8 @@ impl Session {
             input: String::new(),
             search_state: Default::default(),
             spotlight: ui::spotlight::SpotlightState::new(spotlight_autoplay),
+            spotlight_view,
+            board_history_cache: None,
             addon_url_input: String::new(),
             list_name_input: String::new(),
             list_modal_error: None,
@@ -346,15 +442,25 @@ impl Session {
             engine: None,
             engine_starting: false,
             engine_stats: engine::EngineStats::default(),
+            pending_engine_action: None,
+            profile_inactivity_timer: None,
+            sync_pull_timer: None,
+            engine_stats_timer: None,
             read_only,
             opened_at: Instant::now(),
             awaiting_initial_maximize,
             window_visibility: window.visibility(),
+            window_active: true,
             window_save_dirty: false,
             window_save_gen: 0,
             volume_save_dirty: false,
             volume_save_gen: 0,
             volume_save_timer: None,
+            history_meta_save_dirty: false,
+            history_meta_save_gen: 0,
+            history_meta_save_timer: None,
+            watch_stats_cache: None,
+            calendar_cache: None,
             profile_saver,
             applied_window_bg: WindowBackgroundAppearance::Blurred,
         };
@@ -362,9 +468,9 @@ impl Session {
             s.sync_now(true);
         }
         s.start_background_timers(cx);
+        s.sync_background_timers(cx);
         Self::install_window_observers(window, cx);
         s.reconfigure_discord();
-        s.start_engine();
         if !s.read_only && s.data.addons.is_empty() {
             s.install(CINEMA.into(), true)
         } else if !s.read_only {
@@ -381,17 +487,43 @@ impl Session {
                 if this
                     .update(cx, |s, cx| {
                         let vol_gen_before = s.volume_save_gen;
+                        let history_meta_gen_before = s.history_meta_save_gen;
                         let toast_seq_before = s.toast_seq;
                         let playing_before = s.playing.is_some();
                         let native_ready_before = s.native_video_ready;
                         let active_skip_before = s.active_skip_segment_id();
                         let mut should_notify = false;
+                        let mut pending_history_metas: Vec<Meta> = Vec::new();
+                        let flush_history_metas = |s: &mut Self, batch: &mut Vec<Meta>| {
+                            if !batch.is_empty() {
+                                s.receive_history_metas(batch);
+                                batch.clear();
+                            }
+                        };
                         let mut process = |s: &mut Self, msg: Message| {
-                            let msg_kind = classify_message_for_notify(&msg);
+                            let mut msg_kind = classify_message_for_notify(&msg);
+                            if let Message::SyncPull(g, Ok(pulled)) = &msg
+                                && *g == s.sync_generation
+                                && pull_requires_save(&s.data, pulled)
+                            {
+                                msg_kind = PlaybackMsgNotifyKind::AlwaysNotify;
+                            }
                             match msg {
-                                Message::Mpris(mpris::MprisCommand::Raise) => mpris_raise = true,
-                                Message::Mpris(mpris::MprisCommand::Quit) => mpris_quit = true,
-                                other => s.receive(other),
+                                Message::HistoryMeta(meta) => {
+                                    pending_history_metas.push(*meta);
+                                }
+                                Message::Mpris(mpris::MprisCommand::Raise) => {
+                                    flush_history_metas(s, &mut pending_history_metas);
+                                    mpris_raise = true;
+                                }
+                                Message::Mpris(mpris::MprisCommand::Quit) => {
+                                    flush_history_metas(s, &mut pending_history_metas);
+                                    mpris_quit = true;
+                                }
+                                other => {
+                                    flush_history_metas(s, &mut pending_history_metas);
+                                    s.receive(other);
+                                }
                             }
                             if s.should_notify_after_receive(
                                 msg_kind,
@@ -410,16 +542,24 @@ impl Session {
                                 Err(_) => break,
                             }
                         }
+                        flush_history_metas(s, &mut pending_history_metas);
                         if s.volume_save_dirty
                             && (vol_gen_before != s.volume_save_gen
                                 || s.volume_save_timer.is_none())
                         {
                             s.schedule_volume_save(cx);
                         }
+                        if s.history_meta_save_dirty
+                            && (history_meta_gen_before != s.history_meta_save_gen
+                                || s.history_meta_save_timer.is_none())
+                        {
+                            s.schedule_history_meta_save(cx);
+                        }
                         if s.playing.is_none() {
                             s.clear_frame();
                         }
                         s.flush_stale_frames(cx);
+                        s.sync_background_timers(cx);
                         if should_notify {
                             cx.notify();
                         }
@@ -485,40 +625,6 @@ impl Session {
             .detach();
         }
         cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(5)).await;
-                if this
-                    .update(cx, |s, cx| {
-                        if s.check_profile_inactivity() {
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(15))
-                    .await;
-                if this
-                    .update(cx, |s, _| {
-                        if s.data.sync_account.is_some() && !s.sync_busy && s.playing.is_none() {
-                            s.sync_pull_background();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
-        cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(release_notifications::RELEASE_STARTUP_DELAY)
                 .await;
@@ -537,48 +643,160 @@ impl Session {
             }
         })
         .detach();
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(1200))
-                    .await;
-                let engine_to_poll = this
-                    .update(cx, |s, _| {
-                        let wants_stats = (s.screen.page == Page::Settings
-                            && matches!(
-                                s.screen.settings_section,
-                                SettingsSection::Streaming | SettingsSection::Help
-                            ))
-                            || (s.playing.is_some() && s.player_stats_open);
-                        if wants_stats { s.engine.clone() } else { None }
-                    })
-                    .ok()
-                    .flatten();
-                if let Some(eng) = engine_to_poll {
-                    let stats = cx
-                        .background_executor()
-                        .spawn(async move { eng.stats() })
-                        .await;
-                    if this
-                        .update(cx, |s, cx| {
-                            s.engine_stats = stats;
-                            let shm_active_unpaused = s.playing.is_some()
-                                && !s.data.external_player
-                                && !s.playback_state.paused
-                                && !s.native_video_ready
-                                && s.frame.is_some();
-                            if !shm_active_unpaused {
-                                cx.notify();
-                            }
-                        })
-                        .is_err()
-                    {
-                        break;
+    }
+
+    pub(crate) fn needs_profile_inactivity_timer(&self) -> bool {
+        let active = self.data.active_profile();
+        !self.profile_lock.is_locked()
+            && active.has_pin()
+            && active.lock_timeout.duration().is_some()
+    }
+
+    pub(crate) fn wants_engine_stats_poll(&self) -> bool {
+        self.engine.is_some()
+            && ((self.screen.page == Page::Settings
+                && matches!(
+                    self.screen.settings_section,
+                    SettingsSection::Streaming | SettingsSection::Help
+                ))
+                || (self.playing.is_some() && self.player_stats_open))
+    }
+
+    pub(crate) fn sync_background_timers(&mut self, cx: &mut Context<Self>) {
+        if self.needs_profile_inactivity_timer() {
+            if self.profile_inactivity_timer.is_none() {
+                self.profile_inactivity_timer = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor().timer(Duration::from_secs(5)).await;
+                        let keep_running = this
+                            .update(cx, |s, cx| {
+                                if s.check_profile_inactivity() {
+                                    cx.notify();
+                                }
+                                let keep = s.needs_profile_inactivity_timer();
+                                if !keep {
+                                    s.profile_inactivity_timer = None;
+                                }
+                                keep
+                            })
+                            .unwrap_or(false);
+                        if !keep_running {
+                            break;
+                        }
                     }
-                }
+                }));
             }
-        })
-        .detach();
+        } else {
+            self.profile_inactivity_timer = None;
+        }
+
+        if self.data.sync_account.is_some() && self.playing.is_none() {
+            if self.sync_pull_timer.is_none() {
+                self.sync_pull_timer = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_secs(15))
+                            .await;
+                        let keep_running = this
+                            .update(cx, |s, _| {
+                                if s.data.sync_account.is_some() && s.playing.is_none() {
+                                    if !s.sync_busy {
+                                        s.sync_pull_background();
+                                    }
+                                    true
+                                } else {
+                                    s.sync_pull_timer = None;
+                                    false
+                                }
+                            })
+                            .unwrap_or(false);
+                        if !keep_running {
+                            break;
+                        }
+                    }
+                }));
+            }
+        } else {
+            self.sync_pull_timer = None;
+        }
+
+        if self.wants_engine_stats_poll() {
+            if self.engine_stats_timer.is_none() {
+                self.engine_stats_timer = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(1200))
+                            .await;
+                        let engine_to_poll = this
+                            .update(cx, |s, _| {
+                                if s.wants_engine_stats_poll() {
+                                    s.engine.clone()
+                                } else {
+                                    s.engine_stats_timer = None;
+                                    None
+                                }
+                            })
+                            .ok()
+                            .flatten();
+                        let Some(eng) = engine_to_poll else {
+                            break;
+                        };
+                        let stats = cx
+                            .background_executor()
+                            .spawn(async move { eng.stats() })
+                            .await;
+                        if this
+                            .update(cx, |s, cx| {
+                                s.engine_stats = stats;
+                                let shm_active_unpaused = s.playing.is_some()
+                                    && !s.data.external_player
+                                    && !s.playback_state.paused
+                                    && !s.native_video_ready
+                                    && s.frame.is_some();
+                                if !shm_active_unpaused {
+                                    cx.notify();
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }));
+            }
+        } else {
+            self.engine_stats_timer = None;
+        }
+    }
+
+    pub fn ensure_engine_started(&mut self) {
+        if self.engine.is_none() && !self.engine_starting && self.server_online.is_none() {
+            self.start_engine();
+        }
+    }
+
+    pub fn cast_torrent_stream(
+        &mut self,
+        device: crate::server::Device,
+        info_hash: String,
+        file_idx: Option<usize>,
+        trackers: Vec<String>,
+        file_filters: Vec<String>,
+    ) {
+        if let Some(eng) = self.engine.as_ref() {
+            let resolved = eng.url_for_torrent(&info_hash, file_idx, &trackers, &file_filters);
+            self.cast_to_device(device, resolved);
+            return;
+        }
+        self.pending_engine_action = Some(PendingEngineAction::CastTorrent {
+            device,
+            info_hash,
+            file_idx,
+            trackers,
+            file_filters,
+        });
+        self.start_engine();
+        self.show_toast("Starting built-in streaming engine…");
     }
 
     pub fn task(&self, f: impl FnOnce() -> Message + Send + 'static) {
@@ -657,7 +875,63 @@ impl Session {
         self.start_engine();
     }
 
+    pub(crate) fn cached_watch_stats(
+        &mut self,
+        sort: store::WatchSort,
+    ) -> Arc<store::OwnedWatchStats> {
+        WatchStatsCache::get_or_build(
+            &mut self.watch_stats_cache,
+            &self.data,
+            chrono::Local::now(),
+            sort,
+        )
+    }
+
+    pub(crate) fn cached_calendar_view(
+        &mut self,
+        year: i32,
+        month: u32,
+        today: chrono::NaiveDate,
+    ) -> Arc<calendar::CalendarViewData> {
+        CalendarCache::get_or_build(&mut self.calendar_cache, &self.data, year, month, today)
+    }
+
+    pub(crate) fn ensure_board_history_cache(&mut self) -> &ui::components::BoardHistoryCache {
+        let today = chrono::Utc::now().date_naive();
+        let data_rev = self.data.revision();
+        let needs_rebuild = self
+            .board_history_cache
+            .as_ref()
+            .is_none_or(|c| c.data_rev != data_rev || c.today != today);
+        if needs_rebuild {
+            self.board_history_cache = Some(ui::components::BoardHistoryCache::build(
+                &self.data, data_rev, today,
+            ));
+        }
+        self.board_history_cache
+            .as_ref()
+            .expect("initialized above")
+    }
+
+    fn schedule_history_meta_save(&mut self, cx: &Context<Self>) {
+        let save_gen = self.history_meta_save_gen;
+        self.history_meta_save_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(HISTORY_META_SAVE_DEBOUNCE)
+                .await;
+            let _ = this.update(cx, |s, _| {
+                if s.history_meta_save_dirty && s.history_meta_save_gen == save_gen {
+                    s.history_meta_save_dirty = false;
+                    s.history_meta_save_timer = None;
+                    s.save();
+                }
+            });
+        }));
+    }
+
     pub fn save(&mut self) {
+        self.history_meta_save_dirty = false;
+        self.history_meta_save_timer = None;
         if self.read_only {
             self.status = "Could not load your profile. Changes are temporary.".into();
         } else {
@@ -665,7 +939,15 @@ impl Session {
         }
     }
 
-    pub fn flush_saves(&self) -> Result<(), String> {
+    pub fn flush_saves(&mut self) -> Result<(), String> {
+        let needs_save = self.history_meta_save_dirty || self.volume_save_dirty;
+        self.history_meta_save_dirty = false;
+        self.history_meta_save_timer = None;
+        self.volume_save_dirty = false;
+        self.volume_save_timer = None;
+        if needs_save {
+            self.save();
+        }
         self.profile_saver.flush()
     }
 }

@@ -658,3 +658,101 @@ fn anime_in_watch_later_moves_to_following_when_started_or_watched() {
     assert!(!data.is_in_watch_later("anime", "kitsu:123"));
     assert!(data.is_following("anime", "kitsu:123"));
 }
+
+#[test]
+fn list_prefix_range_isolates_prefix_colliding_list_ids() {
+    let mut data = Data::default();
+    for (id, name, pos) in [
+        ("list_1", "One", 0),
+        ("list_10", "Ten", 1),
+        ("list_1a", "OneA", 2),
+        ("list_1~", "OneTilde", 3),
+        ("list_1}", "OneBrace", 4),
+    ] {
+        data.custom_lists.push(CustomList {
+            id: id.into(),
+            name: name.into(),
+            position: pos,
+            updated_at_ms: 1_000,
+            removed: false,
+        });
+    }
+    let make_movie = |id: &str| Meta {
+        id: id.into(),
+        kind: "movie".into(),
+        name: id.into(),
+        ..Default::default()
+    };
+    let make_series = |id: &str| Meta {
+        id: id.into(),
+        kind: "series".into(),
+        name: id.into(),
+        ..Default::default()
+    };
+    assert!(data.add_to_list("list_1", make_movie("tt1"), 1_000));
+    assert!(data.add_to_list("list_10", make_movie("tt10a"), 1_001));
+    assert!(data.add_to_list("list_10", make_series("tt10b"), 1_002));
+    assert!(data.add_to_list("list_1a", make_movie("tt1a"), 1_003));
+    assert!(data.add_to_list("list_1~", make_movie("tt1t"), 1_004));
+    assert!(data.add_to_list("list_1}", make_movie("tt1b"), 1_005));
+
+    assert_eq!(data.list_item_count("list_1"), 1);
+    assert_eq!(data.list_item_count("list_10"), 2);
+    assert_eq!(data.list_item_count("list_1a"), 1);
+    assert_eq!(data.list_item_count("list_1~"), 1);
+    assert_eq!(data.list_item_count("list_1}"), 1);
+
+    assert!(data.list_has_kind("list_1", "movie"));
+    assert!(!data.list_has_kind("list_1", "series"));
+    assert!(data.list_has_kind("list_10", "series"));
+
+    let list_1_ids: Vec<String> = data
+        .list_metas("list_1")
+        .into_iter()
+        .map(|(m, _)| m.id)
+        .collect();
+    assert_eq!(list_1_ids, vec!["tt1"]);
+
+    assert!(data.delete_custom_list("list_1", 2_000));
+    assert_eq!(data.list_item_count("list_1"), 0);
+    assert_eq!(data.list_item_count("list_10"), 2);
+    assert_eq!(data.list_item_count("list_1a"), 1);
+    assert_eq!(data.list_item_count("list_1~"), 1);
+    assert_eq!(data.list_item_count("list_1}"), 1);
+    assert!(data.saved_meta("movie", "tt1").is_none());
+    assert!(data.saved_meta("movie", "tt10a").is_some());
+    assert!(data.saved_meta("movie", "tt1a").is_some());
+    assert!(data.saved_meta("movie", "tt1t").is_some());
+    assert!(data.saved_meta("movie", "tt1b").is_some());
+}
+
+#[test]
+fn delete_custom_list_prunes_only_truly_orphaned_saved_metas() {
+    let mut data = Data::default();
+    let list_a = data.create_custom_list("List A", 1_000).unwrap();
+    let list_b = data.create_custom_list("List B", 1_001).unwrap();
+    let make = |id: &str| Meta {
+        id: id.into(),
+        kind: "movie".into(),
+        name: id.into(),
+        ..Default::default()
+    };
+    let orphan = make("tt_orphan");
+    let shared = make("tt_shared");
+    let rated = make("tt_rated");
+    let notified = make("tt_notified");
+
+    data.add_to_list(&list_a.id, orphan, 1_100);
+    data.add_to_list(&list_a.id, shared.clone(), 1_101);
+    data.add_to_list(&list_b.id, shared, 1_102);
+    data.add_to_list(&list_a.id, rated.clone(), 1_103);
+    data.rate_title(rated, StarRating::try_from(5).unwrap(), 1_104);
+    data.add_to_list(&list_a.id, notified, 1_105);
+    data.toggle_release_notifications_at("movie", "tt_notified", 1_106);
+
+    assert!(data.delete_custom_list(&list_a.id, 2_000));
+    assert!(data.saved_meta("movie", "tt_orphan").is_none());
+    assert!(data.saved_meta("movie", "tt_shared").is_some());
+    assert!(data.saved_meta("movie", "tt_rated").is_some());
+    assert!(data.saved_meta("movie", "tt_notified").is_some());
+}

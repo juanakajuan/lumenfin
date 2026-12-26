@@ -381,6 +381,9 @@ impl Session {
                         cx,
                         |s, _| {
                             s.data.show_spotlight = !s.data.show_spotlight;
+                            if !s.data.show_spotlight {
+                                s.clear_spotlight_backdrops();
+                            }
                             s.save();
                         },
                     )

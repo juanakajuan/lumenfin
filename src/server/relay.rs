@@ -165,20 +165,26 @@ pub(super) fn global_relay() -> Result<&'static RelayServer, String> {
 }
 
 pub(super) fn local_ip_for_renderer(renderer_url: &Url) -> Result<IpAddr, String> {
-    let host = renderer_url
-        .host_str()
-        .ok_or_else(|| "Renderer URL has no host.".to_owned())?;
     let port = renderer_url.port_or_known_default().unwrap_or(80);
-    let addrs: Vec<SocketAddr> = (host, port)
-        .to_socket_addrs()
-        .map_err(|e| format!("Cannot resolve renderer host {host}: {e}"))?
-        .collect();
-    let target = addrs
-        .iter()
-        .copied()
-        .find(SocketAddr::is_ipv4)
-        .or_else(|| addrs.first().copied())
-        .ok_or_else(|| format!("Renderer host {host} resolved to no address."))?;
+    let target = match renderer_url
+        .host()
+        .ok_or_else(|| "Renderer URL has no host.".to_owned())?
+    {
+        url::Host::Ipv4(v4) => SocketAddr::from((v4, port)),
+        url::Host::Ipv6(v6) => SocketAddr::from((v6, port)),
+        url::Host::Domain(host) => {
+            let addrs: Vec<SocketAddr> = (host, port)
+                .to_socket_addrs()
+                .map_err(|e| format!("Cannot resolve renderer host {host}: {e}"))?
+                .collect();
+            addrs
+                .iter()
+                .copied()
+                .find(SocketAddr::is_ipv4)
+                .or_else(|| addrs.first().copied())
+                .ok_or_else(|| format!("Renderer host {host} resolved to no address."))?
+        }
+    };
 
     let bind_addr: SocketAddr = match target {
         SocketAddr::V4(_) => SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),

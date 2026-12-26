@@ -3,13 +3,15 @@ use super::{
     nuvio_imdb_badge, season_label, wrap_horizontal_rail,
 };
 use crate::{
-    ActiveInput, Dropdown, SeasonDisplayMode, Session,
+    ActiveInput, ArtBucket, Dropdown, SeasonDisplayMode, Session,
     addon::Meta,
     details_enrichment::DetailsEnrichment,
-    store::EpisodeWatchState,
+    store::{EpisodeWatchState, SeasonWatchSummary},
     ui::{
-        components::{self, TooltipExt, art_cover_rounded_chain},
-        icons,
+        components::{
+            self, TooltipExt, art_cover_rounded_chain_in, art_cover_rounded_chain_loaded_in,
+        },
+        icons, scroll_viewport_x,
         theme::*,
     },
 };
@@ -63,6 +65,10 @@ fn season_actions(
 }
 
 impl Session {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Internal details series render helper"
+    )]
     pub(super) fn render_details_series_section(
         &mut self,
         meta: Arc<Meta>,
@@ -70,10 +76,10 @@ impl Session {
         current_season: u32,
         enrichment: Option<&DetailsEnrichment>,
         watch_states: &HashMap<String, EpisodeWatchState>,
+        season_summaries: &HashMap<u32, SeasonWatchSummary>,
         cx: &mut Context<Self>,
     ) -> Div {
         let mode = self.screen.details_season_mode;
-        let utc_today = chrono::Utc::now().date_naive();
         let mut section = div().w_full().flex().flex_col().gap(sp(16.));
 
         if !seasons.is_empty() {
@@ -129,14 +135,14 @@ impl Session {
                     seasons,
                     current_season,
                     enrichment,
-                    utc_today,
+                    season_summaries,
                     cx,
                 ),
                 SeasonDisplayMode::Chips => self.render_season_chips_row(
                     meta.clone(),
                     seasons,
                     current_season,
-                    utc_today,
+                    season_summaries,
                     cx,
                 ),
             };
@@ -166,7 +172,7 @@ impl Session {
         seasons: &[u32],
         current_season: u32,
         enrichment: Option<&DetailsEnrichment>,
-        utc_today: NaiveDate,
+        season_summaries: &HashMap<u32, SeasonWatchSummary>,
         cx: &mut Context<Self>,
     ) -> Div {
         if !self.screen.details_seasons_auto_scrolled {
@@ -197,12 +203,11 @@ impl Session {
         for &sec in seasons {
             let is_selected = sec == current_season;
             let is_hovered = hovered_season == Some(sec);
-            let all_watched = self
-                .data
-                .season_watch_summary(&meta, sec, utc_today)
-                .all_watched();
+            let all_watched = season_summaries
+                .get(&sec)
+                .is_some_and(|summary| summary.all_watched());
 
-            let poster_art = art_cover_rounded_chain(
+            let poster_art = art_cover_rounded_chain_in(
                 self,
                 &[
                     meta.season_posters.get(&sec),
@@ -210,6 +215,7 @@ impl Session {
                     meta.poster.as_ref(),
                     meta.background.as_ref(),
                 ],
+                ArtBucket::Poster,
                 9.,
                 Some((icons::TV, 26.)),
             );
@@ -345,16 +351,15 @@ impl Session {
         meta: Arc<Meta>,
         seasons: &[u32],
         current_season: u32,
-        utc_today: NaiveDate,
+        season_summaries: &HashMap<u32, SeasonWatchSummary>,
         cx: &Context<Self>,
     ) -> Div {
         let mut chips_row = components::row().flex_wrap().gap(sp(8.));
         for &sec in seasons {
             let is_selected = sec == current_season;
-            let all_watched = self
-                .data
-                .season_watch_summary(&meta, sec, utc_today)
-                .all_watched();
+            let all_watched = season_summaries
+                .get(&sec)
+                .is_some_and(|summary| summary.all_watched());
             chips_row = chips_row.child(season_actions(
                 div()
                     .id(("details-season-chip", sec))
@@ -589,8 +594,20 @@ impl Session {
             .gap(sp(16.))
             .py(sp(2.));
 
+        let (ep_scroll_x, ep_viewport_w) = scroll_viewport_x(
+            &self.screen.details_episodes_scroll,
+            self.ui_scale_factor(),
+            1280.0,
+        );
+        let ep_stride = 376.0;
+        let vis_start = ((ep_scroll_x / ep_stride).floor() as usize).saturating_sub(3);
+        let vis_end =
+            (((ep_scroll_x + ep_viewport_w) / ep_stride).ceil() as usize + 3).min(episode_count);
+
         for (idx, ep_idx) in episode_indices.into_iter().enumerate() {
-            scroll_track = scroll_track.child(self.render_episode_card(idx, ep_idx, &card_ctx, cx));
+            let fetch_art = idx >= vis_start && idx < vis_end;
+            scroll_track =
+                scroll_track.child(self.render_episode_card(idx, ep_idx, fetch_art, &card_ctx, cx));
         }
 
         wrap_horizontal_rail(
@@ -658,6 +675,7 @@ impl Session {
         &mut self,
         idx: usize,
         ep_idx: usize,
+        fetch_art: bool,
         ctx: &EpisodeCardCtx<'_>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -688,16 +706,28 @@ impl Session {
                 .map(String::as_str)
         });
 
-        let thumb = art_cover_rounded_chain(
-            self,
-            &[
-                ep.thumbnail.as_ref(),
-                ctx.meta.background.as_ref(),
-                ctx.meta.poster.as_ref(),
-            ],
-            12.,
-            Some((icons::TV, 28.)),
-        );
+        let thumb_candidates = [
+            ep.thumbnail.as_ref(),
+            ctx.meta.background.as_ref(),
+            ctx.meta.poster.as_ref(),
+        ];
+        let thumb = if fetch_art {
+            art_cover_rounded_chain_in(
+                self,
+                &thumb_candidates,
+                ArtBucket::LandscapeThumb,
+                12.,
+                Some((icons::TV, 28.)),
+            )
+        } else {
+            art_cover_rounded_chain_loaded_in(
+                self,
+                &thumb_candidates,
+                ArtBucket::LandscapeThumb,
+                12.,
+                Some((icons::TV, 28.)),
+            )
+        };
 
         let top_right_badge: Option<Div> = if upcoming {
             Some(

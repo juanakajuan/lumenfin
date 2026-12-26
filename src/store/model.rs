@@ -326,6 +326,17 @@ pub struct Data {
     pub discord_rich_presence: bool,
     pub discord_client_id: String,
     pub downloads: Vec<crate::downloads::DownloadItem>,
+    pub(crate) revision: u64,
+}
+
+impl Data {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn bump_revision(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
 }
 
 #[derive(Serialize)]
@@ -484,6 +495,7 @@ impl Serialize for Data {
             discord_rich_presence,
             discord_client_id,
             downloads,
+            revision: _,
         } = self;
         let ProfilePayload {
             sync_account,
@@ -613,6 +625,7 @@ impl<'de> Deserialize<'de> for Data {
             discord_rich_presence: wire.discord_rich_presence,
             discord_client_id: wire.discord_client_id,
             downloads: wire.downloads,
+            revision: 0,
         })
     }
 }
@@ -627,6 +640,7 @@ impl std::ops::Deref for Data {
 
 impl std::ops::DerefMut for Data {
     fn deref_mut(&mut self) -> &mut Self::Target {
+        self.revision = self.revision.wrapping_add(1);
         Arc::make_mut(&mut self.active)
     }
 }
@@ -650,6 +664,7 @@ impl Default for Data {
             discord_rich_presence: false,
             discord_client_id: String::new(),
             downloads: vec![],
+            revision: 0,
         };
         data.normalize_profiles();
         data

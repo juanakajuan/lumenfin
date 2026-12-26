@@ -39,6 +39,7 @@ impl Data {
 
     pub fn payload_mut(&mut self, id: &ProfileId) -> Option<&mut ProfilePayload> {
         let idx = self.profiles.iter().position(|p| &p.meta.id == id)?;
+        self.bump_revision();
         if self.profiles[idx].meta.id == self.active_profile_id {
             Some(Arc::make_mut(&mut self.active))
         } else {
@@ -61,6 +62,7 @@ impl Data {
     }
 
     pub fn all_payloads_mut(&mut self) -> impl Iterator<Item = &mut ProfilePayload> {
+        self.bump_revision();
         let active_id = &self.active_profile_id;
         std::iter::once(Arc::make_mut(&mut self.active)).chain(
             self.profiles
@@ -71,6 +73,7 @@ impl Data {
     }
 
     pub fn normalize_profiles(&mut self) {
+        self.bump_revision();
         let mut seen = HashSet::new();
         let mut normalized = Vec::new();
         let previous = std::mem::take(&mut self.profiles);
@@ -354,6 +357,7 @@ impl Data {
             self.profiles[idx].payload = Some(incoming);
         }
         self.active_profile_id = target_id.clone();
+        self.bump_revision();
         Ok(true)
     }
 
@@ -386,6 +390,7 @@ impl Data {
             Arc::make_mut(&mut incoming).sanitize();
             self.active = incoming;
             self.active_profile_id = self.profiles[next_idx].meta.id.clone();
+            self.bump_revision();
         }
 
         if removed.meta.is_admin && !self.profiles.iter().any(|p| p.meta.is_admin) {

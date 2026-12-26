@@ -168,7 +168,7 @@ pub enum WatchSort {
     MostTimeWatched,
 }
 
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct TitleStats {
     pub time_ms: u64,
     pub completions: u64,
@@ -238,6 +238,40 @@ fn latest_entries<'a>(
     }
     latest.retain(|_, e| e.completions() > 0 || e.position > 0.0);
     latest
+}
+
+#[derive(Clone, Default)]
+pub struct OwnedWatchStats {
+    pub total_ms: u64,
+    pub periods: WatchPeriods,
+    pub movies: u64,
+    pub episodes: u64,
+    pub titles: Vec<(Meta, TitleStats)>,
+    pub kinds: Vec<(&'static str, u64)>,
+    pub genres: Vec<(String, u64)>,
+}
+
+impl OwnedWatchStats {
+    pub fn build(data: &Data, now: DateTime<Local>, sort: WatchSort) -> Self {
+        let stats = WatchStats::build(data, now, sort);
+        Self {
+            total_ms: stats.total_ms,
+            periods: stats.periods,
+            movies: stats.movies,
+            episodes: stats.episodes,
+            titles: stats
+                .titles
+                .into_iter()
+                .map(|(meta, title)| (meta.clone(), title))
+                .collect(),
+            kinds: stats.kinds,
+            genres: stats
+                .genres
+                .into_iter()
+                .map(|(genre, ms)| (genre.to_owned(), ms))
+                .collect(),
+        }
+    }
 }
 
 #[derive(Default)]

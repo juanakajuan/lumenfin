@@ -346,19 +346,20 @@ impl Session {
     }
 
     fn prefetch_player_artwork(&mut self) {
-        let mut missing_art = Vec::new();
+        let mut missing_hero_art = Vec::new();
+        let mut missing_thumb_art = Vec::new();
         if let Some(entry) = self.playing.as_ref() {
             if !self.native_video_ready && self.frame.is_none() {
                 if let Some(url) = self.next_art_to_request(&[
                     entry.meta.background.as_ref(),
                     entry.meta.poster.as_ref(),
                 ]) {
-                    missing_art.push(url.to_owned());
+                    missing_hero_art.push(url.to_owned());
                 }
                 if let Some(url) = entry.meta.logo.as_ref()
                     && self.needs_art(url)
                 {
-                    missing_art.push(url.clone());
+                    missing_hero_art.push(url.clone());
                 }
             }
             if self.player_menu == PlayerMenu::SideDrawer {
@@ -384,19 +385,26 @@ impl Session {
                     .videos
                     .iter()
                     .filter(|v| v.season == selected_season)
+                    .take(40)
                 {
-                    if let Some(url) = self.next_art_to_request(&[
-                        v.thumbnail.as_ref(),
-                        entry.meta.background.as_ref(),
-                        entry.meta.poster.as_ref(),
-                    ]) {
-                        missing_art.push(url.to_owned());
+                    if let Some(url) = self.next_art_to_request_in(
+                        &[
+                            v.thumbnail.as_ref(),
+                            entry.meta.background.as_ref(),
+                            entry.meta.poster.as_ref(),
+                        ],
+                        crate::ArtBucket::LandscapeThumb,
+                    ) {
+                        missing_thumb_art.push(url.to_owned());
                     }
                 }
             }
         }
-        for url in missing_art {
+        for url in missing_hero_art {
             self.request_art(&url);
+        }
+        for url in missing_thumb_art {
+            self.request_art_in(&url, crate::ArtBucket::LandscapeThumb);
         }
     }
 
