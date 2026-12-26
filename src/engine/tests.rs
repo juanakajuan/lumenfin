@@ -235,8 +235,9 @@ fn streams_local_torrent_over_http_with_range_seeking() {
     engine.clear_cache().unwrap();
     assert_eq!(engine.stats().active_torrents, 0);
 
-    engine.shutdown();
-    rt.block_on(async { seeder.stop().await });
+    engine.shutdown_fast();
+    stop_session_without_sleep(&seeder);
+    rt.shutdown_timeout(Duration::from_millis(50));
 }
 
 #[test]
@@ -292,7 +293,7 @@ fn rejects_oversized_headers_with_431_and_accepts_absolute_uri() {
         "unexpected response: {resp_bad_path}"
     );
 
-    engine.shutdown();
+    engine.shutdown_fast();
 }
 
 #[test]
@@ -388,8 +389,9 @@ fn returns_503_before_headers_when_stream_open_fails() {
         );
         assert!(!raw_resp.contains("200 OK"));
         assert!(!raw_resp.contains("206 Partial Content"));
-        session.stop().await;
+        stop_session_without_sleep(&session);
     });
+    rt.shutdown_timeout(Duration::from_millis(50));
 }
 
 #[test]
@@ -461,7 +463,7 @@ fn client_disconnect_aborts_uninitialized_torrent_and_cleans_up_handle() {
         "GET /torrent/{dead_hash}/-1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
     )
     .unwrap();
-    thread::sleep(Duration::from_millis(120));
+    thread::sleep(Duration::from_millis(30));
     drop(conn);
 
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -469,11 +471,11 @@ fn client_disconnect_aborts_uninitialized_torrent_and_cleans_up_handle() {
         if engine.stats().active_torrents == 0 {
             break;
         }
-        thread::sleep(Duration::from_millis(30));
+        thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(engine.stats().active_torrents, 0);
     assert!(engine.state.lock().unwrap().handles.is_empty());
     assert!(engine.state.lock().unwrap().active_hash.is_none());
 
-    engine.shutdown();
+    engine.shutdown_fast();
 }
