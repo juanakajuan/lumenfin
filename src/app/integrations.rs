@@ -5,7 +5,58 @@ use crate::{
     store::{self, Data, Entry},
 };
 use gpui::{Context, Window};
-use std::{thread, time::SystemTime};
+use std::{
+    thread,
+    time::{Instant, SystemTime},
+};
+
+const MPRIS_PROGRESS_JUMP_SECS: f64 = 1.5;
+const MPRIS_DURATION_CHANGE_SECS: f64 = 0.5;
+const MPRIS_RATE_EPSILON: f64 = 1e-4;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct MprisSyncAnchor {
+    pub(super) position_secs: f64,
+    pub(super) duration_secs: f64,
+    pub(super) rate: f64,
+    pub(super) paused: bool,
+    pub(super) synced_at: Instant,
+}
+
+pub(super) fn should_sync_mpris_on_progress(
+    anchor: Option<MprisSyncAnchor>,
+    pos: f64,
+    dur: f64,
+    paused: bool,
+    rate: f64,
+    now: Instant,
+) -> bool {
+    let Some(anchor) = anchor else {
+        return true;
+    };
+    if anchor.paused != paused || (anchor.rate - rate).abs() > MPRIS_RATE_EPSILON {
+        return true;
+    }
+    if (dur > 0.0) != (anchor.duration_secs > 0.0)
+        || (dur - anchor.duration_secs).abs() > MPRIS_DURATION_CHANGE_SECS
+    {
+        return true;
+    }
+    let expected = if anchor.paused {
+        anchor.position_secs
+    } else {
+        anchor.position_secs
+            + now
+                .saturating_duration_since(anchor.synced_at)
+                .as_secs_f64()
+                * anchor.rate
+    };
+    (pos - expected).abs() > MPRIS_PROGRESS_JUMP_SECS
+}
+
+pub(super) fn should_sync_discord_on_progress(enabled: bool, status: &discord::Status) -> bool {
+    enabled && matches!(status, discord::Status::Connected)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BinaryIdentity {
@@ -344,12 +395,15 @@ impl Session {
         self.shutdown_mpris();
         self.shutdown_discord();
         self.flush_window_state(window);
+        let had_engine = self.engine.is_some();
         self.shutdown_engine();
         let _ = self.flush_saves();
         match spawn_restarted_app(&exe) {
             Ok(()) => cx.quit(),
             Err(err) => {
-                self.start_engine();
+                if had_engine {
+                    self.start_engine();
+                }
                 let mpris_tx = self.tx.clone();
                 self.mpris = mpris::MprisService::new(move |cmd| {
                     let _ = mpris_tx.send_blocking(Message::Mpris(cmd));
@@ -403,6 +457,12 @@ impl Session {
             self.playback_state.paused,
         );
         self.discord.update(snapshot);
+    }
+
+    pub(super) fn sync_discord_presence_on_progress(&self) {
+        if should_sync_discord_on_progress(self.data.discord_rich_presence, &self.discord_status) {
+            self.sync_discord_presence();
+        }
     }
 
     pub fn toggle_discord_rich_presence(&mut self) {
@@ -485,13 +545,33 @@ impl Session {
         self.discord.shutdown();
     }
 
-    pub fn sync_mpris(&self) {
+    pub fn sync_mpris(&mut self) {
         let snapshot = mpris::MprisSnapshot::from_session(
             self.playing.as_ref(),
             self.pending_episode.is_some(),
             &self.playback_state,
         );
+        self.mpris_last_sync = self.playing.as_ref().map(|entry| MprisSyncAnchor {
+            position_secs: entry.position,
+            duration_secs: entry.duration,
+            rate: self.playback_state.speed,
+            paused: self.playback_state.paused,
+            synced_at: Instant::now(),
+        });
         self.mpris.update(snapshot);
+    }
+
+    pub(super) fn sync_mpris_on_progress(&mut self, pos: f64, dur: f64) {
+        if should_sync_mpris_on_progress(
+            self.mpris_last_sync,
+            pos,
+            dur,
+            self.playback_state.paused,
+            self.playback_state.speed,
+            Instant::now(),
+        ) {
+            self.sync_mpris();
+        }
     }
 
     pub fn shutdown_mpris(&mut self) {
@@ -693,7 +773,11 @@ impl Session {
         self.task(move || {
             Message::CalendarLoaded(
                 g,
-                calendar::fetch_library_series_metas_report(&calendar_series, &addons),
+                calendar::fetch_library_series_metas_report_with_options(
+                    &calendar_series,
+                    &addons,
+                    force,
+                ),
             )
         });
     }

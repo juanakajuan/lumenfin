@@ -17,6 +17,10 @@ export interface SessionAccount {
   readonly expires_at_ms: number;
 }
 
+export interface AuthenticatedSessionAccount extends SessionAccount {
+  readonly sync_cursor: number;
+}
+
 export interface AuthSessionResponse {
   readonly account: AccountPublic;
   readonly token: string;

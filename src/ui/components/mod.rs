@@ -15,6 +15,7 @@ pub use primitives::{
     keycap, status_badge, surface_pill_btn, watched_badge,
 };
 pub use profile::{pin_dots_display, pin_keypad, profile_avatar_circle};
+pub(crate) use watch_actions::BoardHistoryCache;
 pub use watch_actions::HistoryIndex;
 
 use crate::{

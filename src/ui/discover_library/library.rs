@@ -294,7 +294,6 @@ impl Session {
             .track_scroll(&self.screen.page_scroll)
             .pt(sp(8.));
 
-        self.hydrate_continue_watching_meta_if_needed();
         let entry_indices: Vec<usize> = self
             .data
             .history
@@ -303,6 +302,8 @@ impl Session {
             .filter(|(_, e)| !e.watched)
             .map(|(i, _)| i)
             .collect();
+
+        self.hydrate_continue_watching_entries_if_needed(&entry_indices);
 
         if entry_indices.is_empty() {
             grid_scroll = grid_scroll.child(self.render_library_empty(
@@ -894,11 +895,7 @@ impl Session {
                 self.calendar_fetched = false;
             }
             if let Some(wanted) = self.screen.library_type.as_deref()
-                && !self
-                    .data
-                    .list_metas(list_id)
-                    .iter()
-                    .any(|(m, _)| m.kind == wanted)
+                && !self.data.list_has_kind(list_id, wanted)
             {
                 self.screen.library_type = None;
             }

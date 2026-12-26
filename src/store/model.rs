@@ -253,6 +253,18 @@ pub struct Data {
     pub discord_client_id: String,
     #[serde(default)]
     pub downloads: Vec<crate::downloads::DownloadItem>,
+    #[serde(skip)]
+    pub(crate) revision: u64,
+}
+
+impl Data {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn bump_revision(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
 }
 
 impl std::ops::Deref for Data {
@@ -265,6 +277,7 @@ impl std::ops::Deref for Data {
 
 impl std::ops::DerefMut for Data {
     fn deref_mut(&mut self) -> &mut Self::Target {
+        self.revision = self.revision.wrapping_add(1);
         &mut self.active
     }
 }
@@ -288,6 +301,7 @@ impl Default for Data {
             discord_rich_presence: false,
             discord_client_id: String::new(),
             downloads: vec![],
+            revision: 0,
         };
         data.normalize_profiles();
         data

@@ -1,7 +1,8 @@
 use super::{
     ART_CACHE_MAX_BYTES, ART_NOT_FOUND_RETRY_COOLDOWN, ART_RETRY_COOLDOWN, ArtBucket, ArtCache,
-    ArtDiskCache, ArtEntry, ArtFetchResult, ArtKey, ArtQueue, METAHUB_CACHE_BUST_BUCKET_SECS,
-    METAHUB_STALE_404_MIN_AGE_SECS, art_host_key, decode_and_downscale_bytes, enrich_stored_meta,
+    ArtDiskCache, ArtEntry, ArtFetchResult, ArtKey, ArtQueue, CalendarCache,
+    METAHUB_CACHE_BUST_BUCKET_SECS, METAHUB_STALE_404_MIN_AGE_SECS, WatchStatsCache,
+    art_host_key, decode_and_downscale_bytes, enrich_stored_meta, enrich_stored_metas_batch,
     entry_needs_continue_watching_meta_hydration, entry_needs_watched_meta_hydration,
     fit_dimensions, is_richer_meta_for_entry, loaded_art_url_in_chain,
     metahub_stale_404_retry_url, next_art_url_in_chain, render_image_bytes,
@@ -868,4 +869,179 @@ fn entry_needs_continue_watching_meta_hydration_covers_all_cases() {
         &series_missing_video.meta,
         &series_video_without_thumb
     ));
+}
+
+#[test]
+fn enrich_stored_metas_batch_updates_multiple_titles_in_one_pass() {
+    let mut data = Data::default();
+    let slim_a = Meta {
+        id: "tt_a".into(),
+        kind: "movie".into(),
+        name: "A".into(),
+        ..Default::default()
+    };
+    let slim_b = Meta {
+        id: "tt_b".into(),
+        kind: "series".into(),
+        name: "B".into(),
+        ..Default::default()
+    };
+    data.record(Entry {
+        meta: slim_a,
+        video_id: "tt_a".into(),
+        position: 50.0,
+        duration: 1000.0,
+        watched: false,
+        times_watched: 0,
+        watch_periods: None,
+        last_stream: None,
+        updated_at: 100,
+    });
+    data.record(Entry {
+        meta: slim_b,
+        video_id: "tt_b:1:1".into(),
+        position: 50.0,
+        duration: 1000.0,
+        watched: false,
+        times_watched: 0,
+        watch_periods: None,
+        last_stream: None,
+        updated_at: 200,
+    });
+    let rich_a = Meta {
+        id: "tt_a".into(),
+        kind: "movie".into(),
+        name: "A".into(),
+        background: Some("https://img.example/a-bg.jpg".into()),
+        ..Default::default()
+    };
+    let rich_b = Meta {
+        id: "tt_b".into(),
+        kind: "series".into(),
+        name: "B".into(),
+        background: Some("https://img.example/b-bg.jpg".into()),
+        ..Default::default()
+    };
+    assert!(enrich_stored_metas_batch(
+        &mut data,
+        &[rich_a.clone(), rich_b.clone()]
+    ));
+    assert_eq!(
+        data.history_entry("movie", "tt_a")
+            .and_then(|e| e.meta.background.as_deref()),
+        Some("https://img.example/a-bg.jpg")
+    );
+    assert_eq!(
+        data.history_entry("series", "tt_b:1:1")
+            .and_then(|e| e.meta.background.as_deref()),
+        Some("https://img.example/b-bg.jpg")
+    );
+    assert!(!enrich_stored_metas_batch(&mut data, &[rich_a, rich_b]));
+}
+
+#[test]
+fn watch_stats_and_calendar_caches_hit_and_invalidate_on_mutations() {
+    use crate::{addon::Video, profiles::ProfileAvatarColor};
+    use chrono::{Local, NaiveDate, TimeZone};
+    use std::sync::Arc;
+
+    let mut data = Data::default();
+    let show = Meta {
+        id: "tt_cache".into(),
+        kind: "series".into(),
+        name: "Cached Show".into(),
+        videos: vec![Video {
+            id: "tt_cache:1:1".into(),
+            title: "Pilot".into(),
+            season: 1,
+            episode: 1,
+            released: Some("2026-06-15".into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    data.add_to_list(store::LIST_FOLLOWING, show.clone(), 1_000);
+    data.record(Entry {
+        meta: show,
+        video_id: "tt_cache:1:1".into(),
+        position: 0.0,
+        duration: 1800.0,
+        watched: true,
+        times_watched: 1,
+        watch_periods: None,
+        last_stream: None,
+        updated_at: 2_000,
+    });
+
+    let now_day1 = Local
+        .with_ymd_and_hms(2026, 6, 15, 12, 0, 0)
+        .single()
+        .unwrap();
+    let now_day2 = Local
+        .with_ymd_and_hms(2026, 6, 16, 12, 0, 0)
+        .single()
+        .unwrap();
+
+    let mut ws_slot = None;
+    let ws1 = WatchStatsCache::get_or_build(
+        &mut ws_slot,
+        &data,
+        now_day1,
+        store::WatchSort::MostRewatched,
+    );
+    let ws2 = WatchStatsCache::get_or_build(
+        &mut ws_slot,
+        &data,
+        now_day1,
+        store::WatchSort::MostRewatched,
+    );
+    assert!(Arc::ptr_eq(&ws1, &ws2));
+
+    let ws_sort = WatchStatsCache::get_or_build(
+        &mut ws_slot,
+        &data,
+        now_day1,
+        store::WatchSort::MostTimeWatched,
+    );
+    assert!(!Arc::ptr_eq(&ws1, &ws_sort));
+
+    let ws_day2 = WatchStatsCache::get_or_build(
+        &mut ws_slot,
+        &data,
+        now_day2,
+        store::WatchSort::MostTimeWatched,
+    );
+    assert!(!Arc::ptr_eq(&ws_sort, &ws_day2));
+
+    let mut cal_slot = None;
+    let d1 = NaiveDate::from_ymd_opt(2026, 6, 15).unwrap();
+    let d2 = NaiveDate::from_ymd_opt(2026, 6, 16).unwrap();
+    let c1 = CalendarCache::get_or_build(&mut cal_slot, &data, 2026, 6, d1);
+    let c2 = CalendarCache::get_or_build(&mut cal_slot, &data, 2026, 6, d1);
+    assert!(Arc::ptr_eq(&c1, &c2));
+    assert_eq!(c1.episodes_by_day[&15].len(), 1);
+
+    let c_month = CalendarCache::get_or_build(&mut cal_slot, &data, 2026, 7, d1);
+    assert!(!Arc::ptr_eq(&c1, &c_month));
+
+    let c_back = CalendarCache::get_or_build(&mut cal_slot, &data, 2026, 6, d2);
+    assert!(!Arc::ptr_eq(&c_month, &c_back));
+
+    let guest = data
+        .create_profile("Guest", ProfileAvatarColor::Ocean, false)
+        .unwrap();
+    data.switch_profile(&guest.id).unwrap();
+
+    let ws_guest = WatchStatsCache::get_or_build(
+        &mut ws_slot,
+        &data,
+        now_day2,
+        store::WatchSort::MostTimeWatched,
+    );
+    assert!(!Arc::ptr_eq(&ws_day2, &ws_guest));
+    assert!(ws_guest.titles.is_empty());
+
+    let c_guest = CalendarCache::get_or_build(&mut cal_slot, &data, 2026, 6, d2);
+    assert!(!Arc::ptr_eq(&c_back, &c_guest));
+    assert!(!c_guest.has_library_series);
 }

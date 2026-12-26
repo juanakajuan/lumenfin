@@ -13,6 +13,7 @@ const SKIPPED_DIRS: &[&str] = &[
     "DerivedData",
     ".build",
     ".wrangler",
+    ".cloudflare",
 ];
 const MAX_SHEBANG_BYTES: u64 = 256;
 const MAX_SNIPPET_CHARS: usize = 120;
@@ -1389,25 +1390,54 @@ fn format_violation_report(root: &Path, violations: &[Violation]) -> String {
 
 fn scan_project(root: &Path) -> io::Result<Vec<Violation>> {
     let files = collect_source_files(root)?;
-    let mut violations = Vec::new();
-    for (path, kind) in files {
-        let source = fs::read_to_string(&path)?;
-        for span in scan_source(kind, &source) {
-            if let Err(reason) = classify_comment(&span) {
-                violations.push(Violation {
-                    path: path.clone(),
-                    span,
-                    reason,
-                });
-            }
-        }
+    if files.is_empty() {
+        return Ok(Vec::new());
     }
+    let worker_count = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .min(files.len());
+    let chunk_size = files.len().div_ceil(worker_count);
+    let mut violations = Vec::new();
+    std::thread::scope(|scope| -> io::Result<()> {
+        let handles: Vec<_> = files
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || -> io::Result<Vec<Violation>> {
+                    let mut local = Vec::new();
+                    for (path, kind) in chunk {
+                        let source = fs::read_to_string(path)?;
+                        for span in scan_source(*kind, &source) {
+                            if let Err(reason) = classify_comment(&span) {
+                                local.push(Violation {
+                                    path: path.clone(),
+                                    span,
+                                    reason,
+                                });
+                            }
+                        }
+                    }
+                    Ok(local)
+                })
+            })
+            .collect();
+        for handle in handles {
+            let chunk_violations = handle
+                .join()
+                .map_err(|_| io::Error::other("comment scanner worker panicked"))??;
+            violations.extend(chunk_violations);
+        }
+        Ok(())
+    })?;
     Ok(violations)
 }
 
 #[test]
 fn project_has_no_disallowed_comments() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("no-comments crate must live two levels under workspace root");
     let violations = scan_project(root).expect("failed to scan project source files");
     assert!(
         violations.is_empty(),

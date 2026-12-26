@@ -44,7 +44,13 @@ impl Session {
         })
         .detach();
         cx.observe_window_activation(window, |s, window, cx| {
-            if !window.is_window_active() {
+            let active = window.is_window_active();
+            if s.window_active != active {
+                s.window_active = active;
+                s.sync_spotlight_autoplay(cx);
+                cx.notify();
+            }
+            if !active {
                 s.hide_player_overlay_on_focus_loss(cx);
             }
         })

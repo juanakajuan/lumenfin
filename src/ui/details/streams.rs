@@ -209,10 +209,7 @@ impl Session {
             ));
         }
 
-        if self.screen.streams_pending > 0
-            || self.screen.pending > 0
-            || self.screen.waiting_subs > 0
-        {
+        if self.screen.streams_pending > 0 || self.screen.pending > 0 {
             header = header.child(
                 div()
                     .w_full()
@@ -221,22 +218,6 @@ impl Session {
                     .bg(ca(SURFACE))
                     .overflow_hidden()
                     .child(div().h_full().w(relative(0.45)).bg(c(ACCENT))),
-            );
-        }
-
-        if self.screen.waiting_subs > 0 && self.screen.selected.is_some() {
-            header = header.child(
-                components::surface_pill_btn(
-                    "details-skip-subs",
-                    Some(icons::PLAY),
-                    "Play without waiting for subtitles",
-                    cx,
-                    |s, _| {
-                        s.screen.waiting_subs = 0;
-                        s.start_selected();
-                    },
-                )
-                .tip("Start playback immediately without waiting for subtitles"),
             );
         }
 
@@ -620,35 +601,26 @@ impl Session {
                         .child(icons::icon(icons::CAST, 13., cha(FG_PRIMARY)))
                         .child(device.name.clone())
                         .on_click(cx.listener(move |s, _, _, cx| {
-                            let resolved = match &source_owned {
-                                StreamSource::Direct(url) => url.clone(),
+                            match &source_owned {
+                                StreamSource::Direct(url) => {
+                                    s.cast_to_device(dev_owned.clone(), url.clone());
+                                }
                                 StreamSource::Torrent {
                                     info_hash,
                                     file_idx,
                                     trackers,
                                     file_filters,
                                 } => {
-                                    if let Some(eng) = s.engine.as_ref() {
-                                        eng.url_for_torrent(
-                                            info_hash,
-                                            *file_idx,
-                                            trackers,
-                                            file_filters,
-                                        )
-                                    } else {
-                                        let reason =
-                                            s.engine_stats.error.clone().unwrap_or_else(|| {
-                                                "Built-in streaming engine is still starting."
-                                                    .into()
-                                            });
-                                        s.show_toast(reason);
-                                        cx.notify();
-                                        return;
-                                    }
+                                    s.cast_torrent_stream(
+                                        dev_owned.clone(),
+                                        info_hash.clone(),
+                                        *file_idx,
+                                        trackers.clone(),
+                                        file_filters.clone(),
+                                    );
                                 }
                                 StreamSource::External(_) => return,
                             };
-                            s.cast_to_device(dev_owned.clone(), resolved);
                             cx.notify();
                         }))
                         .tip(format!("Cast top stream to {}", device.name)),
