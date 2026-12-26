@@ -184,7 +184,7 @@ impl Session {
     }
 
     pub fn start_selected(&mut self) {
-        if self.screen.waiting_subs > 0 || self.playing.is_some() {
+        if self.playing.is_some() {
             return;
         }
         if let Some((provider, stream)) = self.screen.selected.take() {

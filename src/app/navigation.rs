@@ -123,14 +123,7 @@ pub(super) fn fetch_meta_from_addons(
     kind: &str,
     id: &str,
 ) -> Result<Meta, String> {
-    let mut result = Err("No metadata provider for this title.".into());
-    for a in addons.iter().filter(|a| a.supports("meta", kind, id)) {
-        result = a.meta(kind, id);
-        if result.is_ok() {
-            break;
-        }
-    }
-    result
+    addon::fetch_meta_from_addons(addons, kind, id)
 }
 
 pub(super) fn auto_prefetch_details_video(meta: &Meta) -> Option<String> {
@@ -360,6 +353,7 @@ impl Session {
         if self.data.addons.len() == before {
             return;
         }
+        addon::reset_addon_state(url);
         self.generation = self.generation.wrapping_add(1);
         self.streams_generation = self.streams_generation.wrapping_add(1);
         self.calendar_fetched = false;
@@ -570,6 +564,18 @@ impl Session {
             return;
         }
         self.remember_search(&query);
+
+        if self.screen.page == Page::Search
+            && self.screen.query == query
+            && !self.screen.shelves.is_empty()
+            && !self.screen.shelves.iter().any(|s| s.error.is_some())
+        {
+            self.dropdown = Dropdown::None;
+            self.active_input = ActiveInput::Search;
+            self.input = query.clone();
+            self.search_state.reset(query.len());
+            return;
+        }
 
         if self.screen.page == Page::Search
             && (self.screen.query.is_empty() || self.screen.query == query)
@@ -822,7 +828,7 @@ impl Session {
             if a.supports("subtitles", &m.kind, &video) {
                 self.screen.waiting_subs += 1;
                 let (a, kind, id) = (a.clone(), m.kind.clone(), video.clone());
-                self.task(move || Message::Subs(g, a.subtitles(&kind, &id)));
+                self.task(move || Message::Subs(g, id.clone(), a.subtitles(&kind, &id)));
             }
         }
     }

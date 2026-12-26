@@ -526,9 +526,11 @@ impl Session {
         if !query.has_remote_lookup_key() {
             return;
         }
-        self.task(move || {
-            let segments = skip_segments::fetch_segments(&query, 0.0);
-            Message::SkipSegments(playback_gen, segments)
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            skip_segments::fetch_segments_streaming(&query, 0.0, |segments| {
+                let _ = tx.send_blocking(Message::SkipSegments(playback_gen, segments));
+            });
         });
     }
 

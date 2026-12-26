@@ -706,7 +706,7 @@ pub enum Message {
     PlayingMeta(u64, Result<Box<Meta>, String>),
     HistoryMeta(Box<Meta>),
     Sources(u64, usize, Result<Vec<Stream>, String>),
-    Subs(u64, Result<Vec<Subtitle>, String>),
+    Subs(u64, String, Result<Vec<Subtitle>, String>),
     Playback(u64, player::Event),
     SkipSegments(u64, Vec<skip_segments::SkipSegment>),
     DiscordStatus(discord::Status),

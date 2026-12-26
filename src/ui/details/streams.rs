@@ -209,10 +209,7 @@ impl Session {
             ));
         }
 
-        if self.screen.streams_pending > 0
-            || self.screen.pending > 0
-            || self.screen.waiting_subs > 0
-        {
+        if self.screen.streams_pending > 0 || self.screen.pending > 0 {
             header = header.child(
                 div()
                     .w_full()
@@ -221,22 +218,6 @@ impl Session {
                     .bg(ca(SURFACE))
                     .overflow_hidden()
                     .child(div().h_full().w(relative(0.45)).bg(c(ACCENT))),
-            );
-        }
-
-        if self.screen.waiting_subs > 0 && self.screen.selected.is_some() {
-            header = header.child(
-                components::surface_pill_btn(
-                    "details-skip-subs",
-                    Some(icons::PLAY),
-                    "Play without waiting for subtitles",
-                    cx,
-                    |s, _| {
-                        s.screen.waiting_subs = 0;
-                        s.start_selected();
-                    },
-                )
-                .tip("Start playback immediately without waiting for subtitles"),
             );
         }
 

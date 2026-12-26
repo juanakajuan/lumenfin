@@ -773,7 +773,11 @@ impl Session {
         self.task(move || {
             Message::CalendarLoaded(
                 g,
-                calendar::fetch_library_series_metas_report(&calendar_series, &addons),
+                calendar::fetch_library_series_metas_report_with_options(
+                    &calendar_series,
+                    &addons,
+                    force,
+                ),
             )
         });
     }

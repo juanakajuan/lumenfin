@@ -2,8 +2,12 @@ use super::{SkipLookupQuery, SkipSegment, SkipSegmentKind, SkipSegmentSource, me
 use serde::Deserialize;
 use std::{
     collections::HashMap,
-    sync::{Mutex, OnceLock},
-    time::Duration,
+    sync::{
+        Mutex, OnceLock,
+        mpsc::{self, RecvTimeoutError},
+    },
+    thread,
+    time::{Duration, Instant},
 };
 
 const DEFAULT_INTRODB_BASE: &str = "https://api.introdb.app";
@@ -12,6 +16,7 @@ const DEFAULT_ANISKIP_BASE: &str = "https://api.aniskip.com";
 const DEFAULT_ARM_BASE: &str = "https://arm.haglund.dev";
 const SKIP_CACHE_LIMIT: usize = 512;
 const SKIP_HTTP_TIMEOUT: Duration = Duration::from_secs(6);
+const FALLBACK_GRACE_WINDOW: Duration = Duration::from_millis(150);
 const MAX_SKIP_RESPONSE_BYTES: usize = 512 * 1024;
 
 pub fn parse_intro_db(data: &[u8]) -> Vec<SkipSegment> {
@@ -246,19 +251,41 @@ fn cache_lookup_key(bases: &SkipApiBases, query: &SkipLookupQuery) -> String {
     )
 }
 
-pub fn fetch_segments(query: &SkipLookupQuery, episode_length: f64) -> Vec<SkipSegment> {
+enum SkipWorkerMessage {
+    Primary(ProviderFetch),
+    FallbackStatus(bool),
+    Fallback(ProviderFetch),
+    FallbackDone,
+}
+
+pub fn fetch_segments_streaming(
+    query: &SkipLookupQuery,
+    episode_length: f64,
+    on_update: impl FnMut(Vec<SkipSegment>),
+) -> Vec<SkipSegment> {
     let Some(client) = shared_http_client() else {
         return Vec::new();
     };
     let bases = SkipApiBases::default();
-    fetch_segments_with_bases(client, &bases, query, episode_length)
+    fetch_segments_streaming_with_bases(client, &bases, query, episode_length, on_update)
 }
 
+#[cfg(test)]
 pub fn fetch_segments_with_bases(
     client: &reqwest::blocking::Client,
     bases: &SkipApiBases,
     query: &SkipLookupQuery,
     episode_length: f64,
+) -> Vec<SkipSegment> {
+    fetch_segments_streaming_with_bases(client, bases, query, episode_length, |_| {})
+}
+
+pub fn fetch_segments_streaming_with_bases(
+    client: &reqwest::blocking::Client,
+    bases: &SkipApiBases,
+    query: &SkipLookupQuery,
+    episode_length: f64,
+    mut on_update: impl FnMut(Vec<SkipSegment>),
 ) -> Vec<SkipSegment> {
     if !query.has_remote_lookup_key() {
         return Vec::new();
@@ -271,6 +298,9 @@ pub fn fetch_segments_with_bases(
         .get(&key)
         .cloned()
     {
+        if !cached.is_empty() {
+            on_update(cached.clone());
+        }
         return cached;
     }
 
@@ -278,110 +308,215 @@ pub fn fetch_segments_with_bases(
         return Vec::new();
     };
 
+    let (tx, rx) = mpsc::channel::<SkipWorkerMessage>();
     let mut acc = FetchAccumulator::default();
+    let mut last_emitted: Vec<SkipSegment> = Vec::new();
     let mut queried_intro_db = false;
+    let mut primary_pending = 0usize;
+    let mut fallback_pending = 0usize;
+    let mut fallback_started = false;
 
     if let (Some(imdb_id), Some(season)) =
         (query.imdb_id.as_deref(), query.season.filter(|&s| s > 0))
     {
         queried_intro_db = true;
-        let (idb_fetch, tidb_fetch) = std::thread::scope(|scope| {
-            let idb =
-                scope.spawn(|| fetch_intro_db(client, &bases.intro_db, imdb_id, season, episode));
-            let tidb = scope.spawn(|| {
-                fetch_the_intro_db(
-                    client,
-                    &bases.the_intro_db,
-                    Some(imdb_id),
-                    query.tmdb_id,
-                    season,
-                    episode,
-                )
+        {
+            let client = client.clone();
+            let base = bases.intro_db.clone();
+            let imdb = imdb_id.to_owned();
+            let tx = tx.clone();
+            thread::spawn(move || {
+                let res = fetch_intro_db(&client, &base, &imdb, season, episode);
+                let _ = tx.send(SkipWorkerMessage::Primary(res));
             });
-            (
-                idb.join()
-                    .unwrap_or_else(|_| ProviderFetch::transient_failure()),
-                tidb.join()
-                    .unwrap_or_else(|_| ProviderFetch::transient_failure()),
-            )
-        });
-        acc.record(idb_fetch);
-        acc.record(tidb_fetch);
+            primary_pending += 1;
+        }
+        {
+            let client = client.clone();
+            let base = bases.the_intro_db.clone();
+            let imdb = imdb_id.to_owned();
+            let tmdb_id = query.tmdb_id;
+            let tx = tx.clone();
+            thread::spawn(move || {
+                let res = fetch_the_intro_db(&client, &base, Some(&imdb), tmdb_id, season, episode);
+                let _ = tx.send(SkipWorkerMessage::Primary(res));
+            });
+            primary_pending += 1;
+        }
     } else if let (Some(tmdb_id), Some(season)) = (query.tmdb_id, query.season.filter(|&s| s > 0)) {
-        acc.record(fetch_the_intro_db(
-            client,
-            &bases.the_intro_db,
-            None,
-            Some(tmdb_id),
-            season,
-            episode,
-        ));
+        let client = client.clone();
+        let base = bases.the_intro_db.clone();
+        let tx = tx.clone();
+        thread::spawn(move || {
+            let res = fetch_the_intro_db(&client, &base, None, Some(tmdb_id), season, episode);
+            let _ = tx.send(SkipWorkerMessage::Primary(res));
+        });
+        primary_pending += 1;
     }
 
-    if !acc.has_intro() {
+    let spawn_fallback = |fallback_started: &mut bool, fallback_pending: &mut usize| {
+        if *fallback_started {
+            return;
+        }
+        *fallback_started = true;
         if let Some(mal_id) = query.mal_id.filter(|&id| id > 0) {
-            acc.record(fetch_ani_skip(
-                client,
-                &bases.ani_skip,
-                mal_id,
-                episode,
-                episode_length,
-            ));
+            let client = client.clone();
+            let base = bases.ani_skip.clone();
+            let tx = tx.clone();
+            thread::spawn(move || {
+                let res = fetch_ani_skip(&client, &base, mal_id, episode, episode_length);
+                let _ = tx.send(SkipWorkerMessage::Fallback(res));
+                let _ = tx.send(SkipWorkerMessage::FallbackDone);
+            });
+            *fallback_pending += 1;
         } else if let Some((source, source_id)) = anime_source_pair(query) {
-            let arm_lookup = resolve_arm_single(client, &bases.arm, source, source_id);
-            acc.record_status(arm_lookup.confirmed);
-            if let Some(mapping) = arm_lookup.value {
-                let mal_id = mapping.myanimelist.filter(|&id| id > 0);
-                let resolved_season = mapping
-                    .thetvdb_season
-                    .or(mapping.themoviedb_season)
-                    .unwrap_or(1);
-                let imdb_for_fallback = if queried_intro_db {
-                    None
-                } else {
-                    mapping
-                        .imdb
-                        .as_deref()
-                        .filter(|id| SkipLookupQuery::is_valid_imdb_id(id) && resolved_season > 0)
-                };
-                let (ani_fetch, idb_fetch) = std::thread::scope(|scope| {
-                    let ani = scope.spawn(move || {
-                        mal_id.map(|id| {
-                            fetch_ani_skip(client, &bases.ani_skip, id, episode, episode_length)
-                        })
-                    });
-                    let idb = scope.spawn(move || {
-                        imdb_for_fallback.map(|id| {
-                            fetch_intro_db(client, &bases.intro_db, id, resolved_season, episode)
-                        })
-                    });
-                    (
-                        ani.join()
-                            .unwrap_or_else(|_| Some(ProviderFetch::transient_failure())),
-                        idb.join()
-                            .unwrap_or_else(|_| Some(ProviderFetch::transient_failure())),
-                    )
-                });
-                if let Some(idb) = idb_fetch {
-                    acc.record(idb);
+            let client = client.clone();
+            let bases = bases.clone();
+            let tx = tx.clone();
+            thread::spawn(move || {
+                let arm_lookup = resolve_arm_single(&client, &bases.arm, source, source_id);
+                let _ = tx.send(SkipWorkerMessage::FallbackStatus(arm_lookup.confirmed));
+                if let Some(mapping) = arm_lookup.value {
+                    let mal_id = mapping.myanimelist.filter(|&id| id > 0);
+                    let resolved_season = mapping
+                        .thetvdb_season
+                        .or(mapping.themoviedb_season)
+                        .unwrap_or(1);
+                    let imdb_for_fallback = if queried_intro_db {
+                        None
+                    } else {
+                        mapping
+                            .imdb
+                            .filter(|id| SkipLookupQuery::is_valid_imdb_id(id) && resolved_season > 0)
+                    };
+                    let mut handles = Vec::new();
+                    if let Some(id) = mal_id {
+                        let c = client.clone();
+                        let b = bases.ani_skip.clone();
+                        let t = tx.clone();
+                        handles.push(thread::spawn(move || {
+                            let res = fetch_ani_skip(&c, &b, id, episode, episode_length);
+                            let _ = t.send(SkipWorkerMessage::Fallback(res));
+                        }));
+                    }
+                    if let Some(id) = imdb_for_fallback {
+                        let c = client.clone();
+                        let b = bases.intro_db.clone();
+                        let t = tx.clone();
+                        handles.push(thread::spawn(move || {
+                            let res = fetch_intro_db(&c, &b, &id, resolved_season, episode);
+                            let _ = t.send(SkipWorkerMessage::Fallback(res));
+                        }));
+                    }
+                    for handle in handles {
+                        if handle.join().is_err() {
+                            let _ = tx.send(SkipWorkerMessage::Fallback(
+                                ProviderFetch::transient_failure(),
+                            ));
+                        }
+                    }
                 }
-                if let Some(ani) = ani_fetch {
-                    acc.record(ani);
-                }
-            }
+                let _ = tx.send(SkipWorkerMessage::FallbackDone);
+            });
+            *fallback_pending += 1;
         } else if let (Some(imdb_id), Some(season)) =
             (query.imdb_id.as_deref(), query.season.filter(|&s| s > 0))
         {
-            let arm_lookup = resolve_mal_id_from_imdb(client, &bases.arm, imdb_id, season);
-            acc.record_status(arm_lookup.confirmed);
-            if let Some(mal_id) = arm_lookup.value {
-                acc.record(fetch_ani_skip(
-                    client,
-                    &bases.ani_skip,
-                    mal_id,
-                    episode,
-                    episode_length,
-                ));
+            let client = client.clone();
+            let bases = bases.clone();
+            let imdb = imdb_id.to_owned();
+            let tx = tx.clone();
+            thread::spawn(move || {
+                let arm_lookup = resolve_mal_id_from_imdb(&client, &bases.arm, &imdb, season);
+                let _ = tx.send(SkipWorkerMessage::FallbackStatus(arm_lookup.confirmed));
+                if let Some(mal_id) = arm_lookup.value {
+                    let res =
+                        fetch_ani_skip(&client, &bases.ani_skip, mal_id, episode, episode_length);
+                    let _ = tx.send(SkipWorkerMessage::Fallback(res));
+                }
+                let _ = tx.send(SkipWorkerMessage::FallbackDone);
+            });
+            *fallback_pending += 1;
+        }
+    };
+
+    if primary_pending == 0 {
+        spawn_fallback(&mut fallback_started, &mut fallback_pending);
+    }
+
+    let mut fallback_deadline: Option<Instant> = None;
+    let mut emit_if_changed = |acc: &FetchAccumulator| {
+        let merged = merge(&[], &acc.collected, episode_length);
+        if !merged.is_empty() && merged != last_emitted {
+            last_emitted = merged.clone();
+            on_update(merged);
+        }
+    };
+
+    while primary_pending > 0 || fallback_pending > 0 {
+        if !fallback_started && !acc.has_intro() {
+            if primary_pending == 0 {
+                spawn_fallback(&mut fallback_started, &mut fallback_pending);
+                fallback_deadline = None;
+                continue;
+            }
+            if let Some(deadline) = fallback_deadline
+                && Instant::now() >= deadline
+            {
+                spawn_fallback(&mut fallback_started, &mut fallback_pending);
+                fallback_deadline = None;
+                continue;
+            }
+        }
+
+        let next_msg = if !fallback_started && !acc.has_intro()
+            && let Some(deadline) = fallback_deadline
+        {
+            let wait = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(wait) {
+                Ok(msg) => Some(msg),
+                Err(RecvTimeoutError::Timeout) => {
+                    spawn_fallback(&mut fallback_started, &mut fallback_pending);
+                    fallback_deadline = None;
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match rx.recv() {
+                Ok(msg) => Some(msg),
+                Err(_) => break,
+            }
+        };
+
+        let Some(msg) = next_msg else {
+            break;
+        };
+        match msg {
+            SkipWorkerMessage::Primary(fetch) => {
+                primary_pending = primary_pending.saturating_sub(1);
+                acc.record(fetch);
+                emit_if_changed(&acc);
+                if acc.has_intro() {
+                    fallback_deadline = None;
+                } else if !fallback_started {
+                    if primary_pending == 0 {
+                        spawn_fallback(&mut fallback_started, &mut fallback_pending);
+                        fallback_deadline = None;
+                    } else if fallback_deadline.is_none() {
+                        fallback_deadline = Some(Instant::now() + FALLBACK_GRACE_WINDOW);
+                    }
+                }
+            }
+            SkipWorkerMessage::FallbackStatus(confirmed) => {
+                acc.record_status(confirmed);
+            }
+            SkipWorkerMessage::Fallback(fetch) => {
+                acc.record(fetch);
+                emit_if_changed(&acc);
+            }
+            SkipWorkerMessage::FallbackDone => {
+                fallback_pending = fallback_pending.saturating_sub(1);
             }
         }
     }
