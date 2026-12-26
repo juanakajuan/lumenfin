@@ -369,6 +369,9 @@ impl Session {
     }
 
     pub fn reset(&mut self, page: Page) {
+        if self.screen.page == Page::Board && page != Page::Board {
+            self.trim_spotlight_backdrops_off_board();
+        }
         self.generation = self.generation.wrapping_add(1);
         self.streams_generation = self.streams_generation.wrapping_add(1);
         self.screen = Screen::new(page);

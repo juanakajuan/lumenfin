@@ -94,6 +94,12 @@ impl Render for Session {
         self.flush_stale_frames(cx);
         self.arm_toast_timer(cx);
         self.sync_spotlight_autoplay(cx);
+        if self.screen.page == Page::Settings
+            && self.screen.settings_section == crate::app::SettingsSection::Streaming
+        {
+            self.ensure_engine_started();
+        }
+        self.sync_background_timers(cx);
         self.sync_window_background(window);
         self.sync_video_geometry(window);
         let scale = self.ui_scale_factor();

@@ -1,10 +1,8 @@
 use crate::{
     CINEMA, ContinueWatchingDismissScope, Page, Session, SettingsSection,
-    addon::Meta,
-    ui::{GridLayout, components::*, icons, spotlight::SPOTLIGHT_MAX_ITEMS, theme::*},
+    ui::{GridLayout, components::*, icons, theme::*},
 };
 use gpui::{prelude::*, *};
-use std::collections::HashSet;
 
 fn capitalize_kind(kind: &str) -> String {
     if kind.eq_ignore_ascii_case("tv") {
@@ -104,7 +102,7 @@ impl Session {
         cw_cols: usize,
         cw_width: f32,
         hero_width: f32,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Div {
         let mut scroll = div()
             .id(("board-scroll", self.generation))
@@ -114,22 +112,19 @@ impl Session {
             .flex()
             .flex_col();
 
-        let spotlight_items: Vec<Meta> = if self.data.show_spotlight {
-            self.screen
+        let has_spotlight_items = self.data.show_spotlight
+            && self
+                .screen
                 .shelves
                 .first()
-                .map(|s| s.items.iter().take(SPOTLIGHT_MAX_ITEMS).cloned().collect())
-                .unwrap_or_default()
-        } else {
-            vec![]
-        };
+                .is_some_and(|s| !s.items.is_empty());
 
         let first_loading = self.data.show_spotlight
             && (self.screen.shelves.first().is_some_and(|s| s.loading)
                 || (self.screen.shelves.is_empty() && self.installing));
 
-        let has_spotlight = if !spotlight_items.is_empty() {
-            scroll = scroll.child(self.render_spotlight_hero(&spotlight_items, hero_width, cx));
+        let has_spotlight = if has_spotlight_items {
+            scroll = scroll.child(self.render_spotlight_hero_slot(hero_width, cx));
             true
         } else if first_loading {
             scroll = scroll.child(self.render_spotlight_skeleton());
@@ -158,7 +153,8 @@ impl Session {
             rows_body = rows_body.child(self.render_server_warning(cx));
         }
 
-        if self.data.history.iter().any(|e| !e.watched) {
+        let has_continue_watching = self.ensure_board_history_cache().has_continue_watching();
+        if has_continue_watching {
             rows_body = rows_body.child(self.render_continue_watching_row(cw_cols, cw_width, cx));
         }
 
@@ -244,12 +240,12 @@ impl Session {
             }
         } else {
             let skel_count = cols.max(2);
-            let history_index = HistoryIndex::build(&self.data);
+            self.ensure_board_history_cache();
             for i in 0..shelf_count {
                 rows_body = rows_body.child(self.render_catalog_row(
                     "board",
                     i,
-                    &history_index,
+                    None,
                     CatalogRowLayout {
                         cols,
                         skel_count,
@@ -351,14 +347,11 @@ impl Session {
         cw_width: f32,
         cx: &Context<Self>,
     ) -> Div {
-        let mut seen: HashSet<(&str, &str)> = HashSet::new();
         let entry_indices: Vec<usize> = self
-            .data
-            .history
+            .ensure_board_history_cache()
+            .continue_watching_indices
             .iter()
-            .enumerate()
-            .filter(|(_, e)| !e.watched && seen.insert((e.meta.kind.as_str(), e.meta.id.as_str())))
-            .map(|(idx, _)| idx)
+            .copied()
             .take(cw_cols)
             .collect();
 
@@ -406,7 +399,7 @@ impl Session {
         &self,
         prefix: &'static str,
         shelf_idx: usize,
-        history_index: &HistoryIndex<'_>,
+        history_index: Option<&HistoryIndex<'_>>,
         layout: CatalogRowLayout,
         cx: &Context<Self>,
     ) -> Div {
@@ -545,7 +538,13 @@ impl Session {
                 .pb(sp(8.));
             let limit = item_cap.unwrap_or(shelf.items.len());
             for (j, item) in shelf.items.iter().take(limit).enumerate() {
-                let watched = history_index.is_meta_watched(item);
+                let watched = match history_index {
+                    Some(index) => index.is_meta_watched(item),
+                    None => self
+                        .board_history_cache
+                        .as_ref()
+                        .is_some_and(|cache| cache.is_meta_watched(item)),
+                };
                 strip = strip.child(self.poster_card(
                     SharedString::from(format!("{prefix}-card-{shelf_idx}-{j}")),
                     item,
@@ -787,7 +786,7 @@ impl Session {
                 results = results.child(self.render_catalog_row(
                     "search",
                     i,
-                    &history_index,
+                    Some(&history_index),
                     CatalogRowLayout {
                         cols: layout.cols,
                         skel_count,

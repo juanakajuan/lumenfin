@@ -386,6 +386,22 @@ impl StreamingEngine {
             );
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn shutdown_fast(&self) {
+        let _ = self.shutdown_tx.send(true);
+        if let Ok(mut guard) = self.runtime.lock()
+            && let Some(rt) = guard.take()
+        {
+            stop_session_without_sleep(&self.session);
+            rt.shutdown_timeout(Duration::from_millis(50));
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn stop_session_without_sleep(session: &librqbit::Session) {
+    session.cancellation_token().cancel();
 }
 
 fn shutdown_runtime_with_timeout(

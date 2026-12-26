@@ -211,6 +211,7 @@ impl Session {
             return;
         }
         self.sync_runtime_from_active_profile();
+        self.clear_spotlight_backdrops();
         self.profile_lock.unlock(Instant::now());
         self.lock_pin_input.clear();
         self.lock_pin_error = None;

@@ -716,10 +716,29 @@ pub enum Message {
     SaveError(String),
 }
 
+pub(super) enum PendingEngineAction {
+    PlayStream {
+        meta: Arc<Meta>,
+        video_id: String,
+        stream: Stream,
+        provider_url: Option<url::Url>,
+    },
+    PlayMagnet(String),
+    CastTorrent {
+        device: server::Device,
+        info_hash: String,
+        file_idx: Option<usize>,
+        trackers: Vec<String>,
+        file_filters: Vec<String>,
+    },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PlaybackMsgNotifyKind {
     TelemetryOrHud,
     BackgroundQuiet,
+    DownloadProgress,
+    QuietAlways,
     AlwaysNotify,
 }
 
@@ -727,6 +746,13 @@ pub(super) fn classify_message_for_notify(msg: &Message) -> PlaybackMsgNotifyKin
     match msg {
         Message::Playback(_, player::Event::Progress(..) | player::Event::Stats(..))
         | Message::EngineStats(_) => PlaybackMsgNotifyKind::TelemetryOrHud,
+        Message::DownloadEvent(downloads::DownloadEvent::Progress { .. }) => {
+            PlaybackMsgNotifyKind::DownloadProgress
+        }
+        Message::SyncPull(_, Ok(pulled)) if pulled.is_empty_delta() => {
+            PlaybackMsgNotifyKind::QuietAlways
+        }
+        Message::SyncPull(_, Err(_)) => PlaybackMsgNotifyKind::QuietAlways,
         Message::SyncPushed(..)
         | Message::DiscordStatus(_)
         | Message::Art(..)
@@ -747,6 +773,8 @@ pub(super) struct ReceiveNotifyCheck {
     pub(super) native_video_ready: bool,
     pub(super) has_frame: bool,
     pub(super) hud_needs_telemetry: bool,
+    pub(super) on_downloads_page: bool,
+    pub(super) player_pip: bool,
 }
 
 pub(super) fn should_notify_for_receive(check: ReceiveNotifyCheck) -> bool {
@@ -757,6 +785,14 @@ pub(super) fn should_notify_for_receive(check: ReceiveNotifyCheck) -> bool {
     {
         return true;
     }
+    match check.kind {
+        PlaybackMsgNotifyKind::QuietAlways => return false,
+        PlaybackMsgNotifyKind::DownloadProgress => {
+            return check.on_downloads_page
+                && (!check.playing || check.external_player || check.player_pip);
+        }
+        _ => {}
+    }
     if !check.playing
         || check.external_player
         || check.paused
@@ -766,7 +802,9 @@ pub(super) fn should_notify_for_receive(check: ReceiveNotifyCheck) -> bool {
     }
     match check.kind {
         PlaybackMsgNotifyKind::AlwaysNotify => true,
-        PlaybackMsgNotifyKind::BackgroundQuiet => false,
+        PlaybackMsgNotifyKind::BackgroundQuiet
+        | PlaybackMsgNotifyKind::QuietAlways
+        | PlaybackMsgNotifyKind::DownloadProgress => false,
         PlaybackMsgNotifyKind::TelemetryOrHud => {
             check.native_video_ready && check.hud_needs_telemetry
         }

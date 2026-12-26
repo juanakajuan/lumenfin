@@ -306,6 +306,8 @@ struct SessionTracker {
     last_progress: Option<f64>,
     state: PlaybackState,
     stats: PlayerStats,
+    stats_dirty: bool,
+    telemetry_enabled: Arc<AtomicBool>,
     last_shm: bool,
     loaded: bool,
     playing: bool,
@@ -320,6 +322,7 @@ impl SessionTracker {
         embedded: bool,
         counters: Arc<PipeCounters>,
         native_handle: Option<wayland_video::WaylandVideoHandle>,
+        telemetry_enabled: Arc<AtomicBool>,
     ) -> Self {
         let prefs = &config.prefs;
         let last_shm = counters.shm.load(Ordering::Relaxed);
@@ -333,6 +336,8 @@ impl SessionTracker {
                 ..Default::default()
             },
             stats: PlayerStats::default(),
+            stats_dirty: true,
+            telemetry_enabled,
             last_shm,
             loaded: false,
             playing: false,
@@ -344,19 +349,53 @@ impl SessionTracker {
         tracker
     }
 
-    fn refresh_render_mode(&mut self, force: bool) {
-        if self.native_handle.is_some() {
-            if force {
-                self.stats.render_mode = native_render_mode(&self.stats.hwdec);
-            }
+    fn refresh_render_mode(&mut self, force: bool) -> bool {
+        let next = if self.native_handle.is_some() {
+            force.then(|| native_render_mode(&self.stats.hwdec))
         } else if self.embedded {
             let shm_now = self.counters.shm.load(Ordering::Relaxed);
             if force || shm_now != self.last_shm {
                 self.last_shm = shm_now;
-                self.stats.render_mode = embedded_render_mode(shm_now, &self.stats.hwdec);
+                Some(embedded_render_mode(shm_now, &self.stats.hwdec))
+            } else {
+                None
             }
-        } else if force {
-            self.stats.render_mode = "External mpv".into();
+        } else {
+            force.then(|| "External mpv".to_owned())
+        };
+        if let Some(mode) = next
+            && self.stats.render_mode != mode
+        {
+            self.stats.render_mode = mode;
+            return true;
+        }
+        false
+    }
+
+    fn apply_time_pos(&mut self, value: f64, emit: &mut impl FnMut(Event)) {
+        if !(value.is_finite() && value >= 0.0)
+            || !self.playing
+            || !self
+                .last_progress
+                .is_none_or(|prev| (value - prev).abs() >= 0.5)
+        {
+            return;
+        }
+        emit(Event::Progress(value, self.duration));
+        self.last_progress = Some(value);
+        let telemetry_on = self.telemetry_enabled.load(Ordering::Acquire);
+        let pipe_drops = self.counters.drops.load(Ordering::Relaxed);
+        let render_mode_changed = self.refresh_render_mode(false);
+        if telemetry_on
+            || self.stats_dirty
+            || render_mode_changed
+            || pipe_drops != self.stats.pipe_drops
+        {
+            self.stats.pipe_received = self.counters.received.load(Ordering::Relaxed);
+            self.stats.pipe_drops = pipe_drops;
+            self.stats.pipe_copy_us = self.counters.copy_us.load(Ordering::Relaxed);
+            self.stats_dirty = false;
+            emit(Event::Stats(self.stats.clone()));
         }
     }
 
@@ -374,19 +413,8 @@ impl SessionTracker {
                 }
             }
             ObservedProp::TimePos => {
-                if let Some(value) = data.as_ref().and_then(IpcData::as_f64).filter(|n| *n >= 0.)
-                    && self.playing
-                    && self
-                        .last_progress
-                        .is_none_or(|prev| (value - prev).abs() >= 0.5)
-                {
-                    emit(Event::Progress(value, self.duration));
-                    self.last_progress = Some(value);
-                    self.stats.pipe_received = self.counters.received.load(Ordering::Relaxed);
-                    self.stats.pipe_drops = self.counters.drops.load(Ordering::Relaxed);
-                    self.stats.pipe_copy_us = self.counters.copy_us.load(Ordering::Relaxed);
-                    self.refresh_render_mode(false);
-                    emit(Event::Stats(self.stats.clone()));
+                if let Some(value) = data.as_ref().and_then(IpcData::as_f64) {
+                    self.apply_time_pos(value, emit);
                 }
             }
             ObservedProp::Pause => {
@@ -445,17 +473,28 @@ impl SessionTracker {
             }
             ObservedProp::Dwidth => {
                 if let Some(v) = data.as_ref().and_then(IpcData::as_u64) {
-                    self.stats.width = u32::try_from(v).unwrap_or(0);
+                    let next = u32::try_from(v).unwrap_or(0);
+                    if self.stats.width != next {
+                        self.stats.width = next;
+                        self.stats_dirty = true;
+                    }
                 }
             }
             ObservedProp::Dheight => {
                 if let Some(v) = data.as_ref().and_then(IpcData::as_u64) {
-                    self.stats.height = u32::try_from(v).unwrap_or(0);
+                    let next = u32::try_from(v).unwrap_or(0);
+                    if self.stats.height != next {
+                        self.stats.height = next;
+                        self.stats_dirty = true;
+                    }
                 }
             }
             ObservedProp::ContainerFps => {
                 if let Some(v) = data.as_ref().and_then(IpcData::as_f64) {
-                    self.stats.container_fps = v;
+                    if (self.stats.container_fps - v).abs() > f64::EPSILON {
+                        self.stats.container_fps = v;
+                        self.stats_dirty = true;
+                    }
                     if let Some(handle) = &self.native_handle {
                         handle.set_target_fps(self.stats.container_fps * self.state.speed);
                     }
@@ -467,8 +506,11 @@ impl SessionTracker {
                 }
             }
             ObservedProp::VideoCodec => {
-                if let Some(v) = data.as_ref().and_then(IpcData::as_str) {
+                if let Some(v) = data.as_ref().and_then(IpcData::as_str)
+                    && self.stats.codec != v
+                {
                     self.stats.codec = v.to_owned();
+                    self.stats_dirty = true;
                 }
             }
             ObservedProp::HwdecCurrent => {
@@ -480,21 +522,31 @@ impl SessionTracker {
                 if self.stats.hwdec != next_hwdec {
                     self.stats.hwdec = next_hwdec.to_owned();
                     self.refresh_render_mode(true);
+                    self.stats_dirty = true;
                 }
             }
             ObservedProp::PixelFormat => {
-                if let Some(v) = data.as_ref().and_then(IpcData::as_str) {
+                if let Some(v) = data.as_ref().and_then(IpcData::as_str)
+                    && self.stats.pixel_format != v
+                {
                     self.stats.pixel_format = v.to_owned();
+                    self.stats_dirty = true;
                 }
             }
             ObservedProp::FrameDropCount => {
-                if let Some(v) = data.as_ref().and_then(IpcData::as_u64) {
+                if let Some(v) = data.as_ref().and_then(IpcData::as_u64)
+                    && self.stats.mpv_vo_drops != v
+                {
                     self.stats.mpv_vo_drops = v;
+                    self.stats_dirty = true;
                 }
             }
             ObservedProp::DecoderFrameDropCount => {
-                if let Some(v) = data.as_ref().and_then(IpcData::as_u64) {
+                if let Some(v) = data.as_ref().and_then(IpcData::as_u64)
+                    && self.stats.mpv_decoder_drops != v
+                {
                     self.stats.mpv_decoder_drops = v;
+                    self.stats_dirty = true;
                 }
             }
             ObservedProp::Avsync => {
@@ -522,6 +574,29 @@ impl SessionTracker {
             emit(Event::State(self.state.clone()));
         }
     }
+}
+
+pub(super) fn try_parse_time_pos_line(line: &str) -> Option<f64> {
+    if !line.contains("\"event\":\"property-change\"")
+        || !line.contains("\"name\":\"time-pos\"")
+        || line.contains("\"request_id\"")
+    {
+        return None;
+    }
+    let after_key = line.split_once("\"data\":")?.1.trim_start();
+    let num_end = after_key
+        .bytes()
+        .take_while(|b| matches!(b, b'0'..=b'9' | b'.' | b'-' | b'+' | b'e' | b'E'))
+        .count();
+    if num_end == 0 {
+        return None;
+    }
+    let rest = after_key[num_end..].trim_start();
+    if !rest.starts_with(',') && !rest.starts_with('}') {
+        return None;
+    }
+    let value = after_key[..num_end].parse::<f64>().ok()?;
+    value.is_finite().then_some(value)
 }
 
 fn send_startup_batch(
@@ -560,6 +635,7 @@ fn spawn_control_forwarder(
     controls: Receiver<Control>,
     ipc_writer: Arc<Mutex<UnixStream>>,
     session_done: Arc<AtomicBool>,
+    telemetry_enabled: Arc<AtomicBool>,
 ) {
     std::thread::spawn(move || {
         while let Ok(command) = controls.recv() {
@@ -567,7 +643,10 @@ fn spawn_control_forwarder(
                 break;
             }
             let write_res = match command.into_action() {
-                ControlAction::Telemetry(enabled) => send_stats_telemetry(&ipc_writer, enabled),
+                ControlAction::Telemetry(enabled) => {
+                    telemetry_enabled.store(enabled, Ordering::Release);
+                    send_stats_telemetry(&ipc_writer, enabled)
+                }
                 ControlAction::Ipc(payload) => send(&ipc_writer, payload, None),
             };
             if write_res.is_err() {
@@ -601,16 +680,29 @@ pub(super) fn session(
     let startup_max_request_id =
         send_startup_batch(&ipc_writer, stream_url.as_str(), start, config, &headers)?;
 
-    spawn_control_forwarder(controls, Arc::clone(&ipc_writer), Arc::clone(&session_done));
+    let telemetry_enabled = Arc::new(AtomicBool::new(false));
+    spawn_control_forwarder(
+        controls,
+        Arc::clone(&ipc_writer),
+        Arc::clone(&session_done),
+        Arc::clone(&telemetry_enabled),
+    );
 
     let prefs = &config.prefs;
-    let mut tracker = SessionTracker::new(config, embedded, counters, native_handle);
+    let mut tracker =
+        SessionTracker::new(config, embedded, counters, native_handle, telemetry_enabled);
     let mut reader = BufReader::new(ipc_reader);
     let mut line = String::with_capacity(512);
     loop {
         line.clear();
         if reader.read_line(&mut line)? == 0 {
             break;
+        }
+        if tracker.loaded
+            && let Some(value) = try_parse_time_pos_line(&line)
+        {
+            tracker.apply_time_pos(value, emit);
+            continue;
         }
         let msg: IpcMessage<'_> = serde_json::from_str(&line)?;
         let is_startup_reply = msg
@@ -675,4 +767,89 @@ pub(super) fn session(
         }
     }
     Ok(Event::Error("The player closed unexpectedly.".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_path_parses_time_pos_lines_and_falls_back_on_others() {
+        assert_eq!(
+            try_parse_time_pos_line(
+                r#"{"event":"property-change","id":2,"name":"time-pos","data":12.345678}"#
+            ),
+            Some(12.345678)
+        );
+        assert_eq!(
+            try_parse_time_pos_line(
+                r#"{"data": 42, "name":"time-pos","event":"property-change","id":2}"#
+            ),
+            Some(42.0)
+        );
+        assert_eq!(
+            try_parse_time_pos_line(
+                r#"{"event":"property-change","id":2,"name":"time-pos","data":1.5e2}"#
+            ),
+            Some(150.0)
+        );
+        assert_eq!(
+            try_parse_time_pos_line(
+                r#"{"event":"property-change","id":2,"name":"time-pos","data":null}"#
+            ),
+            None
+        );
+        assert_eq!(
+            try_parse_time_pos_line(
+                r#"{"event":"property-change","id":1,"name":"duration","data":120.0}"#
+            ),
+            None
+        );
+        assert_eq!(
+            try_parse_time_pos_line(r#"{"request_id":2,"error":"success","data":1.0}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn tracker_suppresses_redundant_stats_when_telemetry_is_disabled() {
+        let counters = Arc::new(PipeCounters::default());
+        let telemetry = Arc::new(AtomicBool::new(false));
+        let mut tracker = SessionTracker::new(
+            &PlaybackConfig::default(),
+            true,
+            Arc::clone(&counters),
+            None,
+            Arc::clone(&telemetry),
+        );
+        tracker.loaded = true;
+        tracker.playing = true;
+        tracker.duration = 120.0;
+
+        let mut events = Vec::new();
+        tracker.apply_time_pos(1.0, &mut |e| events.push(e));
+        tracker.apply_time_pos(1.6, &mut |e| events.push(e));
+        tracker.apply_time_pos(2.2, &mut |e| events.push(e));
+
+        let progress_count = events
+            .iter()
+            .filter(|e| matches!(e, Event::Progress(..)))
+            .count();
+        let stats_count = events
+            .iter()
+            .filter(|e| matches!(e, Event::Stats(..)))
+            .count();
+        assert_eq!(progress_count, 3);
+        assert_eq!(stats_count, 1);
+
+        telemetry.store(true, Ordering::Release);
+        tracker.apply_time_pos(2.8, &mut |e| events.push(e));
+        tracker.apply_time_pos(3.4, &mut |e| events.push(e));
+
+        let stats_count_after = events
+            .iter()
+            .filter(|e| matches!(e, Event::Stats(..)))
+            .count();
+        assert_eq!(stats_count_after, 3);
+    }
 }
