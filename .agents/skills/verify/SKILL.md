@@ -72,6 +72,15 @@ Drive the single running instance serially with `.agents/skills/verify/scripts/c
 Prefer keyboard shortcuts and state waits over coordinates and fixed sleeps:
 
 ```bash
+# Batch multiple steps into a single process (avoids repeated Python startup and tool round-trips)
+.agents/skills/verify/scripts/control-lumenfin batch --run-id <run-id> <<'EOF'
+key --wait 0.15 ctrl+k
+type --enter --wait 0.15 "matrix"
+wait-request --path-contains "/stremio/fixture/catalog/movie/verify-top/search=matrix.json" --status 200
+wait-profile --check search-saved
+screenshot "search-matrix.png"
+EOF
+
 # Global navigation (no text input focused): 1 Board, 2 Discover, 3 Library, 4 Calendar, 5 Add-ons, 6 Settings, 0 Search
 .agents/skills/verify/scripts/control-lumenfin key --run-id <run-id> --wait 0.4 3
 
@@ -161,6 +170,7 @@ Both scripts in `.agents/skills/verify/scripts/` are executable directly:
   - `requests [--run-id <id>] [--path-contains <substr>]`
   - `cli [--run-id <id>] -- <lumenfin-args...>`
   - `relaunch [--run-id <id>]`
+  - `batch [--run-id <id>] [<file>|-]`
   - `cleanup [--run-id <id>]`
 - `.agents/skills/verify/scripts/fixture-server.py` — local HTTP/1.1 Stremio add-on, byte-range MP4, WebVTT subtitle, artwork PNG, and skip-segment fixture server. Launched automatically by `control-lumenfin launch`, or standalone via:
   - `python3 .agents/skills/verify/scripts/fixture-server.py --clip <clip.mp4> --log <requests.jsonl> --state <state.json>`

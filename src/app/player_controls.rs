@@ -118,6 +118,7 @@ impl Session {
             store::WatchLaterTransition::None => {}
         }
         self.card_context_menu = None;
+        self.pending_engine_action = None;
         self.sync_discord_presence();
         self.sync_mpris();
         finished
@@ -131,6 +132,7 @@ impl Session {
             playing_stream_headers: &mut self.playing_stream_headers,
             playing_subtitles: &mut self.playing_subtitles,
             pending_episode: &mut self.pending_episode,
+            last_playback_progress_at: &mut self.last_playback_progress_at,
             player_pip: &mut self.player_pip,
             native_video_ready: &mut self.native_video_ready,
             player_menu: &mut self.player_menu,
@@ -525,9 +527,11 @@ impl Session {
         if !query.has_remote_lookup_key() {
             return;
         }
-        self.task(move || {
-            let segments = skip_segments::fetch_segments(&query, 0.0);
-            Message::SkipSegments(playback_gen, segments)
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            skip_segments::fetch_segments_streaming(&query, 0.0, |segments| {
+                let _ = tx.send_blocking(Message::SkipSegments(playback_gen, segments));
+            });
         });
     }
 

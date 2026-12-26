@@ -3,6 +3,7 @@ import {
   type AccountExportResponse,
   type AccountPublic,
   type AccountWithHash,
+  type AuthenticatedSessionAccount,
   type ClearHistoryResponse,
   type D1BindValue,
   type D1DatabaseLike,
@@ -19,7 +20,6 @@ import {
   isStarRating,
   type RatingRecord,
   type ReleaseNotificationRecord,
-  type SessionAccount,
   type StoredSession,
 } from "./types.ts";
 
@@ -46,7 +46,7 @@ export interface SyncDatabase {
   findSessionAccount(
     tokenHash: string,
     nowMs: number,
-  ): Promise<SessionAccount | null>;
+  ): Promise<AuthenticatedSessionAccount | null>;
   listActiveSessions(
     accountId: string,
     nowMs: number,
@@ -86,8 +86,9 @@ export interface SyncDatabase {
   deleteAccount(accountId: string): Promise<void>;
 }
 
-const MAX_ITEMS_PER_BATCH_CHUNK = 40;
-const D1_MAX_BOUND_PARAMETERS = 100;
+const TEXT_ENCODER = new TextEncoder();
+const MAX_BATCH_CHUNK_ROWS = 1_000;
+const MAX_BATCH_CHUNK_JSON_BYTES = 250 * 1024;
 
 type SyncTableName =
   | "progress"
@@ -114,17 +115,35 @@ interface CompiledSyncTableSpec<TRecord extends TimestampedRecord>
   extends SyncTableSpec<TRecord> {
   readonly cursorBumpSql: string;
   readonly upsertSql: string;
+  readonly batchReadSql: string;
+  readonly batchUpsertSql: string;
+  readonly advanceCursorSql: string;
   readonly selectAllSql: string;
   readonly selectSinceSql: string;
   readonly selectByKeySql: string;
 }
 
-interface PreparedPushItem {
+interface JsonBatchChunk {
+  readonly json: string;
+  readonly rows: number;
+  readonly bytes: number;
+}
+
+interface PreparedReadStatement {
+  readonly statement: D1PreparedStatementLike;
+  readonly bytes: number;
+}
+
+interface TableWriteChunk {
   readonly table: SyncTableName;
-  readonly statements: readonly [
-    D1PreparedStatementLike,
-    D1PreparedStatementLike,
-  ];
+  readonly batchUpsertSql: string;
+  readonly advanceCursorSql: string;
+  readonly chunk: JsonBatchChunk;
+}
+
+interface KeyedRecord<TRecord extends TimestampedRecord> {
+  readonly key: string;
+  readonly record: TRecord;
 }
 
 function compileSyncTableSpec<TRecord extends TimestampedRecord>(
@@ -142,6 +161,19 @@ function compileSyncTableSpec<TRecord extends TimestampedRecord>(
   const updateAssignments = [...updateColumns, "server_seq"]
     .map((col) => `${col} = excluded.${col}`)
     .join(",\n        ");
+  const readKeyColumns = spec.keyColumns
+    .map((col, idx) => `json_extract(je.value, '$[${idx}]') AS ${col}`)
+    .join(",\n        ");
+  const storedColumns = spec.columns.map((col) => `stored.${col}`).join(", ");
+  const storedKeyMatch = spec.keyColumns
+    .map((col) => `stored.${col} = incoming.${col}`)
+    .join(" AND ");
+  const incomingColumns = spec.columns
+    .map((col, idx) => `json_extract(je.value, '$[${idx}]') AS ${col}`)
+    .join(",\n        ");
+  const existingJoinMatch = spec.keyColumns
+    .map((col) => `existing.${col} = inc.${col}`)
+    .join(" AND ");
 
   return {
     ...spec,
@@ -171,6 +203,49 @@ function compileSyncTableSpec<TRecord extends TimestampedRecord>(
       ON CONFLICT (${conflictTarget}) DO UPDATE SET
         ${updateAssignments}
       WHERE excluded.updated_at_ms >= ${spec.table}.updated_at_ms`,
+    batchReadSql: `WITH incoming AS (
+        SELECT
+          ${readKeyColumns}
+        FROM json_each(?) AS je
+      )
+      SELECT ${storedColumns}
+      FROM incoming
+      CROSS JOIN ${spec.table} AS stored
+      WHERE stored.account_id = ? AND ${storedKeyMatch}`,
+    batchUpsertSql: `WITH incoming AS (
+        SELECT
+          je.key AS ord,
+          ${incomingColumns}
+        FROM json_each(?) AS je
+      ),
+      eligible AS MATERIALIZED (
+        SELECT
+          inc.*,
+          a.sync_cursor + ROW_NUMBER() OVER (ORDER BY inc.ord ASC) AS next_seq
+        FROM incoming inc
+        INNER JOIN accounts a ON a.id = ?
+        LEFT JOIN ${spec.table} existing
+          ON existing.account_id = a.id AND ${existingJoinMatch}
+        WHERE existing.account_id IS NULL
+           OR inc.updated_at_ms >= existing.updated_at_ms
+      )
+      INSERT INTO ${spec.table} (
+        account_id, ${columnList}, server_seq
+      )
+      SELECT
+        ?, ${columnList}, next_seq
+      FROM eligible
+      WHERE true
+      ON CONFLICT (${conflictTarget}) DO UPDATE SET
+        ${updateAssignments}
+      WHERE excluded.updated_at_ms >= ${spec.table}.updated_at_ms`,
+    advanceCursorSql: `UPDATE accounts
+      SET sync_cursor = MAX(
+        sync_cursor,
+        COALESCE((SELECT MAX(server_seq) FROM ${spec.table} WHERE account_id = ?), sync_cursor)
+      )
+      WHERE id = ?
+      RETURNING sync_cursor`,
     selectAllSql: `SELECT ${columnList}
       FROM ${spec.table}
       WHERE account_id = ?
@@ -237,13 +312,16 @@ function decodeAccountPublic(raw: unknown): AccountPublic {
   };
 }
 
-function decodeSessionAccount(raw: unknown): SessionAccount {
+function decodeAuthenticatedSessionAccount(
+  raw: unknown,
+): AuthenticatedSessionAccount {
   if (!isRecord(raw)) {
     throw new Error("Expected session account row object");
   }
   return {
     account: decodeAccountPublic(raw),
     expires_at_ms: readNumber(raw, "expires_at_ms"),
+    sync_cursor: readNumber(raw, "sync_cursor"),
   };
 }
 
@@ -521,37 +599,77 @@ function buildLwwUpsertStatements<TRecord extends TimestampedRecord>(
   ];
 }
 
-function prepareTablePushItems<TRecord extends TimestampedRecord>(
-  db: D1DatabaseLike,
+function encodeJsonChunks(
+  rows: readonly (readonly D1BindValue[])[],
+  maxRows = MAX_BATCH_CHUNK_ROWS,
+  maxBytes = MAX_BATCH_CHUNK_JSON_BYTES,
+): JsonBatchChunk[] {
+  if (rows.length === 0) {
+    return [];
+  }
+  const chunks: JsonBatchChunk[] = [];
+  let current: string[] = [];
+  let currentBytes = 2;
+
+  for (const row of rows) {
+    const serialized = JSON.stringify(row);
+    const rowBytes = TEXT_ENCODER.encode(serialized).byteLength;
+    const addedBytes = current.length === 0 ? rowBytes : rowBytes + 1;
+    if (
+      current.length > 0 &&
+      (current.length >= maxRows || currentBytes + addedBytes > maxBytes)
+    ) {
+      chunks.push({
+        json: `[${current.join(",")}]`,
+        rows: current.length,
+        bytes: currentBytes,
+      });
+      current = [serialized];
+      currentBytes = 2 + rowBytes;
+    } else {
+      current.push(serialized);
+      currentBytes += addedBytes;
+    }
+  }
+
+  if (current.length > 0) {
+    chunks.push({
+      json: `[${current.join(",")}]`,
+      rows: current.length,
+      bytes: currentBytes,
+    });
+  }
+  return chunks;
+}
+
+function dedupeIncomingRecords<TRecord extends TimestampedRecord>(
   spec: CompiledSyncTableSpec<TRecord>,
-  accountId: string,
   records: readonly TRecord[],
-): PreparedPushItem[] {
+): KeyedRecord<TRecord>[] {
   if (records.length === 0) {
     return [];
   }
-  const cursorBumpStmt = db.prepare(spec.cursorBumpSql);
-  const upsertStmt = db.prepare(spec.upsertSql);
-  return records.map((record) => ({
-    table: spec.table,
-    statements: buildLwwUpsertStatements(
-      spec,
-      accountId,
-      record,
-      cursorBumpStmt,
-      upsertStmt,
-    ),
-  }));
+  const byKey = new Map<string, TRecord>();
+  for (const item of records) {
+    const key = recordKey(spec, item);
+    const prev = byKey.get(key);
+    if (prev === undefined || item.updated_at_ms >= prev.updated_at_ms) {
+      byKey.set(key, item);
+    }
+  }
+  const deduped: KeyedRecord<TRecord>[] = [];
+  for (const [key, record] of byKey) {
+    deduped.push({ key, record });
+  }
+  return deduped;
 }
 
-function filterAndPrepareTablePushItems<TRecord extends TimestampedRecord>(
-  db: D1DatabaseLike,
+function filterTableRecords<TRecord extends TimestampedRecord>(
   spec: CompiledSyncTableSpec<TRecord>,
-  accountId: string,
-  records: readonly TRecord[],
+  dedupedRecords: readonly KeyedRecord<TRecord>[],
   existingRows: readonly unknown[],
-): PreparedPushItem[] {
-  if (records.length === 0) {
+): TRecord[] {
+  if (dedupedRecords.length === 0) {
     return [];
   }
   const existingByKey = new Map<string, TRecord>();
@@ -561,21 +679,53 @@ function filterAndPrepareTablePushItems<TRecord extends TimestampedRecord>(
   }
 
   const toWrite: TRecord[] = [];
-  for (const item of records) {
-    const key = recordKey(spec, item);
+  for (const { key, record } of dedupedRecords) {
     const existing = existingByKey.get(key);
     if (
       existing !== undefined &&
-      (existing.updated_at_ms > item.updated_at_ms ||
-        recordsEqual(spec, existing, item))
+      (existing.updated_at_ms > record.updated_at_ms ||
+        recordsEqual(spec, existing, record))
     ) {
       continue;
     }
-    toWrite.push(item);
-    existingByKey.set(key, item);
+    toWrite.push(record);
   }
+  return toWrite;
+}
 
-  return prepareTablePushItems(db, spec, accountId, toWrite);
+async function executeChunkedReadBatches(
+  db: D1DatabaseLike,
+  entries: readonly PreparedReadStatement[],
+): Promise<D1ResultLike[]> {
+  const allResults: D1ResultLike[] = [];
+  let batch: D1PreparedStatementLike[] = [];
+  let batchBytes = 0;
+
+  const flush = async (): Promise<void> => {
+    if (batch.length === 0) {
+      return;
+    }
+    const results = await db.batch(batch);
+    if (results.length !== batch.length || results.some((r) => !r.success)) {
+      throw new Error("Incomplete sync read");
+    }
+    allResults.push(...results);
+    batch = [];
+    batchBytes = 0;
+  };
+
+  for (const entry of entries) {
+    if (
+      batch.length > 0 &&
+      batchBytes + entry.bytes > MAX_BATCH_CHUNK_JSON_BYTES
+    ) {
+      await flush();
+    }
+    batch.push(entry.statement);
+    batchBytes += entry.bytes;
+  }
+  await flush();
+  return allResults;
 }
 
 function snapshotStatements(
@@ -625,7 +775,7 @@ function buildSelectByKeyStatement<TRecord extends TimestampedRecord>(
 async function runBatchPush(
   db: D1DatabaseLike,
   accountId: string,
-  items: readonly PreparedPushItem[],
+  chunks: readonly TableWriteChunk[],
   initialCursor: number,
 ): Promise<PushResponse> {
   const applied: Record<SyncTableName, number> = {
@@ -637,7 +787,7 @@ async function runBatchPush(
     ratings: 0,
   };
 
-  if (items.length === 0) {
+  if (chunks.length === 0) {
     return {
       cursor: initialCursor,
       applied_progress: 0,
@@ -649,47 +799,74 @@ async function runBatchPush(
     };
   }
 
-  let cursor: number | null = null;
-  for (
-    let offset = 0;
-    offset < items.length;
-    offset += MAX_ITEMS_PER_BATCH_CHUNK
-  ) {
-    const chunk = items.slice(offset, offset + MAX_ITEMS_PER_BATCH_CHUNK);
-    const isLastChunk = offset + chunk.length >= items.length;
-    const statements: D1PreparedStatementLike[] = [];
-    for (const item of chunk) {
-      statements.push(item.statements[0], item.statements[1]);
+  const cursorSelectStmt = db.prepare(
+    `SELECT sync_cursor FROM accounts WHERE id = ?`,
+  );
+  let cursor = initialCursor;
+  let group: TableWriteChunk[] = [];
+  let groupRows = 0;
+  let groupBytes = 0;
+
+  const flushGroup = async (): Promise<void> => {
+    if (group.length === 0) {
+      return;
     }
-    if (isLastChunk) {
+    const statements: D1PreparedStatementLike[] = [
+      cursorSelectStmt.bind(accountId),
+    ];
+    for (const entry of group) {
       statements.push(
         db
-          .prepare(`SELECT sync_cursor FROM accounts WHERE id = ?`)
-          .bind(accountId),
+          .prepare(entry.batchUpsertSql)
+          .bind(entry.chunk.json, accountId, accountId),
+        db.prepare(entry.advanceCursorSql).bind(accountId, accountId),
       );
     }
 
     const results = await db.batch(statements);
-    for (let i = 0; i < chunk.length; i++) {
-      const item = chunk[i];
-      const cursorBump = results[i * 2];
-      if (item !== undefined && (cursorBump?.results.length ?? 0) > 0) {
-        applied[item.table] += 1;
-      }
+    if (
+      results.length !== statements.length ||
+      results.some((r) => !r.success)
+    ) {
+      throw new Error("Incomplete sync write");
     }
 
-    if (isLastChunk) {
-      const cursorRow = results[chunk.length * 2]?.results[0];
-      if (cursorRow === undefined || !isRecord(cursorRow)) {
+    const startRow = results[0]?.results[0];
+    if (startRow === undefined || !isRecord(startRow)) {
+      throw new Error("Account not found");
+    }
+    let prevCursor = readNumber(startRow, "sync_cursor");
+
+    for (let i = 0; i < group.length; i++) {
+      const entry = group[i];
+      const nextRow = results[2 + i * 2]?.results[0];
+      if (entry === undefined || nextRow === undefined || !isRecord(nextRow)) {
         throw new Error("Account not found");
       }
-      cursor = readNumber(cursorRow, "sync_cursor");
+      const nextCursor = readNumber(nextRow, "sync_cursor");
+      applied[entry.table] += nextCursor - prevCursor;
+      prevCursor = nextCursor;
     }
-  }
 
-  if (cursor === null) {
-    throw new Error("Account not found");
+    cursor = prevCursor;
+    group = [];
+    groupRows = 0;
+    groupBytes = 0;
+  };
+
+  for (const entry of chunks) {
+    if (
+      group.length > 0 &&
+      (groupRows + entry.chunk.rows > MAX_BATCH_CHUNK_ROWS ||
+        groupBytes + entry.chunk.bytes > MAX_BATCH_CHUNK_JSON_BYTES)
+    ) {
+      await flushGroup();
+    }
+    group.push(entry);
+    groupRows += entry.chunk.rows;
+    groupBytes += entry.chunk.bytes;
   }
+  await flushGroup();
 
   return {
     cursor,
@@ -812,17 +989,17 @@ export class D1SyncDatabase implements SyncDatabase {
   async findSessionAccount(
     tokenHash: string,
     nowMs: number,
-  ): Promise<SessionAccount | null> {
+  ): Promise<AuthenticatedSessionAccount | null> {
     const row = await this.#db
       .prepare(
-        `SELECT a.id, a.email, a.created_at_ms, s.expires_at_ms
+        `SELECT a.id, a.email, a.created_at_ms, a.sync_cursor, s.expires_at_ms
          FROM sessions s
          INNER JOIN accounts a ON a.id = s.account_id
          WHERE s.token_hash = ? AND s.expires_at_ms > ?`,
       )
       .bind(tokenHash, nowMs)
       .first();
-    return row === null ? null : decodeSessionAccount(row);
+    return row === null ? null : decodeAuthenticatedSessionAccount(row);
   }
 
   async deleteSession(tokenHash: string): Promise<void> {
@@ -931,49 +1108,51 @@ export class D1SyncDatabase implements SyncDatabase {
     releaseNotifications: readonly ReleaseNotificationRecord[] = [],
     ratings: readonly RatingRecord[] = [],
   ): Promise<PushResponse> {
-    const readStmts: D1PreparedStatementLike[] = [
-      this.#db
-        .prepare(`SELECT sync_cursor FROM accounts WHERE id = ?`)
-        .bind(accountId),
+    const readEntries: PreparedReadStatement[] = [
+      {
+        statement: this.#db
+          .prepare(`SELECT sync_cursor FROM accounts WHERE id = ?`)
+          .bind(accountId),
+        bytes: 0,
+      },
     ];
 
     const queueRead = <TRecord extends TimestampedRecord>(
       spec: CompiledSyncTableSpec<TRecord>,
       records: readonly TRecord[],
-    ): ((results: readonly D1ResultLike[]) => PreparedPushItem[]) => {
+    ): ((results: readonly D1ResultLike[]) => TableWriteChunk[]) => {
       if (records.length === 0) return () => [];
-      const start = readStmts.length;
-      const unique = new Map<string, readonly D1BindValue[]>();
-      for (const record of records) {
-        const values = spec.keyValues(record);
-        unique.set(JSON.stringify(values), values);
+      const deduped = dedupeIncomingRecords(spec, records);
+      const start = readEntries.length;
+      const keyChunks = encodeJsonChunks(
+        deduped.map(({ record }) => spec.keyValues(record)),
+      );
+      const readStmt = this.#db.prepare(spec.batchReadSql);
+      for (const chunk of keyChunks) {
+        readEntries.push({
+          statement: readStmt.bind(chunk.json, accountId),
+          bytes: chunk.bytes,
+        });
       }
-      const keys = [...unique.values()];
-      const { keyColumns } = spec;
-      const maxKeys = Math.floor((D1_MAX_BOUND_PARAMETERS - 1) / keyColumns.length);
-      const tuple = `(${keyColumns.map(() => "?").join(", ")})`;
-      const columns = spec.columns.map((col) => `stored.${col}`).join(", ");
-      const match = keyColumns
-        .map((col) => `stored.${col} = incoming.${col}`)
-        .join(" AND ");
-      for (let offset = 0; offset < keys.length; offset += maxKeys) {
-        const chunk = keys.slice(offset, offset + maxKeys);
-        const placeholders = chunk.map(() => tuple).join(", ");
-        const sql = `WITH incoming (${keyColumns.join(", ")}) AS (VALUES ${placeholders})
-          SELECT ${columns}
-          FROM incoming CROSS JOIN ${spec.table} AS stored
-          WHERE stored.account_id = ? AND ${match}`;
-        readStmts.push(this.#db.prepare(sql).bind(...chunk.flat(), accountId));
-      }
-      const end = readStmts.length;
-      return (results: readonly D1ResultLike[]): PreparedPushItem[] =>
-        filterAndPrepareTablePushItems(
-          this.#db,
+      const end = readEntries.length;
+      return (results: readonly D1ResultLike[]): TableWriteChunk[] => {
+        const toWrite = filterTableRecords(
           spec,
-          accountId,
-          records,
+          deduped,
           results.slice(start, end).flatMap((result) => result.results),
         );
+        if (toWrite.length === 0) {
+          return [];
+        }
+        return encodeJsonChunks(
+          toWrite.map((record) => spec.columnValues(record)),
+        ).map((chunk) => ({
+          table: spec.table,
+          batchUpsertSql: spec.batchUpsertSql,
+          advanceCursorSql: spec.advanceCursorSql,
+          chunk,
+        }));
+      };
     };
 
     const prepareWrites = [
@@ -985,18 +1164,17 @@ export class D1SyncDatabase implements SyncDatabase {
       queueRead(RATINGS_SPEC, ratings),
     ];
 
-    const readResults = await this.#db.batch(readStmts);
-    if (readResults.length !== readStmts.length || readResults.some((r) => !r.success)) {
-      throw new Error("Incomplete sync read");
-    }
+    const readResults = await executeChunkedReadBatches(this.#db, readEntries);
     const cursorRow = readResults[0]?.results[0];
     if (cursorRow === undefined || !isRecord(cursorRow)) {
       throw new Error("Account not found");
     }
     const initialCursor = readNumber(cursorRow, "sync_cursor");
 
-    const items = prepareWrites.flatMap((prepare) => prepare(readResults));
-    return runBatchPush(this.#db, accountId, items, initialCursor);
+    const writeChunks = prepareWrites.flatMap((prepare) =>
+      prepare(readResults),
+    );
+    return runBatchPush(this.#db, accountId, writeChunks, initialCursor);
   }
 
   async pullSince(accountId: string, since: number): Promise<PullResponse> {
@@ -1022,7 +1200,10 @@ export class D1SyncDatabase implements SyncDatabase {
     accountId: string,
     nowMs: number,
   ): Promise<ClearHistoryResponse> {
-    const [clearedResult, cursorResult] = await this.#db.batch([
+    const [beforeResult, , cursorResult] = await this.#db.batch([
+      this.#db
+        .prepare(`SELECT sync_cursor FROM accounts WHERE id = ?`)
+        .bind(accountId),
       this.#db
         .prepare(
           `WITH targets AS MATERIALIZED (
@@ -1043,19 +1224,12 @@ export class D1SyncDatabase implements SyncDatabase {
                watch_month_ms = NULL,
                watch_year_ms = NULL,
                updated_at_ms = MAX(updated_at_ms + 1, ?),
-               server_seq = (
-                 SELECT t.next_seq
-                 FROM targets t
-                 WHERE t.kind = progress.kind AND t.video_id = progress.video_id
-               )
-           WHERE account_id = ?
-             AND removed = 0
-             AND EXISTS (
-               SELECT 1
-               FROM targets t
-               WHERE t.kind = progress.kind AND t.video_id = progress.video_id
-             )
-           RETURNING server_seq`,
+               server_seq = targets.next_seq
+           FROM targets
+           WHERE progress.account_id = ?
+             AND progress.kind = targets.kind
+             AND progress.video_id = targets.video_id
+             AND progress.removed = 0`,
         )
         .bind(accountId, accountId, nowMs, accountId),
       this.#db
@@ -1071,15 +1245,24 @@ export class D1SyncDatabase implements SyncDatabase {
         .bind(accountId, accountId),
     ]);
 
+    const beforeRow = beforeResult?.results[0];
     const cursorRow = cursorResult?.results[0];
-    if (cursorRow === undefined || !isRecord(cursorRow)) {
+    if (
+      beforeRow === undefined ||
+      !isRecord(beforeRow) ||
+      cursorRow === undefined ||
+      !isRecord(cursorRow)
+    ) {
       throw new Error("Account not found");
     }
 
+    const beforeCursor = readNumber(beforeRow, "sync_cursor");
+    const afterCursor = readNumber(cursorRow, "sync_cursor");
+
     return {
       ok: true,
-      cleared: clearedResult?.results.length ?? 0,
-      cursor: readNumber(cursorRow, "sync_cursor"),
+      cleared: afterCursor - beforeCursor,
+      cursor: afterCursor,
     };
   }
 

@@ -29,6 +29,10 @@ fn sanitize_poster(poster: Option<String>) -> Option<String> {
 }
 
 pub fn entry_to_record(entry: &Entry) -> ProgressRecord {
+    entry_to_record_with_meta(entry, None)
+}
+
+pub fn entry_to_record_with_meta(entry: &Entry, canonical: Option<&Meta>) -> ProgressRecord {
     let meta_id = if entry.meta.id.is_empty() {
         entry.video_id.clone()
     } else {
@@ -42,7 +46,7 @@ pub fn entry_to_record(entry: &Entry) -> ProgressRecord {
         poster: entry.meta.poster.clone(),
         position_ms: secs_to_ms(entry.position),
         duration_ms: if entry.watched && entry.duration == 0.0 {
-            entry.runtime_ms()
+            entry.runtime_ms_with_meta(canonical)
         } else {
             secs_to_ms(entry.duration)
         },
@@ -214,7 +218,10 @@ pub fn build_push_payload(data: &Data) -> PushPayload {
         .history
         .iter()
         .filter(|entry| is_syncable_entry(entry))
-        .map(entry_to_record)
+        .map(|entry| {
+            let canonical = data.saved_meta(&entry.meta.kind, &entry.meta.id);
+            entry_to_record_with_meta(entry, canonical)
+        })
         .collect();
 
     let library = Vec::new();
@@ -326,7 +333,10 @@ fn collect_dirty_progress(
             }
             let key = progress_dirty_key(&entry.meta.kind, &entry.video_id);
             if dirty.progress.contains_key(&key) && seen.insert(key) {
-                payload.progress.push(entry_to_record(entry));
+                let canonical = data.saved_meta(&entry.meta.kind, &entry.meta.id);
+                payload
+                    .progress
+                    .push(entry_to_record_with_meta(entry, canonical));
                 remaining -= 1;
                 if remaining == 0 {
                     break;
@@ -438,7 +448,10 @@ pub fn build_sync_push_payload(data: &Data, account: &SyncAccount) -> (PushPaylo
                 if !dirty.progress.contains_key(&key)
                     && !dirty.progress_overrides.contains_key(&key)
                 {
-                    payload.progress.push(entry_to_record(entry));
+                    let canonical = data.saved_meta(&entry.meta.kind, &entry.meta.id);
+                    payload
+                        .progress
+                        .push(entry_to_record_with_meta(entry, canonical));
                     added_legacy = true;
                 }
             }
@@ -738,8 +751,6 @@ pub fn merge_remote(
         );
     }
 
-    data.prune_saved_metas_if_orphaned(&prune_candidates);
-
     if !progress.is_empty() {
         let mut history_index: HashMap<String, HashMap<String, usize>> = HashMap::new();
         for (idx, entry) in data.history.iter().enumerate() {
@@ -767,6 +778,10 @@ pub fn merge_remote(
                 {
                     removed_indices[idx] = true;
                     any_removed = true;
+                    prune_candidates.insert((
+                        data.history[idx].meta.kind.clone(),
+                        data.history[idx].meta.id.clone(),
+                    ));
                     if let Some(by_vid) = history_index.get_mut(rec.kind.as_str()) {
                         by_vid.remove(rec.video_id.as_str());
                     }
@@ -809,7 +824,7 @@ pub fn merge_remote(
             } else {
                 let meta = data
                     .saved_meta(&rec.kind, &rec.meta_id)
-                    .cloned()
+                    .map(Meta::slim_for_history)
                     .unwrap_or_else(|| Meta {
                         id: rec.meta_id,
                         kind: rec.kind.clone(),
@@ -847,6 +862,8 @@ pub fn merge_remote(
             });
         }
     }
+
+    data.prune_saved_metas_if_orphaned(&prune_candidates);
 
     if !had_remote_lists_or_items && !library.is_empty() {
         let mut local_item_keys: HashSet<(String, String)> = data

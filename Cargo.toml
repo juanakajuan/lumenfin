@@ -1,5 +1,6 @@
 [workspace]
-members = ["crates/wayland-video"]
+members = ["crates/wayland-video", "crates/no-comments"]
+default-members = [".", "crates/no-comments"]
 
 [package]
 name = "lumenfin"
@@ -53,6 +54,15 @@ opt-level = 2
 opt-level = 2
 
 [profile.dev.package.harfrust]
+opt-level = 2
+
+[profile.dev.package.pbkdf2]
+opt-level = 2
+
+[profile.dev.package.sha2]
+opt-level = 2
+
+[profile.dev.package.hmac]
 opt-level = 2
 
 [profile.release]

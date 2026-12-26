@@ -630,3 +630,287 @@ fn read_promotes_legacy_completed_history_entries_across_profiles_preserving_upd
     assert_eq!(main_ep.times_watched, 0);
     assert_eq!(main_ep.updated_at, 1_700_000_002_000);
 }
+
+#[test]
+fn legacy_profile_with_embedded_entry_videos_migrates_into_saved_metas_losslessly() {
+    use chrono::TimeZone;
+
+    let legacy_json = serde_json::json!({
+        "addons": [],
+        "library": [],
+        "history": [
+            {
+                "meta": {
+                    "id": "tt0903747",
+                    "kind": "series",
+                    "name": "Breaking Bad",
+                    "poster": "https://img.example/bb-poster.jpg",
+                    "background": "https://img.example/bb-bg.jpg",
+                    "description": "High school chemistry teacher synopsis",
+                    "genres": ["Crime", "Drama"],
+                    "cast": ["Bryan Cranston", "Aaron Paul"],
+                    "videos": [
+                        {
+                            "id": "tt0903747:1:1",
+                            "title": "Pilot",
+                            "season": 1,
+                            "episode": 1,
+                            "released": "2008-01-20T00:00:00.000Z",
+                            "description": "Pilot episode",
+                            "thumbnail": "https://img.example/ep1.jpg",
+                            "runtime": "58 min"
+                        },
+                        {
+                            "id": "tt0903747:1:2",
+                            "title": "Cat's in the Bag...",
+                            "season": 1,
+                            "episode": 2,
+                            "released": "2008-01-27T00:00:00.000Z",
+                            "description": "Episode 2",
+                            "thumbnail": "https://img.example/ep2.jpg",
+                            "runtime": "48 min"
+                        }
+                    ],
+                    "season_posters": {
+                        "1": "https://img.example/bb-s1.jpg"
+                    }
+                },
+                "video_id": "tt0903747:1:2",
+                "position": 900.0,
+                "duration": 2880.0,
+                "watched": false,
+                "times_watched": 0,
+                "updated_at": 1_770_000_002_000i64
+            },
+            {
+                "meta": {
+                    "id": "tt0903747",
+                    "kind": "series",
+                    "name": "Breaking Bad",
+                    "poster": "https://img.example/bb-poster.jpg",
+                    "background": "https://img.example/bb-bg.jpg",
+                    "description": "High school chemistry teacher synopsis",
+                    "genres": ["Crime", "Drama"],
+                    "cast": ["Bryan Cranston", "Aaron Paul"],
+                    "videos": [
+                        {
+                            "id": "tt0903747:1:1",
+                            "title": "Pilot",
+                            "season": 1,
+                            "episode": 1,
+                            "released": "2008-01-20T00:00:00.000Z",
+                            "description": "Pilot episode",
+                            "thumbnail": "https://img.example/ep1.jpg",
+                            "runtime": "58 min"
+                        },
+                        {
+                            "id": "tt0903747:1:2",
+                            "title": "Cat's in the Bag...",
+                            "season": 1,
+                            "episode": 2,
+                            "released": "2008-01-27T00:00:00.000Z",
+                            "description": "Episode 2",
+                            "thumbnail": "https://img.example/ep2.jpg",
+                            "runtime": "48 min"
+                        }
+                    ]
+                },
+                "video_id": "tt0903747:1:1",
+                "position": 0.0,
+                "duration": 0.0,
+                "watched": true,
+                "times_watched": 1,
+                "updated_at": 1_770_000_001_000i64
+            }
+        ],
+        "language": "eng",
+        "autoplay": true
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("profile.json"),
+        serde_json::to_vec(&legacy_json).unwrap(),
+    )
+    .unwrap();
+
+    let loaded = Data::read(dir.path()).unwrap();
+    assert_eq!(loaded.history.len(), 2);
+    assert!(loaded.history.iter().all(|e| e.meta.videos.is_empty()));
+    assert!(loaded.history.iter().all(|e| e.meta.description.is_none()));
+    assert!(loaded.history.iter().all(|e| e.meta.cast.is_empty()));
+
+    let canonical = loaded.saved_meta("series", "tt0903747").unwrap();
+    assert_eq!(canonical.videos.len(), 2);
+    assert_eq!(
+        canonical.description.as_deref(),
+        Some("High school chemistry teacher synopsis")
+    );
+    assert_eq!(
+        canonical.season_posters.get(&1).map(String::as_str),
+        Some("https://img.example/bb-s1.jpg")
+    );
+    assert_eq!(loaded.resolve_entry_meta(&loaded.history[0]), canonical);
+
+    let cal = loaded.calendar_series();
+    assert_eq!(cal.len(), 1);
+    assert_eq!(cal[0].videos.len(), 2);
+
+    let now = chrono::Local
+        .with_ymd_and_hms(2026, 3, 1, 12, 0, 0)
+        .single()
+        .unwrap();
+    let stats = WatchStats::build(&loaded, now, WatchSort::MostTimeWatched);
+    assert_eq!(stats.episodes, 1);
+    assert_eq!(stats.total_ms, (58 * 60 + 900) * 1000);
+
+    let push = crate::sync::build_push_payload(&loaded);
+    assert_eq!(push.progress.len(), 2);
+    let ep1_push = push
+        .progress
+        .iter()
+        .find(|p| p.video_id == "tt0903747:1:1")
+        .unwrap();
+    assert_eq!(ep1_push.duration_ms, 58 * 60 * 1000);
+
+    let saved_dir = tempfile::tempdir().unwrap();
+    loaded.write(saved_dir.path()).unwrap();
+    let reloaded = Data::read(saved_dir.path()).unwrap();
+    assert_eq!(reloaded.saved_meta("series", "tt0903747"), Some(canonical));
+    assert!(reloaded.history.iter().all(|e| e.meta.videos.is_empty()));
+}
+
+#[test]
+fn season_watch_summaries_matches_per_season_summary_and_scoped_states() {
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 6, 15).unwrap();
+    let make_ep = |id: &str, season: u32, episode: u32, released: Option<&str>| Video {
+        id: id.into(),
+        title: format!("Episode {episode}"),
+        season,
+        episode,
+        released: released.map(str::to_owned),
+        ..Default::default()
+    };
+    let meta = Meta {
+        id: "tt710".into(),
+        kind: "series".into(),
+        name: "Multi Season".into(),
+        videos: vec![
+            make_ep("tt710:1:1", 1, 1, Some("2026-06-01")),
+            make_ep("tt710:1:2", 1, 2, Some("2026-06-15")),
+            make_ep("tt710:1:3", 1, 3, Some("2026-07-01")),
+            make_ep("tt710:2:1", 2, 1, None),
+            make_ep("tt710:2:2", 2, 2, None),
+            make_ep("tt710:0:1", 0, 1, Some("2026-07-10")),
+        ],
+        ..Meta::default()
+    };
+    let other_show = Meta {
+        id: "tt999".into(),
+        kind: "series".into(),
+        name: "Other".into(),
+        ..Meta::default()
+    };
+    let mut data = Data::default();
+    data.set_videos_watched(
+        &meta,
+        &[
+            "tt710:1:1".into(),
+            "tt710:1:2".into(),
+            "tt710:2:1".into(),
+            "tt710:1:1".into(),
+        ],
+        true,
+        5_000,
+    );
+    data.record(Entry {
+        meta: other_show,
+        video_id: "tt999:1:1".into(),
+        position: 100.0,
+        duration: 1000.0,
+        watched: true,
+        times_watched: 1,
+        watch_periods: None,
+        last_stream: None,
+        updated_at: 5_001,
+    });
+
+    let scoped = data.episode_watch_states_for_meta(&meta);
+    assert!(!scoped.contains_key("tt999:1:1"));
+    assert_eq!(scoped.len(), 3);
+
+    let summaries = season_watch_summaries(&meta.videos, today, &scoped);
+    for season in [0, 1, 2, 9] {
+        assert_eq!(
+            summaries.get(&season).copied().unwrap_or_default(),
+            data.season_watch_summary(&meta, season, today)
+        );
+    }
+    assert!(summaries[&1].all_watched());
+    assert!(!summaries[&2].all_watched());
+    assert_eq!(
+        summaries[&0],
+        SeasonWatchSummary {
+            watched: 0,
+            total: 0
+        }
+    );
+}
+
+#[test]
+fn set_videos_watched_bulk_ordering_duplicates_and_stream_preservation() {
+    let mut data = Data::default();
+    let meta = Meta {
+        id: "tt810".into(),
+        kind: "series".into(),
+        name: "Bulk Show".into(),
+        ..Meta::default()
+    };
+    let saved_stream = SavedStream {
+        source: StreamSource::Direct(Url::parse("https://cdn.example/s01e02.mkv").unwrap()),
+        name: "1080p".into(),
+        description: "Direct".into(),
+        label: "1080p Direct".into(),
+        binge_group: None,
+        headers: BTreeMap::new(),
+        provider_url: None,
+    };
+    data.record(Entry {
+        meta: meta.clone(),
+        video_id: "tt810:1:2".into(),
+        position: 300.0,
+        duration: 2400.0,
+        watched: false,
+        times_watched: 0,
+        watch_periods: None,
+        last_stream: Some(saved_stream.clone()),
+        updated_at: 1_000,
+    });
+    let ids = vec![
+        "tt810:1:1".to_owned(),
+        "tt810:1:2".to_owned(),
+        "tt810:1:3".to_owned(),
+        "tt810:1:2".to_owned(),
+    ];
+    let recs = data.set_videos_watched(&meta, &ids, true, 2_000);
+    assert_eq!(recs.len(), 3);
+    let rec_ids: Vec<&str> = recs.iter().map(|r| r.video_id.as_str()).collect();
+    assert_eq!(rec_ids, vec!["tt810:1:1", "tt810:1:2", "tt810:1:3"]);
+    let hist_ids: Vec<&str> = data.history.iter().map(|e| e.video_id.as_str()).collect();
+    assert_eq!(hist_ids, vec!["tt810:1:3", "tt810:1:2", "tt810:1:1"]);
+    let ep2 = data.history_entry("series", "tt810:1:2").unwrap();
+    assert_eq!(ep2.duration, 2400.0);
+    assert_eq!(ep2.last_stream.as_ref(), Some(&saved_stream));
+
+    let unmark_recs = data.set_videos_watched(
+        &meta,
+        &["tt810:1:1".into(), "tt810:1:2".into(), "tt810:1:3".into()],
+        false,
+        3_000,
+    );
+    assert_eq!(unmark_recs.len(), 3);
+    assert_eq!(data.history.len(), 1);
+    assert_eq!(data.history[0].video_id, "tt810:1:2");
+    assert!(!data.history[0].watched);
+    assert_eq!(data.history[0].last_stream.as_ref(), Some(&saved_stream));
+}

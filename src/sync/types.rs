@@ -359,6 +359,17 @@ pub struct SyncPullResponse {
     pub ratings: Vec<RatingRecord>,
 }
 
+impl SyncPullResponse {
+    pub fn is_empty_delta(&self) -> bool {
+        self.progress.is_empty()
+            && self.library.is_empty()
+            && self.lists.is_empty()
+            && self.list_items.is_empty()
+            && self.release_notifications.is_empty()
+            && self.ratings.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionInfo {
     pub id: String,

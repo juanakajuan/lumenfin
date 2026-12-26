@@ -1,10 +1,10 @@
 use super::{HorizontalRailSpec, actor_initials, details_info_rows, wrap_horizontal_rail};
 use crate::{
-    Dropdown, Session,
+    ArtBucket, Dropdown, Session,
     addon::{CastMember, Meta, TrailerItem},
     details_enrichment::DetailsEnrichment,
     ui::{
-        components::{self, TooltipExt, art_cover_rounded_chain},
+        components::{self, TooltipExt, art_cover_rounded_chain_in},
         icons,
         theme::*,
     },
@@ -92,8 +92,8 @@ impl Session {
 
         for (idx, member) in cast.into_iter().take(24).enumerate() {
             let loaded_photo = member.photo.as_ref().and_then(|url| {
-                self.request_art(url);
-                self.loaded_art(url).cloned()
+                self.request_art_in(url, ArtBucket::Poster);
+                self.loaded_art_in(url, ArtBucket::Poster).cloned()
             });
 
             let avatar = if let Some(image) = loaded_photo {
@@ -354,7 +354,7 @@ impl Session {
                 .query_pairs()
                 .find(|(k, _)| k == "v")
                 .map(|(_, id)| format!("https://img.youtube.com/vi/{id}/maxresdefault.jpg"));
-            let thumb = art_cover_rounded_chain(
+            let thumb = art_cover_rounded_chain_in(
                 self,
                 &[
                     yt_hd_thumb.as_ref(),
@@ -362,6 +362,7 @@ impl Session {
                     meta.background.as_ref(),
                     meta.poster.as_ref(),
                 ],
+                ArtBucket::LandscapeThumb,
                 10.,
                 Some((icons::TRAILER, 26.)),
             );

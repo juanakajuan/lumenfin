@@ -50,18 +50,19 @@ impl Entry {
         self.times_watched.max(u32::from(self.watched))
     }
 
-    pub(crate) fn runtime_ms(&self) -> u64 {
+    pub(crate) fn runtime_ms_with_meta(&self, canonical: Option<&Meta>) -> u64 {
         if self.duration > 0.0 {
             return milliseconds(self.duration);
         }
-        let runtime = if self.is_series_episode() {
-            self.meta
-                .videos
-                .iter()
-                .find(|ep| ep.id == self.video_id)
+        let runtime = if self.is_series_episode_with_meta(canonical) {
+            canonical
+                .and_then(|m| m.videos.iter().find(|ep| ep.id == self.video_id))
+                .or_else(|| self.meta.videos.iter().find(|ep| ep.id == self.video_id))
                 .and_then(|ep| ep.runtime.as_deref())
         } else {
-            self.meta.runtime.as_deref()
+            canonical
+                .and_then(|m| m.runtime.as_deref())
+                .or(self.meta.runtime.as_deref())
         };
         runtime.and_then(runtime_ms).unwrap_or_else(|| {
             if self.watched {
@@ -82,13 +83,27 @@ impl Entry {
         }
     }
 
-    fn total_ms(&self) -> u64 {
-        self.runtime_ms()
+    fn total_ms_with_meta(&self, canonical: Option<&Meta>) -> u64 {
+        self.runtime_ms_with_meta(canonical)
             .saturating_mul(u64::from(self.completions()))
             .saturating_add(self.partial_ms())
     }
 
+    #[cfg(test)]
+    fn total_ms(&self) -> u64 {
+        self.total_ms_with_meta(None)
+    }
+
+    #[cfg(test)]
     pub(super) fn periods_at(&self, now_ms: i64) -> WatchPeriods {
+        self.periods_at_with_meta(now_ms, None)
+    }
+
+    pub(super) fn periods_at_with_meta(
+        &self,
+        now_ms: i64,
+        canonical: Option<&Meta>,
+    ) -> WatchPeriods {
         let (Some(date), Some(now)) = (local_date(self.updated_at), local_date(now_ms)) else {
             return WatchPeriods::default();
         };
@@ -96,14 +111,14 @@ impl Entry {
             return WatchPeriods::default();
         }
         let latest = if self.watched {
-            self.runtime_ms()
+            self.runtime_ms_with_meta(canonical)
         } else {
             self.partial_ms()
         };
         let year_ms = self
             .watch_periods
             .map_or(latest, |p| p.year_ms)
-            .min(self.total_ms());
+            .min(self.total_ms_with_meta(canonical));
         let month_ms = if date.month() == now.month() {
             self.watch_periods
                 .map_or(latest, |p| p.month_ms)
@@ -114,19 +129,25 @@ impl Entry {
         WatchPeriods { month_ms, year_ms }
     }
 
-    pub(super) fn update_watch_periods(&mut self, previous: Option<&Self>) {
+    pub(super) fn update_watch_periods_with_meta(
+        &mut self,
+        previous: Option<&Self>,
+        canonical: Option<&Meta>,
+    ) {
         let Some(old) = previous else {
             self.watch_periods = None;
             return;
         };
-        let prior = old.periods_at(self.updated_at);
+        let prior = old.periods_at_with_meta(self.updated_at, canonical);
         let completed = self.completions().saturating_sub(old.completions());
         let progress = self
-            .runtime_ms()
+            .runtime_ms_with_meta(canonical)
             .saturating_mul(u64::from(completed))
             .saturating_add(self.partial_ms());
         let previous_position = old.partial_ms();
-        let ceiling = self.total_ms().min(MAX_SAFE_JSON_INTEGER);
+        let ceiling = self
+            .total_ms_with_meta(canonical)
+            .min(MAX_SAFE_JSON_INTEGER);
         let advance = |value: u64| {
             value
                 .saturating_add(progress)
@@ -147,7 +168,7 @@ pub enum WatchSort {
     MostTimeWatched,
 }
 
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct TitleStats {
     pub time_ms: u64,
     pub completions: u64,
@@ -167,7 +188,9 @@ impl TitleStats {
             let count = u64::from(entry.completions());
             stats.completions += count;
             stats.rewatches += count.saturating_sub(1);
-            stats.time_ms = stats.time_ms.saturating_add(entry.total_ms());
+            stats.time_ms = stats
+                .time_ms
+                .saturating_add(entry.total_ms_with_meta(Some(meta)));
         }
         if episodic && !meta.videos.is_empty() {
             let counts: HashMap<_, _> = entries
@@ -217,6 +240,40 @@ fn latest_entries<'a>(
     latest
 }
 
+#[derive(Clone, Default)]
+pub struct OwnedWatchStats {
+    pub total_ms: u64,
+    pub periods: WatchPeriods,
+    pub movies: u64,
+    pub episodes: u64,
+    pub titles: Vec<(Meta, TitleStats)>,
+    pub kinds: Vec<(&'static str, u64)>,
+    pub genres: Vec<(String, u64)>,
+}
+
+impl OwnedWatchStats {
+    pub fn build(data: &Data, now: DateTime<Local>, sort: WatchSort) -> Self {
+        let stats = WatchStats::build(data, now, sort);
+        Self {
+            total_ms: stats.total_ms,
+            periods: stats.periods,
+            movies: stats.movies,
+            episodes: stats.episodes,
+            titles: stats
+                .titles
+                .into_iter()
+                .map(|(meta, title)| (meta.clone(), title))
+                .collect(),
+            kinds: stats.kinds,
+            genres: stats
+                .genres
+                .into_iter()
+                .map(|(genre, ms)| (genre.to_owned(), ms))
+                .collect(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct WatchStats<'a> {
     pub total_ms: u64,
@@ -233,7 +290,8 @@ impl<'a> WatchStats<'a> {
         let mut stats = Self::default();
         let mut groups: HashMap<_, Vec<&Entry>> = HashMap::new();
         for entry in latest_entries(data.history.iter()).into_values() {
-            let periods = entry.periods_at(now.timestamp_millis());
+            let saved = data.saved_meta(entry.meta.kind.as_str(), title_id(entry));
+            let periods = entry.periods_at_with_meta(now.timestamp_millis(), saved);
             stats.periods.month_ms = stats.periods.month_ms.saturating_add(periods.month_ms);
             stats.periods.year_ms = stats.periods.year_ms.saturating_add(periods.year_ms);
             groups

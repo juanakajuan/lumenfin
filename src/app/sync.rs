@@ -10,12 +10,7 @@ pub(super) fn pull_requires_save(data: &Data, pulled: &sync::SyncPullResponse) -
     data.sync_account
         .as_ref()
         .is_some_and(|account| !account.ratings_backfilled || pulled.cursor > account.cursor)
-        || !pulled.progress.is_empty()
-        || !pulled.library.is_empty()
-        || !pulled.lists.is_empty()
-        || !pulled.list_items.is_empty()
-        || !pulled.release_notifications.is_empty()
-        || !pulled.ratings.is_empty()
+        || !pulled.is_empty_delta()
 }
 
 pub(super) fn apply_sync_pull(
@@ -414,7 +409,8 @@ impl Session {
         if self.data.sync_account.is_none() {
             return;
         }
-        let record = sync::entry_to_record(entry);
+        let canonical = self.data.saved_meta(&entry.meta.kind, &entry.meta.id);
+        let record = sync::entry_to_record_with_meta(entry, canonical);
         self.push_record_to_sync(record);
     }
 

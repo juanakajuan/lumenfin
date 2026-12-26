@@ -517,7 +517,10 @@ pub fn build_account_export(
 ) -> AccountExport {
     let default_payload = ProfilePayload::default();
     let profiles = if data.profiles.is_empty() {
-        vec![export_profile(&ProfileMeta::main_default(), &data.active)]
+        vec![export_profile(
+            &ProfileMeta::main_default(),
+            data.active.as_ref(),
+        )]
     } else {
         data.profiles
             .iter()

@@ -1,10 +1,8 @@
 use crate::{
-    CINEMA, ContinueWatchingDismissScope, Page, Session, SettingsSection,
-    addon::Meta,
-    ui::{GridLayout, components::*, icons, spotlight::SPOTLIGHT_MAX_ITEMS, theme::*},
+    ArtBucket, CINEMA, ContinueWatchingDismissScope, Page, Session, SettingsSection,
+    ui::{GridLayout, VirtualGridSlice, components::*, icons, scroll_viewport_y, theme::*},
 };
 use gpui::{prelude::*, *};
-use std::collections::HashSet;
 
 fn capitalize_kind(kind: &str) -> String {
     if kind.eq_ignore_ascii_case("tv") {
@@ -104,7 +102,7 @@ impl Session {
         cw_cols: usize,
         cw_width: f32,
         hero_width: f32,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Div {
         let mut scroll = div()
             .id(("board-scroll", self.generation))
@@ -114,22 +112,19 @@ impl Session {
             .flex()
             .flex_col();
 
-        let spotlight_items: Vec<Meta> = if self.data.show_spotlight {
-            self.screen
+        let has_spotlight_items = self.data.show_spotlight
+            && self
+                .screen
                 .shelves
                 .first()
-                .map(|s| s.items.iter().take(SPOTLIGHT_MAX_ITEMS).cloned().collect())
-                .unwrap_or_default()
-        } else {
-            vec![]
-        };
+                .is_some_and(|s| !s.items.is_empty());
 
         let first_loading = self.data.show_spotlight
             && (self.screen.shelves.first().is_some_and(|s| s.loading)
                 || (self.screen.shelves.is_empty() && self.installing));
 
-        let has_spotlight = if !spotlight_items.is_empty() {
-            scroll = scroll.child(self.render_spotlight_hero(&spotlight_items, hero_width, cx));
+        let has_spotlight = if has_spotlight_items {
+            scroll = scroll.child(self.render_spotlight_hero_slot(hero_width, cx));
             true
         } else if first_loading {
             scroll = scroll.child(self.render_spotlight_skeleton());
@@ -158,22 +153,24 @@ impl Session {
             rows_body = rows_body.child(self.render_server_warning(cx));
         }
 
-        if self.data.history.iter().any(|e| !e.watched) {
+        let has_continue_watching = self.ensure_board_history_cache().has_continue_watching();
+        if has_continue_watching {
             rows_body = rows_body.child(self.render_continue_watching_row(cw_cols, cw_width, cx));
         }
 
         let mut missing_art = Vec::new();
         for shelf in &self.screen.shelves {
             for item in shelf.items.iter().take(cols) {
-                if let Some(url) =
-                    self.next_art_to_request(&[item.poster.as_ref(), item.background.as_ref()])
-                {
+                if let Some(url) = self.next_art_to_request_in(
+                    &[item.poster.as_ref(), item.background.as_ref()],
+                    ArtBucket::Poster,
+                ) {
                     missing_art.push(url.to_owned());
                 }
             }
         }
         for url in missing_art {
-            self.request_art(&url);
+            self.request_art_in(&url, ArtBucket::Poster);
         }
 
         let shelf_count = self.screen.shelves.len();
@@ -244,12 +241,12 @@ impl Session {
             }
         } else {
             let skel_count = cols.max(2);
-            let history_index = HistoryIndex::build(&self.data);
+            self.ensure_board_history_cache();
             for i in 0..shelf_count {
                 rows_body = rows_body.child(self.render_catalog_row(
                     "board",
                     i,
-                    &history_index,
+                    None,
                     CatalogRowLayout {
                         cols,
                         skel_count,
@@ -331,17 +328,21 @@ impl Session {
         let mut missing_art = Vec::new();
         for &hist_idx in entry_indices {
             let entry = &self.data.history[hist_idx];
-            let (_, _, ep_thumb) = continue_watching_episode_info(&entry.meta, &entry.video_id);
-            if let Some(url) = self.next_art_to_request(&[
-                ep_thumb,
-                entry.meta.background.as_ref(),
-                entry.meta.poster.as_ref(),
-            ]) {
+            let meta = self.data.resolve_entry_meta(entry);
+            let (_, _, ep_thumb) = continue_watching_episode_info(meta, &entry.video_id);
+            if let Some(url) = self.next_art_to_request_in(
+                &[
+                    ep_thumb,
+                    meta.background.as_ref().or(entry.meta.background.as_ref()),
+                    meta.poster.as_ref().or(entry.meta.poster.as_ref()),
+                ],
+                ArtBucket::LandscapeThumb,
+            ) {
                 missing_art.push(url.to_owned());
             }
         }
         for url in missing_art {
-            self.request_art(&url);
+            self.request_art_in(&url, ArtBucket::LandscapeThumb);
         }
     }
 
@@ -351,18 +352,15 @@ impl Session {
         cw_width: f32,
         cx: &Context<Self>,
     ) -> Div {
-        self.hydrate_continue_watching_meta_if_needed();
-        let mut seen: HashSet<(&str, &str)> = HashSet::new();
         let entry_indices: Vec<usize> = self
-            .data
-            .history
+            .ensure_board_history_cache()
+            .continue_watching_indices
             .iter()
-            .enumerate()
-            .filter(|(_, e)| !e.watched && seen.insert((e.meta.kind.as_str(), e.meta.id.as_str())))
-            .map(|(idx, _)| idx)
+            .copied()
             .take(cw_cols)
             .collect();
 
+        self.hydrate_continue_watching_entries_if_needed(&entry_indices);
         self.request_continue_watching_art(&entry_indices);
 
         let header = row()
@@ -406,7 +404,7 @@ impl Session {
         &self,
         prefix: &'static str,
         shelf_idx: usize,
-        history_index: &HistoryIndex<'_>,
+        history_index: Option<&HistoryIndex<'_>>,
         layout: CatalogRowLayout,
         cx: &Context<Self>,
     ) -> Div {
@@ -545,7 +543,13 @@ impl Session {
                 .pb(sp(8.));
             let limit = item_cap.unwrap_or(shelf.items.len());
             for (j, item) in shelf.items.iter().take(limit).enumerate() {
-                let watched = history_index.is_meta_watched(item);
+                let watched = match history_index {
+                    Some(index) => index.is_meta_watched(item),
+                    None => self
+                        .board_history_cache
+                        .as_ref()
+                        .is_some_and(|cache| cache.is_meta_watched(item)),
+                };
                 strip = strip.child(self.poster_card(
                     SharedString::from(format!("{prefix}-card-{shelf_idx}-{j}")),
                     item,
@@ -618,7 +622,12 @@ impl Session {
         column().w_full().gap(sp(14.)).child(header).child(body)
     }
 
-    pub fn render_search(&mut self, layout: GridLayout, cx: &Context<Self>) -> Div {
+    pub fn render_search(
+        &mut self,
+        layout: GridLayout,
+        content_height: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let mut scroll = div()
             .id(("search-scroll", self.generation))
             .size_full()
@@ -630,7 +639,7 @@ impl Session {
         if self.screen.query.is_empty() {
             scroll = scroll.child(self.render_search_empty());
         } else {
-            scroll = scroll.child(self.render_search_results(layout, cx));
+            scroll = scroll.child(self.render_search_results(layout, content_height, cx));
         }
 
         div().size_full().child(scroll)
@@ -707,7 +716,12 @@ impl Session {
             .child(grid)
     }
 
-    fn render_search_results(&mut self, layout: GridLayout, cx: &Context<Self>) -> Div {
+    fn render_search_results(
+        &mut self,
+        layout: GridLayout,
+        content_height: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let mut results = div()
             .w_full()
             .pt(sp(16.))
@@ -740,18 +754,45 @@ impl Session {
                     ),
             );
 
+        let (scroll_y, viewport_h) = scroll_viewport_y(
+            &self.screen.page_scroll,
+            self.ui_scale_factor(),
+            content_height,
+        );
+        let card_h = layout.card_width * 1.464 + 8.0 + 38.0;
+        let row_stride = card_h + 16.0;
+        let mut shelf_y = 72.0f32;
         let mut missing_art = Vec::new();
         for shelf in &self.screen.shelves {
-            for item in &shelf.items {
-                if let Some(url) =
-                    self.next_art_to_request(&[item.poster.as_ref(), item.background.as_ref()])
-                {
-                    missing_art.push(url.to_owned());
+            let rows = shelf.items.len().div_ceil(layout.cols.max(1));
+            let shelf_h = 48.0 + (rows as f32) * row_stride;
+            let shelf_end_y = shelf_y + shelf_h;
+            if shelf_end_y >= scroll_y - row_stride * 2.0
+                && shelf_y <= scroll_y + viewport_h + row_stride * 2.0
+            {
+                let local_scroll = (scroll_y - (shelf_y + 48.0)).max(0.0);
+                let slice = VirtualGridSlice::compute(
+                    shelf.items.len(),
+                    layout.cols,
+                    card_h,
+                    16.0,
+                    local_scroll,
+                    viewport_h,
+                    2,
+                );
+                for item in &shelf.items[slice.start_index..slice.end_index] {
+                    if let Some(url) = self.next_art_to_request_in(
+                        &[item.poster.as_ref(), item.background.as_ref()],
+                        ArtBucket::Poster,
+                    ) {
+                        missing_art.push(url.to_owned());
+                    }
                 }
             }
+            shelf_y = shelf_end_y + 28.0;
         }
         for url in missing_art {
-            self.request_art(&url);
+            self.request_art_in(&url, ArtBucket::Poster);
         }
 
         let shelf_count = self.screen.shelves.len();
@@ -787,7 +828,7 @@ impl Session {
                 results = results.child(self.render_catalog_row(
                     "search",
                     i,
-                    &history_index,
+                    Some(&history_index),
                     CatalogRowLayout {
                         cols: layout.cols,
                         skel_count,
