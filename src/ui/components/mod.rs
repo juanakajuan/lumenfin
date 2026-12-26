@@ -6,7 +6,7 @@ pub mod watch_actions;
 pub use crate::media_id::cmp_ignore_case;
 pub(crate) use cards::continue_watching_episode_info;
 pub use cards::{
-    CardOptions, art_cover_rounded_chain, art_cover_rounded_chain_loaded, contained_logo,
+    CardOptions, art_cover_rounded_chain_in, art_cover_rounded_chain_loaded_in, contained_logo,
 };
 pub use primitives::{
     CircleIconButton, IconHalf, InputFieldProps, accent_pill_btn, action_pill_btn, chip_btn,

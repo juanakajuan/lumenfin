@@ -150,6 +150,7 @@ impl Session {
         self.release_check_in_flight = false;
         self.generation = self.generation.wrapping_add(1);
         self.streams_generation = self.streams_generation.wrapping_add(1);
+        self.clear_art_cache();
         self.sync_busy = false;
         self.sync_pending = false;
         self.sync_pending_silent = true;

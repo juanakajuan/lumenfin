@@ -1,14 +1,14 @@
 use super::{
-    ART_NOT_FOUND_RETRY_COOLDOWN, ART_RETRY_COOLDOWN, AccountSecurityFormState, ActiveInput,
-    ArtEntry, ArtFetchResult, Message, Page, PendingEngineAction, PlaybackMsgNotifyKind,
-    PlayerMenu, ReceiveNotifyCheck, Session, apply_sync_pull, enrich_stored_meta,
-    enrich_stored_metas_batch, handle_sync_push, pull_requires_save, should_notify_for_receive,
+    AccountSecurityFormState, ActiveInput, Message, Page, PendingEngineAction,
+    PlaybackMsgNotifyKind, PlayerMenu, ReceiveNotifyCheck, Session, apply_sync_pull,
+    enrich_stored_meta, enrich_stored_metas_batch, handle_sync_push, pull_requires_save,
+    should_notify_for_receive,
 };
 use crate::{
     addon::{self, Meta},
     calendar, details_enrichment, discord, downloads, engine, player, release_notifications, sync,
 };
-use std::{sync::Arc, thread, time::Instant};
+use std::{sync::Arc, thread};
 
 impl Session {
     pub(super) fn should_notify_after_receive(
@@ -602,24 +602,9 @@ impl Session {
                     Err(e) => self.show_toast(e),
                 }
             }
-            Message::Art(url, result) => {
-                let entry = match result {
-                    ArtFetchResult::Loaded(img) => ArtEntry::Loaded(img),
-                    ArtFetchResult::NotFound => ArtEntry::Failed {
-                        at: Instant::now(),
-                        retry_after: ART_NOT_FOUND_RETRY_COOLDOWN,
-                    },
-                    ArtFetchResult::Failed => ArtEntry::Failed {
-                        at: Instant::now(),
-                        retry_after: ART_RETRY_COOLDOWN,
-                    },
-                };
-                if !self.art.contains_key(&url) {
-                    self.evict_art_if_needed();
-                    self.art_order.push_back(url.clone());
-                }
-                if let Some(ArtEntry::Loaded(old)) = self.art.insert(url, entry) {
-                    self.stale_frames.push(old);
+            Message::Art(key, generation, result) => {
+                if generation == self.generation {
+                    self.art.insert_result(key, result, &mut self.stale_frames);
                 }
             }
             Message::SpotlightBackdrop(url, aspect_bucket, backdrop) => {

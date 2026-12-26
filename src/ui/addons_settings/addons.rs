@@ -239,7 +239,7 @@ impl Session {
                         s.screen.addons_catalog = item;
                         match item {
                             AddonsCatalog::Installed => {
-                                s.generation = s.generation.wrapping_add(1);
+                                s.bump_generation();
                                 s.screen.pending = 0;
                             }
                             AddonsCatalog::Official => s.list_addons(false),
@@ -548,8 +548,8 @@ impl Session {
             required: card.required,
         };
         let loaded_logo = card.logo.as_ref().and_then(|url| {
-            self.request_art(url);
-            self.loaded_art(url).cloned()
+            self.request_art_in(url, crate::ArtBucket::Poster);
+            self.loaded_art_in(url, crate::ArtBucket::Poster).cloned()
         });
         let logo_inner = if let Some(image) = loaded_logo {
             div().size_full().rounded(sp(12.)).overflow_hidden().child(

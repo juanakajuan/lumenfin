@@ -1,9 +1,12 @@
 use super::{
-    ART_NOT_FOUND_RETRY_COOLDOWN, ART_RETRY_COOLDOWN, ArtEntry, CalendarCache,
+    ART_CACHE_MAX_BYTES, ART_NOT_FOUND_RETRY_COOLDOWN, ART_RETRY_COOLDOWN, ArtBucket, ArtCache,
+    ArtDiskCache, ArtEntry, ArtFetchResult, ArtKey, ArtQueue, CalendarCache,
     METAHUB_CACHE_BUST_BUCKET_SECS, METAHUB_STALE_404_MIN_AGE_SECS, WatchStatsCache,
-    enrich_stored_meta, enrich_stored_metas_batch, entry_needs_continue_watching_meta_hydration,
-    entry_needs_watched_meta_hydration, is_richer_meta_for_entry, loaded_art_url_in_chain,
-    metahub_stale_404_retry_url, next_art_url_in_chain, should_hydrate_playing_meta,
+    art_host_key, decode_and_downscale_bytes, enrich_stored_meta, enrich_stored_metas_batch,
+    entry_needs_continue_watching_meta_hydration, entry_needs_watched_meta_hydration,
+    fit_dimensions, is_richer_meta_for_entry, loaded_art_url_in_chain,
+    metahub_stale_404_retry_url, next_art_url_in_chain, render_image_bytes,
+    should_hydrate_playing_meta,
 };
 use crate::{
     addon::Meta,
@@ -175,7 +178,7 @@ fn metahub_stale_404_retry_url_handles_cache_headers_and_hosts() {
 #[test]
 fn art_chain_resolution_advances_through_fallbacks_and_retries_primary() {
     use gpui::RenderImage;
-    use std::collections::HashMap;
+    use std::cell::Cell;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
@@ -197,56 +200,347 @@ fn art_chain_resolution_advances_through_fallbacks_and_retries_primary() {
         Some(&bg),
         Some(&poster),
     ];
+    let bucket = ArtBucket::LandscapeThumb;
 
-    let mut art: HashMap<String, ArtEntry> = HashMap::new();
-    assert_eq!(next_art_url_in_chain(&art, &chain), Some(ep.as_str()));
-    assert_eq!(loaded_art_url_in_chain(&art, &chain), None);
+    let mut art = ArtCache::with_default_budget();
+    assert_eq!(
+        next_art_url_in_chain(&art, &chain, bucket, 1),
+        Some(ep.as_str())
+    );
+    assert_eq!(loaded_art_url_in_chain(&art, &chain, bucket), None);
 
-    art.insert(ep.clone(), ArtEntry::Pending);
-    assert_eq!(next_art_url_in_chain(&art, &chain), None);
-    assert_eq!(loaded_art_url_in_chain(&art, &chain), None);
+    art.insert_entry_for_test(
+        ArtKey::new(ep.clone(), bucket),
+        ArtEntry::Pending {
+            generation: 1,
+            last_used: Cell::new(1),
+        },
+    );
+    assert_eq!(next_art_url_in_chain(&art, &chain, bucket, 1), None);
+    assert_eq!(loaded_art_url_in_chain(&art, &chain, bucket), None);
+    assert_eq!(
+        next_art_url_in_chain(&art, &chain, bucket, 2),
+        Some(ep.as_str())
+    );
 
-    art.insert(bg.clone(), ArtEntry::Loaded(make_img()));
-    assert_eq!(next_art_url_in_chain(&art, &chain), None);
-    assert_eq!(loaded_art_url_in_chain(&art, &chain), Some(bg.as_str()));
+    art.insert_entry_for_test(
+        ArtKey::new(bg.clone(), bucket),
+        ArtEntry::Loaded {
+            image: make_img(),
+            bytes: 4,
+            last_used: Cell::new(2),
+        },
+    );
+    assert_eq!(next_art_url_in_chain(&art, &chain, bucket, 1), None);
+    assert_eq!(
+        loaded_art_url_in_chain(&art, &chain, bucket),
+        Some(bg.as_str())
+    );
 
-    art.remove(&bg);
-    art.insert(
-        ep.clone(),
+    art.remove_for_test(&ArtKey::new(bg.clone(), bucket));
+    art.insert_entry_for_test(
+        ArtKey::new(ep.clone(), bucket),
         ArtEntry::Failed {
             at: Instant::now(),
             retry_after: ART_NOT_FOUND_RETRY_COOLDOWN,
+            last_used: Cell::new(3),
         },
     );
-    assert_eq!(next_art_url_in_chain(&art, &chain), Some(bg.as_str()));
-    assert_eq!(loaded_art_url_in_chain(&art, &chain), None);
+    assert_eq!(
+        next_art_url_in_chain(&art, &chain, bucket, 1),
+        Some(bg.as_str())
+    );
+    assert_eq!(loaded_art_url_in_chain(&art, &chain, bucket), None);
 
-    art.insert(
-        bg.clone(),
+    art.insert_entry_for_test(
+        ArtKey::new(bg.clone(), bucket),
         ArtEntry::Failed {
             at: Instant::now(),
             retry_after: ART_RETRY_COOLDOWN,
+            last_used: Cell::new(4),
         },
     );
-    assert_eq!(next_art_url_in_chain(&art, &chain), Some(poster.as_str()));
+    assert_eq!(
+        next_art_url_in_chain(&art, &chain, bucket, 1),
+        Some(poster.as_str())
+    );
 
-    art.insert(poster.clone(), ArtEntry::Loaded(make_img()));
-    assert_eq!(next_art_url_in_chain(&art, &chain), None);
-    assert_eq!(loaded_art_url_in_chain(&art, &chain), Some(poster.as_str()));
+    art.insert_entry_for_test(
+        ArtKey::new(poster.clone(), bucket),
+        ArtEntry::Loaded {
+            image: make_img(),
+            bytes: 4,
+            last_used: Cell::new(5),
+        },
+    );
+    assert_eq!(next_art_url_in_chain(&art, &chain, bucket, 1), None);
+    assert_eq!(
+        loaded_art_url_in_chain(&art, &chain, bucket),
+        Some(poster.as_str())
+    );
 
-    art.insert(
-        ep.clone(),
+    art.insert_entry_for_test(
+        ArtKey::new(ep.clone(), bucket),
         ArtEntry::Failed {
             at: Instant::now() - Duration::from_secs(60),
             retry_after: ART_RETRY_COOLDOWN,
+            last_used: Cell::new(6),
         },
     );
-    assert_eq!(next_art_url_in_chain(&art, &chain), Some(ep.as_str()));
-    assert_eq!(loaded_art_url_in_chain(&art, &chain), Some(poster.as_str()));
+    assert_eq!(
+        next_art_url_in_chain(&art, &chain, bucket, 1),
+        Some(ep.as_str())
+    );
+    assert_eq!(
+        loaded_art_url_in_chain(&art, &chain, bucket),
+        Some(poster.as_str())
+    );
 
-    art.insert(ep.clone(), ArtEntry::Loaded(make_img()));
-    assert_eq!(next_art_url_in_chain(&art, &chain), None);
-    assert_eq!(loaded_art_url_in_chain(&art, &chain), Some(ep.as_str()));
+    art.insert_entry_for_test(
+        ArtKey::new(ep.clone(), bucket),
+        ArtEntry::Loaded {
+            image: make_img(),
+            bytes: 4,
+            last_used: Cell::new(7),
+        },
+    );
+    assert_eq!(next_art_url_in_chain(&art, &chain, bucket, 1), None);
+    assert_eq!(
+        loaded_art_url_in_chain(&art, &chain, bucket),
+        Some(ep.as_str())
+    );
+}
+
+fn encode_test_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
+    use image::{
+        ExtendedColorType, ImageEncoder,
+        codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder},
+    };
+    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+    for _ in 0..(width * height) {
+        pixels.extend_from_slice(&rgba);
+    }
+    let mut out = Vec::new();
+    PngEncoder::new_with_quality(&mut out, CompressionType::Fast, PngFilterType::NoFilter)
+        .write_image(&pixels, width, height, ExtendedColorType::Rgba8)
+        .unwrap();
+    out
+}
+
+#[test]
+fn fit_dimensions_downscales_preserving_aspect_and_never_upscales() {
+    assert_eq!(fit_dimensions(1000, 1500, 360, 540), (360, 540));
+    assert_eq!(fit_dimensions(3840, 2160, 360, 540), (360, 203));
+    assert_eq!(fit_dimensions(3840, 2160, 520, 340), (520, 293));
+    assert_eq!(fit_dimensions(3840, 2160, 1920, 1080), (1920, 1080));
+    assert_eq!(fit_dimensions(200, 300, 360, 540), (200, 300));
+    assert_eq!(fit_dimensions(10000, 10, 360, 540), (360, 1));
+    assert_eq!(fit_dimensions(0, 100, 360, 540), (0, 100));
+}
+
+#[test]
+fn decode_and_downscale_reduces_4k_and_preserves_bgra_colors_through_disk_roundtrip() {
+    use gpui::SvgRenderer;
+    use std::sync::Arc;
+
+    let svg = SvgRenderer::new(Arc::new(()));
+    let raw_png = encode_test_png(1000, 1500, [0x12, 0x34, 0x56, 0xFF]);
+    let (img, disk_bytes) =
+        decode_and_downscale_bytes(raw_png, ArtBucket::Poster, &svg).expect("decode poster");
+    let size = img.size(0);
+    assert_eq!((i32::from(size.width), i32::from(size.height)), (360, 540));
+    assert_eq!(render_image_bytes(&img), 360 * 540 * 4);
+    let px = &img.as_bytes(0).unwrap()[0..4];
+    assert_eq!(px, &[0x56, 0x34, 0x12, 0xFF]);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let disk = ArtDiskCache::new(tmp.path().to_path_buf(), 8 * 1024 * 1024);
+    let key = ArtKey::new("https://cdn.example.test/poster.png", ArtBucket::Poster);
+    let encoded = disk_bytes.expect("encoded disk bytes");
+    assert!(disk.store_bytes(&key, &encoded));
+
+    let reloaded = disk
+        .load_decoded(&key, &svg)
+        .expect("reload from disk cache");
+    let reloaded_size = reloaded.size(0);
+    assert_eq!(
+        (
+            i32::from(reloaded_size.width),
+            i32::from(reloaded_size.height)
+        ),
+        (360, 540)
+    );
+    let reloaded_px = &reloaded.as_bytes(0).unwrap()[0..4];
+    assert_eq!(reloaded_px, &[0x56, 0x34, 0x12, 0xFF]);
+}
+
+#[test]
+fn art_cache_byte_budget_lru_protects_recently_used_visible_entries() {
+    use gpui::RenderImage;
+    use std::sync::Arc;
+
+    let make_sized = |w: u32, h: u32| {
+        Arc::new(RenderImage::new([image::Frame::new(
+            image::RgbaImage::new(w, h),
+        )]))
+    };
+
+    let mut cache = ArtCache::new(100 * 100 * 4 * 2, 10);
+    let mut stale = Vec::new();
+    let k1 = ArtKey::new("https://cdn.example.test/1.png", ArtBucket::Poster);
+    let k2 = ArtKey::new("https://cdn.example.test/2.png", ArtBucket::Poster);
+    let k3 = ArtKey::new("https://cdn.example.test/3.png", ArtBucket::Poster);
+
+    cache.insert_result(k1.clone(), ArtFetchResult::Loaded(make_sized(100, 100)), &mut stale);
+    cache.insert_result(k2.clone(), ArtFetchResult::Loaded(make_sized(100, 100)), &mut stale);
+    assert!(stale.is_empty());
+    assert_eq!(cache.loaded_bytes(), 100 * 100 * 4 * 2);
+
+    assert!(cache.get_loaded(&k1.url, ArtBucket::Poster).is_some());
+
+    cache.insert_result(k3.clone(), ArtFetchResult::Loaded(make_sized(100, 100)), &mut stale);
+    assert_eq!(stale.len(), 1);
+    assert!(cache.loaded_bytes() <= 100 * 100 * 4 * 2);
+    assert!(cache.get_loaded(&k1.url, ArtBucket::Poster).is_some());
+    assert!(cache.get_loaded(&k3.url, ArtBucket::Poster).is_some());
+    assert!(cache.get_loaded(&k2.url, ArtBucket::Poster).is_none());
+
+    cache.clear(&mut stale);
+    assert_eq!(cache.loaded_bytes(), 0);
+    assert!(cache.is_empty());
+    assert_eq!(stale.len(), 3);
+}
+
+#[test]
+fn art_disk_cache_handles_hit_miss_corruption_buckets_and_lru_cap() {
+    use gpui::SvgRenderer;
+    use std::fs;
+    use std::sync::Arc;
+    use std::time::{Duration, SystemTime};
+
+    let svg = SvgRenderer::new(Arc::new(()));
+    let tmp = tempfile::tempdir().unwrap();
+    let png = encode_test_png(32, 32, [0xAA, 0xBB, 0xCC, 0xFF]);
+    let cap = (png.len() as u64) * 2 + 16;
+    let disk = ArtDiskCache::new(tmp.path().to_path_buf(), cap);
+
+    let k1 = ArtKey::new("https://cdn.example.test/a.png", ArtBucket::Poster);
+    let k1_hero = ArtKey::new("https://cdn.example.test/a.png", ArtBucket::Hero);
+    let k2 = ArtKey::new("https://cdn.example.test/b.png", ArtBucket::Poster);
+    let k3 = ArtKey::new("https://cdn.example.test/c.png", ArtBucket::Poster);
+
+    assert!(disk.load_decoded(&k1, &svg).is_none());
+    assert_ne!(disk.key_path(&k1), disk.key_path(&k1_hero));
+
+    assert!(disk.store_bytes(&k1, &png));
+    assert!(disk.store_bytes(&k2, &png));
+    assert!(disk.load_decoded(&k1, &svg).is_some());
+    assert!(!fs::read_dir(tmp.path())
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with(".tmp-")));
+
+    let corrupt_path = disk.key_path(&k1_hero);
+    fs::write(&corrupt_path, b"not-a-valid-image").unwrap();
+    assert!(disk.load_decoded(&k1_hero, &svg).is_none());
+    assert!(!corrupt_path.exists());
+
+    let old_time = SystemTime::now() - Duration::from_secs(120);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(disk.key_path(&k2))
+        .unwrap()
+        .set_modified(old_time)
+        .unwrap();
+    let newer_time = SystemTime::now() - Duration::from_secs(30);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(disk.key_path(&k1))
+        .unwrap()
+        .set_modified(newer_time)
+        .unwrap();
+
+    assert!(disk.store_bytes(&k3, &png));
+    disk.prune_if_needed();
+    assert!(!disk.key_path(&k2).exists());
+    assert!(disk.key_path(&k3).exists());
+
+    let invalid_file = tmp.path().join("not-a-dir");
+    fs::write(&invalid_file, b"x").unwrap();
+    let broken_disk = ArtDiskCache::new(invalid_file, cap);
+    assert!(!broken_disk.store_bytes(&k1, &png));
+    assert!(broken_disk.load_decoded(&k1, &svg).is_none());
+}
+
+#[test]
+fn art_queue_enforces_per_host_cap_distinct_ports_and_generation_cancel() {
+    let queue = ArtQueue::new(64);
+    assert_ne!(
+        art_host_key("http://127.0.0.1:10001/a.png"),
+        art_host_key("http://127.0.0.1:10002/a.png")
+    );
+
+    for i in 0..8 {
+        assert!(queue.enqueue(
+            ArtKey::new(format!("http://127.0.0.1:10001/hung-{i}.png"), ArtBucket::Poster),
+            0,
+        ));
+    }
+    for i in 0..5 {
+        assert!(queue.enqueue(
+            ArtKey::new(format!("http://127.0.0.1:10002/ok-{i}.png"), ArtBucket::Poster),
+            0,
+        ));
+    }
+
+    let mut popped_hung = 0usize;
+    let mut popped_ok = 0usize;
+    for _ in 0..8 {
+        let req = queue.try_pop_now().expect("pop worker slot");
+        if req.host == "127.0.0.1:10001" {
+            popped_hung += 1;
+        } else if req.host == "127.0.0.1:10002" {
+            popped_ok += 1;
+        }
+    }
+    assert_eq!(popped_hung, 4);
+    assert_eq!(popped_ok, 4);
+
+    assert!(queue.try_pop_now().is_none());
+
+    queue.finish_request("127.0.0.1:10002", true);
+    let next_ok = queue.try_pop_now().expect("healthy host advances");
+    assert_eq!(next_ok.host, "127.0.0.1:10002");
+
+    queue.set_generation(1);
+    assert!(queue.try_pop_now().is_none());
+    assert!(!queue.enqueue(
+        ArtKey::new("http://127.0.0.1:10002/stale.png", ArtBucket::Poster),
+        0,
+    ));
+    assert!(queue.enqueue(
+        ArtKey::new("http://127.0.0.1:10002/fresh.png", ArtBucket::Poster),
+        1,
+    ));
+    let fresh = queue.try_pop_now().expect("fresh generation request");
+    assert_eq!(fresh.generation, 1);
+}
+
+#[test]
+fn virtual_grid_zero_thrash_invariant_keeps_visible_window_within_art_budget() {
+    use crate::ui::{GridLayout, VirtualGridSlice};
+
+    let layout_1080 = GridLayout::compute(1280.0 - 56.0, 162.0, 16.0, 2, 24, 110.0);
+    let card_h = layout_1080.card_width * 1.464 + 8.0 + 38.0;
+    let slice = VirtualGridSlice::compute(601, layout_1080.cols, card_h, 16.0, 0.0, 744.0, 2);
+    let requested = slice.end_index - slice.start_index;
+    let max_poster_bytes = 360 * 540 * 4;
+    let budget_posters = ART_CACHE_MAX_BYTES / max_poster_bytes;
+    assert!(requested > 0 && requested < 60);
+    assert!(
+        requested < budget_posters,
+        "visible window ({requested}) must fit within poster cache budget ({budget_posters})"
+    );
 }
 
 #[test]

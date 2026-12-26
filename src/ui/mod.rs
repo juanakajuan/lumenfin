@@ -44,6 +44,146 @@ impl GridLayout {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VirtualGridSlice {
+    pub start_row: usize,
+    pub end_row: usize,
+    pub start_index: usize,
+    pub end_index: usize,
+    pub top_spacer: f32,
+    pub bottom_spacer: f32,
+}
+
+impl VirtualGridSlice {
+    pub fn compute(
+        total_items: usize,
+        cols: usize,
+        row_card_height: f32,
+        row_gap: f32,
+        scroll_y_logical: f32,
+        viewport_h_logical: f32,
+        overscan_rows: usize,
+    ) -> Self {
+        if total_items == 0 || cols == 0 {
+            return Self {
+                start_row: 0,
+                end_row: 0,
+                start_index: 0,
+                end_index: 0,
+                top_spacer: 0.0,
+                bottom_spacer: 0.0,
+            };
+        }
+        let total_rows = total_items.div_ceil(cols);
+        let stride = (row_card_height + row_gap).max(1.0);
+        let total_h = (total_rows as f32) * row_card_height
+            + (total_rows.saturating_sub(1) as f32) * row_gap;
+        let vp_h = viewport_h_logical.max(stride);
+        let max_scroll = (total_h - vp_h).max(0.0);
+        let clamped_scroll = scroll_y_logical.clamp(0.0, max_scroll);
+        let first_visible = (clamped_scroll / stride).floor().max(0.0) as usize;
+        let last_visible_excl = ((clamped_scroll + vp_h) / stride).ceil().max(1.0) as usize;
+        let start_row = first_visible.saturating_sub(overscan_rows).min(total_rows);
+        let end_row = last_visible_excl
+            .saturating_add(overscan_rows)
+            .min(total_rows);
+        let start_index = (start_row * cols).min(total_items);
+        let end_index = (end_row * cols).min(total_items);
+        let top_spacer = (start_row as f32) * stride;
+        let bottom_spacer = (total_rows.saturating_sub(end_row) as f32) * stride;
+        Self {
+            start_row,
+            end_row,
+            start_index,
+            end_index,
+            top_spacer,
+            bottom_spacer,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VirtualListSlice {
+    pub start_index: usize,
+    pub end_index: usize,
+    pub top_spacer: f32,
+    pub bottom_spacer: f32,
+    pub total_height: f32,
+}
+
+impl VirtualListSlice {
+    pub fn compute(
+        total_items: usize,
+        section_top: f32,
+        item_height: f32,
+        item_gap: f32,
+        scroll_y_logical: f32,
+        viewport_h_logical: f32,
+        overscan_items: usize,
+    ) -> Self {
+        if total_items == 0 {
+            return Self {
+                start_index: 0,
+                end_index: 0,
+                top_spacer: 0.0,
+                bottom_spacer: 0.0,
+                total_height: 0.0,
+            };
+        }
+        let stride = (item_height + item_gap).max(1.0);
+        let total_height = (total_items as f32) * item_height
+            + (total_items.saturating_sub(1) as f32) * item_gap;
+        let overscan_px = (overscan_items as f32) * stride;
+        let vis_top = scroll_y_logical - overscan_px - section_top;
+        let vis_bot = scroll_y_logical + viewport_h_logical + overscan_px - section_top;
+        if vis_bot <= 0.0 || vis_top >= total_height {
+            return Self {
+                start_index: 0,
+                end_index: 0,
+                top_spacer: total_height,
+                bottom_spacer: 0.0,
+                total_height,
+            };
+        }
+        let start_index = (vis_top.max(0.0) / stride).floor() as usize;
+        let start_index = start_index.min(total_items);
+        let end_index = ((vis_bot.max(0.0) / stride).ceil() as usize).min(total_items);
+        let top_spacer = (start_index as f32) * stride;
+        let bottom_spacer = (total_items.saturating_sub(end_index) as f32) * stride;
+        Self {
+            start_index,
+            end_index,
+            top_spacer,
+            bottom_spacer,
+            total_height,
+        }
+    }
+}
+
+pub fn scroll_viewport_y(handle: &ScrollHandle, scale: f32, fallback_height: f32) -> (f32, f32) {
+    let scale = scale.max(0.5);
+    let scroll_y = (-f32::from(handle.offset().y)).max(0.0) / scale;
+    let bounds_h = f32::from(handle.bounds().size.height);
+    let viewport_h = if bounds_h > 1.0 {
+        bounds_h / scale
+    } else {
+        fallback_height.max(320.0)
+    };
+    (scroll_y, viewport_h)
+}
+
+pub fn scroll_viewport_x(handle: &ScrollHandle, scale: f32, fallback_width: f32) -> (f32, f32) {
+    let scale = scale.max(0.5);
+    let scroll_x = (-f32::from(handle.offset().x)).max(0.0) / scale;
+    let bounds_w = f32::from(handle.bounds().size.width);
+    let viewport_w = if bounds_w > 1.0 {
+        bounds_w / scale
+    } else {
+        fallback_width.max(320.0)
+    };
+    (scroll_x, viewport_w)
+}
+
 fn bleeds_under_top_nav(page: Page, show_spotlight: bool) -> bool {
     page == Page::Details || (page == Page::Board && show_spotlight)
 }
@@ -161,14 +301,14 @@ impl Render for Session {
                 hero_width,
                 cx,
             ),
-            Page::Discover => self.render_discover(discover_grid, cx),
+            Page::Discover => self.render_discover(discover_grid, content_height, cx),
             Page::WatchStats => self.render_watch_stats(content_width, cx),
-            Page::Library => self.render_library(false, library_grid, cx),
-            Page::ContinueWatching => self.render_library(true, library_cw, cx),
+            Page::Library => self.render_library(false, library_grid, content_height, cx),
+            Page::ContinueWatching => self.render_library(true, library_cw, content_height, cx),
             Page::Calendar => self.render_calendar(content_width, content_height, cx),
             Page::Addons => self.render_addons(cx),
             Page::Settings => self.render_settings(cx),
-            Page::Search => self.render_search(board_grid, cx),
+            Page::Search => self.render_search(board_grid, content_height, cx),
             Page::Details => self.render_details(cx),
             Page::Downloads => self.render_downloads(cx),
             Page::UserProfiles => self.render_user_profiles(cx),
@@ -441,7 +581,51 @@ impl Render for Session {
 
 #[cfg(test)]
 mod tests {
-    use super::GridLayout;
+    use super::{GridLayout, VirtualGridSlice, VirtualListSlice};
+
+    #[test]
+    fn virtual_grid_slice_bounds_items_and_preserves_total_height() {
+        let empty = VirtualGridSlice::compute(0, 7, 280.0, 16.0, 0.0, 700.0, 2);
+        assert_eq!(empty.start_index, 0);
+        assert_eq!(empty.end_index, 0);
+
+        let top = VirtualGridSlice::compute(601, 7, 280.0, 16.0, 0.0, 700.0, 2);
+        assert_eq!(top.start_row, 0);
+        assert_eq!(top.end_row, 5);
+        assert_eq!(top.start_index, 0);
+        assert_eq!(top.end_index, 35);
+        assert_eq!(top.top_spacer, 0.0);
+        let total_rows = 601usize.div_ceil(7);
+        let expected_total_h =
+            (total_rows as f32) * 280.0 + ((total_rows - 1) as f32) * 16.0;
+        let vis_rows = top.end_row - top.start_row;
+        let vis_h = (vis_rows as f32) * 280.0 + ((vis_rows - 1) as f32) * 16.0;
+        assert!((top.top_spacer + vis_h + top.bottom_spacer - expected_total_h).abs() < 0.01);
+
+        let mid = VirtualGridSlice::compute(601, 7, 280.0, 16.0, 6000.0, 700.0, 2);
+        assert!(mid.start_row > 10);
+        assert!(mid.end_row < total_rows);
+        let mid_vis = mid.end_row - mid.start_row;
+        let mid_vis_h = (mid_vis as f32) * 280.0 + ((mid_vis - 1) as f32) * 16.0;
+        assert!((mid.top_spacer + mid_vis_h + mid.bottom_spacer - expected_total_h).abs() < 0.01);
+
+        let clamped = VirtualGridSlice::compute(10, 7, 280.0, 16.0, 50000.0, 700.0, 2);
+        assert_eq!(clamped.start_index, 0);
+        assert_eq!(clamped.end_index, 10);
+    }
+
+    #[test]
+    fn virtual_list_slice_skips_offscreen_sections_and_preserves_height() {
+        let offscreen = VirtualListSlice::compute(300, 5000.0, 78.0, 10.0, 0.0, 600.0, 4);
+        assert_eq!(offscreen.start_index, 0);
+        assert_eq!(offscreen.end_index, 0);
+        assert!((offscreen.top_spacer - offscreen.total_height).abs() < 0.01);
+
+        let visible = VirtualListSlice::compute(300, 0.0, 78.0, 10.0, 0.0, 600.0, 4);
+        assert_eq!(visible.start_index, 0);
+        assert!(visible.end_index <= 15);
+        assert!(visible.bottom_spacer > 0.0);
+    }
 
     #[test]
     fn grid_layout_fills_available_width_without_right_gap_or_overflow() {
