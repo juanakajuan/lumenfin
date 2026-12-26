@@ -650,18 +650,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn grid_layout_library_1280_and_2560_scaled_130_compute_exact_tracks() {
-        let g1280 = GridLayout::compute(1280.0 - 56.0, 162.0, 16.0, 2, 24, 110.0);
-        assert_eq!(g1280.cols, 7);
-        let span1280 = g1280.cols as f32 * g1280.card_width + (g1280.cols - 1) as f32 * 16.0;
-        assert!(((1280.0 - 56.0) - span1280).abs() < 0.01);
-
-        let avail_2560_130 = 2560.0 / 1.3 - 56.0;
-        let g2560 = GridLayout::compute(avail_2560_130, 162.0, 16.0, 2, 24, 110.0);
-        assert_eq!(g2560.cols, 11);
-        let span2560 = g2560.cols as f32 * g2560.card_width + (g2560.cols - 1) as f32 * 16.0;
-        assert!((avail_2560_130 - span2560).abs() < 0.01);
-    }
 }

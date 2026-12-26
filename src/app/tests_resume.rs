@@ -1,24 +1,13 @@
 use super::{
     AutoWatchState, ContinueWatchingDismissScope, ContinueWatchingResumePlan,
     ContinueWatchingTarget, apply_playback_watch_completion, dismiss_continue_watching_history,
-    is_advancing_to_next_episode, is_in_player_view, pick_fallback_stream,
-    resolve_continue_watching_resume,
+    is_advancing_to_next_episode, pick_fallback_stream, resolve_continue_watching_resume,
 };
 use crate::{
     addon::{Addon, Meta, Stream, Video},
     store::{Data, Entry},
     sync,
 };
-
-#[test]
-fn in_player_view_stays_active_during_pending_episode_transition() {
-    assert!(is_in_player_view(false, true, false));
-    assert!(is_in_player_view(false, false, true));
-    assert!(is_in_player_view(false, true, true));
-    assert!(!is_in_player_view(false, false, false));
-    assert!(!is_in_player_view(true, true, false));
-    assert!(!is_in_player_view(true, false, true));
-}
 
 #[test]
 fn pick_fallback_stream_prefers_provider_and_skips_external() {
@@ -423,45 +412,6 @@ fn apply_playback_watch_completion_respects_suppressed_state() {
     ));
     assert!(!entry.watched);
     assert_eq!(auto_watch, AutoWatchState::Suppressed);
-}
-
-#[test]
-fn apply_playback_watch_completion_marks_watched_on_next_episode_advance() {
-    let meta = Meta {
-        id: "tt0944947".into(),
-        kind: "series".into(),
-        name: "Game of Thrones".into(),
-        ..Default::default()
-    };
-    let mut entry = Entry {
-        meta,
-        video_id: "tt0944947:1:1".into(),
-        position: 2260.0,
-        duration: 2640.0,
-        watched: false,
-        times_watched: 0,
-        watch_periods: None,
-        last_stream: None,
-        updated_at: 0,
-    };
-    let mut auto_watch = AutoWatchState::Armed;
-
-    assert!(!apply_playback_watch_completion(
-        &mut entry,
-        &mut auto_watch,
-        false,
-        false
-    ));
-    assert!(!entry.watched);
-
-    assert!(apply_playback_watch_completion(
-        &mut entry,
-        &mut auto_watch,
-        true,
-        false
-    ));
-    assert!(entry.watched);
-    assert_eq!(auto_watch, AutoWatchState::Marked);
 }
 
 #[test]

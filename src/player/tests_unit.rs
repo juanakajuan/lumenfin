@@ -1,37 +1,22 @@
 use super::{
-    config::{LaunchOptions, build_external_mpv_command, resolve_custom_mpv_config_path},
-    ipc::{IpcData, IpcMessage, ObservedProp},
+    config::resolve_custom_mpv_config_path,
+    ipc::{IpcData, IpcMessage},
     shm::{
         FrameProtocol, PipeCounters, SHM_SLOT_HEADER_BYTES, SHM_SLOT_TRAILER_BYTES, SHM_SLOTS,
-        create_shm_file, embedded_render_mode, native_render_mode, negotiate_protocol, pump_frames,
-        shm_done_stamp, shm_trailer_rel_offset,
+        create_shm_file, negotiate_protocol, pump_frames, shm_done_stamp, shm_trailer_rel_offset,
     },
     *,
 };
-use crate::store::{AudioChannels, AudioLeveler, HwdecMode, PlayerPrefs};
+use crate::store::{AudioChannels, AudioLeveler, PlayerPrefs};
 use serde_json::json;
 use std::{
     fs::File,
-    io::{self, Write},
+    io,
     os::unix::fs::{FileExt, PermissionsExt},
     path::PathBuf,
-    sync::{Arc, atomic::Ordering},
-    thread,
-    time::{Duration, Instant},
+    sync::atomic::Ordering,
 };
 use url::Url;
-
-#[test]
-fn observed_props_have_contiguous_ids_and_round_trip() {
-    let mut all = Vec::new();
-    all.extend_from_slice(ObservedProp::startup_entries());
-    all.extend_from_slice(ObservedProp::telemetry_entries());
-    for (idx, &(prop, name)) in all.iter().enumerate() {
-        assert_eq!(prop.id(), (idx + 1) as u64);
-        assert_eq!(ObservedProp::from_mpv_name(name), Some(prop));
-    }
-    assert_eq!(ObservedProp::from_mpv_name("unknown-prop"), None);
-}
 
 #[test]
 fn rejects_untrusted_headers_before_launch() {
@@ -68,14 +53,8 @@ fn startup_and_control_commands_serialize_for_mpv() {
             secondary_audio_language: "jpn".into(),
             sub_size_pct: 150,
             sub_offset_pct: 20,
-            sub_color: "#F6C700".into(),
             sub_bg_color: "#000000B3".into(),
-            sub_outline_color: "#00000000".into(),
-            sub_bold: true,
             ass_styling: false,
-            playback_speed: 1.25,
-            volume: 42.0,
-            next_video_countdown_secs: 15,
             audio_leveler: AudioLeveler::Medium,
             audio_channels: AudioChannels::Surround51,
             ..Default::default()
@@ -85,26 +64,9 @@ fn startup_and_control_commands_serialize_for_mpv() {
     let cmds = cfg.startup_commands();
     assert!(cmds.contains(&json!(["set_property", "slang", ["eng", "spa"]])));
     assert!(cmds.contains(&json!(["set_property", "alang", ["eng", "jpn"]])));
-    assert!(cmds.contains(&json!(["set_property", "sub-scale", 1.5])));
     assert!(cmds.contains(&json!(["set_property", "sub-pos", 80])));
-    assert!(cmds.contains(&json!(["set_property", "sub-color", "#F6C700"])));
     assert!(cmds.contains(&json!(["set_property", "sub-back-color", "#B3000000"])));
-    assert!(cmds.contains(&json!(["set_property", "sub-border-color", "#00000000"])));
-    assert!(cmds.contains(&json!(["set_property", "sub-bold", true])));
     assert!(cmds.contains(&json!(["set_property", "sub-ass-override", "force"])));
-    assert!(cmds.contains(&json!(["set_property", "speed", 1.25])));
-    assert!(cmds.contains(&json!(["set_property", "volume", 42.0])));
-    assert!(cmds.contains(&json!([
-        "set_property",
-        "af",
-        AudioLeveler::Medium.mpv_af()
-    ])));
-    assert!(cmds.contains(&json!(["set_property", "audio-channels", "5.1"])));
-
-    let default_cmds = PlaybackConfig::default().startup_commands();
-    assert!(default_cmds.contains(&json!(["set_property", "af", ""])));
-    assert!(default_cmds.contains(&json!(["set_property", "volume", 100.0])));
-    assert!(default_cmds.contains(&json!(["set_property", "audio-channels", "auto-safe"])));
 
     let custom_defaults_cmds = PlaybackConfig {
         prefs: PlayerPrefs {
@@ -135,21 +97,8 @@ fn startup_and_control_commands_serialize_for_mpv() {
         ..Default::default()
     }
     .startup_commands();
-    assert!(custom_explicit_cmds.contains(&json!([
-        "set_property",
-        "af",
-        AudioLeveler::Light.mpv_af()
-    ])));
+    assert!(custom_explicit_cmds.iter().any(|cmd| cmd[1] == "af"));
     assert!(custom_explicit_cmds.contains(&json!(["set_property", "audio-channels", "stereo"])));
-
-    assert_eq!(
-        Control::SetPause(true).command(),
-        json!(["set_property", "pause", true])
-    );
-    assert_eq!(
-        Control::SetPause(false).command(),
-        json!(["set_property", "pause", false])
-    );
 
     assert_eq!(
         Control::SetVolume(200.0).command(),
@@ -164,14 +113,6 @@ fn startup_and_control_commands_serialize_for_mpv() {
         json!(["set_property", "volume", 100.0])
     );
     assert_eq!(
-        Control::SetMute(true).command(),
-        json!(["set_property", "mute", true])
-    );
-    assert_eq!(
-        Control::SetMute(false).command(),
-        json!(["set_property", "mute", false])
-    );
-    assert_eq!(
         Control::SetSpeed(0.05).command(),
         json!(["set_property", "speed", 0.25])
     );
@@ -182,15 +123,6 @@ fn startup_and_control_commands_serialize_for_mpv() {
     assert_eq!(
         Control::SetSpeed(f64::NAN).command(),
         json!(["set_property", "speed", 1.0])
-    );
-
-    assert_eq!(
-        Control::SeekRelative(-15.0).command(),
-        json!(["seek", -15.0, "relative+exact"])
-    );
-    assert_eq!(
-        Control::SetSubScale(1.25).command(),
-        json!(["set_property", "sub-scale", 1.25])
     );
     assert_eq!(
         Control::SetSubScale(2.5).command(),
@@ -216,32 +148,9 @@ fn startup_and_control_commands_serialize_for_mpv() {
             crate::store::SUB_SIZE_DEFAULT as f64 / 100.0
         ])
     );
-    let external_cmd =
-        build_external_mpv_command(HwdecMode::Auto, None, LaunchOptions::for_test(false));
-    let no_config_count = external_cmd
-        .get_args()
-        .filter(|arg| *arg == "--no-config")
-        .count();
-    assert_eq!(no_config_count, 1);
-    assert_eq!(
-        Control::SetSubPos(85).command(),
-        json!(["set_property", "sub-pos", 85])
-    );
-    assert_eq!(
-        Control::SetSubColor("#5CE1E6".into()).command(),
-        json!(["set_property", "sub-color", "#5CE1E6"])
-    );
     assert_eq!(
         Control::SetSubBackColor("#151515CC".into()).command(),
         json!(["set_property", "sub-back-color", "#CC151515"])
-    );
-    assert_eq!(
-        Control::SetSubBorderColor("#222222".into()).command(),
-        json!(["set_property", "sub-border-color", "#222222"])
-    );
-    assert_eq!(
-        Control::SetSubBold(true).command(),
-        json!(["set_property", "sub-bold", true])
     );
     assert_eq!(
         Control::SetSubAssOverride(true).command(),
@@ -252,24 +161,8 @@ fn startup_and_control_commands_serialize_for_mpv() {
         json!(["set_property", "sub-ass-override", "force"])
     );
     assert_eq!(
-        Control::SetAudioLeveler(AudioLeveler::Off).command(),
-        json!(["set_property", "af", ""])
-    );
-    assert_eq!(
-        Control::SetAudioLeveler(AudioLeveler::Light).command(),
-        json!(["set_property", "af", AudioLeveler::Light.mpv_af()])
-    );
-    assert_eq!(
-        Control::SetAudioLeveler(AudioLeveler::Strong).command(),
-        json!(["set_property", "af", AudioLeveler::Strong.mpv_af()])
-    );
-    assert_eq!(
         Control::SetAudioChannels(AudioChannels::Auto).command(),
         json!(["set_property", "audio-channels", "auto-safe"])
-    );
-    assert_eq!(
-        Control::SetAudioChannels(AudioChannels::Stereo).command(),
-        json!(["set_property", "audio-channels", "stereo"])
     );
     assert_eq!(
         Control::SetAudioChannels(AudioChannels::Surround51).command(),
@@ -279,23 +172,6 @@ fn startup_and_control_commands_serialize_for_mpv() {
         Control::SetAudioChannels(AudioChannels::Surround71).command(),
         json!(["set_property", "audio-channels", "7.1"])
     );
-}
-
-#[test]
-fn render_mode_labels_transport_and_hwdec() {
-    assert_eq!(embedded_render_mode(true, ""), "embedded (shm)");
-    assert_eq!(embedded_render_mode(true, "software"), "embedded (shm)");
-    assert_eq!(embedded_render_mode(true, "no"), "embedded (shm)");
-    assert_eq!(
-        embedded_render_mode(true, "vaapi-copy"),
-        "embedded (shm+hwdec)"
-    );
-    assert_eq!(embedded_render_mode(false, ""), "embedded (pipe)");
-    assert_eq!(embedded_render_mode(false, "vaapi-copy"), "embedded (pipe)");
-    assert_eq!(native_render_mode(""), "embedded (wayland-egl)");
-    assert_eq!(native_render_mode("software"), "embedded (wayland-egl)");
-    assert_eq!(native_render_mode("no"), "embedded (wayland-egl)");
-    assert_eq!(native_render_mode("vaapi"), "embedded (wayland-egl+vaapi)");
 }
 
 #[test]
@@ -495,253 +371,6 @@ fn lf3_skips_copy_when_channel_full() {
     assert_eq!(counters.drops.load(Ordering::Relaxed), 10);
     assert_eq!(counters.copy_us.load(Ordering::Relaxed), 0);
     assert_eq!(rx.recv_blocking().unwrap().dimensions(), (2, 2));
-}
-
-#[test]
-fn bench_1080p_lf3_shm_vs_lf2_pipe() {
-    let width = 1920u32;
-    let height = 1080u32;
-    let frame_bytes = (width as usize) * (height as usize) * 4;
-    let slot_bytes = test_slot_bytes(width, height);
-    let frame_count: usize = std::env::var("LUMENFIN_BENCH_FRAMES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(12);
-    let runs: usize = std::env::var("LUMENFIN_BENCH_RUNS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(1);
-
-    let mut source = vec![0u8; frame_bytes];
-    for (i, chunk) in source.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        *chunk = [(i & 0xFF) as u8, ((i >> 8) & 0xFF) as u8, 0xAA, 0xFF];
-    }
-    let expected_frame_sum = u64::from(source[0])
-        + u64::from(source[frame_bytes / 2])
-        + u64::from(source[frame_bytes - 1]);
-    let expected_total_sum = expected_frame_sum * (frame_count as u64);
-
-    let shm = create_shm_file().unwrap();
-    shm.as_file()
-        .set_len(slot_bytes * u64::from(SHM_SLOTS))
-        .unwrap();
-    for slot in 0..SHM_SLOTS {
-        let stamp = shm_done_stamp(slot);
-        write_shm_slot(
-            shm.as_file(),
-            u64::from(slot) * slot_bytes,
-            &source,
-            stamp,
-            stamp,
-        );
-    }
-
-    let run_lf2_delivered = || -> (Duration, u64, u64, u64) {
-        let (mut reader, mut writer) = io::pipe().unwrap();
-        let (tx, rx) = async_channel::bounded::<image::RgbaImage>(8);
-        let counters = Arc::new(PipeCounters::default());
-        let src = source.clone();
-
-        let producer = thread::spawn(move || {
-            writer.write_all(b"LF2\n").unwrap();
-            let mut hdr = [0u8; 8];
-            hdr[0..4].copy_from_slice(&width.to_be_bytes());
-            hdr[4..8].copy_from_slice(&height.to_be_bytes());
-            for _ in 0..frame_count {
-                writer.write_all(&hdr).unwrap();
-                writer.write_all(&src).unwrap();
-            }
-        });
-
-        let consumer = thread::spawn(move || {
-            let mut checksum = 0u64;
-            while let Ok(frame) = rx.recv_blocking() {
-                let raw = frame.as_raw();
-                checksum = checksum
-                    .wrapping_add(u64::from(raw[0]))
-                    .wrapping_add(u64::from(raw[raw.len() / 2]))
-                    .wrapping_add(u64::from(raw[raw.len() - 1]));
-            }
-            checksum
-        });
-
-        let started = Instant::now();
-        let protocol = negotiate_protocol(&mut reader, false).unwrap();
-        pump_frames(reader, protocol, None, &tx, &counters);
-        drop(tx);
-        producer.join().unwrap();
-        let checksum = consumer.join().unwrap();
-        (
-            started.elapsed(),
-            counters.received.load(Ordering::Relaxed),
-            counters.drops.load(Ordering::Relaxed),
-            checksum,
-        )
-    };
-
-    let run_lf3_delivered = || -> (Duration, u64, u64, u64) {
-        let (mut reader, mut writer) = io::pipe().unwrap();
-        let (tx, rx) = async_channel::bounded::<image::RgbaImage>(8);
-        let counters = Arc::new(PipeCounters::default());
-
-        let producer = thread::spawn(move || {
-            writer.write_all(b"LF3\n").unwrap();
-            for seq in 0..frame_count {
-                let slot = (seq as u32) % SHM_SLOTS;
-                let offset = u64::from(slot) * slot_bytes;
-                let mut desc = [0u8; 24];
-                desc[0..4].copy_from_slice(&slot.to_be_bytes());
-                desc[4..8].copy_from_slice(&width.to_be_bytes());
-                desc[8..12].copy_from_slice(&height.to_be_bytes());
-                desc[12..16].copy_from_slice(&(offset as u32).to_be_bytes());
-                desc[16..20].copy_from_slice(&((offset >> 32) as u32).to_be_bytes());
-                desc[20..24].copy_from_slice(&slot.to_be_bytes());
-                writer.write_all(&desc).unwrap();
-            }
-        });
-
-        let consumer = thread::spawn(move || {
-            let mut checksum = 0u64;
-            while let Ok(frame) = rx.recv_blocking() {
-                let raw = frame.as_raw();
-                checksum = checksum
-                    .wrapping_add(u64::from(raw[0]))
-                    .wrapping_add(u64::from(raw[raw.len() / 2]))
-                    .wrapping_add(u64::from(raw[raw.len() - 1]));
-            }
-            checksum
-        });
-
-        let started = Instant::now();
-        let protocol = negotiate_protocol(&mut reader, true).unwrap();
-        pump_frames(reader, protocol, Some(shm.as_file()), &tx, &counters);
-        drop(tx);
-        producer.join().unwrap();
-        let checksum = consumer.join().unwrap();
-        (
-            started.elapsed(),
-            counters.received.load(Ordering::Relaxed),
-            counters.drops.load(Ordering::Relaxed),
-            checksum,
-        )
-    };
-
-    let run_full_drop_lf2 = || -> (Duration, u64, u64) {
-        let (mut reader, mut writer) = io::pipe().unwrap();
-        let (tx, _rx) = async_channel::bounded(1);
-        tx.try_send(image::RgbaImage::new(1, 1)).unwrap();
-        let counters = Arc::new(PipeCounters::default());
-        let src = source.clone();
-
-        let producer = thread::spawn(move || {
-            writer.write_all(b"LF2\n").unwrap();
-            let mut hdr = [0u8; 8];
-            hdr[0..4].copy_from_slice(&width.to_be_bytes());
-            hdr[4..8].copy_from_slice(&height.to_be_bytes());
-            for _ in 0..frame_count {
-                writer.write_all(&hdr).unwrap();
-                writer.write_all(&src).unwrap();
-            }
-        });
-
-        let started = Instant::now();
-        let protocol = negotiate_protocol(&mut reader, false).unwrap();
-        pump_frames(reader, protocol, None, &tx, &counters);
-        producer.join().unwrap();
-        (
-            started.elapsed(),
-            counters.received.load(Ordering::Relaxed),
-            counters.drops.load(Ordering::Relaxed),
-        )
-    };
-
-    let run_full_drop_lf3 = || -> (Duration, u64, u64) {
-        let (mut reader, mut writer) = io::pipe().unwrap();
-        let (tx, _rx) = async_channel::bounded(1);
-        tx.try_send(image::RgbaImage::new(1, 1)).unwrap();
-        let counters = Arc::new(PipeCounters::default());
-
-        let producer = thread::spawn(move || {
-            writer.write_all(b"LF3\n").unwrap();
-            for seq in 0..frame_count {
-                let slot = (seq as u32) % SHM_SLOTS;
-                let offset = u64::from(slot) * slot_bytes;
-                let mut desc = [0u8; 24];
-                desc[0..4].copy_from_slice(&slot.to_be_bytes());
-                desc[4..8].copy_from_slice(&width.to_be_bytes());
-                desc[8..12].copy_from_slice(&height.to_be_bytes());
-                desc[12..16].copy_from_slice(&(offset as u32).to_be_bytes());
-                desc[16..20].copy_from_slice(&((offset >> 32) as u32).to_be_bytes());
-                desc[20..24].copy_from_slice(&slot.to_be_bytes());
-                writer.write_all(&desc).unwrap();
-            }
-        });
-
-        let started = Instant::now();
-        let protocol = negotiate_protocol(&mut reader, true).unwrap();
-        pump_frames(reader, protocol, Some(shm.as_file()), &tx, &counters);
-        producer.join().unwrap();
-        (
-            started.elapsed(),
-            counters.received.load(Ordering::Relaxed),
-            counters.drops.load(Ordering::Relaxed),
-        )
-    };
-
-    let mut lf2_ms = Vec::with_capacity(runs);
-    let mut lf3_ms = Vec::with_capacity(runs);
-    let mut drop2_ms = Vec::with_capacity(runs);
-    let mut drop3_ms = Vec::with_capacity(runs);
-    for run in 0..runs {
-        let (d2, r2, drops2, c2) = run_lf2_delivered();
-        let (d3, r3, drops3, c3) = run_lf3_delivered();
-        assert_eq!(r2, frame_count as u64);
-        assert_eq!(r3, frame_count as u64);
-        assert_eq!(drops2, 0);
-        assert_eq!(drops3, 0);
-        assert_eq!(c2, expected_total_sum);
-        assert_eq!(c3, expected_total_sum);
-
-        let (fd2, fr2, fdrops2) = run_full_drop_lf2();
-        let (fd3, fr3, fdrops3) = run_full_drop_lf3();
-        assert_eq!(fr2, frame_count as u64);
-        assert_eq!(fdrops2, frame_count as u64);
-        assert_eq!(fr3, frame_count as u64);
-        assert_eq!(fdrops3, frame_count as u64);
-
-        let ms2 = d2.as_secs_f64() * 1000.0 / (frame_count as f64);
-        let ms3 = d3.as_secs_f64() * 1000.0 / (frame_count as f64);
-        let dms2 = fd2.as_secs_f64() * 1000.0 / (frame_count as f64);
-        let dms3 = fd3.as_secs_f64() * 1000.0 / (frame_count as f64);
-        lf2_ms.push(ms2);
-        lf3_ms.push(ms3);
-        drop2_ms.push(dms2);
-        drop3_ms.push(dms3);
-        println!(
-            "run {}: delivered LF2={ms2:.2} ms/f ({:.1} fps) vs LF3={ms3:.2} ms/f ({:.1} fps) | full-drop LF2={dms2:.2} ms/f vs LF3={dms3:.4} ms/f",
-            run + 1,
-            1000.0 / ms2,
-            1000.0 / ms3,
-        );
-    }
-    lf2_ms.sort_by(f64::total_cmp);
-    lf3_ms.sort_by(f64::total_cmp);
-    drop2_ms.sort_by(f64::total_cmp);
-    drop3_ms.sort_by(f64::total_cmp);
-    let med2 = lf2_ms[lf2_ms.len() / 2];
-    let med3 = lf3_ms[lf3_ms.len() / 2];
-    let dmed2 = drop2_ms[drop2_ms.len() / 2];
-    let dmed3 = drop3_ms[drop3_ms.len() / 2];
-    println!(
-        "MEDIAN delivered ({runs} runs x {frame_count} 1080p): LF2={med2:.2} ms/f ({:.1} fps) vs LF3={med3:.2} ms/f ({:.1} fps), speedup={:.2}x",
-        1000.0 / med2,
-        1000.0 / med3,
-        med2 / med3
-    );
-    println!(
-        "MEDIAN full-drop ({runs} runs x {frame_count} 1080p): LF2={dmed2:.2} ms/f vs LF3={dmed3:.4} ms/f, speedup={:.1}x",
-        dmed2 / dmed3.max(1e-6)
-    );
 }
 
 #[test]

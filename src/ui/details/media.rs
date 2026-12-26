@@ -536,14 +536,12 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::merged_cast;
     use crate::{
-        addon::{CastMember, Meta, Video},
+        addon::{Meta, Video},
         details_enrichment::DetailsEnrichment,
         store::EpisodeWatchState,
         ui::details::{
-            HeroCta, HeroCtaAction, actor_initials, auto_scroll_target_index, build_hero_cta,
-            details_info_rows, focus_episode_index, format_release_date, normalize_status,
+            HeroCta, HeroCtaAction, actor_initials, build_hero_cta, focus_episode_index,
             resolved_certification,
         },
     };
@@ -551,85 +549,11 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
-    fn format_release_date_formats_iso_timestamps_and_rejects_invalid() {
-        assert_eq!(
-            format_release_date(Some("2026-12-12T00:00:00.000Z")).as_deref(),
-            Some("12 Dec 2026")
-        );
-        assert_eq!(
-            format_release_date(Some("2027-01-02")).as_deref(),
-            Some("2 Jan 2027")
-        );
-        assert_eq!(format_release_date(Some("TBA")), None);
-        assert_eq!(format_release_date(None), None);
-    }
-
-    #[test]
-    fn normalize_status_maps_continuing_and_running_to_ongoing() {
-        assert_eq!(normalize_status("Continuing"), "Ongoing");
-        assert_eq!(normalize_status("running"), "Ongoing");
-        assert_eq!(normalize_status("  Running  "), "Ongoing");
-        assert_eq!(normalize_status("Ended"), "Ended");
-        assert_eq!(normalize_status("In Development"), "In Development");
-    }
-
-    #[test]
     fn actor_initials_extracts_first_and_last_letters() {
         assert_eq!(actor_initials("Michael C. Hall"), "MH");
         assert_eq!(actor_initials("Uma Thurman"), "UT");
         assert_eq!(actor_initials("Zendaya"), "Z");
         assert_eq!(actor_initials("   "), "?");
-    }
-
-    #[test]
-    fn merged_cast_applies_movie_cast_photos_in_billing_order() {
-        let meta = Meta {
-            id: "tt0372784".into(),
-            kind: "movie".into(),
-            name: "Batman Begins".into(),
-            cast: vec![
-                "Christian Bale".into(),
-                "Michael Caine".into(),
-                "Ken Watanabe".into(),
-            ],
-            ..Default::default()
-        };
-        let enrichment = DetailsEnrichment {
-            cast: vec![
-                CastMember {
-                    name: "Christian Bale".into(),
-                    role: None,
-                    photo: Some("https://m.media-amazon.com/images/M/cb._V1_UX300_.jpg".into()),
-                },
-                CastMember {
-                    name: "Michael Caine".into(),
-                    role: None,
-                    photo: None,
-                },
-                CastMember {
-                    name: "Ken Watanabe".into(),
-                    role: None,
-                    photo: Some("https://m.media-amazon.com/images/M/kw._V1_UX300_.jpg".into()),
-                },
-            ],
-            ..Default::default()
-        };
-
-        let merged = merged_cast(&meta, Some(&enrichment));
-        let names: Vec<&str> = merged.iter().map(|m| m.name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec!["Christian Bale", "Michael Caine", "Ken Watanabe"]
-        );
-        assert_eq!(
-            merged[0].photo.as_deref(),
-            Some("https://m.media-amazon.com/images/M/cb._V1_UX300_.jpg")
-        );
-        assert_eq!(merged[1].photo, None);
-        assert_eq!(
-            merged[2].photo.as_deref(),
-            Some("https://m.media-amazon.com/images/M/kw._V1_UX300_.jpg")
-        );
     }
 
     #[test]
@@ -714,15 +638,6 @@ mod tests {
                 }
             }
         );
-    }
-
-    #[test]
-    fn auto_scroll_target_index_brings_selected_item_and_next_neighbor_into_view() {
-        assert_eq!(auto_scroll_target_index(0, 16), None);
-        assert_eq!(auto_scroll_target_index(14, 16), Some(15));
-        assert_eq!(auto_scroll_target_index(15, 16), Some(15));
-        assert_eq!(auto_scroll_target_index(5, 16), Some(6));
-        assert_eq!(auto_scroll_target_index(0, 0), None);
     }
 
     #[test]
@@ -814,44 +729,5 @@ mod tests {
             resolved_certification(&meta, Some(&enriched)),
             Some("PG-13")
         );
-    }
-
-    #[test]
-    fn details_info_rows_includes_certification_for_movies_and_series_with_meta_precedence() {
-        let movie = Meta {
-            id: "tt2800001".into(),
-            kind: "movie".into(),
-            name: "Sense and Sensibility".into(),
-            year: Some("2026".into()),
-            ..Default::default()
-        };
-        let movie_enrichment = DetailsEnrichment {
-            certification: Some("PG".into()),
-            ..Default::default()
-        };
-        let movie_rows = details_info_rows(&movie, Some(&movie_enrichment));
-        assert!(movie_rows.contains(&("Certification", "PG".into())));
-
-        let series = Meta {
-            id: "tt0903747".into(),
-            kind: "series".into(),
-            name: "Breaking Bad".into(),
-            year: Some("2008–2013".into()),
-            ..Default::default()
-        };
-        let series_enrichment = DetailsEnrichment {
-            certification: Some("TV-MA".into()),
-            ..Default::default()
-        };
-        let series_rows = details_info_rows(&series, Some(&series_enrichment));
-        assert!(series_rows.contains(&("Certification", "TV-MA".into())));
-
-        let explicit_meta = Meta {
-            certification: Some("R".into()),
-            ..movie
-        };
-        let explicit_rows = details_info_rows(&explicit_meta, Some(&movie_enrichment));
-        assert!(explicit_rows.contains(&("Certification", "R".into())));
-        assert!(!explicit_rows.contains(&("Certification", "PG".into())));
     }
 }

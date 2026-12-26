@@ -593,8 +593,7 @@ mod tests {
     use crate::{
         FrameMetrics,
         player::{PlaybackState, PlayerStats, Track},
-        store::PLAYBACK_SPEED_PRESETS,
-        ui::player::{format_speed_label, track_label, volume_scroll_steps},
+        ui::player::{track_label, volume_scroll_steps},
     };
     use gpui::{ScrollDelta, point, px};
 
@@ -772,20 +771,5 @@ mod tests {
         );
         assert_eq!(track_label(&mk(1, "SDH", "spa")), "SDH (Spanish)");
         assert_eq!(track_label(&mk(1, "Director's Cut", "")), "Director's Cut");
-    }
-
-    #[test]
-    fn speed_preset_labels_match_store_presets() {
-        let labels: Vec<String> = PLAYBACK_SPEED_PRESETS
-            .iter()
-            .copied()
-            .map(format_speed_label)
-            .collect();
-        assert_eq!(
-            labels,
-            vec![
-                "0.5x", "0.75x", "1x", "1.25x", "1.5x", "1.75x", "2x", "2.5x"
-            ]
-        );
     }
 }

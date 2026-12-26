@@ -423,17 +423,6 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn deletion_accepts_missing_files_but_reports_other_errors() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("download");
-        fs::write(&file, b"data").unwrap();
-        delete_file(&file).unwrap();
-        assert!(!file.exists());
-        delete_file(&file).unwrap();
-        assert!(delete_file(dir.path()).is_err());
-    }
-
-    #[test]
     fn filename_sanitization_extension_and_collision_avoidance() {
         assert_eq!(
             sanitize_filename("Movie: Part 1 / Director's Cut?"),

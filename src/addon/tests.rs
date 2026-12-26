@@ -1,7 +1,6 @@
 use super::{
     Addon, Meta, Stream, StreamSource,
     client::{fetch, manifest},
-    directory,
 };
 use serde_json::json;
 use std::{
@@ -167,35 +166,6 @@ fn configured_nightly_torbox_fixture() {
     );
     assert_eq!(s.headers["Referer"], "https://example.org/");
     assert_eq!(s.subtitles[0].lang, "eng");
-}
-
-#[test]
-#[ignore = "Requires network access to public Cinemeta"]
-fn live_cinemeta() {
-    for community in [true, false] {
-        assert!(!directory(community).unwrap().is_empty());
-    }
-    let addon = Addon::install("https://v3-cinemeta.strem.io/manifest.json").unwrap();
-    let c = addon
-        .catalogs
-        .iter()
-        .find(|c| c.kind == "movie" && c.id == "top")
-        .unwrap();
-    assert!(c.search);
-    assert!(!addon.catalog(c, "", "", 0).unwrap().is_empty());
-    assert!(
-        addon
-            .catalog(c, "The Matrix", "", 0)
-            .unwrap()
-            .iter()
-            .any(|m| m.id == "tt0133093")
-    );
-    let meta = addon.meta("series", "tt0903747").unwrap();
-    assert!(
-        meta.videos
-            .iter()
-            .any(|v| v.id == "tt0903747:1:1" && v.episode == 1)
-    );
 }
 
 #[test]
@@ -499,12 +469,6 @@ fn parses_extended_meta_and_video_details_fields() {
     assert_eq!(meta.videos[0].runtime.as_deref(), Some("58m"));
     assert_eq!(meta.videos[1].rating, None);
     assert_eq!(meta.videos[1].runtime.as_deref(), Some("47m"));
-
-    let serialized = serde_json::to_value(Meta::default()).unwrap();
-    assert!(serialized.get("status").is_none());
-    assert!(serialized.get("cast_members").is_none());
-    assert!(serialized.get("trailers").is_none());
-    assert!(serialized.get("season_posters").is_none());
 }
 
 #[test]

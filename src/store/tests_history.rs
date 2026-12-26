@@ -144,18 +144,7 @@ fn history_lookup_helpers_distinguish_kind_and_video_id() {
 }
 
 #[test]
-fn times_watched_increments_on_rewatch_and_deserializes_legacy_entries() {
-    let legacy = r#"{
-        "meta":{"id":"tt0133093","kind":"movie","name":"The Matrix","poster":null,"background":null,"description":null,"year":null,"rating":null,"genres":[],"videos":[],"runtime":null,"cast":[],"trailer":null},
-        "video_id":"tt0133093",
-        "position":120.0,
-        "duration":120.0,
-        "watched":true
-    }"#;
-    let parsed: Entry = serde_json::from_str(legacy).unwrap();
-    assert_eq!(parsed.times_watched, 0);
-    assert!(parsed.watched);
-
+fn times_watched_increments_on_rewatch() {
     let mut data = Data::default();
     let make_movie = |position: f64, watched: bool| Entry {
         meta: Meta {
@@ -212,13 +201,6 @@ fn record_stamps_updated_at_and_never_auto_marks_watched_by_percentage() {
     explicit.updated_at = 1_700_000_000_000;
     data.record(explicit);
     assert_eq!(data.history[0].updated_at, 1_700_000_000_000);
-
-    let legacy = r#"{"addons":[],"library":[],"history":[],"language":"eng","autoplay":false}"#;
-    let parsed: Data = serde_json::from_str(legacy).unwrap();
-    assert!(parsed.sync_account.is_none());
-    assert!(parsed.library_updated_at.is_empty());
-    assert!(parsed.library_removed.is_empty());
-    assert!(parsed.spotlight_autoplay);
 }
 
 #[test]

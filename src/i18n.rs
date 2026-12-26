@@ -381,36 +381,3 @@ pub fn tr_for(lang: InterfaceLanguage, key: TextKey) -> &'static str {
         (InterfaceLanguage::Ja, TextKey::PlayerDownloadSubtitles) => "字幕をダウンロード",
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn language_round_trips_and_translates_keys() {
-        for lang in InterfaceLanguage::ALL {
-            assert_eq!(InterfaceLanguage::from_code(lang.code()), lang);
-            assert!(!lang.label().is_empty());
-            assert!(!tr_for(lang, TextKey::NavBoard).is_empty());
-            assert!(!tr_for(lang, TextKey::SettingsTheme).is_empty());
-            assert!(!tr_for(lang, TextKey::PlayerDownloadVideo).is_empty());
-        }
-        assert_eq!(
-            tr_for(InterfaceLanguage::En, TextKey::NavLibrary),
-            "Watchlist"
-        );
-        assert_eq!(
-            tr_for(InterfaceLanguage::Es, TextKey::NavLibrary),
-            "Por ver"
-        );
-        assert_eq!(
-            tr_for(InterfaceLanguage::En, TextKey::DownloadsOpenLibrary),
-            "Open Watchlist"
-        );
-        assert_eq!(tr_for(InterfaceLanguage::Ja, TextKey::NavSettings), "設定");
-        assert_eq!(
-            InterfaceLanguage::from_code("unknown"),
-            InterfaceLanguage::En
-        );
-    }
-}

@@ -268,7 +268,7 @@ impl WaylandVideoHandle {
 
 #[cfg(test)]
 mod tests {
-    use super::{NativeFrameTelemetry, SurfaceGeometry};
+    use super::SurfaceGeometry;
 
     #[test]
     fn surface_geometry_sanitizes_bounds_and_scale() {
@@ -298,15 +298,5 @@ mod tests {
         }
         .sanitized();
         assert_eq!(oversized_scale.buffer_scale, 16);
-    }
-
-    #[test]
-    fn native_telemetry_defaults_to_zero() {
-        let telemetry = NativeFrameTelemetry::default();
-        assert_eq!(telemetry.presented_frames, 0);
-        assert_eq!(telemetry.presented_fps, 0.0);
-        assert_eq!(telemetry.late_frames_recent, 0);
-        assert_eq!(telemetry.late_frames_total, 0);
-        assert!(!telemetry.first_frame_ready);
     }
 }

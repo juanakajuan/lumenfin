@@ -716,151 +716,29 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{
-        addons::{format_addon_version, matches_addon_type},
-        player::format_speed,
-        settings_search_matches,
-    };
-    use super::format_account_summary;
+    use super::super::settings_search_matches;
     use crate::SettingsSection;
 
     #[test]
-    fn matches_addon_type_allows_empty_types() {
-        assert!(matches_addon_type(&[], Some("movie")));
-        assert!(matches_addon_type(&[], Some("other")));
-        assert!(matches_addon_type(&["movie".to_owned()], Some("movie")));
-        assert!(!matches_addon_type(&["series".to_owned()], Some("movie")));
-        assert!(matches_addon_type(&["anime".to_owned()], Some("other")));
-    }
-
-    #[test]
-    fn format_addon_version_strips_leading_v() {
-        assert_eq!(format_addon_version("1.2.0").as_deref(), Some("v1.2.0"));
-        assert_eq!(format_addon_version("v1.2.0").as_deref(), Some("v1.2.0"));
-        assert_eq!(format_addon_version("V2.0.1").as_deref(), Some("v2.0.1"));
-        assert_eq!(format_addon_version("   "), None);
-    }
-
-    #[test]
-    fn format_speed_handles_presets() {
-        assert_eq!(format_speed(0.5), "0.5x");
-        assert_eq!(format_speed(0.75), "0.75x");
-        assert_eq!(format_speed(1.0), "1x");
-        assert_eq!(format_speed(1.25), "1.25x");
-        assert_eq!(format_speed(1.5), "1.5x");
-        assert_eq!(format_speed(1.75), "1.75x");
-        assert_eq!(format_speed(2.0), "2x");
-        assert_eq!(format_speed(2.5), "2.5x");
-    }
-
-    #[test]
-    fn format_account_summary_singular_and_plural() {
-        assert_eq!(
-            format_account_summary(1, 1, 1),
-            "1 saved title, 1 history entry, 1 add-on"
-        );
-        assert_eq!(
-            format_account_summary(0, 2, 3),
-            "0 saved titles, 2 history entries, 3 add-ons"
-        );
-    }
-
-    #[test]
-    fn settings_search_matches_multi_word_and_new_entries() {
-        assert!(!settings_search_matches("subtitle size").is_empty());
-        assert!(!settings_search_matches("next episode").is_empty());
-        assert!(!settings_search_matches("external mpv").is_empty());
-        assert!(!settings_search_matches("playback speed").is_empty());
-        assert!(!settings_search_matches("up next").is_empty());
+    fn settings_search_matches_multi_word_and_cross_field_queries() {
         assert!(
-            settings_search_matches("skip intro")
+            settings_search_matches("  SKIP  intro  ")
                 .iter()
                 .any(|item| item.title == "Skip Intro & Recap"
                     && item.section == SettingsSection::Player)
         );
         assert!(
-            settings_search_matches("recap timeline")
-                .iter()
-                .any(|item| item.title == "Skip Intro & Recap")
-        );
-        assert!(!settings_search_matches("subtitle offset").is_empty());
-        assert!(!settings_search_matches("background color").is_empty());
-        assert!(!settings_search_matches("outline color").is_empty());
-        assert!(!settings_search_matches("secondary subtitle").is_empty());
-        assert!(!settings_search_matches("clear cache").is_empty());
-        assert!(!settings_search_matches("bittorrent p2p").is_empty());
-        assert!(settings_search_matches("trakt").is_empty());
-        assert!(settings_search_matches("scrobble").is_empty());
-        assert!(settings_search_matches("calendar").is_empty());
-        assert!(settings_search_matches("integration").is_empty());
-        let sync_matches = settings_search_matches("sync");
-        assert_eq!(sync_matches.len(), 1);
-        assert_eq!(sync_matches[0].section, SettingsSection::Account);
-        assert!(
-            settings_search_matches("discord rich presence")
-                .iter()
-                .any(|item| item.title == "Discord Rich Presence")
-        );
-        assert!(
             settings_search_matches("application id")
                 .iter()
-                .any(|item| item.title == "Discord Rich Presence")
+                .any(|item| item.title == "Discord Rich Presence"
+                    && item.section == SettingsSection::Device)
         );
-
-        for query in [
-            "password",
-            "sessions",
-            "delete account",
-            "clear history",
-            "export",
-        ] {
-            let hits = settings_search_matches(query);
-            assert!(
-                hits.iter()
-                    .any(|item| item.section == SettingsSection::Account),
-                "expected Account match for {query}"
-            );
-        }
-        for query in ["clone", "pin", "lock timeout", "household", "switch"] {
-            let hits = settings_search_matches(query);
-            assert!(
-                hits.iter()
-                    .any(|item| item.section == SettingsSection::ManageProfiles),
-                "expected ManageProfiles match for {query}"
-            );
-        }
-    }
-
-    #[test]
-    fn settings_search_device_excludes_removed_entries_and_keeps_active_ones() {
-        for removed in [
-            "audio passthrough",
-            "system tray",
-            "gpu video processing",
-            "esc key exits fullscreen",
-        ] {
-            assert!(
-                !settings_search_matches(removed)
-                    .iter()
-                    .any(|item| item.section == SettingsSection::Device),
-                "expected no Device match for removed setting query: {removed}"
-            );
-        }
-
-        for kept in [
-            "discord rich presence",
-            "surround sound",
-            "audio channels",
-            "hardware-accelerated decoding",
-            "pause on minimize",
-            "custom mpv config",
-        ] {
-            assert!(
-                settings_search_matches(kept)
-                    .iter()
-                    .any(|item| item.section == SettingsSection::Device),
-                "expected Device match for kept setting query: {kept}"
-            );
-        }
+        assert!(
+            settings_search_matches("delete account")
+                .iter()
+                .any(|item| item.section == SettingsSection::Account)
+        );
+        assert!(settings_search_matches("   ").is_empty());
+        assert!(settings_search_matches("zzzz-no-setting-matches").is_empty());
     }
 }

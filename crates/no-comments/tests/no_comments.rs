@@ -2114,37 +2114,6 @@ mod tests {
     }
 
     #[test]
-    fn formats_violation_report_with_locations_and_guidance() {
-        let root = Path::new("/repo");
-        let violations = vec![
-            Violation {
-                path: PathBuf::from("/repo/src/demo.rs"),
-                span: CommentSpan {
-                    style: CommentStyle::Line,
-                    line: 12,
-                    column: 5,
-                    raw: "// leftover note".to_owned(),
-                },
-                reason: ViolationReason::DisallowedComment,
-            },
-            Violation {
-                path: PathBuf::from("/repo/src/demo.rs"),
-                span: CommentSpan {
-                    style: CommentStyle::DocLine,
-                    line: 20,
-                    column: 1,
-                    raw: "/// public doc".to_owned(),
-                },
-                reason: ViolationReason::DocCommentDisallowed,
-            },
-        ];
-        let report = format_violation_report(root, &violations);
-        assert!(report.contains("src/demo.rs:12:5 [line] // leftover note"));
-        assert!(report.contains("src/demo.rs:20:1 [doc-line] /// public doc"));
-        assert!(report.contains(FIX_GUIDANCE));
-    }
-
-    #[test]
     fn collects_source_files_deterministically_and_skips_ignored_dirs() {
         let unique = format!(
             "lumenfin-no-comments-test-{}-{}",

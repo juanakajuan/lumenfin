@@ -68,18 +68,12 @@ Lumenfin writes the library, history, preferences and configured add-on URLs to 
 ```sh
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --test no_comments
-cargo test --locked -- --include-ignored
+cargo test --locked --workspace
 cargo build --locked
 bash tests/desktop.sh
+bash tests/desktop-profile.sh
 ```
 
 `crates/no-comments/tests/no_comments.rs` scans Rust, C, Swift, TypeScript/JavaScript, SQL, Shell, and Python sources and forbids comments except `SPDX-License-Identifier:`, `EXTERNAL(<source>): <reason>`, and `ISSUE(<url-or-rfc>): <reason>`. Clippy denies `#[allow(...)]` and any `#[expect(...)]` without a reason.
 
-The ignored tests use public Cinemeta and add-on directories. The desktop test needs Xvfb, xdotool, ImageMagick, FFmpeg, Python with PyQt6, mpv and a working graphics driver. It uses a new X11 display and a temporary profile. It installs a local test manifest, searches Cinemeta and plays a generated clip. It checks the saved history after playback.
-
-The live TorBox test is disabled by default. It requires an installed Nightly profile with TorBox. It plays a short muted sample of *The General* (1926) and can affect your provider history and bandwidth. Run it only when you intend to start a real stream.
-
-```sh
-cargo test --locked --features live-torbox public_domain_sample -- --ignored --nocapture
-```
+The desktop tests need Xvfb, xdotool, ImageMagick, FFmpeg, mpv and a working graphics driver. They run against an isolated X11 display, temporary profile, cached synthetic clip, and loopback Stremio fixture server.

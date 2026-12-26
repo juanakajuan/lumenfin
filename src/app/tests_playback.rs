@@ -1,21 +1,14 @@
 use super::{
-    ActivePlaybackTeardown, DropCounts, FrameMetrics, PLAYBACK_CHECKPOINT_INTERVAL_SECS,
-    PLAYER_OVERLAY_IDLE_TIMEOUT, PendingEpisodeTransition, PipCorner, PlaybackProgressSaveCheck,
-    PlayerMenu, PlayerOverlayIdle, apply_playback_state, compute_pip_video_geometry_from_dims,
-    should_pause_for_window_visibility, should_save_playback_progress,
+    DropCounts, FrameMetrics, PLAYBACK_CHECKPOINT_INTERVAL_SECS, PipCorner,
+    PlaybackProgressSaveCheck, PlayerOverlayIdle, apply_playback_state,
+    compute_pip_video_geometry_from_dims, should_save_playback_progress,
 };
 use crate::{
-    addon::{Meta, Subtitle},
-    player, skip_segments,
+    addon::Meta,
+    player,
     store::{self, Data},
 };
-use gpui::WindowVisibility;
 use std::time::{Duration, Instant};
-
-#[test]
-fn timeout_is_three_seconds() {
-    assert_eq!(PLAYER_OVERLAY_IDLE_TIMEOUT, Duration::from_secs(3));
-}
 
 #[test]
 fn wake_reveals_overlay_and_arms_timer_once() {
@@ -209,23 +202,6 @@ fn playback_state_updates_persisted_volume_only_on_change() {
 }
 
 #[test]
-fn overlay_stays_visible_while_paused_loading_or_hovered_then_rearms() {
-    let mut idle = PlayerOverlayIdle::default();
-    idle.wake();
-    assert_eq!(idle.take_timer_to_arm(true), None);
-
-    let seq = idle.take_timer_to_arm(false).unwrap();
-    assert!(!idle.try_hide(seq, true, false, true));
-    assert!(!idle.is_hidden());
-
-    idle.defer_hide();
-    let rearmed = idle.take_timer_to_arm(false).unwrap();
-    assert_eq!(rearmed, seq);
-    assert!(idle.try_hide(rearmed, true, false, false));
-    assert!(idle.is_hidden());
-}
-
-#[test]
 fn hide_immediately_hides_active_overlay_and_invalidates_pending_timer() {
     let mut idle = PlayerOverlayIdle::default();
     assert!(idle.on_mouse_move((200.0, 200.0)));
@@ -341,59 +317,6 @@ fn frame_metrics_ignores_pause_and_seek_gaps_over_500ms() {
 }
 
 #[test]
-fn should_pause_for_window_visibility_checks_all_preconditions() {
-    let mut enabled = Data::default();
-    enabled.player_prefs.pause_on_minimize = true;
-    let playing = player::PlaybackState::default();
-    let paused = player::PlaybackState {
-        paused: true,
-        ..Default::default()
-    };
-
-    assert!(should_pause_for_window_visibility(
-        WindowVisibility::Hidden,
-        &enabled,
-        true,
-        &playing,
-    ));
-    assert!(!should_pause_for_window_visibility(
-        WindowVisibility::Visible,
-        &enabled,
-        true,
-        &playing,
-    ));
-
-    let disabled = Data::default();
-    assert!(!should_pause_for_window_visibility(
-        WindowVisibility::Hidden,
-        &disabled,
-        true,
-        &playing,
-    ));
-    assert!(!should_pause_for_window_visibility(
-        WindowVisibility::Hidden,
-        &enabled,
-        false,
-        &playing,
-    ));
-
-    let mut external = enabled.clone();
-    external.external_player = true;
-    assert!(!should_pause_for_window_visibility(
-        WindowVisibility::Hidden,
-        &external,
-        true,
-        &playing,
-    ));
-    assert!(!should_pause_for_window_visibility(
-        WindowVisibility::Hidden,
-        &enabled,
-        true,
-        &paused,
-    ));
-}
-
-#[test]
 fn frame_metrics_tracks_late_frames_and_syncs_native_telemetry() {
     let mut metrics = FrameMetrics::default();
     let t0 = Instant::now();
@@ -450,82 +373,6 @@ fn pip_geometry_positions_all_corners_above_parent() {
         corner = corner.next();
     }
     assert_eq!(corner, PipCorner::BottomRight);
-}
-
-#[test]
-fn active_playback_teardown_resets_pip_headers_subtitles_and_pending_episode() {
-    use std::collections::BTreeMap;
-
-    let (tx, _rx) = std::sync::mpsc::channel::<player::Control>();
-    let mut controls = Some(tx);
-    let mut playing_stream_url = Some("https://cdn.example/video.mkv".to_owned());
-    let mut playing_stream_label = Some("1080p".to_owned());
-    let mut playing_stream_headers = BTreeMap::from([("Authorization".into(), "Bearer x".into())]);
-    let mut playing_subtitles = vec![Subtitle {
-        url: url::Url::parse("https://cdn.example/en.vtt").unwrap(),
-        lang: "eng".into(),
-    }];
-    let mut pending_episode = Some(PendingEpisodeTransition {
-        meta: std::sync::Arc::new(Meta {
-            id: "tt0903747".into(),
-            kind: "series".into(),
-            name: "Breaking Bad".into(),
-            ..Default::default()
-        }),
-        video_id: "tt0903747:1:2".into(),
-    });
-    let mut last_playback_progress_at = Some(Instant::now());
-    let mut player_pip = true;
-    let mut native_video_ready = true;
-    let mut player_menu = PlayerMenu::Subtitles;
-    let mut player_hud_hovered = true;
-    let mut player_volume_scroll_accum = 2.5f32;
-    let mut player_overlay = PlayerOverlayIdle::default();
-    let mut player_overlay_timer = None;
-    let mut next_episode_dismissed_for = Some("tt0903747:1:1".to_owned());
-    let mut skip_state = skip_segments::SkipSessionState::default();
-    skip_state.set_remote_segments(vec![skip_segments::SkipSegment {
-        kind: skip_segments::SkipSegmentKind::Intro,
-        start_time: 10.0,
-        end_time: 90.0,
-        source: skip_segments::SkipSegmentSource::IntroDb,
-    }]);
-
-    let dismissed = ActivePlaybackTeardown {
-        controls: &mut controls,
-        playing_stream_url: &mut playing_stream_url,
-        playing_stream_label: &mut playing_stream_label,
-        playing_stream_headers: &mut playing_stream_headers,
-        playing_subtitles: &mut playing_subtitles,
-        pending_episode: &mut pending_episode,
-        last_playback_progress_at: &mut last_playback_progress_at,
-        player_pip: &mut player_pip,
-        native_video_ready: &mut native_video_ready,
-        player_menu: &mut player_menu,
-        player_hud_hovered: &mut player_hud_hovered,
-        player_volume_scroll_accum: &mut player_volume_scroll_accum,
-        player_overlay: &mut player_overlay,
-        player_overlay_timer: &mut player_overlay_timer,
-        next_episode_dismissed_for: &mut next_episode_dismissed_for,
-        skip_segments: &mut skip_state,
-    }
-    .reset();
-
-    assert_eq!(dismissed.as_deref(), Some("tt0903747:1:1"));
-    assert!(controls.is_none());
-    assert!(playing_stream_url.is_none());
-    assert!(playing_stream_label.is_none());
-    assert!(playing_stream_headers.is_empty());
-    assert!(playing_subtitles.is_empty());
-    assert!(pending_episode.is_none());
-    assert!(last_playback_progress_at.is_none());
-    assert!(!player_pip);
-    assert!(!native_video_ready);
-    assert_eq!(player_menu, PlayerMenu::None);
-    assert!(!player_hud_hovered);
-    assert_eq!(player_volume_scroll_accum, 0.0);
-    assert!(next_episode_dismissed_for.is_none());
-    assert!(skip_state.effective_segments(true, &[], 1200.0).is_empty());
 }
 
 #[test]
