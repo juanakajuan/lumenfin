@@ -138,9 +138,12 @@ impl Session {
         context_menu: Option<CardContextMenuTarget>,
     ) -> Stateful<Div> {
         let card_id: ElementId = id.into();
+        let poster_id = ElementId::Name(SharedString::from(format!("poster-art-{card_id:?}")));
+        let group_name = SharedString::from(format!("poster-group-{card_id:?}"));
         let height = opts.width * 1.464;
         let art_candidates = [meta.poster.as_ref(), meta.background.as_ref()];
         let mut poster = div()
+            .id(poster_id)
             .relative()
             .w_full()
             .h(sp(height))
@@ -153,7 +156,7 @@ impl Session {
             } else {
                 ca(TRANSPARENT)
             })
-            .hover(|s| s.border_color(ca(BORDER_ACTIVE)))
+            .group_hover(group_name.clone(), |s| s.border_color(ca(BORDER_ACTIVE)))
             .child(art_cover_rounded_chain_loaded_in(
                 self,
                 &art_candidates,
@@ -244,6 +247,7 @@ impl Session {
 
         div()
             .id(card_id)
+            .group(group_name)
             .w_full()
             .min_w_0()
             .flex()

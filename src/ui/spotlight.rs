@@ -1406,6 +1406,7 @@ impl Session {
                 let active = idx == active_idx;
                 let group_name = SharedString::from(format!("spotlight-dot-grp-{idx}"));
                 let mut track = div()
+                    .id(("spotlight-dot-track", idx))
                     .h(sp(4.))
                     .w(sp(if active { 44. } else { 20. }))
                     .rounded_full()

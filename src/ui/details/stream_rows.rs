@@ -252,6 +252,7 @@ pub(super) fn render_stream_row(
         )
         .child(
             div()
+                .id(("stream-row-play", idx))
                 .size(sp(38.))
                 .flex_shrink_0()
                 .rounded_full()
