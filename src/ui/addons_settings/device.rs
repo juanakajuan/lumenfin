@@ -361,7 +361,8 @@ impl Session {
         let (dot_color, status_text, status_color) = match self.server_online {
             Some(true) => (c(ACTION), "Online (Built-in Rust)", c(ACTION)),
             Some(false) => (c(DANGER), "Offline", c(DANGER)),
-            None => (ca(FG_TERTIARY), "Starting…", ca(FG_SECONDARY)),
+            None if self.engine_starting => (ca(FG_TERTIARY), "Starting…", ca(FG_SECONDARY)),
+            None => (ca(FG_TERTIARY), "Standby (On Demand)", ca(FG_SECONDARY)),
         };
 
         let status_pill = row()
@@ -631,7 +632,8 @@ impl Session {
         let server_state = match self.server_online {
             Some(true) => "Online (Built-in Rust)",
             Some(false) => "Offline",
-            None => "Starting",
+            None if self.engine_starting => "Starting",
+            None => "Standby (starts on demand)",
         };
         let endpoint = if self.engine_stats.endpoint.is_empty() {
             "127.0.0.1 (unbound)"
