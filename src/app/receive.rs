@@ -1,8 +1,8 @@
 use super::{
     AccountSecurityFormState, ActiveInput, Message, Page, PendingEngineAction,
     PlaybackMsgNotifyKind, PlayerMenu, ReceiveNotifyCheck, Session, apply_sync_pull,
-    enrich_stored_meta, enrich_stored_metas_batch, handle_sync_push, pull_requires_save,
-    should_notify_for_receive,
+    apply_sync_push_ack, enrich_stored_meta, enrich_stored_metas_batch, handle_sync_push,
+    pull_requires_save, should_notify_for_receive,
 };
 use crate::{
     addon::{self, Meta},
@@ -347,8 +347,15 @@ impl Session {
                 self.sync_busy = false;
                 let mut followup_needed = false;
                 match result {
-                    Ok((pulled, pushed, needs_followup_push)) => {
-                        let summary = self.merge_pull(pulled);
+                    Ok((pulled, pushed, needs_followup_push, followup_full_push, ack)) => {
+                        let dirty_changed =
+                            apply_sync_push_ack(&mut self.data, &ack, followup_full_push);
+                        let needs_save = dirty_changed || pull_requires_save(&self.data, &pulled);
+                        let summary = if needs_save {
+                            self.merge_pull(pulled)
+                        } else {
+                            apply_sync_pull(&mut self.data, pulled)
+                        };
                         let updated = summary.total_changes();
                         self.sync_status_text =
                             Some(format!("Synced ({updated} pulled, {pushed} pushed)"));
@@ -394,8 +401,12 @@ impl Session {
                     self.sync_now(next_silent);
                 }
             }
-            Message::SyncPushed(g, result) if g == self.sync_generation => {
-                self.sync_status_text = Some(handle_sync_push(&mut self.data, result));
+            Message::SyncPushed(g, result, ack) if g == self.sync_generation => {
+                let (status, dirty_changed) = handle_sync_push(&mut self.data, result, &ack);
+                self.sync_status_text = Some(status);
+                if dirty_changed {
+                    self.save();
+                }
             }
             Message::SyncPasswordChanged(g, result) if g == self.sync_generation => {
                 self.account_security_form.busy = false;
@@ -482,6 +493,7 @@ impl Session {
                         self.data.history.clear();
                         self.data.prune_orphaned_saved_metas();
                         if let Some(acc) = &mut self.data.sync_account {
+                            acc.dirty.clear_progress();
                             acc.last_synced_at_ms = chrono::Utc::now().timestamp_millis();
                         }
                         self.save();

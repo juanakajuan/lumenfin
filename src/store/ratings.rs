@@ -70,7 +70,7 @@ impl Data {
         let key = library_key(kind, id);
         let previous = self.ratings.get(&key).map_or(0, |r| r.rated_at_ms);
         self.ratings.insert(
-            key,
+            key.clone(),
             TitleRating {
                 kind: kind.to_owned(),
                 meta_id: id.to_owned(),
@@ -78,6 +78,9 @@ impl Data {
                 rated_at_ms: resolved_timestamp(now_ms).max(previous.saturating_add(1)),
             },
         );
+        if !kind.is_empty() && kind != "local" && !id.is_empty() {
+            self.mark_sync_rating_dirty(&key);
+        }
     }
 
     pub fn rated_count(&self) -> usize {

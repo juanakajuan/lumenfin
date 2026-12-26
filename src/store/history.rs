@@ -728,6 +728,11 @@ impl Data {
                 new_entries.push(entry);
             }
             if !new_entries.is_empty() {
+                let dirty_vids: Vec<String> = new_entries
+                    .iter()
+                    .filter(|entry| entry.meta.local.is_none())
+                    .map(|entry| entry.video_id.clone())
+                    .collect();
                 if meta.has_heavy_history_fields() && stores_meta(meta) {
                     upsert_meta_into_map(&mut self.saved_metas, meta.clone());
                 }
@@ -738,6 +743,9 @@ impl Data {
                     old.meta.kind != meta.kind || !to_remove.contains(old.video_id.as_str())
                 }));
                 self.history = next_history;
+                for vid in dirty_vids {
+                    self.mark_sync_progress_dirty(&meta.kind, &vid);
+                }
             }
         } else {
             let mut first_with_stream: HashMap<&str, usize> =
@@ -764,6 +772,7 @@ impl Data {
                         entry,
                         canonical.as_ref(),
                     ));
+                    self.mark_sync_progress_dirty(&meta.kind, vid);
                 } else {
                     to_remove.insert(vid.as_str());
                     let meta_id = if meta.id.is_empty() {
@@ -771,7 +780,7 @@ impl Data {
                     } else {
                         meta.id.clone()
                     };
-                    records.push(crate::sync::ProgressRecord {
+                    let record = crate::sync::ProgressRecord {
                         kind: meta.kind.clone(),
                         meta_id,
                         video_id: vid.clone(),
@@ -784,7 +793,9 @@ impl Data {
                         watch_periods: None,
                         updated_at_ms: now_ms,
                         removed: false,
-                    });
+                    };
+                    self.mark_sync_progress_override_dirty(record.clone());
+                    records.push(record);
                 }
             }
             if !to_remove.is_empty() {
@@ -807,6 +818,9 @@ impl Data {
         let canonical = self.saved_meta(&entry.meta.kind, &entry.meta.id);
         let previous = self.history_entry(&entry.meta.kind, &entry.video_id);
         prepare_recorded_entry(&mut entry, previous, canonical);
+        let mark_dirty = entry.meta.local.is_none();
+        let kind = entry.meta.kind.clone();
+        let video_id = entry.video_id.clone();
         if entry.meta.has_heavy_history_fields() {
             if stores_meta(&entry.meta) {
                 let slim = entry.meta.slim_for_history();
@@ -819,5 +833,8 @@ impl Data {
         self.history
             .retain(|old| old.meta.kind != entry.meta.kind || old.video_id != entry.video_id);
         self.history.insert(0, entry);
+        if mark_dirty {
+            self.mark_sync_progress_dirty(&kind, &video_id);
+        }
     }
 }

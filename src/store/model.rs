@@ -202,6 +202,66 @@ impl ProfilePayload {
         self.saved_metas.values().chain(self.local_files.iter())
     }
 
+    pub(crate) fn mark_sync_progress_dirty(&mut self, kind: &str, video_id: &str) {
+        if kind.is_empty() || kind == "local" || video_id.is_empty() {
+            return;
+        }
+        if let Some(account) = &mut self.sync_account {
+            account.dirty_initialized = true;
+            account.dirty.mark_progress(kind, video_id);
+        }
+    }
+
+    pub(crate) fn mark_sync_progress_override_dirty(&mut self, record: crate::sync::ProgressRecord) {
+        if record.kind.is_empty() || record.kind == "local" || record.video_id.is_empty() {
+            return;
+        }
+        if let Some(account) = &mut self.sync_account {
+            account.dirty_initialized = true;
+            account.dirty.mark_progress_override(record);
+        }
+    }
+
+    pub(crate) fn mark_sync_list_dirty(&mut self, list_id: &str) {
+        if list_id.is_empty() || is_builtin_list_id(list_id) {
+            return;
+        }
+        if let Some(account) = &mut self.sync_account {
+            account.dirty_initialized = true;
+            account.dirty.mark_list(list_id);
+        }
+    }
+
+    pub(crate) fn mark_sync_list_item_dirty(&mut self, key: &str) {
+        if key.is_empty() {
+            return;
+        }
+        if let Some(account) = &mut self.sync_account {
+            account.dirty_initialized = true;
+            account.dirty.mark_list_item(key);
+        }
+    }
+
+    pub(crate) fn mark_sync_release_notification_dirty(&mut self, key: &str) {
+        if key.is_empty() {
+            return;
+        }
+        if let Some(account) = &mut self.sync_account {
+            account.dirty_initialized = true;
+            account.dirty.mark_release_notification(key);
+        }
+    }
+
+    pub(crate) fn mark_sync_rating_dirty(&mut self, key: &str) {
+        if key.is_empty() {
+            return;
+        }
+        if let Some(account) = &mut self.sync_account {
+            account.dirty_initialized = true;
+            account.dirty.mark_rating(key);
+        }
+    }
+
     pub fn normalize_history_metas(&mut self) {
         for entry in &mut self.history {
             if entry.meta.has_heavy_history_fields() {

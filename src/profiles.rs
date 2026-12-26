@@ -756,6 +756,8 @@ mod tests {
             cursor: 17,
             last_synced_at_ms: 1_700_000_000_000,
             ratings_backfilled: true,
+            dirty_initialized: true,
+            dirty: Default::default(),
         });
         data.addons.push(Addon {
             name: "Cinemeta".into(),
@@ -820,6 +822,8 @@ mod tests {
             cursor: 3,
             last_synced_at_ms: 1_700_000_000_100,
             ratings_backfilled: true,
+            dirty_initialized: true,
+            dirty: Default::default(),
         });
         data.language = "spa".into();
         data.switch_profile(&main_id).unwrap();

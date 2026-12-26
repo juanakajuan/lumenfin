@@ -679,10 +679,10 @@ pub enum Message {
     SyncFull(
         u64,
         bool,
-        Result<(sync::SyncPullResponse, usize, bool), String>,
+        Result<(sync::SyncPullResponse, usize, bool, bool, sync::PushAck), String>,
     ),
     SyncPull(u64, Result<sync::SyncPullResponse, String>),
-    SyncPushed(u64, Result<(), String>),
+    SyncPushed(u64, Result<(), String>, sync::PushAck),
     SyncPasswordChanged(u64, Result<sync::ChangePasswordResponse, String>),
     SyncSessionsLoaded(u64, Result<Vec<sync::SessionInfo>, String>),
     SyncOtherSessionsRevoked(u64, Result<sync::RevokeSessionsResponse, String>),
