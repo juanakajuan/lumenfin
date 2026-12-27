@@ -602,8 +602,11 @@ private actor AddonResponseCache {
         bypassCache: Bool = false,
         loader: @escaping @Sendable () async throws -> JSONValue
     ) async throws -> JSONValue {
-        guard !bypassCache, let ttl = effectiveTTL(for: kind) else {
+        guard let ttl = effectiveTTL(for: kind), !bypassCache || kind == .stream else {
             return try await loader()
+        }
+        if bypassCache {
+            entries.removeValue(forKey: CacheKey(kind: kind, url: url))
         }
         if let hit = cachedValue(kind: kind, for: url) {
             return hit
@@ -675,6 +678,10 @@ public final class AddonClient: Sendable {
             maxEntries: maxCacheEntries,
             ttlOverride: cacheTTLOverride
         )
+    }
+
+    func isolatedClient() -> AddonClient {
+        AddonClient(session: session)
     }
 
     public func invalidateCache() async {
@@ -1043,7 +1050,8 @@ public final class AddonClient: Sendable {
                     released: video.released,
                     description: video.description,
                     thumbnail: video.thumbnail,
-                    runtime: video.runtime
+                    runtime: video.runtime,
+                    rating: video.rating
                 )
             }
             if let currentDefault = defaultVideo {
@@ -1955,7 +1963,8 @@ public final class AddonClient: Sendable {
             released: released,
             description: description,
             thumbnail: value["thumbnail"]?.httpURL,
-            runtime: value["runtime"]?.nonEmptyString
+            runtime: value["runtime"]?.numberText,
+            rating: value["imdbRating"]?.numberText ?? value["rating"]?.numberText
         )
     }
 

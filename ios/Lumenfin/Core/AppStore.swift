@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Observation
 import os
 #if canImport(UIKit)
@@ -148,6 +149,7 @@ public final class AppStore {
     public private(set) var addons: [Addon] = [] {
         didSet {
             discoverCacheDirty = true
+            if oldValue != addons { resetDetailCache() }
         }
     }
     public private(set) var library: [MediaMeta] = []
@@ -485,7 +487,18 @@ public final class AppStore {
     @ObservationIgnored internal private(set) var detailSnapshotBuildCountForTesting: Int = 0
     @ObservationIgnored internal private(set) var calendarBuildCountForTesting: Int = 0
 
-    @ObservationIgnored internal let addonClient: AddonClient
+    private static let detailNetwork: NWPathMonitor = {
+        let monitor = NWPathMonitor()
+        monitor.start(queue: DispatchQueue(label: "lumenfin.detail-network"))
+        return monitor
+    }()
+
+    @ObservationIgnored private var previewStarts: [ContinuousClock.Instant] = []
+    @ObservationIgnored private var previewing: Set<String> = []
+    @ObservationIgnored private var detailPreviews: [String: (meta: MediaMeta, expires: ContinuousClock.Instant)] = [:]
+    @ObservationIgnored private var detailService = DetailsEnrichmentService()
+    private(set) var detailGeneration = UUID()
+    @ObservationIgnored internal private(set) var addonClient: AddonClient
     @ObservationIgnored private let profileURL: URL
     @ObservationIgnored private var hasLoadedProfile: Bool = false
     @ObservationIgnored private var cachedSyncClient: LumenfinSyncClient?
@@ -522,6 +535,7 @@ public final class AppStore {
     @ObservationIgnored private var metadataHydrationTasks: [UUID: Task<[MediaMeta], Never>] = [:]
 
     public init() {
+        _ = Self.detailNetwork
         self.addonClient = AddonClient()
         self.profileURL = Self.makeProfileURL()
         loadProfile()
@@ -606,10 +620,6 @@ public final class AppStore {
         cachedMonthCalendar = nil
         cachedUpcomingRecentCalendar = nil
         cachedDetailWatchSnapshot = nil
-        let client = addonClient
-        Task {
-            await client.invalidateCache()
-        }
         lockState = ProfileLockState.initial(for: target.meta)
         saveProfile()
 
@@ -1057,12 +1067,102 @@ public final class AppStore {
         !catalog.required.contains { $0.caseInsensitiveCompare("search") == .orderedSame }
     }
 
+    func detailSeed(for meta: MediaMeta) -> MediaMeta {
+        let key = WatchlistConstants.savedMetaKey(kind: meta.kind, id: meta.id)
+        let saved = savedMetas[key].map { meta.mergedPreservingRicher(with: $0) } ?? meta
+        guard let preview = detailPreviews[key], preview.expires > .now else { return saved }
+        return saved.mergedPreservingRicher(with: preview.meta)
+    }
+
+    func rememberDetails(_ meta: MediaMeta) {
+        let key = WatchlistConstants.savedMetaKey(kind: meta.kind, id: meta.id)
+        if detailPreviews.count >= 24, detailPreviews[key] == nil,
+           let oldest = detailPreviews.min(by: { $0.value.expires < $1.value.expires }) {
+            detailPreviews[oldest.key] = nil
+        }
+        detailPreviews[key] = (meta, .now + .seconds(300))
+        if savedMetas[key] != nil || localFiles.contains(where: { $0.id == meta.id && $0.kind == meta.kind }) {
+            enrichStoredMeta(with: meta)
+        }
+    }
+
+    var canWarmDetails: Bool {
+        let path = Self.detailNetwork.currentPath
+        return path.status == .satisfied && !path.isExpensive && !path.isConstrained
+            && !path.usesInterfaceType(.cellular) && !ProcessInfo.processInfo.isLowPowerModeEnabled
+            && UIApplication.shared.applicationState == .active
+    }
+
+    func previewDetails(_ meta: MediaMeta, search: Bool) async {
+        let generation = detailGeneration
+        guard meta.kind != "local", !meta.id.isEmpty,
+              (try? await Task.sleep(for: .milliseconds(450))) != nil,
+              generation == detailGeneration, canWarmDetails else { return }
+        let key = WatchlistConstants.savedMetaKey(kind: meta.kind, id: meta.id)
+        guard detailPreviews[key].map({ $0.expires > .now }) != true,
+              let addon = addons.first(where: { $0.supports(resource: "meta", kind: meta.kind, id: meta.id) })
+        else { return }
+        previewStarts.removeAll { $0 < .now - .seconds(15) }
+        guard previewStarts.count < (search ? 4 : 2), previewing.count < 2,
+              previewing.insert(key).inserted else { return }
+        previewStarts.append(.now)
+        defer { if generation == detailGeneration { previewing.remove(key) } }
+        guard let remote = try? await addonClient.fetchMeta(addon: addon, kind: meta.kind, id: meta.id),
+              !Task.isCancelled, generation == detailGeneration, remote.id == meta.id, remote.kind == meta.kind
+        else { return }
+        let preview = detailSeed(for: meta).mergedPreservingRicher(with: remote)
+        rememberDetails(preview)
+        async let artwork: Void = warmArtwork(preview, season: rememberedSeason(for: meta.id) ?? preview.seasons.first)
+        var extra = DetailsEnrichment.empty
+        if preview.isSeries, let imdb = preview.resolvedImdbId, canWarmDetails {
+            extra = await detailService.fetchTVMazeEnrichment(imdbId: imdb) ?? .empty
+        }
+        if !Task.isCancelled, generation == detailGeneration, canWarmDetails,
+           preview.details?.certification == nil, preview.certification == nil,
+           let query = CertificationQuery.from(meta: preview) {
+            extra.certification = await detailService.fetchCertification(for: query)
+        }
+        if !Task.isCancelled, generation == detailGeneration, !extra.isEmpty {
+            var updated = detailSeed(for: preview)
+            updated.details = extra.merged(with: updated.details ?? .empty)
+            rememberDetails(updated)
+        }
+        await artwork
+    }
+
+    func warmArtwork(_ meta: MediaMeta, season: Int?) async {
+        let generation = detailGeneration
+        guard canWarmDetails else { return }
+        var requests: [(URL?, Int, Bool)] = [
+            (meta.backdropArtworkURLs.first, 1280, false), (meta.logo, 780, false), (meta.logo, 420, false),
+            (meta.resolvedTrailers.first?.thumbnailURLs.first, 540, false)
+        ]
+        if let season {
+            requests.append((meta.details?.seasonPosters[season], 280, false))
+            for episode in meta.videos.lazy.filter({ $0.season == season }).prefix(4) {
+                let blur = blurUnwatched && !isEpisodeWatched(for: meta, episode: episode)
+                requests.append((meta.episodeArtworkURLs(for: episode).first, 340, blur))
+            }
+        }
+        for member in (meta.details ?? .empty).mergedCast(for: meta).prefix(4) {
+            requests.append((member.photo, 240, false))
+        }
+        for (url, size, blur) in requests {
+            guard !Task.isCancelled, generation == detailGeneration, canWarmDetails else { return }
+            if let url {
+                _ = await ImagePipeline.shared.image(for: url, maxPixelSize: size, blur: blur)
+            }
+        }
+    }
+
     public func fetchFullMeta(for meta: MediaMeta) async throws -> MediaMeta {
+        let generation = detailGeneration
         let supportingAddons = addons.filter {
             $0.supports(resource: "meta", kind: meta.kind, id: meta.id)
         }
         var primary: MediaMeta?
         for addon in supportingAddons {
+            guard generation == detailGeneration, !Task.isCancelled else { throw CancellationError() }
             guard let full = try? await addonClient.fetchMeta(
                 addon: addon,
                 kind: meta.kind,
@@ -1084,6 +1184,7 @@ public final class AppStore {
             }
         }
         if let resolved = primary {
+            guard generation == detailGeneration, !Task.isCancelled else { throw CancellationError() }
             enrichStoredMeta(with: resolved)
             enrichHistoryMetadata(with: resolved)
             return resolved
@@ -1094,6 +1195,7 @@ public final class AppStore {
                request: metaRequest(for: meta)
            )
         {
+            guard generation == detailGeneration, !Task.isCancelled else { throw CancellationError() }
             enrichStoredMeta(with: resolved)
             enrichHistoryMetadata(with: resolved)
             return resolved
@@ -1525,7 +1627,8 @@ public final class AppStore {
         }
     }
 
-    public func fetchStreams(kind: String, videoId: String) async throws -> [StreamSource] {
+    public func fetchStreams(kind: String, videoId: String, refresh: Bool = false) async throws -> [StreamSource] {
+        let generation = detailGeneration
         let supportingAddons = addons.enumerated().filter { _, addon in
             addon.supports(resource: "stream", kind: kind, id: videoId)
         }
@@ -1544,7 +1647,8 @@ public final class AppStore {
                         let streams = try await client.fetchStreams(
                             addon: addon,
                             kind: kind,
-                            videoId: videoId
+                            videoId: videoId,
+                            bypassCache: refresh
                         )
                         return (index, .success(streams))
                     } catch {
@@ -1565,6 +1669,7 @@ public final class AppStore {
             }
         }
 
+        guard generation == detailGeneration, !Task.isCancelled else { throw CancellationError() }
         batches.sort { $0.index < $1.index }
         let combined = batches.flatMap(\.streams)
         if combined.isEmpty, let firstError {
@@ -1707,7 +1812,7 @@ public final class AppStore {
         for meta: MediaMeta,
         includeCertification: Bool = true
     ) async -> DetailsEnrichment {
-        await DetailsEnrichmentService.shared.enrich(
+        await detailService.enrich(
             meta: meta,
             includeCertification: includeCertification
         )
@@ -5602,7 +5707,8 @@ public final class AppStore {
             released: meta.released,
             certification: meta.certification,
             country: meta.country,
-            originalLanguage: meta.originalLanguage
+            originalLanguage: meta.originalLanguage,
+            details: meta.details
         )
     }
 
@@ -5639,7 +5745,8 @@ public final class AppStore {
             released: meta.released,
             certification: meta.certification,
             country: meta.country,
-            originalLanguage: meta.originalLanguage
+            originalLanguage: meta.originalLanguage,
+            details: meta.details
         )
     }
 
@@ -5728,7 +5835,8 @@ public final class AppStore {
             released: primary.released,
             certification: primary.certification,
             country: primary.country,
-            originalLanguage: primary.originalLanguage
+            originalLanguage: primary.originalLanguage,
+            details: primary.details
         )
     }
 
@@ -5765,7 +5873,8 @@ public final class AppStore {
             released: existing.released,
             certification: existing.certification,
             country: existing.country,
-            originalLanguage: existing.originalLanguage
+            originalLanguage: existing.originalLanguage,
+            details: existing.details
         )
     }
 
@@ -5846,7 +5955,17 @@ public final class AppStore {
         return nil
     }
 
+    private func resetDetailCache() {
+        detailGeneration = UUID()
+        previewStarts.removeAll()
+        previewing.removeAll()
+        detailPreviews.removeAll()
+        detailService = DetailsEnrichmentService()
+    }
+
     private func resetTransientProfileState() {
+        resetDetailCache()
+        addonClient = addonClient.isolatedClient()
         syncGeneration &+= 1
         releaseCheckGeneration &+= 1
         lastReleaseCheckAt = nil

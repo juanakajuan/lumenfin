@@ -61,7 +61,7 @@ public struct StreamPickerSheet: View {
 
     @State private var loadState: LoadState = .loading
     @State private var filter: StreamFilter = .all
-    @State private var reloadToken = UUID()
+    @State private var reloadToken = 0
     @State private var copiedToastText: String?
 
     public init(meta: MediaMeta, episode: VideoEpisode?) {
@@ -170,7 +170,7 @@ public struct StreamPickerSheet: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Refresh Streams", systemImage: "arrow.clockwise") {
-                        reloadToken = UUID()
+                        reloadToken += 1
                     }
                     .tint(LumenfinTheme.fgPrimary)
                     .disabled(isLoading)
@@ -312,7 +312,7 @@ public struct StreamPickerSheet: View {
 
     private var retryButton: some View {
         Button("Retry", systemImage: "arrow.clockwise") {
-            reloadToken = UUID()
+            reloadToken += 1
         }
         .lumenfinButton(.secondary)
     }
@@ -609,7 +609,7 @@ public struct StreamPickerSheet: View {
         loadState = .loading
         filter = .all
         do {
-            let streams = try await store.fetchStreams(kind: meta.kind, videoId: videoId)
+            let streams = try await store.fetchStreams(kind: meta.kind, videoId: videoId, refresh: reloadToken > 0)
             let historyEntry = episode.flatMap { store.historyEntry(for: meta, episode: $0) }
                 ?? store.historyEntry(for: meta, videoId: videoId)
             let savedStream = historyEntry?.lastStream

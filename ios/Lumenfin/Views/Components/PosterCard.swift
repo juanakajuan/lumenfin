@@ -1,5 +1,20 @@
 import SwiftUI
 
+struct DetailPreview: ViewModifier {
+    @Environment(AppStore.self) private var store
+    @State private var visible = false
+    let meta: MediaMeta
+    var search = false
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollVisibilityChange(threshold: 0.75) { visible = $0 }
+            .task(id: visible ? WatchlistConstants.savedMetaKey(kind: meta.kind, id: meta.id) : nil, priority: .utility) {
+                if visible { await store.previewDetails(meta, search: search) }
+            }
+    }
+}
+
 public struct PosterCard: View {
     public let meta: MediaMeta
     public let width: CGFloat?
@@ -71,6 +86,7 @@ public struct PosterCard: View {
         .frame(width: width, alignment: .top)
         .frame(maxWidth: width == nil ? .infinity : nil, alignment: .top)
         .contentShape(Rectangle())
+        .modifier(DetailPreview(meta: meta))
     }
 
     @ViewBuilder
@@ -251,6 +267,7 @@ public struct ContinueWatchingCard: View {
                     .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1.5)
             }
             .contentShape(Rectangle())
+            .modifier(DetailPreview(meta: entry.meta))
     }
 
     @ViewBuilder

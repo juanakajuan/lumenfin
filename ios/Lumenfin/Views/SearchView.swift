@@ -396,6 +396,7 @@ public struct SearchContentView: View {
                     ForEach(autocompleteItems) { meta in
                         NavigationLink(value: meta) {
                             AutocompleteMetaRow(meta: meta)
+                                .modifier(DetailPreview(meta: meta, search: true))
                         }
                         .buttonStyle(.plain)
                     }
