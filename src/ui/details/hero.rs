@@ -645,6 +645,7 @@ impl Session {
             .collect();
         let saved_in_lists = in_favorites || custom_lists.iter().any(|(_, _, active)| *active);
 
+        let lists_scroll_handle = self.smooth_scroll.area("details-lists-custom-scroll");
         let lists_popover = lists_open.then(|| {
             let fav_meta = meta.clone();
             let new_list_meta = meta.clone();
@@ -652,6 +653,7 @@ impl Session {
                 .id("details-lists-custom-scroll")
                 .max_h(sp(220.))
                 .overflow_y_scroll()
+                .track_scroll(&lists_scroll_handle)
                 .flex()
                 .flex_col()
                 .gap(sp(2.));

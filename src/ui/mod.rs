@@ -10,12 +10,14 @@ pub mod nav;
 pub mod player;
 pub(crate) mod search;
 pub(crate) mod spotlight;
+pub mod smooth_scroll;
 pub mod theme;
 mod watch_stats;
 
 use crate::{ActiveInput, Dropdown, Modal, Page, Session, player::Control, store::NavStyle};
 use components::TooltipExt;
 use gpui::{prelude::*, *};
+use std::time::Instant;
 use theme::*;
 
 const TOP_NAV_INSET: f32 = 76.0;
@@ -203,6 +205,12 @@ fn with_navigation(mut root: Stateful<Div>, cx: &Context<Session>) -> Stateful<D
 }
 
 impl Session {
+    fn finish_render_frame(&self, window: &Window) {
+        if self.smooth_scroll.finish_frame() {
+            window.request_animation_frame();
+        }
+    }
+
     fn render_toast(&self, toast_bottom: f32, cx: &Context<Self>) -> Option<Stateful<Div>> {
         let toast_text = self
             .toast
@@ -231,6 +239,8 @@ impl Session {
 
 impl Render for Session {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.smooth_scroll.tick(Instant::now());
+        self.smooth_scroll.begin_frame();
         self.flush_stale_frames(cx);
         self.arm_toast_timer(cx);
         self.sync_spotlight_autoplay(cx);
@@ -247,7 +257,7 @@ impl Render for Session {
 
         if self.profile_lock.is_locked() {
             let toast = self.render_toast(22., cx);
-            return div()
+            let root = div()
                 .id("lock-gate-root")
                 .relative()
                 .size_full()
@@ -256,7 +266,10 @@ impl Render for Session {
                 .track_focus(&self.focus)
                 .on_key_down(cx.listener(Self::key))
                 .child(self.render_profile_lock_gate(cx))
+                .child(self.smooth_scroll.watcher())
                 .children(toast);
+            self.finish_render_frame(window);
+            return root;
         }
 
         if self.is_in_player() {
@@ -272,7 +285,11 @@ impl Render for Session {
             } else {
                 root.bg(c(PURE_BLACK))
             };
-            return root.child(self.render_player(window, cx));
+            let root = root
+                .child(self.render_player(window, cx))
+                .child(self.smooth_scroll.watcher());
+            self.finish_render_frame(window);
+            return root;
         }
 
         let page = self.screen.page;
@@ -504,7 +521,7 @@ impl Render for Session {
         let toast = self.render_toast(toast_bottom, cx);
         let modal = self.render_modal(cx);
 
-        div()
+        let root = div()
             .id("root")
             .relative()
             .size_full()
@@ -576,6 +593,9 @@ impl Render for Session {
             .children(toast)
             .children(self.render_card_context_menu(window, cx))
             .children(modal)
+            .child(self.smooth_scroll.watcher());
+        self.finish_render_frame(window);
+        root
     }
 }
 

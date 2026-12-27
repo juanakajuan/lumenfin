@@ -194,6 +194,7 @@ impl Session {
     }
 
     pub fn open_modal(&mut self, modal: Modal) {
+        self.smooth_scroll.reset("modal-body-scroll");
         self.dropdown = Dropdown::None;
         self.card_context_menu = None;
         self.profile_form.error = None;
@@ -231,6 +232,7 @@ impl Session {
 
     pub fn close_modal(&mut self) {
         self.modal = Modal::None;
+        self.smooth_scroll.reset("modal-body-scroll");
         self.pin_form.clear();
         self.profile_form.error = None;
         self.clone_addons_form.error = None;

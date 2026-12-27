@@ -2,7 +2,7 @@ use crate::{
     PlayerMenu, Session,
     addon::Video,
     store::{Entry, EpisodeWatchState},
-    ui::{components::*, icons, theme::*},
+    ui::{components::*, icons, smooth_scroll::SmoothHandle, theme::*},
 };
 use gpui::{prelude::*, *};
 use std::{collections::BTreeSet, sync::Arc};
@@ -98,7 +98,13 @@ impl Session {
         }
         let release_info = meta_parts.join(", ");
 
-        let season_pills = render_drawer_season_pills(&seasons, selected_season, cx);
+        let season_pills_handle = self.smooth_scroll.area("drawer-seasons");
+        let season_pills = render_drawer_season_pills(
+            &seasons,
+            selected_season,
+            &season_pills_handle,
+            cx,
+        );
         let ep_list = self.render_drawer_episode_list(entry, selected_season, cx);
 
         div()
@@ -170,11 +176,15 @@ impl Session {
         selected_season: u32,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let episodes_handle = self
+            .smooth_scroll
+            .area(format!("drawer-episodes-{}-{selected_season}", entry.meta.id));
         let mut ep_list = div()
             .id("drawer-episodes")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&episodes_handle)
             .flex()
             .flex_col()
             .gap(sp(6.));
@@ -425,12 +435,14 @@ impl Session {
 fn render_drawer_season_pills(
     seasons: &[u32],
     selected_season: u32,
+    handle: &SmoothHandle,
     cx: &Context<Session>,
 ) -> Stateful<Div> {
     let mut season_pills = div()
         .id("drawer-seasons")
         .max_h(sp(104.))
         .overflow_y_scroll()
+        .track_scroll(handle)
         .flex()
         .flex_wrap()
         .items_center()

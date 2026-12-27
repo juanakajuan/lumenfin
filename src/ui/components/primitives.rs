@@ -3,6 +3,7 @@ use crate::{
     ActiveInput, Dropdown, Session,
     ui::{icons, theme::*},
 };
+use crate::ui::smooth_scroll::SmoothHandle;
 use gpui::{prelude::*, *};
 
 pub fn status_badge(
@@ -604,7 +605,11 @@ pub fn dropdown_panel(width: f32) -> Div {
         .occlude()
 }
 
-pub fn dropdown_scroll_panel(id: impl Into<ElementId>, width: f32) -> Stateful<Div> {
+pub fn dropdown_scroll_panel(
+    id: impl Into<ElementId>,
+    handle: &SmoothHandle,
+    width: f32,
+) -> Stateful<Div> {
     div()
         .id(id)
         .absolute()
@@ -613,6 +618,7 @@ pub fn dropdown_scroll_panel(id: impl Into<ElementId>, width: f32) -> Stateful<D
         .w(sp(width))
         .max_h(sp(300.))
         .overflow_y_scroll()
+        .track_scroll(handle)
         .p(sp(6.))
         .rounded(sp(12.))
         .bg(glass_modal_bg())

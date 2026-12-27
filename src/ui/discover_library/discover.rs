@@ -4,16 +4,17 @@ use crate::{
     addon::{Catalog, Meta},
     ui::{
         GridLayout, VirtualGridSlice, board::open_genre_in_discover, components::*, icons,
-        scroll_viewport_y, theme::*,
+        scroll_viewport_y, smooth_scroll::SmoothHandle, theme::*,
     },
 };
 use gpui::{prelude::*, *};
 
-fn discover_dropdown_list(id: &'static str) -> Stateful<Div> {
+fn discover_dropdown_list(id: &'static str, handle: &SmoothHandle) -> Stateful<Div> {
     div()
         .id(id)
         .max_h(sp(284.))
         .overflow_y_scroll()
+        .track_scroll(handle)
         .flex()
         .flex_col()
         .gap(sp(2.))
@@ -194,7 +195,7 @@ impl Session {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&self.screen.page_scroll)
+            .track_scroll(self.smooth_scroll.tracked(&self.screen.page_scroll))
             .px(sp(24.))
             .pb(sp(32.))
             .flex()
@@ -375,7 +376,8 @@ impl Session {
             .tip("Select content type"),
         );
         if type_open {
-            let mut list = discover_dropdown_list("discover-type-list");
+            let discover_type_list_handle = self.smooth_scroll.area("discover-type-list");
+            let mut list = discover_dropdown_list("discover-type-list", &discover_type_list_handle);
             for (idx, kind) in types.iter().enumerate() {
                 let target_cat = all_catalogs.iter().find(|(_, c)| c.kind == *kind).cloned();
                 let selected = kind == current_type;
@@ -415,7 +417,8 @@ impl Session {
             .tip("Select catalog"),
         );
         if catalog_open {
-            let mut list = discover_dropdown_list("discover-catalog-list");
+            let discover_catalog_list_handle = self.smooth_scroll.area("discover-catalog-list");
+            let mut list = discover_dropdown_list("discover-catalog-list", &discover_catalog_list_handle);
             if matching_catalogs.is_empty() {
                 list = list.child(
                     div()
@@ -484,7 +487,8 @@ impl Session {
         );
         if genre_open && let (Some(addon_idx), Some(cat)) = (active_addon, active_catalog) {
             let genre_required = cat.required.iter().any(|r| r == "genre");
-            let mut list = discover_dropdown_list("discover-genre-list");
+            let discover_genre_list_handle = self.smooth_scroll.area("discover-genre-list");
+            let mut list = discover_dropdown_list("discover-genre-list", &discover_genre_list_handle);
             if !genre_required {
                 let cat_all = cat.clone();
                 list = list.child(dropdown_option(
@@ -694,6 +698,10 @@ impl Session {
             ));
         }
 
+        let preview_handle = self.smooth_scroll.area(format!(
+            "discover-preview-{}-{}",
+            self.generation, selected_idx
+        ));
         let details_scroll = div()
             .id(SharedString::from(format!(
                 "discover-preview-{}-{}",
@@ -702,6 +710,7 @@ impl Session {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&preview_handle)
             .pr(sp(4.))
             .child(details_content);
 
