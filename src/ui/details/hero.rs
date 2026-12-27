@@ -575,26 +575,26 @@ impl Session {
                 .data
                 .release_notifications_enabled(&meta.kind, &meta.id);
             let notif_meta = meta.clone();
-            let meta_streams = meta.clone();
-            let vid_streams = meta.video_id().to_owned();
-            list = list
-                .child(details_dropdown_item(
-                    "details-act-release-notifs",
-                    if release_notif_enabled {
-                        icons::BELL_FILLED
-                    } else {
-                        icons::BELL
-                    },
-                    if release_notif_enabled {
-                        format!("{}: On", tr(TextKey::DetailsDigitalReleaseNotifications))
-                    } else {
-                        format!("{}: Off", tr(TextKey::DetailsDigitalReleaseNotifications))
-                    },
-                    release_notif_enabled,
-                    cx,
-                    move |s, _| s.toggle_release_notifications((*notif_meta).clone()),
-                ))
-                .child(details_dropdown_item(
+            list = list.child(details_dropdown_item(
+                "details-act-release-notifs",
+                if release_notif_enabled {
+                    icons::BELL_FILLED
+                } else {
+                    icons::BELL
+                },
+                if release_notif_enabled {
+                    format!("{}: On", tr(TextKey::DetailsDigitalReleaseNotifications))
+                } else {
+                    format!("{}: Off", tr(TextKey::DetailsDigitalReleaseNotifications))
+                },
+                release_notif_enabled,
+                cx,
+                move |s, _| s.toggle_release_notifications((*notif_meta).clone()),
+            ));
+            if self.screen.video.is_empty() {
+                let meta_streams = meta.clone();
+                let vid_streams = meta.video_id().to_owned();
+                list = list.child(details_dropdown_item(
                     "details-act-choose-stream",
                     icons::PLAY,
                     "Choose Stream",
@@ -604,6 +604,7 @@ impl Session {
                         s.fetch_streams(meta_streams.clone(), vid_streams.clone());
                     },
                 ));
+            }
         }
 
         if meta.local.is_none() && meta.id.starts_with("tt") {
