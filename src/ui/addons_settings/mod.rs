@@ -6,11 +6,13 @@ mod player;
 mod widgets;
 
 use crate::{
-    ActiveInput, Session, SettingsSection,
+    ActiveInput, Dropdown, Session, SettingsSection,
     ui::{components::*, icons, theme::*},
 };
 use gpui::{prelude::*, *};
-use widgets::{InlineSearchBox, inline_search_box, settings_group};
+use widgets::settings_group;
+
+const PANE_MAX_WIDTH: f32 = 780.0;
 
 pub(super) struct SettingsSearchItem {
     pub(super) title: &'static str,
@@ -261,10 +263,10 @@ impl Session {
         let account_row = div()
             .id("settings-account-row")
             .w_full()
-            .min_h(sp(60.))
-            .px(sp(12.))
-            .py(sp(10.))
-            .rounded_full()
+            .flex_shrink_0()
+            .px(sp(10.))
+            .py(sp(8.))
+            .rounded(sp(14.))
             .bg(ca(if account_selected {
                 SURFACE_HOVER
             } else {
@@ -292,6 +294,7 @@ impl Session {
                 column()
                     .flex_1()
                     .min_w_0()
+                    .gap(sp(1.))
                     .child(
                         div()
                             .truncate()
@@ -304,11 +307,10 @@ impl Session {
                         div()
                             .truncate()
                             .text_xs()
-                            .text_color(ca(FG_TERTIARY))
+                            .text_color(ca(FG_SECONDARY))
                             .child(sidebar_account_sub),
                     ),
             )
-            .child(icons::icon(icons::CHEVRON_FORWARD, 16., cha(FG_TERTIARY)))
             .on_click(cx.listener(|s, _, _, cx| {
                 s.screen.settings_section = SettingsSection::Account;
                 s.screen.settings_search.clear();
@@ -336,7 +338,9 @@ impl Session {
             cx,
         )
         .w_full()
-        .my(sp(6.));
+        .h(sp(40.))
+        .flex_shrink_0()
+        .my(sp(8.));
 
         let sections = [
             (SettingsSection::Interface, icons::GRID),
@@ -348,65 +352,34 @@ impl Session {
             (SettingsSection::Help, icons::HELP),
         ];
 
-        let mut sidebar_inner = div()
-            .w_full()
-            .pr(sp(8.))
+        let sidebar_handle = self.smooth_scroll.area("settings-sidebar");
+        let sidebar = div()
+            .id("settings-sidebar")
+            .w(sp(232.))
+            .flex_shrink_0()
+            .h_full()
+            .overflow_y_scroll()
+            .track_scroll(&sidebar_handle)
+            .pt(sp(8.))
             .pb(sp(32.))
             .flex()
             .flex_col()
-            .gap(sp(6.))
+            .gap(sp(4.))
             .child(account_row)
-            .child(search_field);
-
-        for (target, icon_bytes) in sections {
-            let selected = section == target && search_trimmed.is_empty();
-            sidebar_inner = sidebar_inner.child(
-                div()
-                    .id(("settings-nav", target as usize))
+            .child(search_field)
+            .children(sections.into_iter().map(|(target, icon_bytes)| {
+                let selected = section == target && search_trimmed.is_empty();
+                nav_list_row(("settings-nav", target as usize), icon_bytes, selected)
                     .w_full()
-                    .h(sp(42.))
-                    .px(sp(14.))
-                    .rounded_full()
-                    .bg(ca(if selected { SURFACE_HOVER } else { TRANSPARENT }))
-                    .flex()
-                    .items_center()
-                    .gap(sp(12.))
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(ca(if selected { FG_PRIMARY } else { FG_SECONDARY }))
-                    .cursor_pointer()
-                    .hover(move |s| {
-                        if selected {
-                            s.bg(ca(SURFACE_HOVER))
-                        } else {
-                            s.bg(ca(SURFACE)).text_color(ca(FG_PRIMARY))
-                        }
-                    })
-                    .child(icons::icon(
-                        icon_bytes,
-                        18.,
-                        cha(if selected { FG_PRIMARY } else { FG_SECONDARY }),
-                    ))
                     .child(div().flex_1().min_w_0().truncate().child(target.label()))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.screen.settings_section = target;
                         s.screen.settings_search.clear();
                         s.active_input = ActiveInput::None;
+                        s.dropdown = Dropdown::None;
                         cx.notify();
                     }))
-                    .tip(format!("Open {} settings", target.label())),
-            );
-        }
-
-        let sidebar_handle = self.smooth_scroll.area("settings-sidebar");
-        let sidebar = div()
-            .id("settings-sidebar")
-            .w(sp(268.))
-            .flex_shrink_0()
-            .h_full()
-            .overflow_y_scroll()
-            .track_scroll(&sidebar_handle)
-            .child(sidebar_inner);
+            }));
 
         let content = if !search_trimmed.is_empty() {
             self.render_settings_search(&search_trimmed, cx)
@@ -446,18 +419,17 @@ impl Session {
             .child(
                 div()
                     .w_full()
+                    .max_w(sp(PANE_MAX_WIDTH))
+                    .pt(sp(12.))
                     .pb(sp(48.))
-                    .flex()
-                    .flex_col()
-                    .gap(sp(22.))
                     .child(content),
             );
 
         div()
             .flex()
             .size_full()
-            .px(sp(24.))
-            .gap(sp(28.))
+            .px(sp(28.))
+            .gap(sp(40.))
             .child(sidebar)
             .child(pane)
     }
@@ -465,58 +437,29 @@ impl Session {
     fn render_settings_search(&self, query: &str, cx: &Context<Self>) -> Div {
         let matches = settings_search_matches(query);
 
-        let header = row()
-            .w_full()
-            .flex_wrap()
-            .justify_between()
-            .gap(sp(12.))
-            .child(
-                column()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(sp(4.))
-                    .child(
-                        heading(format!("Search: \"{query}\""))
-                            .w_full()
-                            .min_w_0()
-                            .truncate(),
-                    )
-                    .child(caption(format!(
-                        "{} matching setting{}",
-                        matches.len(),
-                        if matches.len() == 1 { "" } else { "s" }
-                    ))),
-            )
-            .child(
-                surface_pill_btn(
-                    "settings-search-reset",
-                    Some(icons::CLOSE),
-                    "Clear Search",
-                    cx,
-                    |s, _| {
+        let title = page_title(format!("Results for \"{query}\""));
+        if matches.is_empty() {
+            return column().w_full().child(title).child(empty_state(
+                "No matching settings",
+                "Try a shorter word, such as \"subtitle\" or \"theme\".",
+                [
+                    surface_pill_btn("settings-search-reset", None, "Clear search", cx, |s, _| {
                         s.screen.settings_search.clear();
                         s.active_input = ActiveInput::None;
-                    },
-                )
-                .tip("Clear search and return to settings"),
-            );
-
-        if matches.is_empty() {
-            return column().w_full().gap(sp(18.)).child(header).child(
-                column()
-                    .w_full()
-                    .py(sp(48.))
-                    .px(sp(24.))
-                    .rounded(sp(16.))
-                    .bg(ca(SURFACE))
-                    .border_1()
-                    .border_color(ca(BORDER_SUBTLE))
-                    .items_center()
-                    .gap(sp(8.))
-                    .child(icons::icon(icons::SEARCH, 28., cha(FG_TERTIARY)))
-                    .child(caption(format!("No settings match \"{query}\"."))),
-            );
+                    })
+                    .into_any_element(),
+                ],
+            ));
         }
+        let summary = format!(
+            "{} {}",
+            matches.len(),
+            if matches.len() == 1 {
+                "setting"
+            } else {
+                "settings"
+            }
+        );
 
         let rows: Vec<AnyElement> = matches
             .into_iter()
@@ -526,9 +469,8 @@ impl Session {
                 div()
                     .id(("settings-search-hit", idx))
                     .w_full()
-                    .min_h(sp(62.))
-                    .px(sp(18.))
-                    .py(sp(12.))
+                    .min_h(sp(60.))
+                    .py(sp(10.))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -550,7 +492,7 @@ impl Session {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(ca(FG_TERTIARY))
+                                    .text_color(ca(FG_SECONDARY))
                                     .child(item.subtitle),
                             ),
                     )
@@ -558,19 +500,7 @@ impl Session {
                         row()
                             .flex_shrink_0()
                             .gap(sp(10.))
-                            .child(
-                                div()
-                                    .px(sp(10.))
-                                    .py(sp(4.))
-                                    .rounded_full()
-                                    .bg(ca(SURFACE_HOVER))
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(ca(FG_SECONDARY))
-                                    .whitespace_nowrap()
-                                    .flex_shrink_0()
-                                    .child(target.label()),
-                            )
+                            .child(caption(target.label()).whitespace_nowrap().flex_shrink_0())
                             .child(icons::icon(icons::CHEVRON_FORWARD, 16., cha(FG_TERTIARY))),
                     )
                     .on_click(cx.listener(move |s, _, _, cx| {
@@ -579,15 +509,14 @@ impl Session {
                         s.active_input = ActiveInput::None;
                         cx.notify();
                     }))
-                    .tip(format!("Jump to {} → {}", target.label(), item.title))
                     .into_any_element()
             })
             .collect();
 
         column()
             .w_full()
-            .gap(sp(18.))
-            .child(header)
-            .child(settings_group("Results", rows))
+            .gap(sp(24.))
+            .child(title)
+            .child(settings_group(&summary, rows))
     }
 }

@@ -394,7 +394,7 @@ impl Session {
                             ),
                     )
                     .child(
-                        action_pill_btn(
+                        accent_pill_btn(
                             "share-copy-btn",
                             Some(icons::COPY),
                             "Copy",

@@ -1,10 +1,10 @@
 use super::widgets::{
-    EnumPillRow, LANGUAGES, StepperConfig, language_label, settings_enum_pill_row, settings_group,
-    settings_option_pill, settings_readout_pill, settings_row, settings_stacked_row,
-    settings_stepper,
+    EnumRow, SelectOption, StepperConfig, language_options, settings_group, settings_page,
+    settings_row, settings_row_with_dimmed, settings_stacked_row, settings_stepper,
+    settings_swatch_chip,
 };
 use crate::{
-    Session,
+    Session, SettingsMenu,
     store::{
         AudioLeveler, NEXT_VIDEO_COUNTDOWN_OPTIONS, PLAYBACK_SPEED_PRESETS, PlayerPrefs,
         SUB_BG_OPACITY_MAX, SUB_BG_OPACITY_STEP, SUB_OFFSET_MAX, SUB_OFFSET_MIN, SUB_OFFSET_STEP,
@@ -29,180 +29,64 @@ pub(super) fn format_speed(speed: f64) -> String {
     }
 }
 
-fn build_color_swatches(
+fn color_swatches(
     id_prefix: &'static str,
-    kind: &'static str,
     presets: &[(&'static str, &'static str)],
     selected: &str,
     apply: fn(&mut Session, &str),
     cx: &Context<Session>,
 ) -> Div {
-    let mut swatches = div().w_full().flex().flex_wrap().gap(sp(8.));
-    for (idx, &(hex, label)) in presets.iter().enumerate() {
-        let active = selected.eq_ignore_ascii_case(hex);
-        let fill = parse_css_hex_rgba(hex).unwrap_or(0x00000000);
-        let transparent = (fill & 0xFF) == 0;
-        swatches = swatches.child(
-            div()
-                .id((id_prefix, idx))
-                .h(sp(32.))
-                .px(sp(10.))
-                .rounded_full()
-                .bg(if active {
-                    ca(SURFACE_HOVER)
-                } else {
-                    c(CARD_BG)
-                })
-                .border_1()
-                .border_color(if active { c(ACCENT) } else { ca(BORDER_SUBTLE) })
-                .flex()
-                .items_center()
-                .gap(sp(6.))
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(ca(if active { FG_PRIMARY } else { FG_SECONDARY }))
-                .whitespace_nowrap()
-                .flex_shrink_0()
-                .cursor_pointer()
-                .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
-                .child(
-                    div()
-                        .size(sp(14.))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .bg(if transparent {
-                            ca(TRANSPARENT)
-                        } else {
-                            ca(fill)
-                        })
-                        .border_1()
-                        .border_color(ca(if transparent {
-                            FG_TERTIARY
-                        } else {
-                            BORDER_MEDIUM
-                        })),
-                )
-                .child(label)
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    apply(s, hex);
-                    cx.notify();
-                }))
-                .tip(format!("{kind}: {label}")),
-        );
-    }
-    swatches
-}
-
-fn build_background_pills(selected: SubtitleBackgroundColor, cx: &Context<Session>) -> Div {
-    let mut pills = div().w_full().flex().flex_wrap().gap(sp(6.));
-    for (idx, bg) in SubtitleBackgroundColor::ALL.into_iter().enumerate() {
-        let active = selected == bg;
-        let fill = parse_css_hex_rgba(&bg.css_swatch()).unwrap_or(0);
-        let transparent = (fill & 0xFF) == 0;
-        pills = pills.child(
-            div()
-                .id(("set-sub-bg", idx))
-                .h(sp(32.))
-                .px(sp(11.))
-                .rounded_full()
-                .bg(if active {
-                    ca(SURFACE_HOVER)
-                } else {
-                    c(CARD_BG)
-                })
-                .border_1()
-                .border_color(if active { c(ACCENT) } else { ca(BORDER_SUBTLE) })
-                .flex()
-                .items_center()
-                .gap(sp(6.))
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(ca(if active { FG_PRIMARY } else { FG_SECONDARY }))
-                .whitespace_nowrap()
-                .flex_shrink_0()
-                .cursor_pointer()
-                .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
-                .child(
-                    div()
-                        .size(sp(13.))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .bg(if transparent {
-                            ca(TRANSPARENT)
-                        } else {
-                            ca(fill)
-                        })
-                        .border_1()
-                        .border_color(ca(if transparent {
-                            FG_TERTIARY
-                        } else {
-                            BORDER_MEDIUM
-                        })),
-                )
-                .child(bg.label())
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    s.set_sub_background_color(bg);
-                    cx.notify();
-                }))
-                .tip(format!("Subtitle background: {}", bg.label())),
-        );
-    }
-    pills
-}
-
-fn secondary_language_pills(
-    id_prefix: &'static str,
-    kind_label: &'static str,
-    selected: &str,
-    apply: fn(&mut Session, &str),
-    cx: &Context<Session>,
-) -> Div {
-    let mut pills = div().w_full().flex().flex_wrap().gap(sp(6.));
-    for (idx, (code, label)) in LANGUAGES.into_iter().enumerate() {
-        let display = if code.is_empty() { "None" } else { label };
-        let tip = if code.is_empty() {
-            format!("Disable secondary {kind_label} language")
-        } else {
-            format!("Set secondary {kind_label} language to {display}")
-        };
-        pills = pills.child(
-            settings_option_pill(
+    div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .gap(sp(8.))
+        .children(presets.iter().enumerate().map(|(idx, &(hex, label))| {
+            settings_swatch_chip(
                 (id_prefix, idx),
-                display,
-                selected == code,
-                false,
+                label,
+                ca(parse_css_hex_rgba(hex).unwrap_or(0)),
+                selected.eq_ignore_ascii_case(hex),
                 cx,
-                move |s, _| apply(s, code),
+                move |s, _| apply(s, hex),
             )
-            .tip(tip),
-        );
-    }
-    pills
+        }))
+}
+
+fn background_swatches(selected: SubtitleBackgroundColor, cx: &Context<Session>) -> Div {
+    div().w_full().flex().flex_wrap().gap(sp(8.)).children(
+        SubtitleBackgroundColor::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(idx, background)| {
+                settings_swatch_chip(
+                    ("set-sub-bg", idx),
+                    background.label(),
+                    ca(parse_css_hex_rgba(&background.css_swatch()).unwrap_or(0)),
+                    selected == background,
+                    cx,
+                    move |s, _| s.set_sub_background_color(background),
+                )
+            }),
+    )
 }
 
 impl Session {
     pub(super) fn render_settings_player(&self, cx: &Context<Self>) -> Div {
-        let current_lang = self.data.language.clone();
-        let current_lang_label = language_label(&current_lang);
         let prefs = self.data.player_prefs.sanitized();
-
-        column()
-            .w_full()
-            .gap(sp(22.))
-            .child(heading("Player"))
-            .child(self.render_player_subtitles_card(&current_lang, &prefs, cx))
-            .child(self.render_player_audio_card(current_lang_label, &prefs, cx))
-            .child(self.render_player_controls_card(&prefs, cx))
-            .child(self.render_player_autoplay_card(&prefs, cx))
-            .child(self.render_player_advanced_card(cx))
+        settings_page(
+            "Player",
+            [
+                self.render_player_subtitles_card(&prefs, cx),
+                self.render_player_audio_card(&prefs, cx),
+                self.render_player_controls_card(&prefs, cx),
+                self.render_player_autoplay_card(&prefs, cx),
+                self.render_player_advanced_card(cx),
+            ],
+        )
     }
 
-    fn render_player_subtitles_card(
-        &self,
-        current_lang: &str,
-        prefs: &PlayerPrefs,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn render_player_subtitles_card(&self, prefs: &PlayerPrefs, cx: &Context<Self>) -> Div {
         let preview_text_rgba = parse_css_hex_rgba(&prefs.sub_color).unwrap_or(0xFFFFFFFF);
         let preview_bg_rgba = parse_css_hex_rgba(&prefs.sub_bg_color).unwrap_or(0);
         let preview_outline_rgba =
@@ -235,11 +119,11 @@ impl Session {
             .text_color(ca(preview_text_rgba))
             .child("Subtitle preview");
 
-        let subs_preview = div().w_full().p(sp(16.)).child(
+        let subs_preview = div().w_full().py(sp(14.)).child(
             div()
                 .relative()
                 .w_full()
-                .min_h(sp(184.))
+                .min_h(sp(132.))
                 .rounded(sp(12.))
                 .bg(c(BG_PRIMARY))
                 .border_1()
@@ -254,90 +138,59 @@ impl Session {
                 .child(preview_text),
         );
 
-        let mut lang_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
-        for (idx, (code, label)) in LANGUAGES.into_iter().enumerate() {
-            lang_pills = lang_pills.child(
-                settings_option_pill(
-                    ("set-lang", idx),
-                    label,
-                    current_lang == code,
-                    false,
-                    cx,
-                    move |s, _| {
-                        s.data.language = code.to_owned();
-                        s.save();
-                    },
-                )
-                .tip(format!("Set default subtitle & audio language to {label}")),
-            );
-        }
-
-        let default_lang_row = settings_stacked_row(
+        let default_lang_row = settings_row(
             "Default Language",
-            Some("Preferred subtitle and audio track language"),
-            false,
-            None,
-            lang_pills,
+            Some("Preferred language for subtitles and audio"),
+            self.settings_select(
+                SettingsMenu::DefaultLanguage,
+                language_options("Default", &self.data.language, |s, code| {
+                    s.data.language = code.to_owned();
+                    s.save();
+                }),
+                cx,
+            ),
         );
-
-        let secondary_sub_row = settings_stacked_row(
+        let secondary_sub_row = settings_row(
             "Secondary Language",
-            Some("Fallback subtitle language when primary is unavailable"),
-            false,
-            None,
-            secondary_language_pills(
-                "set-sec-sub-lang",
-                "subtitle",
-                &prefs.secondary_sub_language,
-                Session::set_secondary_sub_language,
+            Some("Used when subtitles in the default language are unavailable"),
+            self.settings_select(
+                SettingsMenu::SecondarySubtitles,
+                language_options(
+                    "None",
+                    &prefs.secondary_sub_language,
+                    Session::set_secondary_sub_language,
+                ),
                 cx,
             ),
         );
 
-        let mut preset_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
-        for (idx, preset) in SubtitleStylePreset::ALL.into_iter().enumerate() {
-            preset_pills = preset_pills.child(
-                settings_option_pill(
-                    ("set-sub-preset", idx),
+        let preset_options = SubtitleStylePreset::ALL
+            .into_iter()
+            .map(|preset| {
+                SelectOption::new(
                     preset.label(),
                     prefs.subtitle_preset_active(preset),
-                    false,
-                    cx,
                     move |s, _| s.apply_subtitle_preset(preset),
                 )
-                .tip(format!("Apply {} subtitle preset", preset.label())),
-            );
-        }
-        let reset_button = prefs.subtitle_style_customized().then(|| {
-            settings_option_pill("set-sub-reset", "Reset", false, false, cx, |s, _| {
-                s.reset_subtitle_style();
             })
-            .tip("Reset subtitle style to Classic defaults")
-            .into_any_element()
-        });
-        let preset_row = settings_stacked_row(
-            "Presets",
-            Some("One-tap subtitle looks, including yellow Cinema"),
-            false,
-            reset_button,
-            preset_pills,
+            .collect();
+        let preset_row = settings_row(
+            "Style Preset",
+            Some("Sets the font, colors, outline and background together"),
+            row()
+                .gap(sp(8.))
+                .when(prefs.subtitle_style_customized(), |d| {
+                    d.child(
+                        quiet_btn("set-sub-reset", "Reset", None, cx, |s, _| {
+                            s.reset_subtitle_style();
+                        })
+                        .tip("Reset subtitle style to Classic defaults"),
+                    )
+                })
+                .child(self.settings_select(SettingsMenu::SubtitlePreset, preset_options, cx)),
         );
 
         let current_size = prefs.sub_size_pct;
-        let mut size_preset_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
-        for (idx, pct) in [75u16, 100, 125, 150].into_iter().enumerate() {
-            size_preset_pills = size_preset_pills.child(
-                settings_option_pill(
-                    ("set-sub-size-preset", idx),
-                    format!("{pct}%"),
-                    current_size == pct,
-                    false,
-                    cx,
-                    move |s, _| s.set_sub_size_pct(pct),
-                )
-                .tip(format!("Set subtitle size to {pct}%")),
-            );
-        }
         let size_stepper = settings_stepper(
             StepperConfig {
                 dec_id: "set-sub-size-dec".into(),
@@ -367,14 +220,6 @@ impl Session {
                 }),
             },
             cx,
-        );
-
-        let sub_size_row = settings_stacked_row(
-            "Subtitle Size",
-            None,
-            false,
-            Some(size_stepper.into_any_element()),
-            size_preset_pills,
         );
 
         let current_offset = prefs.sub_offset_pct;
@@ -408,35 +253,24 @@ impl Session {
             cx,
         );
 
-        let mut font_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
-        for (idx, font) in SubtitleFontFamily::ALL.into_iter().enumerate() {
-            font_pills = font_pills.child(
-                settings_option_pill(
-                    ("set-sub-font", idx),
-                    font.label(),
-                    prefs.sub_font == font,
-                    false,
-                    cx,
-                    move |s, _| s.set_sub_font(font),
-                )
-                .tip(format!("Subtitle font: {}", font.label())),
-            );
-        }
-
-        let mut outline_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
-        for (idx, thickness) in SubtitleOutlineThickness::ALL.into_iter().enumerate() {
-            outline_pills = outline_pills.child(
-                settings_option_pill(
-                    ("set-sub-outline-thickness", idx),
+        let font_options = SubtitleFontFamily::ALL
+            .into_iter()
+            .map(|font| {
+                SelectOption::new(font.label(), prefs.sub_font == font, move |s, _| {
+                    s.set_sub_font(font);
+                })
+            })
+            .collect();
+        let outline_options = SubtitleOutlineThickness::ALL
+            .into_iter()
+            .map(|thickness| {
+                SelectOption::new(
                     thickness.label(),
                     prefs.sub_outline_thickness == thickness,
-                    false,
-                    cx,
                     move |s, _| s.set_sub_outline_thickness(thickness),
                 )
-                .tip(format!("Subtitle outline thickness: {}", thickness.label())),
-            );
-        }
+            })
+            .collect();
 
         let current_bg_opacity = prefs.subtitle_background_opacity_pct();
         let bg_opacity_stepper = settings_stepper(
@@ -476,11 +310,8 @@ impl Session {
         let text_color_row = settings_stacked_row(
             "Text Color",
             None,
-            false,
-            None,
-            build_color_swatches(
+            color_swatches(
                 "set-sub-color",
-                "Subtitle text color",
                 &SUB_TEXT_COLORS,
                 &prefs.sub_color,
                 Session::set_sub_color,
@@ -491,19 +322,14 @@ impl Session {
         let background_row = settings_stacked_row(
             "Background",
             None,
-            false,
-            None,
-            build_background_pills(prefs.subtitle_background_color(), cx),
+            background_swatches(prefs.subtitle_background_color(), cx),
         );
 
         let outline_color_row = settings_stacked_row(
             "Outline",
             None,
-            false,
-            None,
-            build_color_swatches(
+            color_swatches(
                 "set-sub-outline",
-                "Subtitle outline",
                 &SUB_OUTLINE_COLORS,
                 &prefs.sub_outline_color,
                 Session::set_sub_outline_color,
@@ -518,14 +344,19 @@ impl Session {
                 default_lang_row.into_any_element(),
                 secondary_sub_row.into_any_element(),
                 preset_row.into_any_element(),
-                sub_size_row.into_any_element(),
+                settings_row("Subtitle Size", None, size_stepper).into_any_element(),
                 settings_row(
                     "Vertical Position",
-                    Some("Distance from the bottom edge of the video (0%–30%)"),
+                    Some("Distance from the bottom edge of the video"),
                     offset_stepper,
                 )
                 .into_any_element(),
-                settings_stacked_row("Font", None, false, None, font_pills).into_any_element(),
+                settings_row(
+                    "Font",
+                    None,
+                    self.settings_select(SettingsMenu::SubtitleFont, font_options, cx),
+                )
+                .into_any_element(),
                 settings_row(
                     "Bold",
                     None,
@@ -541,8 +372,12 @@ impl Session {
                 )
                 .into_any_element(),
                 text_color_row.into_any_element(),
-                settings_stacked_row("Outline Thickness", None, false, None, outline_pills)
-                    .into_any_element(),
+                settings_row(
+                    "Outline Thickness",
+                    None,
+                    self.settings_select(SettingsMenu::OutlineThickness, outline_options, cx),
+                )
+                .into_any_element(),
                 outline_color_row.into_any_element(),
                 settings_row(
                     "Drop Shadow",
@@ -559,12 +394,7 @@ impl Session {
                 )
                 .into_any_element(),
                 background_row.into_any_element(),
-                settings_row(
-                    "Background Opacity",
-                    Some("Backdrop opacity (0%–85%)"),
-                    bg_opacity_stepper,
-                )
-                .into_any_element(),
+                settings_row("Background Opacity", None, bg_opacity_stepper).into_any_element(),
                 settings_row(
                     "ASS Subtitles Styling",
                     Some("Preserve embedded Advanced SubStation Alpha styling"),
@@ -583,106 +413,75 @@ impl Session {
         )
     }
 
-    fn render_player_audio_card(
-        &self,
-        current_lang_label: &str,
-        prefs: &PlayerPrefs,
-        cx: &Context<Self>,
-    ) -> Div {
-        let secondary_audio_row = settings_stacked_row(
-            "Secondary Audio Track",
-            Some("Fallback audio language when default is unavailable"),
-            false,
-            None,
-            secondary_language_pills(
-                "set-sec-audio-lang",
-                "audio",
-                &prefs.secondary_audio_language,
-                Session::set_secondary_audio_language,
-                cx,
-            ),
-        );
-
-        let leveler_row = settings_enum_pill_row(
-            EnumPillRow {
-                id_prefix: "set-audio-leveler",
-                title: "Volume Leveling",
-                subtitle: prefs.audio_leveler.description(),
-                tip_prefix: "Volume leveling",
-                options: &AudioLeveler::ALL,
-                selected: prefs.audio_leveler,
-                label: AudioLeveler::label,
-                description: AudioLeveler::description,
-                on_select: Session::set_audio_leveler,
-            },
-            cx,
-        );
-
+    fn render_player_audio_card(&self, prefs: &PlayerPrefs, cx: &Context<Self>) -> Div {
         settings_group(
             "Audio",
             vec![
                 settings_row(
-                    "Default Audio Language",
-                    Some("Synced with Default Language above"),
-                    settings_readout_pill(current_lang_label, false),
+                    "Secondary Audio Track",
+                    Some("Used when audio in the default language is unavailable"),
+                    self.settings_select(
+                        SettingsMenu::SecondaryAudio,
+                        language_options(
+                            "None",
+                            &prefs.secondary_audio_language,
+                            Session::set_secondary_audio_language,
+                        ),
+                        cx,
+                    ),
                 )
                 .into_any_element(),
-                secondary_audio_row.into_any_element(),
-                leveler_row.into_any_element(),
+                self.settings_enum_row(
+                    EnumRow {
+                        menu: SettingsMenu::VolumeLeveling,
+                        title: "Volume Leveling",
+                        subtitle: prefs.audio_leveler.description(),
+                        options: &AudioLeveler::ALL,
+                        selected: prefs.audio_leveler,
+                        label: AudioLeveler::label,
+                        description: AudioLeveler::description,
+                        on_select: Session::set_audio_leveler,
+                    },
+                    cx,
+                )
+                .into_any_element(),
             ],
         )
     }
 
     fn render_player_controls_card(&self, prefs: &PlayerPrefs, cx: &Context<Self>) -> Div {
-        let mut seek_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
-        for (idx, secs) in SEEK_OPTIONS.into_iter().enumerate() {
-            seek_pills = seek_pills.child(
-                settings_option_pill(
-                    ("set-seek", idx),
-                    format!("{secs}s"),
+        let seek_options = SEEK_OPTIONS
+            .into_iter()
+            .map(|secs| {
+                SelectOption::new(
+                    format!("{secs} seconds"),
                     self.data.seek_seconds == secs,
-                    false,
-                    cx,
                     move |s, _| {
                         s.data.seek_seconds = secs;
                         s.save();
                     },
                 )
-                .tip(format!("Set seek step to {secs} seconds")),
-            );
-        }
-        let seek_row = settings_stacked_row(
-            "Skip interval",
-            Some("Seconds jumped when pressing Left/Right arrows or skip buttons"),
-            false,
-            None,
-            seek_pills,
+            })
+            .collect();
+        let seek_row = settings_row(
+            "Skip Interval",
+            Some("How far the arrow keys and skip buttons jump"),
+            self.settings_select(SettingsMenu::SkipInterval, seek_options, cx),
         );
-
-        let mut speed_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
-        for (idx, &val) in PLAYBACK_SPEED_PRESETS.iter().enumerate() {
-            let active = (prefs.playback_speed - val).abs() < 0.01;
-            let label = format_speed(val);
-            speed_pills = speed_pills.child(
-                settings_option_pill(
-                    ("set-speed", idx),
-                    label.clone(),
-                    active,
-                    false,
-                    cx,
-                    move |s, _| s.set_playback_speed(val),
+        let speed_options = PLAYBACK_SPEED_PRESETS
+            .iter()
+            .map(|&speed| {
+                SelectOption::new(
+                    format_speed(speed),
+                    (prefs.playback_speed - speed).abs() < 0.01,
+                    move |s, _| s.set_playback_speed(speed),
                 )
-                .tip(format!("Set default playback speed to {label}")),
-            );
-        }
-        let speed_row = settings_stacked_row(
+            })
+            .collect();
+        let speed_row = settings_row(
             "Default Playback Speed",
             None,
-            false,
-            Some(
-                settings_readout_pill(format_speed(prefs.playback_speed), true).into_any_element(),
-            ),
-            speed_pills,
+            self.settings_select(SettingsMenu::PlaybackSpeed, speed_options, cx),
         );
 
         settings_group(
@@ -710,8 +509,8 @@ impl Session {
                 )
                 .into_any_element(),
                 settings_row(
-                    "Show Debug & Frame-Drop Overlay by Default",
-                    Some("Press D anytime during playback"),
+                    "Show Debug Overlay by Default",
+                    Some("Frame rate and dropped frames. Press D to toggle during playback."),
                     toggle_switch(
                         "set-player-stats",
                         self.data.show_player_stats,
@@ -755,45 +554,30 @@ impl Session {
 
     fn render_player_autoplay_card(&self, prefs: &PlayerPrefs, cx: &Context<Self>) -> Div {
         let autoplay_disabled = !self.data.autoplay;
-        let mut countdown_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
-        for (idx, secs) in NEXT_VIDEO_COUNTDOWN_OPTIONS.into_iter().enumerate() {
-            let label: SharedString = if secs == 0 {
-                "Off".into()
-            } else {
-                format!("{secs}s").into()
-            };
-            let tip = if secs == 0 {
-                "Disable Up Next countdown popup".to_owned()
-            } else {
-                format!("Show Up Next popup {secs}s before episode ends")
-            };
-            countdown_pills = countdown_pills.child(
-                settings_option_pill(
-                    ("set-next-countdown", idx),
+        let countdown_options = NEXT_VIDEO_COUNTDOWN_OPTIONS
+            .into_iter()
+            .map(|secs| {
+                let label = if secs == 0 {
+                    "Off".to_owned()
+                } else {
+                    format!("{secs} seconds")
+                };
+                SelectOption::new(
                     label,
                     prefs.next_video_countdown_secs == secs,
-                    autoplay_disabled,
-                    cx,
                     move |s, _| s.set_next_video_countdown_secs(secs),
                 )
-                .tip(tip),
-            );
-        }
-        let countdown_subtitle = if autoplay_disabled {
-            "Requires Auto-Play Next Episode — pre-configure how early Up Next appears"
-        } else {
-            "How early the Up Next overlay appears before credits end"
-        };
-        let countdown_badge = autoplay_disabled.then(|| {
-            status_badge("Auto-Play off", SURFACE, BORDER_SUBTLE, cha(FG_TERTIARY))
-                .into_any_element()
-        });
-        let countdown_row = settings_stacked_row(
+            })
+            .collect();
+        let countdown_row = settings_row_with_dimmed(
             "Next Video Popup Duration",
-            Some(countdown_subtitle),
+            Some(if autoplay_disabled {
+                "Takes effect when Auto-Play Next Episode is on"
+            } else {
+                "How early Up Next appears before the credits end"
+            }),
             autoplay_disabled,
-            countdown_badge,
-            countdown_pills,
+            self.settings_select(SettingsMenu::NextVideoPopup, countdown_options, cx),
         );
 
         settings_group(
@@ -825,7 +609,7 @@ impl Session {
                 settings_row(
                     "Use Separate External mpv Window",
                     Some(
-                        "Launch standalone mpv with native GPU video output instead of embedded lumenfin-video over shared memory; stop playback before switching",
+                        "Play video in a standalone mpv window instead of inside Lumenfin. Stop playback before switching.",
                     ),
                     toggle_switch(
                         "set-external-player",

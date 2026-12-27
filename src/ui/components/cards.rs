@@ -4,9 +4,11 @@ use crate::{
     Session, WatchlistView,
     addon::Meta,
     store::{Entry, StarRating},
-    ui::{icons, theme::*},
+    ui::{discover_library::kind_label, icons, theme::*},
 };
 use gpui::{prelude::*, *};
+
+pub const POSTER_FOOTER_HEIGHT: f32 = 38.0;
 
 pub struct CardOptions {
     pub width: f32,
@@ -14,6 +16,7 @@ pub struct CardOptions {
     pub progress: Option<f32>,
     pub watched: bool,
     pub rating: Option<StarRating>,
+    pub caption: SharedString,
 }
 
 impl Default for CardOptions {
@@ -24,6 +27,7 @@ impl Default for CardOptions {
             progress: None,
             watched: false,
             rating: None,
+            caption: SharedString::default(),
         }
     }
 }
@@ -114,6 +118,39 @@ fn card_context_menu_item(
         }))
 }
 
+pub fn meta_caption(meta: &Meta, show_kind: bool) -> SharedString {
+    let kind = show_kind.then(|| kind_label(&meta.kind));
+    let parts: Vec<&str> = [meta.year.as_deref(), kind.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect();
+    parts.join(" · ").into()
+}
+
+fn poster_footer(name: String, caption: SharedString) -> Div {
+    div()
+        .w_full()
+        .h(sp(POSTER_FOOTER_HEIGHT))
+        .flex()
+        .flex_col()
+        .px(sp(2.))
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(ca(FG_PRIMARY))
+        .child(div().w_full().truncate().line_height(sp(20.)).child(name))
+        .child(
+            div()
+                .w_full()
+                .truncate()
+                .text_xs()
+                .line_height(sp(18.))
+                .font_weight(FontWeight::NORMAL)
+                .text_color(ca(FG_SECONDARY))
+                .child(caption),
+        )
+}
+
 impl Session {
     pub fn art_cover_chain_loaded(&self, candidates: &[Option<&String>]) -> Div {
         let mut node = div().size_full().bg(c(CARD_BG)).overflow_hidden();
@@ -173,11 +210,11 @@ impl Session {
                     .left(sp(8.))
                     .size(sp(24.))
                     .rounded_full()
-                    .bg(c(NOTICE))
+                    .bg(c(ACTION))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icons::icon(icons::CHECK, 13., ch(NOTICE_FG))),
+                    .child(icons::icon(icons::CHECK, 13., ch(ON_MEDIA_FG))),
             );
         }
 
@@ -224,26 +261,7 @@ impl Session {
             );
         }
 
-        let footer = div()
-            .w_full()
-            .h(sp(38.))
-            .px(sp(4.))
-            .flex()
-            .items_start()
-            .justify_center()
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_center()
-                    .text_ellipsis()
-                    .line_clamp(2)
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ca(FG_PRIMARY))
-                    .child(meta.name.clone()),
-            );
+        let footer = poster_footer(meta.name.clone(), opts.caption);
 
         div()
             .id(card_id)
@@ -334,7 +352,7 @@ impl Session {
                     .truncate()
                     .text_size(sp(11.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ca(FG_SECONDARY))
+                    .text_color(ca(ON_MEDIA_FG_SOFT))
                     .child(code),
             );
         }
@@ -345,7 +363,7 @@ impl Session {
                 .truncate()
                 .text_size(sp(15.))
                 .font_weight(FontWeight::BOLD)
-                .text_color(ca(FG_PRIMARY))
+                .text_color(c(ON_MEDIA_FG))
                 .child(entry.meta.name.clone()),
         );
         if let Some(title) = ep_title {
@@ -355,7 +373,7 @@ impl Session {
                     .min_w_0()
                     .truncate()
                     .text_size(sp(12.))
-                    .text_color(ca(FG_SECONDARY))
+                    .text_color(ca(ON_MEDIA_FG_SOFT))
                     .child(title),
             );
         }

@@ -1,9 +1,9 @@
 use super::{SessionAction, TooltipExt, column, row};
+use crate::ui::smooth_scroll::SmoothHandle;
 use crate::{
     ActiveInput, Dropdown, Session,
     ui::{icons, theme::*},
 };
-use crate::ui::smooth_scroll::SmoothHandle;
 use gpui::{prelude::*, *};
 
 pub fn status_badge(
@@ -91,42 +91,6 @@ pub fn keycap(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-fn solid_pill_btn(
-    id: impl Into<ElementId>,
-    bg: RgbToken,
-    hover_bg: RgbToken,
-    icon_bytes: Option<&'static [u8]>,
-    label: impl Into<SharedString>,
-    cx: &Context<Session>,
-    action: impl Fn(&mut Session, &mut Context<Session>) + 'static,
-) -> Stateful<Div> {
-    let mut d = div()
-        .id(id)
-        .h(sp(44.))
-        .px(sp(20.))
-        .rounded_full()
-        .bg(c(bg))
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(sp(8.))
-        .text_sm()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(ca(FG_PRIMARY))
-        .whitespace_nowrap()
-        .flex_shrink_0()
-        .cursor_pointer()
-        .hover(move |s| s.bg(c(hover_bg)));
-    if let Some(svg_bytes) = icon_bytes {
-        d = d.child(icons::icon(svg_bytes, 16., cha(FG_PRIMARY)));
-    }
-    d.child(label.into())
-        .on_click(cx.listener(move |s, _, _, cx| {
-            action(s, cx);
-            cx.notify();
-        }))
-}
-
 pub fn surface_pill_btn(
     id: impl Into<ElementId>,
     icon_bytes: Option<&'static [u8]>,
@@ -170,17 +134,31 @@ pub fn accent_pill_btn(
     cx: &Context<Session>,
     action: impl Fn(&mut Session, &mut Context<Session>) + 'static,
 ) -> Stateful<Div> {
-    solid_pill_btn(id, ACCENT, ACCENT_HOVER, icon_bytes, label, cx, action)
-}
-
-pub fn action_pill_btn(
-    id: impl Into<ElementId>,
-    icon_bytes: Option<&'static [u8]>,
-    label: impl Into<SharedString>,
-    cx: &Context<Session>,
-    action: impl Fn(&mut Session, &mut Context<Session>) + 'static,
-) -> Stateful<Div> {
-    solid_pill_btn(id, ACTION, ACTION_HOVER, icon_bytes, label, cx, action)
+    let mut d = div()
+        .id(id)
+        .h(sp(44.))
+        .px(sp(20.))
+        .rounded_full()
+        .bg(c(ACCENT))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(sp(8.))
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(c(ON_MEDIA_FG))
+        .whitespace_nowrap()
+        .flex_shrink_0()
+        .cursor_pointer()
+        .hover(|s| s.bg(c(ACCENT_HOVER)));
+    if let Some(svg_bytes) = icon_bytes {
+        d = d.child(icons::icon(svg_bytes, 16., ch(ON_MEDIA_FG)));
+    }
+    d.child(label.into())
+        .on_click(cx.listener(move |s, _, _, cx| {
+            action(s, cx);
+            cx.notify();
+        }))
 }
 
 pub fn danger_pill_btn(
@@ -374,7 +352,7 @@ pub fn joined_icon_pill(left: IconHalf, right: IconHalf, cx: &Context<Session>) 
                 item.icon,
                 18.,
                 if item.active {
-                    ch(NOTICE)
+                    ch(ACCENT)
                 } else {
                     cha(FG_PRIMARY)
                 },
@@ -387,7 +365,7 @@ pub fn joined_icon_pill(left: IconHalf, right: IconHalf, cx: &Context<Session>) 
                         .right(sp(6.))
                         .size(sp(7.))
                         .rounded_full()
-                        .bg(c(NOTICE)),
+                        .bg(c(ACCENT)),
                 )
             })
             .on_click(cx.listener(move |s, _, _, cx| {
@@ -460,7 +438,7 @@ pub fn circle_icon_btn(
         .tip(opts.tooltip)
 }
 
-pub fn chip_btn(
+fn chip_btn(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     active: bool,
@@ -552,9 +530,21 @@ pub fn dropdown_option(
     action: impl Fn(&mut Session, &mut Context<Session>) + 'static,
 ) -> Stateful<Div> {
     let label: SharedString = label.into();
+    dropdown_option_with_tip(id, label.clone(), label, selected, cx, action)
+}
+
+pub fn dropdown_option_with_tip(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    tip: SharedString,
+    selected: bool,
+    cx: &Context<Session>,
+    action: impl Fn(&mut Session, &mut Context<Session>) + 'static,
+) -> Stateful<Div> {
     div()
         .id(id)
         .h(sp(40.))
+        .flex_shrink_0()
         .px(sp(14.))
         .rounded(sp(8.))
         .flex()
@@ -575,9 +565,9 @@ pub fn dropdown_option(
         })
         .cursor_pointer()
         .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
-        .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+        .child(div().flex_1().min_w_0().truncate().child(label))
         .when(selected, |d| {
-            d.child(div().size(sp(8.)).rounded_full().bg(c(ACTION)))
+            d.child(icons::icon(icons::CHECK, 14., ch(ACCENT)))
         })
         .on_click(cx.listener(move |s, _, _, cx| {
             cx.stop_propagation();
@@ -585,24 +575,31 @@ pub fn dropdown_option(
             action(s, cx);
             cx.notify();
         }))
-        .tip(label)
+        .tip(tip)
 }
 
-pub fn dropdown_panel(width: f32) -> Div {
+pub fn menu_surface(width: f32) -> Div {
     div()
-        .absolute()
-        .top(sp(48.))
-        .left_0()
         .w(sp(width))
         .max_h(sp(300.))
-        .overflow_hidden()
         .p(sp(6.))
         .rounded(sp(12.))
-        .bg(glass_modal_bg())
+        .bg(Rgba {
+            a: 1.0,
+            ..glass_modal_bg()
+        })
         .border_1()
         .border_color(ca(BORDER_GLASS))
         .shadow(glass_shadow_lg())
         .occlude()
+}
+
+pub fn dropdown_panel(width: f32) -> Div {
+    menu_surface(width)
+        .absolute()
+        .top(sp(48.))
+        .left_0()
+        .overflow_hidden()
 }
 
 pub fn dropdown_scroll_panel(
@@ -610,21 +607,184 @@ pub fn dropdown_scroll_panel(
     handle: &SmoothHandle,
     width: f32,
 ) -> Stateful<Div> {
-    div()
+    menu_surface(width)
         .id(id)
         .absolute()
         .top(sp(48.))
         .left_0()
-        .w(sp(width))
-        .max_h(sp(300.))
         .overflow_y_scroll()
         .track_scroll(handle)
-        .p(sp(6.))
-        .rounded(sp(12.))
-        .bg(glass_modal_bg())
-        .border_1()
-        .border_color(ca(BORDER_GLASS))
-        .shadow(glass_shadow_lg())
-        .occlude()
         .on_click(|_, _, cx| cx.stop_propagation())
+}
+
+pub fn filter_chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    count: Option<usize>,
+    active: bool,
+    cx: &Context<Session>,
+    action: impl Fn(&mut Session, &mut Context<Session>) + 'static,
+) -> Stateful<Div> {
+    let label = label.into();
+    let label = match count {
+        Some(count) => format!("{label} {count}").into(),
+        None => label,
+    };
+    chip_btn(id, label, active, cx, action)
+        .h(sp(34.))
+        .px(sp(12.))
+        .flex_shrink_0()
+        .whitespace_nowrap()
+}
+
+pub fn nav_list_row(
+    id: impl Into<ElementId>,
+    icon_bytes: &'static [u8],
+    active: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h(sp(40.))
+        .px(sp(14.))
+        .flex_shrink_0()
+        .rounded_full()
+        .flex()
+        .items_center()
+        .gap(sp(10.))
+        .text_sm()
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .text_color(ca(if active { FG_PRIMARY } else { FG_SECONDARY }))
+        .when(active, |d| d.bg(ca(SURFACE_HOVER)))
+        .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
+        .child(icons::icon(
+            icon_bytes,
+            16.,
+            if active {
+                ch(ACCENT)
+            } else {
+                cha(FG_SECONDARY)
+            },
+        ))
+}
+
+pub fn quiet_btn(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    trailing_icon: Option<&'static [u8]>,
+    cx: &Context<Session>,
+    action: impl Fn(&mut Session, &mut Context<Session>) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h(sp(34.))
+        .px(sp(12.))
+        .rounded_full()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(sp(4.))
+        .text_sm()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(ca(FG_SECONDARY))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
+        .child(label.into())
+        .when_some(trailing_icon, |d, icon| {
+            d.child(icons::icon(icon, 14., cha(FG_SECONDARY)))
+        })
+        .on_click(cx.listener(move |s, _, _, cx| {
+            action(s, cx);
+            cx.notify();
+        }))
+}
+
+pub struct InlineSearchBox<'a> {
+    pub id: &'static str,
+    pub clear_id: &'static str,
+    pub value: &'a str,
+    pub placeholder: &'static str,
+    pub tip: &'static str,
+    pub clear_tip: &'static str,
+    pub target: ActiveInput,
+    pub focused: bool,
+    pub on_clear: fn(&mut Session),
+}
+
+pub fn inline_search_box(cfg: InlineSearchBox<'_>, cx: &Context<Session>) -> Stateful<Div> {
+    let target = cfg.target;
+    let on_clear = cfg.on_clear;
+    let display = if cfg.value.is_empty() {
+        if cfg.focused {
+            "│".to_owned()
+        } else {
+            cfg.placeholder.to_owned()
+        }
+    } else if cfg.focused {
+        format!("{}│", cfg.value)
+    } else {
+        cfg.value.to_owned()
+    };
+
+    div()
+        .id(cfg.id)
+        .h(sp(42.))
+        .px(sp(14.))
+        .rounded_full()
+        .bg(ca(SURFACE))
+        .border_1()
+        .border_color(ca(if cfg.focused {
+            BORDER_ACTIVE
+        } else {
+            BORDER_SUBTLE
+        }))
+        .flex()
+        .items_center()
+        .gap(sp(8.))
+        .cursor_text()
+        .on_click(cx.listener(move |s, _, _, cx| {
+            cx.stop_propagation();
+            s.active_input = target;
+            s.dropdown = Dropdown::None;
+            cx.notify();
+        }))
+        .tip(cfg.tip)
+        .child(icons::icon(icons::SEARCH, 16., cha(FG_SECONDARY)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_sm()
+                .text_color(ca(if cfg.value.is_empty() {
+                    FG_TERTIARY
+                } else {
+                    FG_PRIMARY
+                }))
+                .child(display),
+        )
+        .when(!cfg.value.is_empty(), |d| {
+            d.child(
+                div()
+                    .id(cfg.clear_id)
+                    .size(sp(22.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
+                    .child(icons::icon(icons::CLOSE, 13., cha(FG_SECONDARY)))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        on_clear(s);
+                        s.active_input = ActiveInput::None;
+                        cx.notify();
+                    }))
+                    .tip(cfg.clear_tip),
+            )
+        })
 }

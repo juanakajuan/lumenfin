@@ -64,6 +64,14 @@ fn season_actions(
         ))
 }
 
+fn media_caption(text: impl Into<SharedString>) -> Div {
+    components::caption(text).text_color(ca(ON_MEDIA_FG_SOFT))
+}
+
+fn solid_backing(button: Stateful<Div>) -> Div {
+    div().rounded_full().bg(c(CARD_BG)).child(button)
+}
+
 impl Session {
     #[expect(
         clippy::too_many_arguments,
@@ -93,7 +101,7 @@ impl Session {
                     div()
                         .text_size(sp(22.))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(ca(FG_PRIMARY))
+                        .text_color(c(ON_MEDIA_FG))
                         .child("Seasons"),
                 )
                 .child(
@@ -112,7 +120,7 @@ impl Session {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ca(ON_MEDIA_FG_SOFT))
                         .cursor_pointer()
-                        .hover(|s| s.bg(ca(ON_MEDIA_SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
+                        .hover(|s| s.bg(ca(ON_MEDIA_SURFACE_HOVER)).text_color(c(ON_MEDIA_FG)))
                         .child(mode_label)
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.screen.details_season_mode = match s.screen.details_season_mode {
@@ -239,7 +247,7 @@ impl Session {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icons::icon(icons::CHECK, 11., cha(FG_PRIMARY))),
+                            .child(icons::icon(icons::CHECK, 11., ch(ON_MEDIA_FG))),
                     )
                 });
 
@@ -303,9 +311,9 @@ impl Session {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(if is_selected {
-                                ca(FG_PRIMARY)
+                                c(ON_MEDIA_FG)
                             } else {
-                                ca(FG_TERTIARY)
+                                ca(ON_MEDIA_FG_MUTED)
                             })
                             .child(season_label(sec)),
                     )
@@ -371,7 +379,7 @@ impl Session {
                     .when(!is_selected, |d| {
                         d.bg(ca(ON_MEDIA_SURFACE_SUBTLE))
                             .border_color(ca(ON_MEDIA_BORDER))
-                            .text_color(ca(FG_PRIMARY))
+                            .text_color(c(ON_MEDIA_FG))
                             .hover(|s| s.bg(ca(ON_MEDIA_SURFACE_HOVER)))
                     })
                     .flex()
@@ -415,15 +423,15 @@ impl Session {
             .bg(ca(ON_MEDIA_PILL_BG))
             .border_1()
             .border_color(if search_active {
-                ca(BORDER_ACTIVE)
+                ca(ON_MEDIA_BORDER_HOVER)
             } else {
-                ca(BORDER_MEDIUM)
+                ca(ON_MEDIA_BORDER_MEDIUM)
             })
             .flex()
             .items_center()
             .gap(sp(8.))
             .cursor_text()
-            .child(icons::icon(icons::SEARCH, 14., cha(FG_SECONDARY)))
+            .child(icons::icon(icons::SEARCH, 14., cha(ON_MEDIA_FG_SOFT)))
             .child(
                 div()
                     .flex_1()
@@ -431,9 +439,9 @@ impl Session {
                     .truncate()
                     .text_xs()
                     .text_color(if has_search || search_active {
-                        ca(FG_PRIMARY)
+                        c(ON_MEDIA_FG)
                     } else {
-                        ca(FG_TERTIARY)
+                        ca(ON_MEDIA_FG_MUTED)
                     })
                     .child(if !has_search {
                         if search_active {
@@ -456,8 +464,8 @@ impl Session {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_STRONG)))
-                    .child(icons::icon(icons::CLOSE, 11., cha(FG_SECONDARY)))
+                    .hover(|s| s.bg(ca(ON_MEDIA_SURFACE_STRONG)))
+                    .child(icons::icon(icons::CLOSE, 11., cha(ON_MEDIA_FG_SOFT)))
                     .on_click(cx.listener(|s, _, _, cx| {
                         cx.stop_propagation();
                         s.screen.episode_search.clear();
@@ -494,9 +502,9 @@ impl Session {
                         .h(sp(236.))
                         .flex_shrink_0()
                         .rounded(sp(12.))
-                        .bg(ca(SURFACE))
+                        .bg(ca(ON_MEDIA_SURFACE))
                         .border_1()
-                        .border_color(ca(BORDER_SUBTLE)),
+                        .border_color(ca(ON_MEDIA_BORDER)),
                 );
             }
             return div().w_full().overflow_hidden().child(skeletons);
@@ -632,8 +640,8 @@ impl Session {
             return components::row()
                 .py(sp(28.))
                 .gap(sp(12.))
-                .child(components::caption("No matching episodes found."))
-                .child(components::surface_pill_btn(
+                .child(media_caption("No matching episodes found."))
+                .child(solid_backing(components::surface_pill_btn(
                     "ep-search-empty-clear",
                     Some(icons::CLOSE),
                     "Clear search",
@@ -642,16 +650,16 @@ impl Session {
                         s.screen.episode_search.clear();
                         s.screen.details_episode_search_open = false;
                     },
-                ));
+                )));
         }
         if !self.screen.errors.is_empty() {
             return components::row()
                 .py(sp(20.))
                 .gap(sp(12.))
-                .child(components::caption(
+                .child(media_caption(
                     self.screen.errors.first().cloned().unwrap_or_default(),
                 ))
-                .child(components::surface_pill_btn(
+                .child(solid_backing(components::surface_pill_btn(
                     "details-episodes-err-retry",
                     Some(icons::REFRESH),
                     "Retry",
@@ -660,11 +668,11 @@ impl Session {
                         s.screen.errors.clear();
                         s.fetch_details_meta((*meta).clone());
                     },
-                ));
+                )));
         }
         div()
             .py(sp(24.))
-            .child(components::caption("No episodes available."))
+            .child(media_caption("No episodes available."))
     }
 
     fn render_episode_card(
@@ -739,7 +747,7 @@ impl Session {
                     .border_color(ca(ON_MEDIA_BORDER))
                     .text_size(sp(10.))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(ca(FG_PRIMARY))
+                    .text_color(c(ON_MEDIA_FG))
                     .child("Unavailable"),
             )
         } else if watched {
@@ -754,7 +762,7 @@ impl Session {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(icons::icon(icons::CHECK, 13., cha(FG_PRIMARY))),
+                    .child(icons::icon(icons::CHECK, 13., ch(ON_MEDIA_FG))),
             )
         } else {
             None
@@ -824,7 +832,7 @@ impl Session {
                     .truncate()
                     .text_size(sp(15.))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(ca(FG_PRIMARY))
+                    .text_color(c(ON_MEDIA_FG))
                     .child(ep.title.clone()),
             )
             .when_some(
@@ -874,7 +882,7 @@ impl Session {
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(ca(OVERLAY_SCRIM))
+                        .bg(ca(ON_MEDIA_SPOILER_SCRIM))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -882,7 +890,7 @@ impl Session {
                             div()
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(ca(FG_TERTIARY))
+                                .text_color(ca(ON_MEDIA_FG_MUTED))
                                 .child("Spoiler hidden"),
                         ),
                 )

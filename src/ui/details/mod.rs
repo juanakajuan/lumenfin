@@ -330,7 +330,7 @@ fn rail_arrow_button(
             s.bg(ca(ON_MEDIA_PILL_HOVER))
                 .border_color(ca(ON_MEDIA_BORDER_STRONG))
         })
-        .child(icons::icon(icon_bytes, 18., cha(FG_PRIMARY)))
+        .child(icons::icon(icon_bytes, 18., ch(ON_MEDIA_FG)))
         .on_click(cx.listener(move |s, _, _, cx| {
             cx.stop_propagation();
             scroll_horizontal_rail(&handle, direction, s.ui_scale_factor());
@@ -395,7 +395,7 @@ pub(super) fn details_dropdown_item(
         .gap(sp(10.))
         .text_sm()
         .font_weight(FontWeight::MEDIUM)
-        .text_color(if active { c(ACTION) } else { ca(FG_PRIMARY) })
+        .text_color(ca(FG_PRIMARY))
         .whitespace_nowrap()
         .cursor_pointer()
         .hover(|s| s.bg(ca(SURFACE_HOVER)))
@@ -403,7 +403,7 @@ pub(super) fn details_dropdown_item(
             icon_bytes,
             16.,
             if active {
-                ch(ACTION)
+                ch(ACCENT)
             } else {
                 cha(FG_SECONDARY)
             },

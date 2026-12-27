@@ -171,7 +171,7 @@ pub(super) fn render_stream_row(
         .p(sp(14.))
         .rounded(sp(12.))
         .when(is_last_used, |d| {
-            d.bg(ca(ACTION_SOFT)).border_1().border_color(c(ACTION))
+            d.bg(ca(ACCENT_SOFT)).border_1().border_color(c(ACCENT))
         })
         .when(!is_last_used, |d| {
             d.bg(ca(SURFACE)).border_1().border_color(ca(BORDER_SUBTLE))
@@ -215,8 +215,8 @@ pub(super) fn render_stream_row(
                         .when(is_last_used && !is_watched, |d| {
                             d.child(stream_pill_badge(
                                 "Last used",
-                                c(ACTION),
-                                ch(PURE_BLACK),
+                                ca(SURFACE_STRONG),
+                                cha(FG_PRIMARY),
                                 FontWeight::BOLD,
                                 None,
                             ))
@@ -262,7 +262,7 @@ pub(super) fn render_stream_row(
                 .flex()
                 .items_center()
                 .justify_center()
-                .hover(|s| s.bg(c(ACTION)).border_color(c(ACTION)))
+                .hover(|s| s.bg(c(ACCENT)).border_color(c(ACCENT)))
                 .child(icons::icon(
                     if is_external {
                         icons::EXTERNAL_LINK

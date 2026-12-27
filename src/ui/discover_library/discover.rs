@@ -1,6 +1,6 @@
-use super::kind_label;
+use super::kind_plural;
 use crate::{
-    ArtBucket, Dropdown, Session,
+    ArtBucket, Dropdown, Page, Session,
     addon::{Catalog, Meta},
     ui::{
         GridLayout, VirtualGridSlice, board::open_genre_in_discover, components::*, icons,
@@ -8,6 +8,28 @@ use crate::{
     },
 };
 use gpui::{prelude::*, *};
+
+const PREVIEW_WIDTH: f32 = 340.0;
+const PREVIEW_MIN_CONTENT_WIDTH: f32 = 900.0;
+const CATALOG_WIDTH: f32 = 176.0;
+const GENRE_WIDTH: f32 = 152.0;
+
+#[derive(Clone, Copy)]
+pub struct DiscoverLayout {
+    grid: GridLayout,
+    preview: bool,
+}
+
+impl DiscoverLayout {
+    pub fn compute(content_width: f32) -> Self {
+        let preview = content_width >= PREVIEW_MIN_CONTENT_WIDTH;
+        let reserved = if preview { PREVIEW_WIDTH } else { 0.0 };
+        Self {
+            grid: GridLayout::compute(content_width - reserved - 56.0, 152.0, 16.0, 2, 24, 110.0),
+            preview,
+        }
+    }
+}
 
 fn discover_dropdown_list(id: &'static str, handle: &SmoothHandle) -> Stateful<Div> {
     div()
@@ -24,10 +46,14 @@ fn discover_dropdown_list(id: &'static str, handle: &SmoothHandle) -> Stateful<D
 impl Session {
     pub fn render_discover(
         &mut self,
-        layout: GridLayout,
+        page_layout: DiscoverLayout,
         content_height: f32,
         cx: &Context<Self>,
     ) -> Div {
+        let DiscoverLayout {
+            grid: layout,
+            preview,
+        } = page_layout;
         let mut all_catalogs: Vec<(usize, Catalog)> = self
             .catalogs()
             .filter(|(_, c)| c.required.iter().all(|r| r == "genre"))
@@ -89,7 +115,7 @@ impl Session {
             self.ui_scale_factor(),
             content_height,
         );
-        let card_h = layout.card_width * 1.464 + 8.0 + 38.0;
+        let card_h = layout.card_width * 1.464 + 8.0 + POSTER_FOOTER_HEIGHT;
         let slice = VirtualGridSlice::compute(
             item_count,
             layout.cols,
@@ -127,7 +153,7 @@ impl Session {
                 .enumerate()
             {
                 let idx = slice.start_index + offset;
-                let selected = idx == selected_idx;
+                let selected = preview && idx == selected_idx;
                 let watched = history_index.is_meta_watched(meta);
                 let card = self.poster_card(
                     ("discover-card", idx),
@@ -136,11 +162,12 @@ impl Session {
                         width: layout.card_width,
                         selected,
                         watched,
+                        caption: meta_caption(meta, false),
                         ..Default::default()
                     },
                     cx,
                     move |s, _| {
-                        if s.screen.discover_selected == idx {
+                        if !preview || s.screen.discover_selected == idx {
                             if let Some(m) = s
                                 .screen
                                 .shelves
@@ -196,7 +223,7 @@ impl Session {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(self.smooth_scroll.tracked(&self.screen.page_scroll))
-            .px(sp(24.))
+            .px(sp(28.))
             .pb(sp(32.))
             .flex()
             .flex_col()
@@ -206,46 +233,33 @@ impl Session {
         if let Some(ref err) = error
             && item_count == 0
         {
-            scroll_body = scroll_body.child(
-                column()
-                    .p(sp(24.))
-                    .rounded(sp(16.))
-                    .bg(ca(SURFACE))
-                    .border_1()
-                    .border_color(ca(BORDER_SUBTLE))
-                    .items_start()
-                    .gap(sp(12.))
-                    .child(heading("Could not load catalog"))
-                    .child(caption(err.clone()))
-                    .child(
-                        surface_pill_btn(
-                            "discover-retry",
-                            Some(icons::REFRESH),
-                            "Try again",
-                            cx,
-                            |s, _| {
-                                if !s.screen.shelves.is_empty() {
-                                    s.load(0);
-                                }
-                            },
-                        )
-                        .tip("Retry loading catalog"),
-                    ),
-            );
+            scroll_body = scroll_body.child(empty_state(
+                "Could not load this catalog",
+                err.clone(),
+                [surface_pill_btn(
+                    "discover-retry",
+                    Some(icons::REFRESH),
+                    "Try again",
+                    cx,
+                    |s, _| {
+                        if !s.screen.shelves.is_empty() {
+                            s.load(0);
+                        }
+                    },
+                )
+                .into_any_element()],
+            ));
         } else if !loading && item_count == 0 {
-            scroll_body = scroll_body.child(
-                div()
-                    .py(sp(64.))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(sp(12.))
-                    .child(icons::icon(icons::DISCOVER_OUTLINE, 42., cha(FG_TERTIARY)))
-                    .child(heading("No titles in this catalog"))
-                    .child(caption(
-                        "Try another catalog, genre, or install more addons.",
-                    )),
-            );
+            scroll_body = scroll_body.child(empty_state(
+                "No titles here",
+                "Try another catalog or genre, or install more add-ons.",
+                [
+                    surface_pill_btn("discover-open-addons", None, "Open Add-ons", cx, |s, _| {
+                        s.navigate(Page::Addons)
+                    })
+                    .into_any_element(),
+                ],
+            ));
         } else {
             scroll_body = scroll_body.child(grid_block);
             if let Some(err) = error {
@@ -335,6 +349,10 @@ impl Session {
             .child(filter_bar)
             .child(scroll_body);
 
+        if !preview {
+            return div().size_full().flex().child(left_col);
+        }
+
         let selected_meta = self
             .screen
             .shelves
@@ -363,42 +381,27 @@ impl Session {
         current_genre: &str,
         cx: &Context<Self>,
     ) -> Div {
-        let type_open = self.dropdown == Dropdown::DiscoverType;
-        let mut type_dropdown = div().relative().child(
-            dropdown_trigger(
-                "discover-type-trigger",
-                kind_label(current_type),
-                170.,
-                type_open,
-                Dropdown::DiscoverType,
-                cx,
-            )
-            .tip("Select content type"),
-        );
-        if type_open {
-            let discover_type_list_handle = self.smooth_scroll.area("discover-type-list");
-            let mut list = discover_dropdown_list("discover-type-list", &discover_type_list_handle);
-            for (idx, kind) in types.iter().enumerate() {
-                let target_cat = all_catalogs.iter().find(|(_, c)| c.kind == *kind).cloned();
-                let selected = kind == current_type;
+        let type_chips = row()
+            .flex_wrap()
+            .gap(sp(4.))
+            .children(types.iter().enumerate().map(|(idx, kind)| {
+                let target = all_catalogs.iter().find(|(_, c)| c.kind == *kind).cloned();
                 let kind_for_click = kind.clone();
-                list = list.child(dropdown_option(
+                filter_chip(
                     ("discover-type-opt", idx),
-                    kind_label(kind),
-                    selected,
+                    kind_plural(kind),
+                    None,
+                    kind == current_type,
                     cx,
                     move |s, _| {
-                        if let Some((addon_idx, cat)) = target_cat.clone() {
+                        if let Some((addon_idx, cat)) = target.clone() {
                             s.discover(addon_idx, cat, String::new());
                         } else {
                             s.screen.discover_type = kind_for_click.clone();
                         }
                     },
-                ));
-            }
-            type_dropdown =
-                type_dropdown.child(deferred(dropdown_panel(170.).child(list)).with_priority(1));
-        }
+                )
+            }));
 
         let catalog_open = self.dropdown == Dropdown::DiscoverCatalog;
         let catalog_label = active_catalog
@@ -409,16 +412,17 @@ impl Session {
             dropdown_trigger(
                 "discover-catalog-trigger",
                 catalog_label,
-                220.,
+                CATALOG_WIDTH,
                 catalog_open,
                 Dropdown::DiscoverCatalog,
                 cx,
             )
-            .tip("Select catalog"),
+            .h(sp(40.)),
         );
         if catalog_open {
             let discover_catalog_list_handle = self.smooth_scroll.area("discover-catalog-list");
-            let mut list = discover_dropdown_list("discover-catalog-list", &discover_catalog_list_handle);
+            let mut list =
+                discover_dropdown_list("discover-catalog-list", &discover_catalog_list_handle);
             if matching_catalogs.is_empty() {
                 list = list.child(
                     div()
@@ -461,8 +465,8 @@ impl Session {
                     ));
                 }
             }
-            catalog_dropdown =
-                catalog_dropdown.child(deferred(dropdown_panel(220.).child(list)).with_priority(1));
+            catalog_dropdown = catalog_dropdown
+                .child(deferred(dropdown_panel(CATALOG_WIDTH).child(list)).with_priority(1));
         }
 
         let has_genres = active_catalog
@@ -470,7 +474,7 @@ impl Session {
             .is_some_and(|c| !c.genres.is_empty());
         let genre_open = has_genres && self.dropdown == Dropdown::DiscoverGenre;
         let genre_label = if current_genre.is_empty() {
-            "All".to_owned()
+            "All genres".to_owned()
         } else {
             current_genre.to_owned()
         };
@@ -478,22 +482,23 @@ impl Session {
             dropdown_trigger(
                 "discover-genre-trigger",
                 genre_label,
-                190.,
+                GENRE_WIDTH,
                 genre_open,
                 Dropdown::DiscoverGenre,
                 cx,
             )
-            .tip("Filter by genre"),
+            .h(sp(40.)),
         );
         if genre_open && let (Some(addon_idx), Some(cat)) = (active_addon, active_catalog) {
             let genre_required = cat.required.iter().any(|r| r == "genre");
             let discover_genre_list_handle = self.smooth_scroll.area("discover-genre-list");
-            let mut list = discover_dropdown_list("discover-genre-list", &discover_genre_list_handle);
+            let mut list =
+                discover_dropdown_list("discover-genre-list", &discover_genre_list_handle);
             if !genre_required {
                 let cat_all = cat.clone();
                 list = list.child(dropdown_option(
                     "discover-genre-all",
-                    "All",
+                    "All genres",
                     current_genre.is_empty(),
                     cx,
                     move |s, _| {
@@ -515,19 +520,22 @@ impl Session {
                     },
                 ));
             }
-            genre_dropdown =
-                genre_dropdown.child(deferred(dropdown_panel(190.).child(list)).with_priority(1));
+            genre_dropdown = genre_dropdown
+                .child(deferred(dropdown_panel(GENRE_WIDTH).child(list)).with_priority(1));
         }
 
         let mut filter_bar = div()
-            .flex_wrap()
             .flex_shrink_0()
-            .px(sp(24.))
-            .py(sp(14.))
+            .px(sp(28.))
+            .pt(sp(12.))
+            .pb(sp(16.))
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap(sp(14.))
-            .child(type_dropdown)
+            .gap(sp(10.))
+            .child(page_title("Discover").pr(sp(12.)))
+            .child(type_chips)
+            .child(div().flex_1())
             .child(catalog_dropdown);
         if has_genres {
             filter_bar = filter_bar.child(genre_dropdown);
@@ -542,28 +550,22 @@ impl Session {
         watched: bool,
         cx: &Context<Self>,
     ) -> Div {
-        let panel_outer = div()
-            .w(sp(380.))
+        let panel = div()
+            .w(sp(PREVIEW_WIDTH))
             .flex_shrink_0()
             .h_full()
-            .pr(sp(24.))
+            .pt(sp(12.))
             .pb(sp(24.))
-            .pt(sp(14.));
+            .pl(sp(20.))
+            .pr(sp(24.))
+            .border_l_1()
+            .border_color(ca(BORDER_SUBTLE))
+            .flex()
+            .flex_col()
+            .gap(sp(14.));
 
         let Some(m) = meta else {
-            return panel_outer.child(
-                div()
-                    .size_full()
-                    .rounded(sp(24.))
-                    .bg(glass_panel_bg())
-                    .p(sp(24.))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(sp(12.))
-                    .child(caption("Select a title to preview")),
-            );
+            return panel.child(caption("Select a title to preview it here."));
         };
 
         let in_watch_later = self.is_in_watch_later(&m);
@@ -573,7 +575,7 @@ impl Session {
         let header_art = div()
             .relative()
             .w_full()
-            .h(sp(112.))
+            .h(sp(166.))
             .flex_shrink_0()
             .rounded(sp(12.))
             .overflow_hidden()
@@ -584,21 +586,7 @@ impl Session {
                 ArtBucket::LandscapeThumb,
                 12.,
                 None,
-            ))
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(sp(12.))
-                    .bg(ca(THUMB_SCRIM)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(sp(12.))
-                    .bg(scrim_bottom()),
-            );
+            ));
 
         let logo_img = m.logo.as_ref().and_then(|url| {
             self.request_art(url);
@@ -649,7 +637,7 @@ impl Session {
             facts = facts.child(imdb_badge(rating));
         }
 
-        let mut details_content = div().w_full().flex().flex_col().gap(sp(14.)).pb(sp(4.));
+        let mut details_content = div().w_full().flex().flex_col().gap(sp(10.)).pb(sp(4.));
 
         if let Some(desc) = &m.description {
             details_content = details_content.child(
@@ -662,21 +650,21 @@ impl Session {
         }
         if !m.genres.is_empty() {
             let kind = m.kind.clone();
-            details_content = details_content.child(metadata_pill_group(
+            details_content = details_content.child(metadata_links(
                 "discover-genre",
                 "Genres",
                 &m.genres,
-                6,
+                4,
                 cx,
                 move |s, genre, _| open_genre_in_discover(s, &kind, genre),
             ));
         }
         if !m.cast.is_empty() {
-            details_content = details_content.child(metadata_pill_group(
+            details_content = details_content.child(metadata_links(
                 "discover-cast",
                 "Cast",
                 &m.cast,
-                6,
+                4,
                 cx,
                 |s, name, _| {
                     s.input = name;
@@ -685,7 +673,7 @@ impl Session {
             ));
         }
         if !m.directors.is_empty() {
-            details_content = details_content.child(metadata_pill_group(
+            details_content = details_content.child(metadata_links(
                 "discover-director",
                 "Directors",
                 &m.directors,
@@ -802,7 +790,7 @@ impl Session {
                         wl_icon,
                         18.,
                         if in_watch_later {
-                            ch(NOTICE)
+                            ch(ACCENT)
                         } else {
                             cha(FG_PRIMARY)
                         },
@@ -815,7 +803,7 @@ impl Session {
                                 .right(sp(7.))
                                 .size(sp(7.))
                                 .rounded_full()
-                                .bg(c(NOTICE)),
+                                .bg(c(ACCENT)),
                         )
                     })
                     .on_click(cx.listener(move |s, _, _, cx| {
@@ -835,31 +823,19 @@ impl Session {
             .justify_between()
             .gap(sp(10.))
             .child(left_actions)
-            .child(
-                accent_pill_btn(
-                    "discover-preview-details",
-                    Some(icons::PLAY),
-                    "Details",
-                    cx,
-                    move |s, _| s.details(m_show.clone()),
-                )
-                .tip("Open full title details and streams"),
-            );
+            .child(accent_pill_btn(
+                "discover-preview-details",
+                None,
+                "Open details",
+                cx,
+                move |s, _| s.details(m_show.clone()),
+            ));
 
-        panel_outer.child(
-            div()
-                .size_full()
-                .rounded(sp(24.))
-                .bg(glass_panel_bg())
-                .p(sp(20.))
-                .flex()
-                .flex_col()
-                .gap(sp(12.))
-                .child(header_art)
-                .child(title_block)
-                .child(facts)
-                .child(details_scroll)
-                .child(action_bar),
-        )
+        panel
+            .child(header_art)
+            .child(title_block)
+            .child(facts)
+            .child(details_scroll)
+            .child(action_bar)
     }
 }
