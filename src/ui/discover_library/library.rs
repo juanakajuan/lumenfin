@@ -326,7 +326,7 @@ impl Session {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&self.screen.page_scroll)
+            .track_scroll(self.smooth_scroll.tracked(&self.screen.page_scroll))
             .pt(sp(8.));
 
         let entry_indices: Vec<usize> = self
@@ -516,7 +516,7 @@ impl Session {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&self.screen.page_scroll)
+            .track_scroll(self.smooth_scroll.tracked(&self.screen.page_scroll))
             .pt(sp(8.));
 
         if items.is_empty() {
@@ -734,6 +734,7 @@ impl Session {
             });
         }
 
+        let nav_handle = self.smooth_scroll.area("library-list-nav");
         let nav = div().id("library-list-nav").flex_shrink_0().flex();
         let mut nav = match layout {
             ListNavLayout::Rail => nav
@@ -742,7 +743,8 @@ impl Session {
                 .pb(sp(24.))
                 .flex_col()
                 .gap(sp(18.))
-                .overflow_y_scroll(),
+                .overflow_y_scroll()
+                .track_scroll(&nav_handle),
             ListNavLayout::Wrap => nav.w_full().flex_wrap().gap(sp(4.)),
         };
         let group = || {

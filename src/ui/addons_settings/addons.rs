@@ -168,7 +168,7 @@ impl Session {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&self.screen.page_scroll)
+            .track_scroll(self.smooth_scroll.tracked(&self.screen.page_scroll))
             .child(list_inner);
 
         div()
@@ -227,8 +227,9 @@ impl Session {
                         }),
                 );
 
+        let type_menu_handle = self.smooth_scroll.area("addons-type-menu");
         let type_menu = type_open.then(|| {
-            let mut panel = dropdown_scroll_panel("addons-type-menu", 140.)
+            let mut panel = dropdown_scroll_panel("addons-type-menu", &type_menu_handle, 140.)
                 .flex()
                 .flex_col()
                 .gap(sp(2.));

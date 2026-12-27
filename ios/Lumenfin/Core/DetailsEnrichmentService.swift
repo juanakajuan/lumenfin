@@ -272,6 +272,11 @@ public actor DetailsEnrichmentService {
     }
 
     public static func resolveImdbId(for meta: MediaMeta) -> String? {
+        if let explicit = meta.imdbId,
+           let fromExplicit = normalizeImdbCandidate(explicit)
+        {
+            return fromExplicit
+        }
         if let fromId = normalizeImdbCandidate(meta.id) {
             return fromId
         }

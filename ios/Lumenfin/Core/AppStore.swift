@@ -1088,7 +1088,38 @@ public final class AppStore {
             enrichHistoryMetadata(with: resolved)
             return resolved
         }
+        if supportingAddons.isEmpty,
+           let resolved = try? await addonClient.fetchMetaFromAddons(
+               addons: addons,
+               request: metaRequest(for: meta)
+           )
+        {
+            enrichStoredMeta(with: resolved)
+            enrichHistoryMetadata(with: resolved)
+            return resolved
+        }
         return meta
+    }
+
+    private func metaRequest(for meta: MediaMeta) -> MetaRequest {
+        let key = WatchlistConstants.savedMetaKey(kind: meta.kind, id: meta.id)
+        return Self.metaRequest(for: meta, saved: savedMetas[key])
+    }
+
+    private static func metaRequest(for meta: MediaMeta, saved: MediaMeta?) -> MetaRequest {
+        var request = MetaRequest(meta: meta)
+        if let saved {
+            if request.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                request.name = saved.name
+            }
+            if request.year == nil {
+                request.year = saved.year
+            }
+            if request.imdbId == nil {
+                request.imdbId = saved.imdbId
+            }
+        }
+        return request
     }
 
     private static func enrichMissingDetails(_ primary: MediaMeta, from supplemental: MediaMeta) -> MediaMeta {
@@ -1106,6 +1137,7 @@ public final class AppStore {
             id: primary.id,
             kind: primary.kind,
             name: primary.name.isEmpty ? supplemental.name : primary.name,
+            imdbId: primary.imdbId ?? supplemental.imdbId,
             poster: primary.poster ?? supplemental.poster,
             background: primary.background ?? supplemental.background,
             logo: primary.logo ?? supplemental.logo,
@@ -1179,8 +1211,7 @@ public final class AppStore {
     }
 
     private struct MetadataHydrationTarget: Sendable {
-        let kind: String
-        let id: String
+        let request: MetaRequest
         let key: String
     }
 
@@ -1192,7 +1223,8 @@ public final class AppStore {
         for entry in history {
             let key = WatchlistConstants.savedMetaKey(kind: entry.meta.kind, id: entry.meta.id)
             guard isEligible(entry, key), seen.insert(key).inserted else { continue }
-            targets.append(MetadataHydrationTarget(kind: entry.meta.kind, id: entry.meta.id, key: key))
+            let request = Self.metaRequest(for: entry.meta, saved: savedMetas[key])
+            targets.append(MetadataHydrationTarget(request: request, key: key))
         }
         return targets
     }
@@ -1307,7 +1339,7 @@ public final class AppStore {
     ) -> [MetadataHydrationTarget] {
         targets.filter { target in
             !attemptedKeys.contains(target.key)
-                && addons.contains { $0.supports(resource: "meta", kind: target.kind, id: target.id) }
+                && AddonClient.canLookupMeta(addons: addons, request: target.request)
         }
     }
 
@@ -1324,15 +1356,11 @@ public final class AppStore {
         let client = addonClient
         let fetch = Task {
             await targets.concurrentCompactMap(maxConcurrency: 4) { target -> MediaMeta? in
-                for addon in addonsSnapshot
-                    where addon.supports(resource: "meta", kind: target.kind, id: target.id)
-                {
-                    guard !Task.isCancelled else { return nil }
-                    if let full = try? await client.fetchMeta(addon: addon, kind: target.kind, id: target.id) {
-                        return full
-                    }
-                }
-                return nil
+                guard !Task.isCancelled else { return nil }
+                return try? await client.fetchMetaFromAddons(
+                    addons: addonsSnapshot,
+                    request: target.request
+                )
             }
         }
         let fetchId = UUID()
@@ -1387,18 +1415,22 @@ public final class AppStore {
         }
 
         let remainingEntries = continueWatchingEntries
-        var metasToFetchByKey: [String: MediaMeta] = [:]
+        var requestsToFetchByKey: [String: MetaRequest] = [:]
         var orderedTargetKeys: [String] = []
         var newlyAttemptedKeys: [String] = []
         for entry in remainingEntries where entry.needsContinueWatchingMetadataHydration {
             guard !attemptedContinueWatchingHydrationKeys.contains(entry.id) else { continue }
             let mediaKey = Self.libraryKey(kind: entry.meta.kind, id: entry.meta.id)
-            if metasToFetchByKey[mediaKey] == nil {
+            if requestsToFetchByKey[mediaKey] == nil {
                 guard orderedTargetKeys.count < Self.maxInitialContinueWatchingHydration else {
                     break
                 }
+                let request = metaRequest(for: entry.meta)
+                guard AddonClient.canLookupMeta(addons: addons, request: request) else {
+                    continue
+                }
                 orderedTargetKeys.append(mediaKey)
-                metasToFetchByKey[mediaKey] = entry.meta
+                requestsToFetchByKey[mediaKey] = request
             }
             newlyAttemptedKeys.append(entry.id)
         }
@@ -1410,14 +1442,13 @@ public final class AppStore {
 
         let addonsSnapshot = addons
         let client = addonClient
-        let targets = orderedTargetKeys.compactMap { metasToFetchByKey[$0] }
+        let targets = orderedTargetKeys.compactMap { requestsToFetchByKey[$0] }
         let fetchedMetas = await targets.concurrentCompactMap(
             maxConcurrency: Self.maxContinueWatchingHydrationConcurrency
-        ) { targetMeta -> MediaMeta? in
+        ) { request -> MediaMeta? in
             try? await client.fetchMetaFromAddons(
                 addons: addonsSnapshot,
-                kind: targetMeta.kind,
-                id: targetMeta.id
+                request: request
             )
         }
 
@@ -5548,6 +5579,7 @@ public final class AppStore {
             id: meta.id,
             kind: meta.kind,
             name: meta.name,
+            imdbId: meta.imdbId,
             poster: meta.poster,
             background: meta.background,
             logo: meta.logo,
@@ -5584,6 +5616,7 @@ public final class AppStore {
             id: meta.id,
             kind: meta.kind,
             name: name,
+            imdbId: meta.imdbId,
             poster: poster,
             background: background,
             logo: meta.logo,
@@ -5651,8 +5684,10 @@ public final class AppStore {
         let resolvedRuntime = primary.runtime ?? fallback.runtime
         let resolvedPosterShape = primary.posterShape ?? fallback.posterShape
         let resolvedDefaultVideo = primary.defaultVideo ?? fallback.defaultVideo
+        let resolvedImdbId = primary.imdbId ?? fallback.imdbId
 
         if resolvedName == primary.name,
+           resolvedImdbId == primary.imdbId,
            resolvedPoster == primary.poster,
            resolvedBackground == primary.background,
            resolvedLogo == primary.logo,
@@ -5670,6 +5705,7 @@ public final class AppStore {
             id: primary.id,
             kind: primary.kind,
             name: resolvedName,
+            imdbId: resolvedImdbId,
             poster: resolvedPoster,
             background: resolvedBackground,
             logo: resolvedLogo,
@@ -5706,6 +5742,7 @@ public final class AppStore {
             id: existing.id,
             kind: existing.kind,
             name: resolvedName,
+            imdbId: existing.imdbId,
             poster: resolvedPoster,
             background: existing.background,
             logo: existing.logo,

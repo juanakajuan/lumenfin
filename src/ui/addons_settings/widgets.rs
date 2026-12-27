@@ -223,9 +223,13 @@ impl Session {
         if !open {
             return picker;
         }
+        let menu_handle = self
+            .smooth_scroll
+            .area(format!("settings-select-menu-{}", menu as usize));
         let panel = menu_surface(SELECT_WIDTH)
             .id("settings-select-menu")
             .overflow_y_scroll()
+            .track_scroll(&menu_handle)
             .flex()
             .flex_col()
             .gap(sp(2.))

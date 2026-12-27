@@ -49,7 +49,7 @@ impl Session {
                 .min_h_0()
                 .w_full()
                 .overflow_y_scroll()
-                .track_scroll(&self.screen.page_scroll)
+                .track_scroll(self.smooth_scroll.tracked(&self.screen.page_scroll))
                 .flex()
                 .flex_col()
                 .pb(sp(32.));

@@ -7,8 +7,10 @@ use crate::{
     Session, SettingsMenu,
     store::{
         AudioLeveler, NEXT_VIDEO_COUNTDOWN_OPTIONS, PLAYBACK_SPEED_PRESETS, PlayerPrefs,
-        SUB_BG_COLORS, SUB_OFFSET_MAX, SUB_OFFSET_MIN, SUB_OFFSET_STEP, SUB_OUTLINE_COLORS,
-        SUB_SIZE_MAX, SUB_SIZE_MIN, SUB_SIZE_STEP, SUB_TEXT_COLORS, parse_css_hex_rgba,
+        SUB_BG_OPACITY_MAX, SUB_BG_OPACITY_STEP, SUB_OFFSET_MAX, SUB_OFFSET_MIN, SUB_OFFSET_STEP,
+        SUB_OUTLINE_COLORS, SUB_SIZE_MAX, SUB_SIZE_MIN, SUB_SIZE_STEP, SUB_TEXT_COLORS,
+        SubtitleBackgroundColor, SubtitleFontFamily, SubtitleOutlineThickness, SubtitleStylePreset,
+        parse_css_hex_rgba,
     },
     ui::{components::*, theme::*},
 };
@@ -51,6 +53,24 @@ fn color_swatches(
         }))
 }
 
+fn background_swatches(selected: SubtitleBackgroundColor, cx: &Context<Session>) -> Div {
+    div().w_full().flex().flex_wrap().gap(sp(8.)).children(
+        SubtitleBackgroundColor::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(idx, background)| {
+                settings_swatch_chip(
+                    ("set-sub-bg", idx),
+                    background.label(),
+                    ca(parse_css_hex_rgba(&background.css_swatch()).unwrap_or(0)),
+                    selected == background,
+                    cx,
+                    move |s, _| s.set_sub_background_color(background),
+                )
+            }),
+    )
+}
+
 impl Session {
     pub(super) fn render_settings_player(&self, cx: &Context<Self>) -> Div {
         let prefs = self.data.player_prefs.sanitized();
@@ -68,12 +88,36 @@ impl Session {
 
     fn render_player_subtitles_card(&self, prefs: &PlayerPrefs, cx: &Context<Self>) -> Div {
         let preview_text_rgba = parse_css_hex_rgba(&prefs.sub_color).unwrap_or(0xFFFFFFFF);
-        let preview_bg_rgba = parse_css_hex_rgba(&prefs.sub_bg_color).unwrap_or(0x000000B3);
+        let preview_bg_rgba = parse_css_hex_rgba(&prefs.sub_bg_color).unwrap_or(0);
         let preview_outline_rgba =
             parse_css_hex_rgba(&prefs.sub_outline_color).unwrap_or(0x000000FF);
-        let has_outline = (preview_outline_rgba & 0xFF) > 0;
+        let has_outline = prefs.subtitle_outline_enabled();
+        let outline_px = prefs.sub_outline_thickness.ui_stroke_px();
         let preview_font_px = (15.0 * f32::from(prefs.sub_size_pct) / 100.0).clamp(8.0, 28.0);
         let preview_bottom_pad = 10.0 + f32::from(prefs.sub_offset_pct) * 1.3;
+
+        let preview_text = div()
+            .max_w(relative(0.92))
+            .px(sp(14.))
+            .py(sp(6.))
+            .rounded(sp(6.))
+            .when(prefs.has_subtitle_background(), |d| {
+                d.bg(ca(preview_bg_rgba))
+            })
+            .when(has_outline, |d| {
+                d.border(px(outline_px))
+                    .border_color(ca(preview_outline_rgba))
+            })
+            .text_center()
+            .font_family(prefs.sub_font.ui_font())
+            .text_size(sp(preview_font_px))
+            .font_weight(if prefs.sub_bold {
+                FontWeight::BOLD
+            } else {
+                FontWeight::MEDIUM
+            })
+            .text_color(ca(preview_text_rgba))
+            .child("Subtitle preview");
 
         let subs_preview = div().w_full().py(sp(14.)).child(
             div()
@@ -91,26 +135,7 @@ impl Session {
                 .justify_end()
                 .pt(sp(16.))
                 .pb(sp(preview_bottom_pad))
-                .child(
-                    div()
-                        .max_w(relative(0.92))
-                        .px(sp(14.))
-                        .py(sp(6.))
-                        .rounded(sp(6.))
-                        .bg(ca(preview_bg_rgba))
-                        .when(has_outline, |d| {
-                            d.border_1().border_color(ca(preview_outline_rgba))
-                        })
-                        .text_center()
-                        .text_size(sp(preview_font_px))
-                        .font_weight(if prefs.sub_bold {
-                            FontWeight::BOLD
-                        } else {
-                            FontWeight::MEDIUM
-                        })
-                        .text_color(ca(preview_text_rgba))
-                        .child("Subtitle preview"),
-                ),
+                .child(preview_text),
         );
 
         let default_lang_row = settings_row(
@@ -137,6 +162,32 @@ impl Session {
                 ),
                 cx,
             ),
+        );
+
+        let preset_options = SubtitleStylePreset::ALL
+            .into_iter()
+            .map(|preset| {
+                SelectOption::new(
+                    preset.label(),
+                    prefs.subtitle_preset_active(preset),
+                    move |s, _| s.apply_subtitle_preset(preset),
+                )
+            })
+            .collect();
+        let preset_row = settings_row(
+            "Style Preset",
+            Some("Sets the font, colors, outline and background together"),
+            row()
+                .gap(sp(8.))
+                .when(prefs.subtitle_style_customized(), |d| {
+                    d.child(
+                        quiet_btn("set-sub-reset", "Reset", None, cx, |s, _| {
+                            s.reset_subtitle_style();
+                        })
+                        .tip("Reset subtitle style to Classic defaults"),
+                    )
+                })
+                .child(self.settings_select(SettingsMenu::SubtitlePreset, preset_options, cx)),
         );
 
         let current_size = prefs.sub_size_pct;
@@ -202,6 +253,60 @@ impl Session {
             cx,
         );
 
+        let font_options = SubtitleFontFamily::ALL
+            .into_iter()
+            .map(|font| {
+                SelectOption::new(font.label(), prefs.sub_font == font, move |s, _| {
+                    s.set_sub_font(font);
+                })
+            })
+            .collect();
+        let outline_options = SubtitleOutlineThickness::ALL
+            .into_iter()
+            .map(|thickness| {
+                SelectOption::new(
+                    thickness.label(),
+                    prefs.sub_outline_thickness == thickness,
+                    move |s, _| s.set_sub_outline_thickness(thickness),
+                )
+            })
+            .collect();
+
+        let current_bg_opacity = prefs.subtitle_background_opacity_pct();
+        let bg_opacity_stepper = settings_stepper(
+            StepperConfig {
+                dec_id: "set-sub-bg-opacity-dec".into(),
+                inc_id: "set-sub-bg-opacity-inc".into(),
+                dec_tip: "Decrease subtitle background opacity".into(),
+                inc_tip: "Increase subtitle background opacity".into(),
+                value: if current_bg_opacity == 0 {
+                    "Off".into()
+                } else {
+                    format!("{current_bg_opacity}%").into()
+                },
+                at_min: current_bg_opacity == 0,
+                at_max: current_bg_opacity >= SUB_BG_OPACITY_MAX,
+                on_dec: Box::new(|s, _| {
+                    let next = s
+                        .data
+                        .player_prefs
+                        .subtitle_background_opacity_pct()
+                        .saturating_sub(SUB_BG_OPACITY_STEP);
+                    s.set_sub_background_opacity_pct(next);
+                }),
+                on_inc: Box::new(|s, _| {
+                    let next = s
+                        .data
+                        .player_prefs
+                        .subtitle_background_opacity_pct()
+                        .saturating_add(SUB_BG_OPACITY_STEP)
+                        .min(SUB_BG_OPACITY_MAX);
+                    s.set_sub_background_opacity_pct(next);
+                }),
+            },
+            cx,
+        );
+
         let text_color_row = settings_stacked_row(
             "Text Color",
             None,
@@ -214,20 +319,14 @@ impl Session {
             ),
         );
 
-        let bg_color_row = settings_stacked_row(
-            "Background Color",
+        let background_row = settings_stacked_row(
+            "Background",
             None,
-            color_swatches(
-                "set-sub-bg",
-                &SUB_BG_COLORS,
-                &prefs.sub_bg_color,
-                Session::set_sub_bg_color,
-                cx,
-            ),
+            background_swatches(prefs.subtitle_background_color(), cx),
         );
 
         let outline_color_row = settings_stacked_row(
-            "Outline Color",
+            "Outline",
             None,
             color_swatches(
                 "set-sub-outline",
@@ -244,6 +343,7 @@ impl Session {
                 subs_preview.into_any_element(),
                 default_lang_row.into_any_element(),
                 secondary_sub_row.into_any_element(),
+                preset_row.into_any_element(),
                 settings_row("Subtitle Size", None, size_stepper).into_any_element(),
                 settings_row(
                     "Vertical Position",
@@ -251,9 +351,12 @@ impl Session {
                     offset_stepper,
                 )
                 .into_any_element(),
-                text_color_row.into_any_element(),
-                bg_color_row.into_any_element(),
-                outline_color_row.into_any_element(),
+                settings_row(
+                    "Font",
+                    None,
+                    self.settings_select(SettingsMenu::SubtitleFont, font_options, cx),
+                )
+                .into_any_element(),
                 settings_row(
                     "Bold",
                     None,
@@ -268,6 +371,30 @@ impl Session {
                     }),
                 )
                 .into_any_element(),
+                text_color_row.into_any_element(),
+                settings_row(
+                    "Outline Thickness",
+                    None,
+                    self.settings_select(SettingsMenu::OutlineThickness, outline_options, cx),
+                )
+                .into_any_element(),
+                outline_color_row.into_any_element(),
+                settings_row(
+                    "Drop Shadow",
+                    None,
+                    toggle_switch("set-sub-drop-shadow", prefs.sub_drop_shadow, cx, |s, _| {
+                        let next = !s.data.player_prefs.sub_drop_shadow;
+                        s.set_sub_drop_shadow(next);
+                    })
+                    .tip(if prefs.sub_drop_shadow {
+                        "Disable subtitle drop shadow"
+                    } else {
+                        "Enable subtitle drop shadow"
+                    }),
+                )
+                .into_any_element(),
+                background_row.into_any_element(),
+                settings_row("Background Opacity", None, bg_opacity_stepper).into_any_element(),
                 settings_row(
                     "ASS Subtitles Styling",
                     Some("Preserve embedded Advanced SubStation Alpha styling"),

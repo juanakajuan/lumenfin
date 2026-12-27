@@ -300,6 +300,7 @@ impl Session {
         };
         let ui_drops = metrics.drop_counts(stats).ui_pipe;
         let recent = metrics.recent_drops;
+        let debug_handle = self.smooth_scroll.area("player-debug-overlay");
 
         div()
             .id("player-debug-overlay")
@@ -310,6 +311,7 @@ impl Session {
             .w(sp(404.))
             .max_w(relative(0.92))
             .overflow_y_scroll()
+            .track_scroll(&debug_handle)
             .p(sp(12.))
             .rounded(sp(14.))
             .bg(ca(OVERLAY_PANEL))

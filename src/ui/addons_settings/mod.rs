@@ -83,7 +83,7 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
     SettingsSearchItem::new(
         "Subtitles & Default Language",
         "Default subtitle/audio language and subtitle appearance",
-        "subtitles language english spanish french german japanese portuguese size text color bold ass captions",
+        "subtitles language english spanish french german japanese portuguese size text color bold ass captions preset presets classic cinema yellow boxed minimal font rounded serif mono outline thickness drop shadow background opacity",
         SettingsSection::Player,
     ),
     SettingsSearchItem::new(
@@ -107,7 +107,7 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
     SettingsSearchItem::new(
         "Subtitle Outline Color",
         "Border stroke around subtitle glyphs",
-        "subtitle outline color border stroke",
+        "subtitle outline color border stroke thickness thin medium thick off",
         SettingsSection::Player,
     ),
     SettingsSearchItem::new(
@@ -352,12 +352,14 @@ impl Session {
             (SettingsSection::Help, icons::HELP),
         ];
 
+        let sidebar_handle = self.smooth_scroll.area("settings-sidebar");
         let sidebar = div()
             .id("settings-sidebar")
             .w(sp(232.))
             .flex_shrink_0()
             .h_full()
             .overflow_y_scroll()
+            .track_scroll(&sidebar_handle)
             .pt(sp(8.))
             .pb(sp(32.))
             .flex()
@@ -400,12 +402,19 @@ impl Session {
             section as usize
         };
 
+        let pane_key = if search_trimmed.is_empty() {
+            format!("settings-pane-{pane_id}")
+        } else {
+            "settings-pane-search".to_owned()
+        };
+        let pane_handle = self.smooth_scroll.area(pane_key);
         let pane = div()
             .id(("settings-pane", pane_id))
             .flex_1()
             .min_w_0()
             .h_full()
             .overflow_y_scroll()
+            .track_scroll(&pane_handle)
             .pr(sp(16.))
             .child(
                 div()

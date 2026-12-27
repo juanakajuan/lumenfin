@@ -335,7 +335,7 @@ public enum CalendarEngine {
         forceRefresh: Bool = false
     ) async -> CalendarFetchReport {
         var seen = Set<PairKey>()
-        var targets: [PairKey] = []
+        var targets: [MetaRequest] = []
         for meta in library {
             let isEpisodic = meta.kind == "series"
                 || meta.kind == "anime"
@@ -343,7 +343,7 @@ public enum CalendarEngine {
             guard isEpisodic else { continue }
             let key = PairKey(first: meta.kind, second: meta.id)
             guard seen.insert(key).inserted else { continue }
-            targets.append(key)
+            targets.append(MetaRequest(meta: meta))
             if targets.count >= maxSeriesFetch {
                 break
             }
@@ -357,10 +357,9 @@ public enum CalendarEngine {
             return CalendarFetchReport(updated: [], attempted: attempted, failed: attempted)
         }
 
-        let fetched = await targets.concurrentCompactMap(maxConcurrency: maxConcurrentFetches) { target -> SeriesFetchResult? in
+        let fetched = await targets.concurrentCompactMap(maxConcurrency: maxConcurrentFetches) { request -> SeriesFetchResult? in
             guard let entry = await fetchSingleSeriesMeta(
-                kind: target.first,
-                id: target.second,
+                request: request,
                 addons: addons,
                 client: client,
                 forceRefresh: forceRefresh
@@ -379,8 +378,7 @@ public enum CalendarEngine {
     }
 
     private static func fetchSingleSeriesMeta(
-        kind: String,
-        id: String,
+        request: MetaRequest,
         addons: [Addon],
         client: AddonClient,
         forceRefresh: Bool
@@ -388,12 +386,11 @@ public enum CalendarEngine {
         guard !Task.isCancelled else { return nil }
         guard let fetched = try? await client.fetchMetaFromAddons(
             addons: addons,
-            kind: kind,
-            id: id,
+            request: request,
             bypassCache: forceRefresh
         ),
-        fetched.kind == kind,
-        fetched.id == id
+        fetched.kind == request.kind,
+        fetched.id == request.id
         else {
             return nil
         }

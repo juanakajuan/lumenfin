@@ -1,4 +1,5 @@
 use super::{SessionAction, TooltipExt, column, row};
+use crate::ui::smooth_scroll::SmoothHandle;
 use crate::{
     ActiveInput, Dropdown, Session,
     ui::{icons, theme::*},
@@ -601,13 +602,18 @@ pub fn dropdown_panel(width: f32) -> Div {
         .overflow_hidden()
 }
 
-pub fn dropdown_scroll_panel(id: impl Into<ElementId>, width: f32) -> Stateful<Div> {
+pub fn dropdown_scroll_panel(
+    id: impl Into<ElementId>,
+    handle: &SmoothHandle,
+    width: f32,
+) -> Stateful<Div> {
     menu_surface(width)
         .id(id)
         .absolute()
         .top(sp(48.))
         .left_0()
         .overflow_y_scroll()
+        .track_scroll(handle)
         .on_click(|_, _, cx| cx.stop_propagation())
 }
 
