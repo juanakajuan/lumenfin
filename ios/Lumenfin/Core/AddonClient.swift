@@ -800,7 +800,346 @@ public final class AddonClient: Sendable {
         return parsed
     }
 
+    public static func canLookupMeta(addons: [Addon], request: MetaRequest) -> Bool {
+        func supported(_ id: String) -> Bool {
+            lookupKinds(request.kind).contains { kind in
+                addons.contains { $0.supports(resource: "meta", kind: kind, id: id) }
+            }
+        }
+        if supported(request.id) {
+            return true
+        }
+        if let imdb = request.imdbId.flatMap(ImdbId.parse), supported(imdb) {
+            return true
+        }
+        if request.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return false
+        }
+        let canSearch = addons.contains { addon in
+            addon.catalogs.contains { catalog in
+                catalog.search
+                    && catalog.required.allSatisfy { $0 == "search" }
+                    && kindsMatch(request.kind, catalog.kind)
+            }
+        }
+        let hasProvider = addons.contains { addon in
+            addon.resources.contains { resource in
+                resource.name == "meta"
+                    && (resource.types.isEmpty
+                        || resource.types.contains { kindsMatch(request.kind, $0) })
+            }
+        }
+        return canSearch && hasProvider
+    }
+
     public func fetchMetaFromAddons(
+        addons: [Addon],
+        request: MetaRequest,
+        bypassCache: Bool = false,
+        hedgeDelay: Duration = AddonClient.defaultMetaHedgeDelay
+    ) async throws -> MediaMeta {
+        do {
+            return try await fetchMetaFromAddonsDirect(
+                addons: addons,
+                kind: request.kind,
+                id: request.id,
+                bypassCache: bypassCache,
+                hedgeDelay: hedgeDelay
+            )
+        } catch {
+            if addons.contains(where: { $0.supports(resource: "meta", kind: request.kind, id: request.id) }) {
+                throw error
+            }
+            if let resolved = await resolveMetaRequest(
+                addons: addons,
+                request: request,
+                bypassCache: bypassCache,
+                hedgeDelay: hedgeDelay
+            ) {
+                return resolved
+            }
+            throw error
+        }
+    }
+
+    public func fetchMetaFromAddons(
+        addons: [Addon],
+        kind: String,
+        id: String,
+        bypassCache: Bool = false,
+        hedgeDelay: Duration = AddonClient.defaultMetaHedgeDelay
+    ) async throws -> MediaMeta {
+        try await fetchMetaFromAddons(
+            addons: addons,
+            request: MetaRequest(kind: kind, id: id),
+            bypassCache: bypassCache,
+            hedgeDelay: hedgeDelay
+        )
+    }
+
+    private func resolveMetaRequest(
+        addons: [Addon],
+        request: MetaRequest,
+        bypassCache: Bool,
+        hedgeDelay: Duration
+    ) async -> MediaMeta? {
+        var tried: Set<String> = [request.id]
+        if let meta = await fetchResolvedMeta(
+            addons: addons,
+            request: request,
+            id: request.id,
+            candidateKind: nil,
+            bypassCache: bypassCache,
+            hedgeDelay: hedgeDelay
+        ) {
+            return meta
+        }
+        if let imdb = request.imdbId.flatMap(ImdbId.parse), tried.insert(imdb).inserted {
+            if let meta = await fetchResolvedMeta(
+                addons: addons,
+                request: request,
+                id: imdb,
+                candidateKind: nil,
+                bypassCache: bypassCache,
+                hedgeDelay: hedgeDelay
+            ) {
+                return meta
+            }
+        }
+        let wantedName = Self.normalizeTitle(request.name)
+        guard !wantedName.isEmpty else {
+            return nil
+        }
+        let wantedYear = request.year.flatMap(Self.parseYear)
+        var candidates: [(score: Int, order: Int, id: String, kind: String)] = []
+        var order = 0
+        for addon in addons {
+            for catalog in addon.catalogs {
+                guard catalog.search,
+                      catalog.required.allSatisfy({ $0 == "search" }),
+                      Self.kindsMatch(request.kind, catalog.kind)
+                else {
+                    continue
+                }
+                guard !Task.isCancelled else { return nil }
+                guard let items = try? await fetchCatalog(
+                    addon: addon,
+                    catalog: catalog,
+                    search: request.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                    genre: nil,
+                    skip: 0
+                ) else {
+                    continue
+                }
+                for item in items {
+                    guard Self.normalizeTitle(item.name) == wantedName,
+                          Self.kindsMatch(request.kind, item.kind)
+                    else {
+                        continue
+                    }
+                    let itemYear = item.year.flatMap(Self.parseYear)
+                    let score: Int
+                    switch (wantedYear, itemYear) {
+                    case let (wanted?, actual?) where wanted == actual:
+                        score = 2
+                    case (.some, .some):
+                        continue
+                    case (.some, .none):
+                        score = 1
+                    case (.none, _):
+                        score = 2
+                    }
+                    var ids = [item.id]
+                    if let imdb = item.imdbId.flatMap(ImdbId.parse), !ids.contains(imdb) {
+                        ids.append(imdb)
+                    }
+                    for id in ids where !tried.contains(id) {
+                        candidates.append((score: score, order: order, id: id, kind: item.kind))
+                        order += 1
+                    }
+                }
+            }
+        }
+        candidates.sort { lhs, rhs in
+            if lhs.score != rhs.score {
+                return lhs.score > rhs.score
+            }
+            return lhs.order < rhs.order
+        }
+        for candidate in candidates {
+            guard !Task.isCancelled else { return nil }
+            guard tried.insert(candidate.id).inserted else { continue }
+            if let meta = await fetchResolvedMeta(
+                addons: addons,
+                request: request,
+                id: candidate.id,
+                candidateKind: candidate.kind,
+                bypassCache: bypassCache,
+                hedgeDelay: hedgeDelay
+            ) {
+                return meta
+            }
+        }
+        return nil
+    }
+
+    private func fetchResolvedMeta(
+        addons: [Addon],
+        request: MetaRequest,
+        id: String,
+        candidateKind: String?,
+        bypassCache: Bool,
+        hedgeDelay: Duration
+    ) async -> MediaMeta? {
+        var kinds = Self.lookupKinds(request.kind)
+        if let candidateKind {
+            for kind in Self.lookupKinds(candidateKind) where !kinds.contains(kind) {
+                kinds.append(kind)
+            }
+        }
+        for kind in kinds {
+            guard !Task.isCancelled else { return nil }
+            guard addons.contains(where: { $0.supports(resource: "meta", kind: kind, id: id) }) else {
+                continue
+            }
+            if let meta = try? await fetchMetaFromAddonsDirect(
+                addons: addons,
+                kind: kind,
+                id: id,
+                bypassCache: bypassCache,
+                hedgeDelay: hedgeDelay
+            ) {
+                return Self.rebaseResolvedMeta(meta, request: request)
+            }
+        }
+        return nil
+    }
+
+    internal static func rebaseResolvedMeta(_ meta: MediaMeta, request: MetaRequest) -> MediaMeta {
+        let resolvedId = meta.id
+        var videos = meta.videos
+        var defaultVideo = meta.defaultVideo
+        var imdbId = meta.imdbId
+        var id = meta.id
+
+        if resolvedId != request.id {
+            let oldPrefix = "\(resolvedId):"
+            let newPrefix = "\(request.id):"
+            videos = meta.videos.map { video in
+                let rebasedVideoId: String
+                if video.id.hasPrefix(oldPrefix) {
+                    rebasedVideoId = newPrefix + video.id.dropFirst(oldPrefix.count)
+                } else if video.id == resolvedId {
+                    rebasedVideoId = request.id
+                } else {
+                    rebasedVideoId = video.id
+                }
+                guard rebasedVideoId != video.id else { return video }
+                return VideoEpisode(
+                    id: rebasedVideoId,
+                    title: video.title,
+                    season: video.season,
+                    episode: video.episode,
+                    released: video.released,
+                    description: video.description,
+                    thumbnail: video.thumbnail,
+                    runtime: video.runtime
+                )
+            }
+            if let currentDefault = defaultVideo {
+                if currentDefault.hasPrefix(oldPrefix) {
+                    defaultVideo = newPrefix + currentDefault.dropFirst(oldPrefix.count)
+                } else if currentDefault == resolvedId {
+                    defaultVideo = request.id
+                }
+            }
+            if imdbId == nil, let parsed = ImdbId.parse(resolvedId) {
+                imdbId = parsed
+            }
+            id = request.id
+        }
+
+        return MediaMeta(
+            id: id,
+            kind: request.kind,
+            name: meta.name,
+            imdbId: imdbId,
+            poster: meta.poster,
+            background: meta.background,
+            logo: meta.logo,
+            description: meta.description,
+            year: meta.year,
+            rating: meta.rating,
+            genres: meta.genres,
+            videos: videos,
+            defaultVideo: defaultVideo,
+            runtime: meta.runtime,
+            cast: meta.cast,
+            castMembers: meta.castMembers,
+            directors: meta.directors,
+            posterShape: meta.posterShape,
+            writers: meta.writers,
+            awards: meta.awards,
+            trailer: meta.trailer,
+            trailers: meta.trailers,
+            status: meta.status,
+            released: meta.released,
+            certification: meta.certification,
+            country: meta.country,
+            originalLanguage: meta.originalLanguage
+        )
+    }
+
+    private static func lookupKinds(_ kind: String) -> [String] {
+        switch kind {
+        case "tv", "anime":
+            return [kind, "series"]
+        default:
+            return [kind]
+        }
+    }
+
+    private static func kindsMatch(_ left: String, _ right: String) -> Bool {
+        func isEpisodic(_ kind: String) -> Bool {
+            kind == "series" || kind == "anime" || kind == "tv"
+        }
+        return left == right || (isEpisodic(left) && isEpisodic(right))
+    }
+
+    internal static func normalizeTitle(_ raw: String) -> String {
+        var normalized = ""
+        normalized.reserveCapacity(raw.count)
+        var pendingSpace = false
+        for scalar in raw.lowercased().unicodeScalars {
+            if CharacterSet.alphanumerics.contains(scalar) {
+                if pendingSpace && !normalized.isEmpty {
+                    normalized.append(" ")
+                }
+                pendingSpace = false
+                normalized.unicodeScalars.append(scalar)
+            } else {
+                pendingSpace = true
+            }
+        }
+        return normalized
+    }
+
+    internal static func parseYear(_ raw: String) -> Int? {
+        let bytes = Array(raw.utf8)
+        guard bytes.count >= 4 else { return nil }
+        for start in 0...(bytes.count - 4) {
+            let slice = bytes[start..<(start + 4)]
+            if slice.allSatisfy({ $0 >= 48 && $0 <= 57 }),
+               let text = String(bytes: slice, encoding: .ascii),
+               let year = Int(text)
+            {
+                return year
+            }
+        }
+        return nil
+    }
+
+    private func fetchMetaFromAddonsDirect(
         addons: [Addon],
         kind: String,
         id: String,
@@ -1410,10 +1749,13 @@ public final class AddonClient: Sendable {
         let status = value["status"]?.nonEmptyString
         let released = value["released"]?.nonEmptyString
 
+        let imdbId = value["imdb_id"]?.nonEmptyString ?? value["imdbId"]?.nonEmptyString
+
         return MediaMeta(
             id: id,
             kind: resolvedKind,
             name: name,
+            imdbId: imdbId,
             poster: value["poster"]?.httpURL,
             background: value["background"]?.httpURL,
             logo: value["logo"]?.httpURL,
