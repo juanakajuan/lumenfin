@@ -351,7 +351,7 @@ impl Session {
                     .truncate()
                     .text_size(sp(11.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ca(FG_SECONDARY))
+                    .text_color(ca(ON_MEDIA_FG_SOFT))
                     .child(code),
             );
         }
@@ -362,7 +362,7 @@ impl Session {
                 .truncate()
                 .text_size(sp(15.))
                 .font_weight(FontWeight::BOLD)
-                .text_color(ca(FG_PRIMARY))
+                .text_color(c(ON_MEDIA_FG))
                 .child(entry.meta.name.clone()),
         );
         if let Some(title) = ep_title {
@@ -372,7 +372,7 @@ impl Session {
                     .min_w_0()
                     .truncate()
                     .text_size(sp(12.))
-                    .text_color(ca(FG_SECONDARY))
+                    .text_color(ca(ON_MEDIA_FG_SOFT))
                     .child(title),
             );
         }

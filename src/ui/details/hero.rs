@@ -47,23 +47,18 @@ fn hero_circle_icon_btn(
     action: impl Fn(&mut Session) + 'static,
 ) -> Stateful<Div> {
     let (bg, border, hover_bg, icon_color) = match tone {
-        HeroButtonTone::Active => (
-            ca(ACCENT_SOFT),
-            ca(ACCENT_BORDER),
-            ca(ACCENT_BORDER),
-            ch(ACCENT),
-        ),
+        HeroButtonTone::Active => (c(ACCENT), c(ACCENT), c(ACCENT_HOVER), ch(ON_MEDIA_FG)),
         HeroButtonTone::Open => (
             ca(ON_MEDIA_SURFACE_STRONG),
             ca(ON_MEDIA_BORDER_STRONG),
             ca(ON_MEDIA_SURFACE_HOVER),
-            cha(FG_PRIMARY),
+            ch(ON_MEDIA_FG),
         ),
         HeroButtonTone::Default => (
             ca(ON_MEDIA_SURFACE),
             ca(ON_MEDIA_BORDER),
             ca(ON_MEDIA_SURFACE_HOVER),
-            cha(FG_PRIMARY),
+            ch(ON_MEDIA_FG),
         ),
     };
     div()
@@ -194,7 +189,7 @@ impl Session {
                 .text_size(sp(42.))
                 .line_height(relative(1.1))
                 .font_weight(FontWeight::EXTRA_BOLD)
-                .text_color(ca(FG_PRIMARY))
+                .text_color(c(ON_MEDIA_FG))
                 .child(meta.name.clone())
         }
     }
@@ -206,7 +201,7 @@ impl Session {
                 div()
                     .text_sm()
                     .font_weight(FontWeight::BOLD)
-                    .text_color(ca(FG_PRIMARY))
+                    .text_color(c(ON_MEDIA_FG))
                     .child(year.clone()),
             );
         }
@@ -216,7 +211,7 @@ impl Session {
                     div()
                         .text_sm()
                         .font_weight(FontWeight::BOLD)
-                        .text_color(ca(FG_PRIMARY))
+                        .text_color(c(ON_MEDIA_FG))
                         .child(count_text),
                 );
             }
@@ -225,7 +220,7 @@ impl Session {
                 div()
                     .text_sm()
                     .font_weight(FontWeight::BOLD)
-                    .text_color(ca(FG_PRIMARY))
+                    .text_color(c(ON_MEDIA_FG))
                     .child(runtime.clone()),
             );
         }
@@ -815,7 +810,7 @@ fn render_details_hero_genres(meta: &Meta, cx: &Context<Session>) -> Option<Div>
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(ca(ON_MEDIA_FG_SOFT))
                     .cursor_pointer()
-                    .hover(|s| s.text_color(ca(FG_PRIMARY)))
+                    .hover(|s| s.text_color(c(ON_MEDIA_FG)))
                     .child(genre.clone())
                     .on_click(cx.listener(move |s, _, _, cx| {
                         open_genre_in_discover(s, &kind_owned, g_owned.clone());

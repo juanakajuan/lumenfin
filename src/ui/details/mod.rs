@@ -328,7 +328,7 @@ fn rail_arrow_button(
             s.bg(ca(ON_MEDIA_PILL_HOVER))
                 .border_color(ca(ON_MEDIA_BORDER_STRONG))
         })
-        .child(icons::icon(icon_bytes, 18., cha(FG_PRIMARY)))
+        .child(icons::icon(icon_bytes, 18., ch(ON_MEDIA_FG)))
         .on_click(cx.listener(move |s, _, _, cx| {
             cx.stop_propagation();
             scroll_horizontal_rail(&handle, direction, s.ui_scale_factor());

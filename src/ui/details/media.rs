@@ -151,7 +151,7 @@ impl Session {
                         .text_center()
                         .text_size(sp(13.))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(ca(FG_PRIMARY))
+                        .text_color(c(ON_MEDIA_FG))
                         .child(member.name),
                 )
                 .when_some(member.role, |d, role| {
@@ -161,7 +161,7 @@ impl Session {
                             .truncate()
                             .text_center()
                             .text_size(sp(12.))
-                            .text_color(ca(FG_TERTIARY))
+                            .text_color(ca(ON_MEDIA_FG_MUTED))
                             .child(role),
                     )
                 });
@@ -184,7 +184,7 @@ impl Session {
                     div()
                         .text_size(sp(22.))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(ca(FG_PRIMARY))
+                        .text_color(c(ON_MEDIA_FG))
                         .child("Cast"),
                 )
                 .child(wrap_horizontal_rail(
@@ -313,13 +313,13 @@ impl Session {
                     .gap(sp(6.))
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(ca(FG_PRIMARY))
+                    .text_color(c(ON_MEDIA_FG))
                     .when(has_multiple_categories, |d| {
                         d.cursor_pointer()
                             .hover(|s| s.bg(ca(ON_MEDIA_SURFACE_HOVER)))
                     })
                     .child(pill_label)
-                    .child(icons::icon(icons::CARET_DOWN, 14., cha(FG_SECONDARY)))
+                    .child(icons::icon(icons::CARET_DOWN, 14., cha(ON_MEDIA_FG_SOFT)))
                     .when(has_multiple_categories, |d| {
                         d.on_click(cx.listener(|s, _, _, cx| {
                             cx.stop_propagation();
@@ -415,7 +415,7 @@ impl Session {
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .child(icons::icon(icons::PLAY, 18., cha(FG_PRIMARY))),
+                                            .child(icons::icon(icons::PLAY, 18., ch(ON_MEDIA_FG))),
                                     ),
                             ),
                     )
@@ -425,7 +425,7 @@ impl Session {
                             .truncate()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ca(FG_PRIMARY))
+                            .text_color(c(ON_MEDIA_FG))
                             .child(title.clone()),
                     )
                     .on_click(cx.listener(move |_, _, _, cx| {
@@ -446,7 +446,7 @@ impl Session {
                             div()
                                 .text_size(sp(22.))
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(ca(FG_PRIMARY))
+                                .text_color(c(ON_MEDIA_FG))
                                 .child("Trailers"),
                         )
                         .child(category_pill),
@@ -504,7 +504,7 @@ impl Session {
                             .flex_shrink_0()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ca(FG_PRIMARY))
+                            .text_color(c(ON_MEDIA_FG))
                             .child(label),
                     )
                     .child(
@@ -526,7 +526,7 @@ impl Session {
                     div()
                         .text_size(sp(22.))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(ca(FG_PRIMARY))
+                        .text_color(c(ON_MEDIA_FG))
                         .child(heading),
                 )
                 .child(table),
