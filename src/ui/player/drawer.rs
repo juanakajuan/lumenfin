@@ -77,7 +77,7 @@ impl Session {
         let season_summary = self.data.season_watch_summary(
             &entry.meta,
             selected_season,
-            chrono::Utc::now().date_naive(),
+            chrono::Local::now().date_naive(),
         );
 
         let mut meta_parts = Vec::new();

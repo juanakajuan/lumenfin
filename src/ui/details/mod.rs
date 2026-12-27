@@ -508,10 +508,10 @@ impl Session {
             seasons.first().copied().unwrap_or(self.screen.season)
         };
         let enrichment = self.screen.details_enrichment.clone();
-        let utc_today = chrono::Utc::now().date_naive();
+        let local_today = chrono::Local::now().date_naive();
         let watch_states = self.data.episode_watch_states_for_meta(&meta);
         let season_summaries = if is_series {
-            crate::store::season_watch_summaries(&meta.videos, utc_today, &watch_states)
+            crate::store::season_watch_summaries(&meta.videos, local_today, &watch_states)
         } else {
             HashMap::new()
         };
@@ -522,7 +522,7 @@ impl Session {
             meta.clone(),
             &seasons,
             current_season,
-            utc_today,
+            local_today,
             &watch_states,
             &season_summaries,
             cx,

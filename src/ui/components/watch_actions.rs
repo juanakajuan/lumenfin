@@ -82,7 +82,7 @@ pub struct HistoryIndex<'a> {
 
 impl<'a> HistoryIndex<'a> {
     pub fn build(data: &'a Data) -> Self {
-        Self::build_on(data, chrono::Utc::now().date_naive())
+        Self::build_on(data, chrono::Local::now().date_naive())
     }
 
     pub fn build_on(data: &'a Data, today: chrono::NaiveDate) -> Self {
@@ -345,7 +345,7 @@ impl Session {
     }
 
     pub fn is_meta_watched(&self, meta: &Meta) -> bool {
-        let today = chrono::Utc::now().date_naive();
+        let today = chrono::Local::now().date_naive();
         if meta.videos.is_empty() && meta.kind != "series" {
             return self.data.is_video_watched(&meta.kind, meta.video_id());
         }
@@ -510,7 +510,7 @@ impl Session {
             .filter(|v| v.season == season)
             .cloned()
             .collect();
-        let today = chrono::Utc::now().date_naive();
+        let today = chrono::Local::now().date_naive();
         let released: Vec<String> = released_episodes(&season_videos, today)
             .into_iter()
             .map(|v| v.id.clone())
@@ -548,7 +548,7 @@ impl Session {
             self.toggle_watched(meta, vid);
             return;
         };
-        let today = chrono::Utc::now().date_naive();
+        let today = chrono::Local::now().date_naive();
         let released: Vec<String> = released_episodes(&videos, today)
             .into_iter()
             .map(|v| v.id.clone())

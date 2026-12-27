@@ -910,7 +910,7 @@ impl Session {
     }
 
     pub(crate) fn ensure_board_history_cache(&mut self) -> &ui::components::BoardHistoryCache {
-        let today = chrono::Utc::now().date_naive();
+        let today = chrono::Local::now().date_naive();
         let data_rev = self.data.revision();
         let needs_rebuild = self
             .board_history_cache
