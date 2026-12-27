@@ -165,12 +165,6 @@ impl Session {
             let meta = &stored.meta;
             let profile_id = meta.id.clone();
             let is_active = meta.id == self.data.active_profile_id;
-            let (lib, _, addons) = self.data.profile_counts(&meta.id);
-            let counts_line = format!(
-                "{lib} {}, {addons} {}",
-                if lib == 1 { "title" } else { "titles" },
-                if addons == 1 { "add-on" } else { "add-ons" },
-            );
             let name = meta.name.clone();
             let tip_text = if is_active {
                 format!("Continue as {name}")
@@ -180,44 +174,12 @@ impl Session {
                 format!("Switch to {name}")
             };
 
-            let mut badges = row().flex_wrap().justify_center().gap(sp(6.));
-            let mut has_badges = false;
-            if is_active {
-                has_badges = true;
-                badges = badges.child(status_badge(
-                    "Active",
-                    ACTION_SOFT,
-                    ACTION_BORDER,
-                    ch(ACTION),
-                ));
-            }
-            if meta.is_admin {
-                has_badges = true;
-                badges = badges.child(status_badge(
-                    "Admin",
-                    ACCENT_SOFT,
-                    ACCENT_BORDER,
-                    ch(ACCENT),
-                ));
-            }
-
             cards_row = cards_row.child(
                 div()
                     .id(("profile-card", idx))
                     .w(sp(184.))
                     .p(sp(18.))
                     .rounded(sp(20.))
-                    .bg(if is_active {
-                        ca(SURFACE)
-                    } else {
-                        ca(TRANSPARENT)
-                    })
-                    .border_1()
-                    .border_color(if is_active {
-                        ca(BORDER_SUBTLE)
-                    } else {
-                        ca(TRANSPARENT)
-                    })
                     .flex()
                     .flex_col()
                     .items_center()
@@ -241,8 +203,7 @@ impl Session {
                             .text_color(ca(FG_PRIMARY))
                             .child(name),
                     )
-                    .when(has_badges, |d| d.child(badges))
-                    .child(muted(counts_line))
+                    .when(is_active, |d| d.child(caption("Watching now")))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.request_switch_profile(profile_id.clone(), false);
                         cx.notify();
@@ -281,7 +242,6 @@ impl Session {
                     .text_color(ca(FG_SECONDARY))
                     .child("Add Profile"),
             )
-            .child(muted("New local profile"))
             .on_click(cx.listener(|s, _, _, cx| {
                 s.open_create_profile_modal();
                 cx.notify();
@@ -290,46 +250,19 @@ impl Session {
 
         cards_row = cards_row.child(add_profile_card);
 
-        let bottom_actions = row()
-            .flex_wrap()
-            .justify_center()
-            .gap(sp(12.))
-            .child(
-                surface_pill_btn(
-                    "profiles-manage",
-                    Some(icons::PERSON),
-                    "Manage Profiles",
-                    cx,
-                    |s, _| {
-                        s.navigate(Page::Settings);
-                        s.screen.settings_section = SettingsSection::ManageProfiles;
-                    },
-                )
-                .tip("Manage profiles, PIN locks, and add-on cloning"),
+        let bottom_actions = row().flex_wrap().justify_center().gap(sp(12.)).child(
+            surface_pill_btn(
+                "profiles-manage",
+                Some(icons::PERSON),
+                "Manage Profiles",
+                cx,
+                |s, _| {
+                    s.navigate(Page::Settings);
+                    s.screen.settings_section = SettingsSection::ManageProfiles;
+                },
             )
-            .child(
-                surface_pill_btn(
-                    "profiles-account-settings",
-                    Some(icons::SETTINGS_OUTLINE),
-                    "Account Settings",
-                    cx,
-                    |s, _| {
-                        s.navigate(Page::Settings);
-                        s.screen.settings_section = SettingsSection::Account;
-                    },
-                )
-                .tip("Open Account Settings"),
-            )
-            .child(
-                surface_pill_btn(
-                    "profiles-downloads",
-                    Some(icons::DOWNLOAD),
-                    "Downloads",
-                    cx,
-                    |s, _| s.navigate(Page::Downloads),
-                )
-                .tip("Open Downloads"),
-            );
+            .tip("Manage profiles, PIN locks, and add-on cloning"),
+        );
 
         let scroll_handle = self.smooth_scroll.area("user-profiles-scroll");
         div().size_full().child(
@@ -359,44 +292,5 @@ impl Session {
                         .child(bottom_actions),
                 ),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::CalendarCellMetrics;
-
-    #[test]
-    fn calendar_multi_poster_layout_never_overflows_cell_inner_width() {
-        for &(w, h, rows) in &[
-            (1024.0, 640.0, 6),
-            (1280.0, 820.0 - 76.0, 5),
-            (1920.0, 1080.0 - 76.0, 5),
-            (2560.0, 1440.0 - 76.0, 5),
-        ] {
-            let m = CalendarCellMetrics::compute(w, h, rows);
-            for count in 2..=6 {
-                let layout = m.multi_poster_layout(count);
-                assert!(layout.shown >= 1 && layout.shown <= count);
-                if layout.shown == count {
-                    let used = layout.shown as f32 * layout.width
-                        + (layout.shown - 1) as f32 * m.poster_gap;
-                    assert!(
-                        used <= m.cell_inner_width + 0.5,
-                        "overflow for ({w}x{h}, rows={rows}, count={count}): used={used} > inner={}",
-                        m.cell_inner_width
-                    );
-                } else if layout.shown > 1 {
-                    let used = layout.shown as f32 * layout.width
-                        + layout.shown as f32 * m.poster_gap
-                        + 32.0;
-                    assert!(
-                        used <= m.cell_inner_width + 0.5,
-                        "overflow+pill for ({w}x{h}, rows={rows}, count={count}): used={used} > inner={}",
-                        m.cell_inner_width
-                    );
-                }
-            }
-        }
     }
 }

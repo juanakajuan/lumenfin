@@ -545,14 +545,12 @@ pub const ON_MEDIA_BORDER_MEDIUM: RgbaToken = RgbaToken::Fixed(0xffffff44);
 pub const ON_MEDIA_BORDER_STRONG: RgbaToken = RgbaToken::Fixed(0xffffff66);
 pub const ON_MEDIA_BORDER_HOVER: RgbaToken = RgbaToken::Fixed(0xffffffaa);
 pub const ON_MEDIA_SCRIM: RgbaToken = RgbaToken::Fixed(0x090b106e);
+pub const ON_MEDIA_SPOILER_SCRIM: RgbaToken = RgbaToken::Fixed(0x0b0b0bd6);
 pub const ON_MEDIA_HOVER_SCRIM: RgbaToken = RgbaToken::Fixed(0x00000038);
 pub const ON_MEDIA_PILL_BG: RgbaToken = RgbaToken::Fixed(0x0b0d12cc);
 pub const ON_MEDIA_PILL_HOVER: RgbaToken = RgbaToken::Fixed(0x1b1e28eb);
 pub const ON_MEDIA_BADGE_BG: RgbaToken = RgbaToken::Fixed(0x00000088);
 pub const ON_MEDIA_PROGRESS_TRACK: RgbaToken = RgbaToken::Fixed(0xffffff3d);
-pub const CALENDAR_WATCHED_PILL_BG: RgbaToken = RgbaToken::Fixed(0x0b1610cc);
-pub const CALENDAR_UPCOMING_PILL_BG: RgbaToken = RgbaToken::Fixed(0x1f1908cc);
-pub const CALENDAR_AIRED_PILL_BG: RgbaToken = RgbaToken::Fixed(0x141024cc);
 
 pub fn c(color: impl IntoRgb) -> Rgba {
     rgb(color.into_rgb_u32())
@@ -615,15 +613,6 @@ fn overlay_shadow(offset: f32, blur: f32) -> Vec<BoxShadow> {
 
 fn with_alpha(rgb_hex: u32, alpha: u8) -> u32 {
     (rgb_hex << 8) | u32::from(alpha)
-}
-
-pub fn scrim_bottom() -> Background {
-    let base = active_palette().scrim_rgb;
-    linear_gradient(
-        0.0,
-        linear_color_stop(cha(with_alpha(base, 0xd9)), 0.0),
-        linear_color_stop(cha(with_alpha(base, 0x00)), 0.58),
-    )
 }
 
 pub fn scrim_top() -> Background {

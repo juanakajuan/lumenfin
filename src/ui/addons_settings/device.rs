@@ -1,10 +1,9 @@
 use super::widgets::{
-    DisabledPillStyle, EnumPillRow, disabled_pill, settings_enum_pill_row, settings_group,
-    settings_option_pill, settings_row, settings_row_with_dimmed, settings_stacked_row,
-    shortcut_row,
+    EnumRow, SelectOption, disabled_pill, settings_group, settings_page, settings_row,
+    settings_row_with_dimmed, settings_stacked_row, shortcut_row,
 };
 use crate::{
-    ActiveInput, Dropdown, Session, SettingsSection,
+    ActiveInput, Dropdown, Session, SettingsMenu, SettingsSection,
     discord::{self, ClientIdSource, Status as DiscordStatus},
     store::{AudioChannels, HwdecMode, TorrentProfile, display_path_with_tilde},
     ui::{components::*, icons, theme::*},
@@ -16,58 +15,11 @@ impl Session {
         let prefs = self.data.player_prefs.sanitized();
         let config_display =
             crate::player::custom_mpv_config_path().map(|p| display_path_with_tilde(&p));
-        let custom_config_note = match (prefs.custom_mpv_config, config_display.as_deref()) {
-            (true, Some(display)) => {
-                format!("Custom mpv.conf ({display}) is enabled for both modes.")
-            }
-            (true, None) => {
-                "Custom mpv.conf is enabled, but the config directory is unavailable on this system."
-                    .to_owned()
-            }
-            (false, _) => "Custom mpv.conf is disabled.".to_owned(),
-        };
-        let hw_note_text = format!(
-            "Embedded playback uses zero-copy Wayland EGL GPU video with hwdec={} (or lumenfin-video shared memory with hwdec={} fallback). External mpv mode (Player → Use Separate External mpv Window) launches standalone mpv with hwdec={}. {custom_config_note}",
-            prefs.hwdec_mode.mpv_external_value(),
-            prefs.hwdec_mode.mpv_embedded_value(),
-            prefs.hwdec_mode.mpv_external_value(),
-        );
-        let hw_note = row()
-            .w_full()
-            .flex_wrap()
-            .p(sp(14.))
-            .gap(sp(12.))
-            .rounded(sp(12.))
-            .bg(ca(ACCENT_SOFT))
-            .border_1()
-            .border_color(ca(ACCENT_BORDER))
-            .child(icons::icon(icons::TV, 18., ch(ACCENT)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(sp(200.))
-                    .text_xs()
-                    .text_color(ca(FG_PRIMARY))
-                    .child(hw_note_text),
-            )
-            .child(
-                surface_pill_btn("device-open-player", None, "Player Settings", cx, |s, _| {
-                    s.screen.settings_section = SettingsSection::Player;
-                    s.active_input = ActiveInput::None;
-                })
-                .tip("Open Player settings"),
-            );
-
-        let audio_channels_subtitle = format!(
-            "{} (applies immediately)",
-            prefs.audio_channels.description()
-        );
-        let audio_channels_row = settings_enum_pill_row(
-            EnumPillRow {
-                id_prefix: "set-audio-channels",
+        let audio_channels_row = self.settings_enum_row(
+            EnumRow {
+                menu: SettingsMenu::AudioChannels,
                 title: "Audio Channels",
-                subtitle: &audio_channels_subtitle,
-                tip_prefix: "Audio channels",
+                subtitle: prefs.audio_channels.description(),
                 options: &AudioChannels::ALL,
                 selected: prefs.audio_channels,
                 label: AudioChannels::label,
@@ -76,19 +28,15 @@ impl Session {
             },
             cx,
         );
-
         let hwdec_subtitle = format!(
-            "{} (embedded: {}, external: {}). Takes effect on the next video.",
-            prefs.hwdec_mode.description(),
-            prefs.hwdec_mode.mpv_embedded_value(),
-            prefs.hwdec_mode.mpv_external_value(),
+            "{}. Takes effect on the next video.",
+            prefs.hwdec_mode.description()
         );
-        let hwdec_row = settings_enum_pill_row(
-            EnumPillRow {
-                id_prefix: "set-hwdec-mode",
+        let hwdec_row = self.settings_enum_row(
+            EnumRow {
+                menu: SettingsMenu::HardwareDecoding,
                 title: "Hardware-Accelerated Decoding",
                 subtitle: &hwdec_subtitle,
-                tip_prefix: "Hardware decoding",
                 options: &HwdecMode::ALL,
                 selected: prefs.hwdec_mode,
                 label: HwdecMode::label,
@@ -98,35 +46,29 @@ impl Session {
             cx,
         );
 
-        let (custom_mpv_subtitle, custom_mpv_unavailable, open_config_btn) = match config_display
-            .as_deref()
-        {
-            Some(display) => (
-                format!("Load {display} on next playback; core playback options stay protected"),
-                false,
-                surface_pill_btn(
-                    "open-custom-mpv-config",
-                    None,
-                    "Open Config",
-                    cx,
-                    |s, cx| s.open_custom_mpv_config(cx),
-                )
-                .tip("Create if needed and open mpv.conf")
-                .into_any_element(),
-            ),
-            None => (
-                "Config directory unavailable on this system".to_owned(),
-                true,
-                disabled_pill(
-                    "open-custom-mpv-config",
-                    None,
-                    "Open Config",
-                    DisabledPillStyle::SURFACE,
-                )
-                .tip("Config directory unavailable on this system")
-                .into_any_element(),
-            ),
-        };
+        let (custom_mpv_subtitle, custom_mpv_unavailable, open_config_btn) =
+            match config_display.as_deref() {
+                Some(display) => (
+                    format!("Load {display} the next time a video starts"),
+                    false,
+                    surface_pill_btn(
+                        "open-custom-mpv-config",
+                        None,
+                        "Open Config",
+                        cx,
+                        |s, cx| s.open_custom_mpv_config(cx),
+                    )
+                    .tip("Create if needed and open mpv.conf")
+                    .into_any_element(),
+                ),
+                None => (
+                    "Config directory unavailable on this system".to_owned(),
+                    true,
+                    disabled_pill("open-custom-mpv-config", None, "Open Config")
+                        .tip("Config directory unavailable on this system")
+                        .into_any_element(),
+                ),
+            };
 
         let playback_group = settings_group(
             "Playback",
@@ -135,7 +77,7 @@ impl Session {
                 hwdec_row.into_any_element(),
                 settings_row(
                     "Pause on Minimize",
-                    Some("Pause embedded playback automatically when the window is minimized or hidden"),
+                    Some("Pause the video when the window is minimized or hidden"),
                     toggle_switch(
                         "set-pause-on-minimize",
                         prefs.pause_on_minimize,
@@ -156,25 +98,22 @@ impl Session {
                     "Custom MPV Config",
                     Some(&custom_mpv_subtitle),
                     custom_mpv_unavailable,
-                    row()
-                        .gap(sp(10.))
-                        .child(open_config_btn)
-                        .child(
-                            toggle_switch(
-                                "set-custom-mpv-config",
-                                prefs.custom_mpv_config,
-                                cx,
-                                |s, _| {
-                                    let next = !s.data.player_prefs.custom_mpv_config;
-                                    s.set_custom_mpv_config(next);
-                                },
-                            )
-                            .tip(if prefs.custom_mpv_config {
-                                "Disable loading custom mpv.conf"
-                            } else {
-                                "Enable loading custom mpv.conf"
-                            }),
-                        ),
+                    row().gap(sp(10.)).child(open_config_btn).child(
+                        toggle_switch(
+                            "set-custom-mpv-config",
+                            prefs.custom_mpv_config,
+                            cx,
+                            |s, _| {
+                                let next = !s.data.player_prefs.custom_mpv_config;
+                                s.set_custom_mpv_config(next);
+                            },
+                        )
+                        .tip(if prefs.custom_mpv_config {
+                            "Disable loading custom mpv.conf"
+                        } else {
+                            "Enable loading custom mpv.conf"
+                        }),
+                    ),
                 )
                 .into_any_element(),
             ],
@@ -245,9 +184,6 @@ impl Session {
                 "Name your app \"Lumenfin\" at discord.com/developers/applications, then paste its Application ID (or set LUMENFIN_DISCORD_CLIENT_ID)"
             }
         };
-        let discord_env_badge = discord_env_override.then(|| {
-            status_badge("Env override", ACCENT_SOFT, ACCENT_BORDER, ch(ACCENT)).into_any_element()
-        });
         let show_discord_clear =
             !self.discord_client_id_input.is_empty() || !self.data.discord_client_id.is_empty();
         let discord_id_controls = row()
@@ -338,42 +274,27 @@ impl Session {
                 settings_stacked_row(
                     "Discord Application ID",
                     Some(discord_id_subtitle),
-                    false,
-                    discord_env_badge,
                     discord_id_controls,
                 )
                 .into_any_element(),
             ],
         );
 
-        column()
-            .w_full()
-            .gap(sp(22.))
-            .child(heading("Playback & App"))
-            .child(hw_note)
-            .child(playback_group)
-            .child(desktop_group)
+        settings_page("Playback & App", [playback_group, desktop_group])
     }
 
     pub(super) fn render_settings_streaming(&self, cx: &Context<Self>) -> Div {
         let eng = &self.engine_stats;
-        let (dot_color, status_text, status_color) = match self.server_online {
-            Some(true) => (c(ACTION), "Online (Built-in Rust)", c(ACTION)),
-            Some(false) => (c(DANGER), "Offline", c(DANGER)),
-            None if self.engine_starting => (ca(FG_TERTIARY), "Starting…", ca(FG_SECONDARY)),
-            None => (ca(FG_TERTIARY), "Standby (On Demand)", ca(FG_SECONDARY)),
+        let (dot_color, status_text) = match self.server_online {
+            Some(true) => (c(ACTION), "Online"),
+            Some(false) => (c(DANGER), "Offline"),
+            None if self.engine_starting => (ca(FG_TERTIARY), "Starting…"),
+            None => (ca(FG_TERTIARY), "Starts on demand"),
         };
 
-        let status_pill = row()
-            .px(sp(12.))
-            .py(sp(5.))
-            .rounded_full()
-            .bg(c(CARD_BG))
-            .border_1()
-            .border_color(ca(BORDER_SUBTLE))
+        let status = row()
             .gap(sp(8.))
             .whitespace_nowrap()
-            .flex_shrink_0()
             .child(
                 div()
                     .size(sp(8.))
@@ -381,13 +302,7 @@ impl Session {
                     .rounded_full()
                     .bg(dot_color),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(status_color)
-                    .child(status_text),
-            );
+            .child(caption(status_text));
 
         let endpoint_label = if !eng.endpoint.is_empty() {
             eng.endpoint.clone()
@@ -406,77 +321,29 @@ impl Session {
 
         let can_clear_cache = self.engine.is_some() && self.playing.is_none();
         let clear_cache_btn = if can_clear_cache {
-            surface_pill_btn(
-                "streaming-clear-cache",
-                Some(icons::CLOSE),
-                "Clear Cache",
-                cx,
-                |s, _| s.clear_torrent_cache(),
-            )
+            surface_pill_btn("streaming-clear-cache", None, "Clear cache", cx, |s, _| {
+                s.clear_torrent_cache()
+            })
             .tip("Delete cached torrent files from disk")
         } else {
-            disabled_pill(
-                "streaming-clear-cache",
-                Some(icons::CLOSE),
-                "Clear Cache",
-                DisabledPillStyle::SURFACE,
-            )
-            .tip("Stop playback and wait for engine to clear cache")
+            disabled_pill("streaming-clear-cache", None, "Clear cache")
+                .tip("Stop playback and wait for engine to clear cache")
         };
 
-        let stat_col = |label: &'static str, value: String| {
-            column()
-                .gap(sp(2.))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(ca(FG_TERTIARY))
-                        .child(label),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(ca(FG_PRIMARY))
-                        .child(value),
-                )
-        };
-
-        let stats_strip = div()
-            .w_full()
-            .px(sp(18.))
-            .py(sp(12.))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(sp(12.))
-            .child(
-                row()
-                    .flex_wrap()
-                    .gap(sp(18.))
-                    .child(stat_col("ACTIVE TORRENTS", eng.active_torrents.to_string()))
-                    .child(stat_col(
-                        "PEERS",
-                        format!("{} live ({} seeds)", eng.peers_live, eng.peers_seeders),
-                    ))
-                    .child(stat_col(
-                        "TRANSFER",
-                        format!(
-                            "↓ {:.2} MB/s    ↑ {:.2} MB/s",
-                            eng.download_mbps, eng.upload_mbps
-                        ),
-                    ))
-                    .child(stat_col("DISK CACHE", cache_used_text)),
-            )
-            .child(clear_cache_btn);
+        let activity = format!(
+            "{} active, {} peers ({} seeds), {:.2} MB/s down, {:.2} MB/s up",
+            eng.active_torrents,
+            eng.peers_live,
+            eng.peers_seeders,
+            eng.download_mbps,
+            eng.upload_mbps
+        );
 
         let mut server_rows: Vec<AnyElement> = vec![
             settings_row(
-                &endpoint_label,
-                None,
-                row().flex_wrap().gap(sp(10.)).child(status_pill).child(
+                "Status",
+                Some(&endpoint_label),
+                row().flex_wrap().gap(sp(16.)).child(status).child(
                     surface_pill_btn(
                         "streaming-reload",
                         Some(icons::REFRESH),
@@ -505,10 +372,8 @@ impl Session {
             server_rows.push(
                 row()
                     .w_full()
-                    .px(sp(18.))
                     .py(sp(12.))
                     .gap(sp(10.))
-                    .bg(ca(DANGER_SOFT))
                     .child(icons::icon(icons::WARNING, 16., ch(DANGER)))
                     .child(
                         div()
@@ -522,79 +387,59 @@ impl Session {
             );
         }
 
-        server_rows.push(stats_strip.into_any_element());
+        server_rows.push(settings_row("Torrents", Some(&activity), div()).into_any_element());
         let server_group = settings_group("Built-in Streaming Engine", server_rows);
 
         let cache_presets: [(Option<u32>, &str); 5] = [
-            (Some(0), "No Caching"),
+            (Some(0), "No caching"),
             (Some(2), "2 GB"),
             (Some(5), "5 GB"),
             (Some(10), "10 GB"),
-            (None, "∞"),
+            (None, "Unlimited"),
         ];
-        let mut cache_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
-        for (idx, (val, label)) in cache_presets.into_iter().enumerate() {
-            let tip = match val {
-                Some(0) => "Disable local disk caching".to_owned(),
-                Some(gb) => format!("Limit torrent disk cache to {gb} GB"),
-                None => "Allow unlimited torrent disk cache".to_owned(),
-            };
-            cache_pills = cache_pills.child(
-                settings_option_pill(
-                    ("set-cache-size", idx),
-                    label,
-                    self.data.cache_size_gb == val,
-                    false,
-                    cx,
-                    move |s, _| s.set_cache_size_gb(val),
+        let cache_options = cache_presets
+            .into_iter()
+            .map(|(limit, label)| {
+                SelectOption::new(label, self.data.cache_size_gb == limit, move |s, _| {
+                    s.set_cache_size_gb(limit)
+                })
+            })
+            .collect();
+        let profile_options = TorrentProfile::ALL
+            .into_iter()
+            .map(|profile| {
+                SelectOption::new(
+                    profile.label(),
+                    self.data.torrent_profile == profile,
+                    move |s, _| s.set_torrent_profile(profile),
                 )
-                .tip(tip),
-            );
-        }
-
-        let mut profile_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
-        for (idx, prof) in TorrentProfile::ALL.into_iter().enumerate() {
-            profile_pills = profile_pills.child(
-                settings_option_pill(
-                    ("set-torrent-profile", idx),
-                    prof.label(),
-                    self.data.torrent_profile == prof,
-                    false,
-                    cx,
-                    move |s, _| s.set_torrent_profile(prof),
-                )
-                .tip(format!("Use {} torrent peer profile", prof.label())),
-            );
-        }
-
+            })
+            .collect();
         let options_group = settings_group(
-            "Server Options",
+            "Storage and speed",
             vec![
-                settings_stacked_row(
-                    "Caching Size",
-                    Some("Maximum local disk cache reserved for built-in torrent streams"),
-                    false,
-                    None,
-                    cache_pills,
+                settings_row(
+                    "Disk Cache",
+                    Some(&format!("{cache_used_text} in use")),
+                    clear_cache_btn,
                 )
                 .into_any_element(),
-                settings_stacked_row(
+                settings_row(
+                    "Cache Limit",
+                    Some("Most disk space torrent streams can use"),
+                    self.settings_select(SettingsMenu::CacheLimit, cache_options, cx),
+                )
+                .into_any_element(),
+                settings_row(
                     "Torrent Profile",
-                    Some("Max concurrent peer connections for built-in P2P streaming"),
-                    false,
-                    None,
-                    profile_pills,
+                    Some("How many peers to connect to at once"),
+                    self.settings_select(SettingsMenu::TorrentProfile, profile_options, cx),
                 )
                 .into_any_element(),
             ],
         );
 
-        column()
-            .w_full()
-            .gap(sp(22.))
-            .child(heading("Streaming"))
-            .child(server_group)
-            .child(options_group)
+        settings_page("Streaming", [server_group, options_group])
     }
 
     pub(super) fn render_settings_shortcuts(&self) -> Div {
@@ -612,12 +457,7 @@ impl Session {
                 .map(|(label, keys)| shortcut_row(label, keys))
                 .collect(),
         );
-        column()
-            .w_full()
-            .gap(sp(22.))
-            .child(heading("Shortcuts"))
-            .child(general_group)
-            .child(player_group)
+        settings_page("Shortcuts", [general_group, player_group])
     }
 
     pub(super) fn render_settings_help(&self, cx: &Context<Self>) -> Div {
@@ -693,11 +533,6 @@ impl Session {
             ],
         );
 
-        column()
-            .w_full()
-            .gap(sp(22.))
-            .child(heading("Help & About"))
-            .child(help_group)
-            .child(about_group)
+        settings_page("Help & About", [help_group, about_group])
     }
 }

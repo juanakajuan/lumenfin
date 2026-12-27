@@ -10,17 +10,22 @@ use std::collections::BTreeMap;
 
 const CALENDAR_ROW_MIN_H: f32 = 100.0;
 const CALENDAR_GRID_GAP: f32 = 4.0;
-const CALENDAR_RIGHT_PANEL_W: f32 = 380.0;
-const CALENDAR_PAGE_PAD_X: f32 = 56.0;
-const CALENDAR_COLUMN_GAP: f32 = 20.0;
+const CALENDAR_HEADER_HEIGHT: f32 = 40.0;
 const CALENDAR_VERTICAL_CHROME: f32 = 116.0;
-pub(super) const CALENDAR_POSTER_MIN_H: f32 = 42.0;
-pub(super) const CALENDAR_POSTER_MAX_H: f32 = 126.0;
-const CALENDAR_OVERFLOW_PILL_W: f32 = 32.0;
-const CALENDAR_SIDE_CARD_HEIGHT: f32 = 78.0;
-const CALENDAR_SIDE_GAP: f32 = 10.0;
-const CALENDAR_SIDE_HEADER_HEIGHT: f32 = 28.0;
-const CALENDAR_SIDE_EMPTY_HEIGHT: f32 = 20.0;
+const CALENDAR_HORIZONTAL_CHROME: f32 = 76.0;
+const CALENDAR_NAMES_MIN_CELL_WIDTH: f32 = 92.0;
+const CALENDAR_MAX_MARKS: usize = 3;
+const CALENDAR_CELL_PAD: f32 = 8.0;
+const CALENDAR_CELL_BORDER: f32 = 2.0;
+const CALENDAR_DAY_BADGE: f32 = 24.0;
+const CALENDAR_LINE_HEIGHT: f32 = 17.0;
+const STATUS_MARK_SIZE: f32 = 12.0;
+const STATUS_MARK_GAP: f32 = 5.0;
+const CALENDAR_SIDE_WIDTH: f32 = 372.0;
+const CALENDAR_SIDE_ROW_HEIGHT: f32 = 66.0;
+const CALENDAR_SIDE_GAP: f32 = 4.0;
+const CALENDAR_SIDE_HEADER_HEIGHT: f32 = 44.0;
+const CALENDAR_SIDE_EMPTY_HEIGHT: f32 = 24.0;
 const CALENDAR_SIDE_OVERSCAN_ITEMS: usize = 4;
 
 const MONTH_NAMES: [&str; 12] = [
@@ -41,104 +46,91 @@ const MONTH_SHORTS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct CalendarPosterLayout {
-    pub(super) shown: usize,
-    pub(super) width: f32,
-    pub(super) height: f32,
-    pub(super) radius: f32,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EpisodeStatus {
+    Aired,
+    Upcoming,
+    Watched,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CalendarCellMetrics {
-    pub(super) cell_padding: f32,
-    pub(super) cell_gap: f32,
-    pub(super) cell_inner_width: f32,
-    pub(super) max_poster_height: f32,
-    pub(super) poster_gap: f32,
+impl EpisodeStatus {
+    fn of(ep: &CalendarEpisode, today: NaiveDate) -> Self {
+        if ep.watched {
+            Self::Watched
+        } else if ep.released > today {
+            Self::Upcoming
+        } else {
+            Self::Aired
+        }
+    }
 }
 
-impl CalendarCellMetrics {
-    pub(super) fn compute(content_width: f32, content_height: f32, week_rows: usize) -> Self {
+struct DayShow<'a> {
+    lead: &'a CalendarEpisode,
+    count: usize,
+    status: EpisodeStatus,
+}
+
+impl DayShow<'_> {
+    fn detail(&self) -> String {
+        if self.count == 1 {
+            episode_code(self.lead)
+        } else {
+            format!("{} episodes", self.count)
+        }
+    }
+}
+
+fn shows_on_day(eps: &[CalendarEpisode], today: NaiveDate) -> Vec<DayShow<'_>> {
+    let mut shows: Vec<DayShow<'_>> = Vec::new();
+    for ep in eps {
+        let status = EpisodeStatus::of(ep, today);
+        match shows
+            .iter_mut()
+            .find(|show| show.lead.meta.id == ep.meta.id)
+        {
+            Some(show) => {
+                show.count += 1;
+                if show.status == EpisodeStatus::Watched && status != EpisodeStatus::Watched {
+                    show.lead = ep;
+                    show.status = status;
+                }
+            }
+            None => shows.push(DayShow {
+                lead: ep,
+                count: 1,
+                status,
+            }),
+        }
+    }
+    shows.sort_by_key(|show| show.status == EpisodeStatus::Watched);
+    shows
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DayCellDetail {
+    Names { max_lines: usize },
+    MarksOnly,
+}
+
+impl DayCellDetail {
+    fn compute(content_width: f32, content_height: f32, week_rows: usize) -> Self {
+        let grid_w = content_width - CALENDAR_HORIZONTAL_CHROME - CALENDAR_SIDE_WIDTH;
+        if (grid_w - 6.0 * CALENDAR_GRID_GAP) / 7.0 < CALENDAR_NAMES_MIN_CELL_WIDTH {
+            return Self::MarksOnly;
+        }
         let rows = week_rows.max(1) as f32;
-        let left_w =
-            (content_width - CALENDAR_PAGE_PAD_X - CALENDAR_COLUMN_GAP - CALENDAR_RIGHT_PANEL_W)
-                .max(0.0);
-        let cell_w = ((left_w - 6.0 * CALENDAR_GRID_GAP) / 7.0).max(64.0);
-        let grid_h = (content_height - CALENDAR_VERTICAL_CHROME).max(0.0);
+        let grid_h = content_height - CALENDAR_VERTICAL_CHROME;
         let row_h = ((grid_h - (rows - 1.0) * CALENDAR_GRID_GAP) / rows).max(CALENDAR_ROW_MIN_H);
-
-        let spacious = row_h >= 120.0;
-        let cell_padding = if spacious { 8.0 } else { 6.0 };
-        let cell_gap = if spacious { 6.0 } else { 5.0 };
-        let poster_gap = if spacious { 6.0 } else { 4.0 };
-        let cell_inner_width = (cell_w - 2.0 * cell_padding - 4.0).max(32.0);
-        let chrome_h = 2.0 * cell_padding + 4.0 + 24.0 + 6.0 + 2.0 * cell_gap + 4.0;
-        let max_poster_height =
-            (row_h - chrome_h).clamp(CALENDAR_POSTER_MIN_H, CALENDAR_POSTER_MAX_H);
-
-        Self {
-            cell_padding,
-            cell_gap,
-            cell_inner_width,
-            max_poster_height,
-            poster_gap,
+        let text_h = row_h - 2.0 * (CALENDAR_CELL_PAD + CALENDAR_CELL_BORDER) - CALENDAR_DAY_BADGE;
+        Self::Names {
+            max_lines: (text_h / CALENDAR_LINE_HEIGHT).floor() as usize,
         }
     }
+}
 
-    fn poster_dims(self, avail_w_each: f32) -> (f32, f32, f32) {
-        let max_h = self.max_poster_height.floor().max(CALENDAR_POSTER_MIN_H);
-        let width = (max_h * (2.0 / 3.0)).min(avail_w_each).floor().max(28.0);
-        let height = (width * 1.5).round().clamp(CALENDAR_POSTER_MIN_H, max_h);
-        let radius = if height >= 72.0 { 8.0 } else { 6.0 };
-        (width, height, radius)
-    }
-
-    pub(super) fn multi_poster_layout(self, episode_count: usize) -> CalendarPosterLayout {
-        if episode_count == 0 {
-            return CalendarPosterLayout {
-                shown: 0,
-                width: 28.0,
-                height: CALENDAR_POSTER_MIN_H,
-                radius: 6.0,
-            };
-        }
-        if episode_count <= 3 {
-            let count_f = episode_count as f32;
-            let avail_each = (self.cell_inner_width - (count_f - 1.0) * self.poster_gap) / count_f;
-            if avail_each >= 28.0 {
-                let (width, height, radius) = self.poster_dims(avail_each);
-                return CalendarPosterLayout {
-                    shown: episode_count,
-                    width,
-                    height,
-                    radius,
-                };
-            }
-        }
-        for shown in (1..=episode_count.min(3)).rev() {
-            let shown_f = shown as f32;
-            let avail_each =
-                (self.cell_inner_width - CALENDAR_OVERFLOW_PILL_W - shown_f * self.poster_gap)
-                    / shown_f;
-            if avail_each >= 28.0 {
-                let (width, height, radius) = self.poster_dims(avail_each);
-                return CalendarPosterLayout {
-                    shown,
-                    width,
-                    height,
-                    radius,
-                };
-            }
-        }
-        let (width, height, radius) = self.poster_dims(28.0);
-        CalendarPosterLayout {
-            shown: 1,
-            width,
-            height,
-            radius,
-        }
-    }
+fn episode_code(ep: &CalendarEpisode) -> String {
+    format!("S{:02}E{:02}", ep.season, ep.episode)
 }
 
 fn month_name(month: u32) -> &'static str {
@@ -166,7 +158,7 @@ fn days_in_month(year: i32, month: u32) -> u32 {
         .map_or(30, |d| d.day())
 }
 
-fn relative_date_label(date: NaiveDate, today: NaiveDate) -> String {
+pub(super) fn relative_date_label(date: NaiveDate, today: NaiveDate) -> String {
     match date.signed_duration_since(today).num_days() {
         0 => "Today".into(),
         1 => "Tomorrow".into(),
@@ -175,37 +167,52 @@ fn relative_date_label(date: NaiveDate, today: NaiveDate) -> String {
     }
 }
 
-fn empty_calendar_cell() -> AnyElement {
-    div()
-        .h_full()
-        .rounded(sp(10.))
-        .bg(ca(CELL_EMPTY_BG))
-        .into_any_element()
+fn selected_date_label(date: NaiveDate, today: NaiveDate) -> String {
+    let day_name = match date.signed_duration_since(today).num_days() {
+        -1..=1 => relative_date_label(date, today),
+        _ => date.format("%A").to_string(),
+    };
+    format!("{day_name}, {} {}", month_name(date.month()), date.day())
 }
 
-fn surface_box(radius: f32) -> Div {
-    div()
-        .rounded(sp(radius))
-        .bg(ca(SURFACE))
-        .border_1()
-        .border_color(ca(BORDER_SUBTLE))
-}
-
-fn legend_item(dot_color: Rgba, label: &'static str) -> Div {
-    row()
-        .gap(sp(5.))
-        .child(div().size(sp(7.)).rounded_full().bg(dot_color))
-        .child(muted(label))
-}
-
-fn episode_status_colors(watched: bool, is_future: bool) -> (Rgba, Rgba, Rgba) {
-    if watched {
-        (c(ACTION), ca(ACTION_SOFT), ca(CALENDAR_WATCHED_PILL_BG))
-    } else if is_future {
-        (c(NOTICE), ca(WARNING_SOFT), ca(CALENDAR_UPCOMING_PILL_BG))
-    } else {
-        (c(ACCENT), ca(ACCENT_SOFT), ca(CALENDAR_AIRED_PILL_BG))
+fn status_mark(status: EpisodeStatus, ring: RgbaToken) -> Div {
+    let mark = div()
+        .size(sp(STATUS_MARK_SIZE))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center();
+    match status {
+        EpisodeStatus::Watched => mark.child(icons::icon(icons::CHECK, 12., ch(ACTION))),
+        EpisodeStatus::Aired => mark.child(div().size(sp(8.)).rounded_full().bg(c(ACCENT))),
+        EpisodeStatus::Upcoming => mark.child(
+            div()
+                .size(sp(8.))
+                .rounded_full()
+                .border_1()
+                .border_color(ca(ring)),
+        ),
     }
+}
+
+fn day_show_line(status: EpisodeStatus, label: String) -> Div {
+    row()
+        .w_full()
+        .h(sp(CALENDAR_LINE_HEIGHT))
+        .gap(sp(STATUS_MARK_GAP))
+        .child(status_mark(status, ON_MEDIA_FG_SOFT))
+        .child(div().flex_1().min_w_0().truncate().child(label))
+}
+
+fn day_note_line(label: String) -> Div {
+    div()
+        .w_full()
+        .h(sp(CALENDAR_LINE_HEIGHT))
+        .pl(sp(STATUS_MARK_SIZE + STATUS_MARK_GAP))
+        .truncate()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(ca(ON_MEDIA_FG_SOFT))
+        .child(label)
 }
 
 fn calendar_day_badge(day: u32, is_today: bool, is_selected: bool, on_art: bool) -> Div {
@@ -251,16 +258,44 @@ fn calendar_day_badge(day: u32, is_today: bool, is_selected: bool, on_art: bool)
     }
 }
 
-fn status_count_pill(bg: Rgba, fg: Rgba, label: String) -> Div {
-    div()
-        .px(sp(6.))
-        .py(sp(1.))
-        .rounded_full()
-        .bg(bg)
+fn day_show_lines(shows: &[DayShow<'_>], detail: DayCellDetail) -> Div {
+    let max_lines = match detail {
+        DayCellDetail::MarksOnly => {
+            return row().gap(sp(3.)).children(
+                shows
+                    .iter()
+                    .take(CALENDAR_MAX_MARKS)
+                    .map(|show| status_mark(show.status, ON_MEDIA_FG_SOFT)),
+            );
+        }
+        DayCellDetail::Names { max_lines } => max_lines,
+    };
+    let lines = div()
+        .w_full()
+        .flex()
+        .flex_col()
         .text_xs()
-        .font_weight(FontWeight::BOLD)
-        .text_color(fg)
-        .child(label)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(c(ON_MEDIA_FG));
+    if let [show] = shows {
+        return lines
+            .child(day_show_line(show.status, show.lead.meta.name.clone()))
+            .child(day_note_line(show.detail()));
+    }
+    let shown = if shows.len() > max_lines {
+        max_lines.saturating_sub(1)
+    } else {
+        shows.len()
+    };
+    lines
+        .children(
+            shows[..shown]
+                .iter()
+                .map(|show| day_show_line(show.status, show.lead.meta.name.clone())),
+        )
+        .when(shows.len() > shown, |d| {
+            d.child(day_note_line(format!("+{} more", shows.len() - shown)))
+        })
 }
 
 fn shift_calendar_month(s: &mut Session, delta: i32) {
@@ -288,14 +323,12 @@ struct CalendarGridParams<'a> {
     selected_day: u32,
     leading_blanks: usize,
     today: NaiveDate,
-    metrics: CalendarCellMetrics,
+    detail: DayCellDetail,
     episodes_by_day: &'a BTreeMap<u32, Vec<CalendarEpisode>>,
 }
 
 struct CalendarSidePanelParams<'a> {
-    year: i32,
-    month: u32,
-    selected_day: u32,
+    selected_date: NaiveDate,
     today: NaiveDate,
     content_height: f32,
     has_library_series: bool,
@@ -318,25 +351,30 @@ impl Session {
         let today = Local::now().date_naive();
         let first_date = NaiveDate::from_ymd_opt(year, month, 1).unwrap_or(today);
         let leading_blanks = first_date.weekday().num_days_from_monday() as usize;
-        let selected_date = NaiveDate::from_ymd_opt(year, month, selected_day);
+        let selected_date = NaiveDate::from_ymd_opt(year, month, selected_day).unwrap_or(today);
 
         let view = self.cached_calendar_view(year, month, today);
         let has_library_series = view.has_library_series;
         let upcoming_eps: Vec<&CalendarEpisode> = view
             .upcoming
             .iter()
-            .filter(|ep| Some(ep.released) != selected_date)
+            .filter(|ep| ep.released != selected_date)
             .collect();
         let recent_eps: Vec<&CalendarEpisode> = view
             .recent
             .iter()
-            .filter(|ep| Some(ep.released) != selected_date)
+            .filter(|ep| ep.released != selected_date)
             .collect();
 
         let used_cells = leading_blanks + total_days as usize;
         let trailing_blanks = (7 - (used_cells % 7)) % 7;
         let week_rows = ((used_cells + trailing_blanks) / 7).max(1);
-        let metrics = CalendarCellMetrics::compute(content_width, content_height, week_rows);
+        let month_statuses: Vec<EpisodeStatus> = view
+            .episodes_by_day
+            .values()
+            .flatten()
+            .map(|ep| EpisodeStatus::of(ep, today))
+            .collect();
 
         let left_col = div()
             .flex_1()
@@ -345,7 +383,7 @@ impl Session {
             .flex()
             .flex_col()
             .gap(sp(14.))
-            .child(self.render_calendar_header(year, month, cx))
+            .child(self.render_calendar_header(year, month, &month_statuses, cx))
             .child(self.render_calendar_grid(
                 &CalendarGridParams {
                     year,
@@ -354,7 +392,7 @@ impl Session {
                     selected_day,
                     leading_blanks,
                     today,
-                    metrics,
+                    detail: DayCellDetail::compute(content_width, content_height, week_rows),
                     episodes_by_day: &view.episodes_by_day,
                 },
                 cx,
@@ -362,9 +400,7 @@ impl Session {
 
         let right_panel = self.render_calendar_side_panel(
             &CalendarSidePanelParams {
-                year,
-                month,
-                selected_day,
+                selected_date,
                 today,
                 content_height,
                 has_library_series,
@@ -385,12 +421,18 @@ impl Session {
             .child(right_panel)
     }
 
-    fn render_calendar_header(&self, year: i32, month: u32, cx: &Context<Self>) -> Div {
+    fn render_calendar_header(
+        &self,
+        year: i32,
+        month: u32,
+        month_statuses: &[EpisodeStatus],
+        cx: &Context<Self>,
+    ) -> Div {
         let month_btn = |id: &'static str, icon: &'static [u8], tip: &'static str, delta: i32| {
             circle_icon_btn(
                 id,
                 CircleIconButton {
-                    diameter: 40.,
+                    diameter: CALENDAR_HEADER_HEIGHT,
                     icon,
                     icon_size: 18.,
                     active: false,
@@ -401,36 +443,38 @@ impl Session {
             )
         };
 
-        let month_selector = row()
-            .flex_shrink_0()
-            .gap(sp(10.))
-            .child(month_btn(
-                "cal-prev-month",
-                icons::CHEVRON_BACK,
-                "Previous month",
-                -1,
-            ))
+        let title = row()
+            .gap(sp(8.))
+            .pl(sp(8.))
+            .text_2xl()
+            .font_weight(FontWeight::SEMIBOLD)
+            .whitespace_nowrap()
+            .child(div().text_color(ca(FG_PRIMARY)).child(month_name(month)))
             .child(
-                column()
-                    .min_w(sp(128.))
-                    .px(sp(4.))
-                    .items_center()
-                    .child(muted(year.to_string()))
-                    .child(
-                        div()
-                            .text_xl()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(ca(FG_PRIMARY))
-                            .whitespace_nowrap()
-                            .child(month_name(month)),
-                    ),
-            )
-            .child(month_btn(
-                "cal-next-month",
-                icons::CHEVRON_FORWARD,
-                "Next month",
-                1,
-            ));
+                div()
+                    .text_color(ca(FG_SECONDARY))
+                    .font_weight(FontWeight::NORMAL)
+                    .child(year.to_string()),
+            );
+
+        let to_watch = month_statuses
+            .iter()
+            .filter(|status| **status == EpisodeStatus::Aired)
+            .count();
+        let progress = if to_watch > 0 {
+            Some((EpisodeStatus::Aired, format!("{to_watch} to watch")))
+        } else if month_statuses.contains(&EpisodeStatus::Watched) {
+            Some((EpisodeStatus::Watched, "All caught up".to_owned()))
+        } else {
+            None
+        }
+        .map(|(status, label)| {
+            row()
+                .gap(sp(6.))
+                .pr(sp(8.))
+                .child(status_mark(status, FG_SECONDARY))
+                .child(caption(label))
+        });
 
         let refresh_btn = circle_icon_btn(
             "cal-refresh-series",
@@ -454,24 +498,31 @@ impl Session {
             .flex()
             .flex_wrap()
             .items_center()
-            .justify_between()
             .gap(sp(8.))
+            .child(month_btn(
+                "cal-prev-month",
+                icons::CHEVRON_BACK,
+                "Previous month",
+                -1,
+            ))
+            .child(month_btn(
+                "cal-next-month",
+                icons::CHEVRON_FORWARD,
+                "Next month",
+                1,
+            ))
+            .child(title)
+            .child(div().flex_1())
+            .children(progress)
             .child(
-                surface_pill_btn(
-                    "cal-jump-today",
-                    Some(icons::CALENDAR_OUTLINE),
-                    "Today",
-                    cx,
-                    |s, _| {
-                        let now = Local::now().date_naive();
-                        s.screen.calendar_year = now.year();
-                        s.screen.calendar_month = now.month();
-                        s.screen.calendar_selected_day = now.day();
-                    },
-                )
+                surface_pill_btn("cal-jump-today", None, "Today", cx, |s, _| {
+                    let now = Local::now().date_naive();
+                    s.screen.calendar_year = now.year();
+                    s.screen.calendar_month = now.month();
+                    s.screen.calendar_selected_day = now.day();
+                })
                 .tip("Jump to today's date"),
             )
-            .child(month_selector)
             .child(refresh_btn)
     }
 
@@ -484,12 +535,11 @@ impl Session {
         for label in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] {
             weekday_header = weekday_header.child(
                 div()
-                    .py(sp(6.))
-                    .flex()
-                    .justify_center()
+                    .px(sp(CALENDAR_CELL_PAD + CALENDAR_CELL_BORDER))
+                    .py(sp(4.))
                     .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ca(FG_TERTIARY))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ca(FG_SECONDARY))
                     .child(label),
             );
         }
@@ -501,13 +551,13 @@ impl Session {
 
         let mut cells: Vec<AnyElement> = Vec::with_capacity(total_cells);
         for _ in 0..params.leading_blanks {
-            cells.push(empty_calendar_cell());
+            cells.push(div().into_any_element());
         }
         for day in 1..=params.total_days {
             cells.push(self.render_calendar_day_cell(day, params, cx));
         }
         for _ in 0..trailing_blanks {
-            cells.push(empty_calendar_cell());
+            cells.push(div().into_any_element());
         }
 
         let mut day_grid = div()
@@ -559,30 +609,21 @@ impl Session {
         let is_today = params.year == params.today.year()
             && params.month == params.today.month()
             && day == params.today.day();
-        let cell_date =
-            NaiveDate::from_ymd_opt(params.year, params.month, day).unwrap_or(params.today);
-        let day_eps = params.episodes_by_day.get(&day);
-        let ep_count = day_eps.map_or(0, Vec::len);
-        let day_tip = match ep_count {
-            0 => format!(
-                "{} {}, {} — No episodes",
-                month_name(params.month),
-                day,
-                params.year
-            ),
-            1 => format!(
-                "{} {}, {} — 1 episode",
-                month_name(params.month),
-                day,
-                params.year
-            ),
-            n => format!(
-                "{} {}, {} — {n} episodes",
-                month_name(params.month),
-                day,
-                params.year
-            ),
-        };
+        let shows = params
+            .episodes_by_day
+            .get(&day)
+            .map_or_else(Vec::new, |eps| shows_on_day(eps, params.today));
+        let episode_count: usize = shows.iter().map(|show| show.count).sum();
+        let day_tip = format!(
+            "{} {day}, {}: {}",
+            month_name(params.month),
+            params.year,
+            match episode_count {
+                0 => "no episodes".to_owned(),
+                1 => "1 episode".to_owned(),
+                n => format!("{n} episodes"),
+            }
+        );
         let border_col = ca(if is_selected {
             BORDER_ACTIVE
         } else {
@@ -603,146 +644,91 @@ impl Session {
             }))
             .tip(day_tip);
 
-        if let Some(ep) = day_eps.and_then(|eps| (eps.len() == 1).then(|| &eps[0])) {
-            let (fg, _, dark_pill_bg) =
-                episode_status_colors(ep.watched, ep.released > params.today);
-            let blur_spoiler = self.data.blur_unwatched && !ep.watched;
-            let art: [&Option<String>; 3] = if blur_spoiler {
-                [&ep.meta.background, &ep.meta.poster, &None]
-            } else {
-                [&ep.meta.background, &ep.thumbnail, &ep.meta.poster]
-            };
-
-            let top_row = row()
-                .w_full()
-                .justify_between()
-                .child(calendar_day_badge(day, is_today, is_selected, true))
-                .child(status_count_pill(
-                    dark_pill_bg,
-                    fg,
-                    format!("S{:02}E{:02}", ep.season, ep.episode),
-                ));
-
-            let bottom_info = row()
-                .w_full()
-                .gap(sp(5.))
-                .child(div().size(sp(6.)).flex_shrink_0().rounded_full().bg(fg))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_xs()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(c(ON_MEDIA_FG))
-                        .truncate()
-                        .child(ep.meta.name.clone()),
-                );
-
+        let badge = calendar_day_badge(day, is_today, is_selected, !shows.is_empty());
+        let Some(lead) = shows.first() else {
             return cell
-                .relative()
-                .bg(c(CARD_BG))
-                .hover(move |s| {
-                    s.border_color(ca(if is_selected {
-                        BORDER_ACTIVE
-                    } else {
-                        BORDER_MEDIUM
-                    }))
-                })
-                .child(div().absolute().inset_0().child(art_cover_rounded_chain_in(
-                    self,
-                    &[art[0].as_ref(), art[1].as_ref(), art[2].as_ref()],
-                    ArtBucket::LandscapeThumb,
-                    8.,
-                    None,
-                )))
+                .p(sp(CALENDAR_CELL_PAD))
+                .bg(ca(if is_selected { SURFACE } else { CELL_EMPTY_BG }))
+                .hover(|s| s.bg(ca(SURFACE)))
+                .child(div().flex().child(badge))
+                .into_any_element();
+        };
+
+        let ep = lead.lead;
+        let blur_spoiler = self.data.blur_unwatched && !ep.watched;
+        let art = if blur_spoiler {
+            [ep.meta.background.as_ref(), ep.meta.poster.as_ref(), None]
+        } else {
+            [
+                ep.meta.background.as_ref(),
+                ep.thumbnail.as_ref(),
+                ep.meta.poster.as_ref(),
+            ]
+        };
+
+        let lines = day_show_lines(&shows, params.detail);
+
+        cell.relative()
+            .hover(move |s| {
+                s.border_color(ca(if is_selected {
+                    BORDER_ACTIVE
+                } else {
+                    BORDER_MEDIUM
+                }))
+            })
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(sp(8.))
+                    .bg(c(PURE_BLACK))
+                    .child(
+                        div()
+                            .size_full()
+                            .when(lead.status == EpisodeStatus::Watched, |d| d.opacity(0.4))
+                            .child(art_cover_rounded_chain_in(
+                                self,
+                                &art,
+                                ArtBucket::LandscapeThumb,
+                                8.,
+                                None,
+                            )),
+                    ),
+            )
+            .when(shows.len() > 1, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(sp(8.))
+                        .bg(ca(THUMB_SCRIM)),
+                )
                 .child(
                     div()
                         .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(sp(42.))
-                        .bg(player_scrim_top()),
+                        .inset_0()
+                        .rounded(sp(8.))
+                        .bg(player_scrim_bottom()),
                 )
-                .child(div().absolute().inset_0().bg(cw_card_scrim()))
-                .child(
-                    div()
-                        .relative()
-                        .size_full()
-                        .p(sp(params.metrics.cell_padding))
-                        .flex()
-                        .flex_col()
-                        .justify_between()
-                        .child(top_row)
-                        .child(bottom_info),
-                )
-                .into_any_element();
-        }
-
-        let mut day_header = row().w_full().justify_between().child(calendar_day_badge(
-            day,
-            is_today,
-            is_selected,
-            false,
-        ));
-        let mut posters_row = row().gap(sp(params.metrics.poster_gap));
-        let mut dots_row = row().gap(sp(4.));
-
-        if let Some(eps) = day_eps {
-            let (fg, soft_bg, _) =
-                episode_status_colors(eps.iter().all(|ep| ep.watched), cell_date > params.today);
-            day_header = day_header.child(status_count_pill(soft_bg, fg, eps.len().to_string()));
-
-            let layout = params.metrics.multi_poster_layout(eps.len());
-            for ep in eps.iter().take(layout.shown) {
-                posters_row = posters_row.child(
-                    div()
-                        .w(sp(layout.width))
-                        .h(sp(layout.height))
-                        .flex_shrink_0()
-                        .rounded(sp(layout.radius))
-                        .overflow_hidden()
-                        .bg(c(CARD_BG))
-                        .child(art_cover_rounded_chain_in(
-                            self,
-                            &[ep.meta.poster.as_ref(), ep.meta.background.as_ref()],
-                            ArtBucket::Poster,
-                            layout.radius,
-                            None,
-                        )),
-                );
-            }
-            if eps.len() > layout.shown {
-                posters_row = posters_row.child(
-                    div()
-                        .px(sp(5.))
-                        .py(sp(2.))
-                        .rounded(sp(4.))
-                        .bg(ca(ACCENT_SOFT))
-                        .text_xs()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(c(ACCENT))
-                        .whitespace_nowrap()
-                        .child(format!("+{}", eps.len() - layout.shown)),
-                );
-            }
-            for ep in eps.iter().take(4) {
-                let (dot_color, _, _) =
-                    episode_status_colors(ep.watched, ep.released > params.today);
-                dots_row = dots_row.child(div().size(sp(6.)).rounded_full().bg(dot_color));
-            }
-        }
-
-        cell.p(sp(params.metrics.cell_padding))
-            .bg(ca(if is_selected { SURFACE_HOVER } else { SURFACE }))
-            .flex()
-            .flex_col()
-            .justify_between()
-            .gap(sp(params.metrics.cell_gap))
-            .hover(|s| s.bg(ca(SURFACE_HOVER)))
-            .child(day_header)
-            .child(posters_row)
-            .child(dots_row)
+            })
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(sp(8.))
+                    .bg(cw_card_scrim()),
+            )
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .p(sp(CALENDAR_CELL_PAD))
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .child(div().flex().child(badge))
+                    .child(lines),
+            )
             .into_any_element()
     }
 
@@ -753,8 +739,8 @@ impl Session {
     ) -> Div {
         let mut side_list = div()
             .id(SharedString::from(format!(
-                "cal-side-{}-{}-{}",
-                params.year, params.month, params.selected_day
+                "cal-side-{}",
+                params.selected_date
             )))
             .flex_1()
             .min_h_0()
@@ -805,7 +791,7 @@ impl Session {
             );
             let mut y_cursor = 0.0f32;
 
-            if let Some(selected_eps) = params.episodes_by_day.get(&params.selected_day)
+            if let Some(selected_eps) = params.episodes_by_day.get(&params.selected_date.day())
                 && !selected_eps.is_empty()
             {
                 let (section_node, section_h) = self.render_virtual_calendar_episode_section(
@@ -827,6 +813,7 @@ impl Session {
                     } else {
                         "No episodes on this date"
                     })
+                    .px(sp(8.))
                     .h(sp(CALENDAR_SIDE_EMPTY_HEIGHT))
                     .flex_shrink_0(),
                 );
@@ -844,7 +831,8 @@ impl Session {
                     div()
                         .h(sp(CALENDAR_SIDE_HEADER_HEIGHT))
                         .flex_shrink_0()
-                        .pt(sp(8.))
+                        .pt(sp(18.))
+                        .px(sp(8.))
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title),
@@ -865,53 +853,29 @@ impl Session {
             }
         }
 
-        let legend_footer = div()
-            .p(sp(10.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(sp(14.))
-            .child(legend_item(c(ACTION), "Watched"))
-            .child(legend_item(c(ACCENT), "Unwatched"))
-            .child(legend_item(c(NOTICE), "Upcoming"));
-
-        let has_episodes = params
-            .episodes_by_day
-            .values()
-            .any(|episodes| !episodes.is_empty());
-
         div()
-            .w(sp(380.))
+            .w(sp(CALENDAR_SIDE_WIDTH))
             .flex_shrink_0()
             .h_full()
-            .rounded(sp(24.))
-            .bg(glass_panel_bg())
-            .p(sp(16.))
+            .pl(sp(12.))
+            .border_l_1()
+            .border_color(ca(BORDER_SUBTLE))
             .flex()
             .flex_col()
-            .gap(sp(12.))
+            .gap(sp(10.))
             .child(
-                div()
-                    .flex()
-                    .items_start()
+                row()
+                    .h(sp(CALENDAR_HEADER_HEIGHT))
+                    .flex_shrink_0()
+                    .px(sp(8.))
                     .justify_between()
-                    .gap(sp(8.))
-                    .child(column().gap(sp(2.)).child(heading(format!(
-                        "{} {}, {}",
-                        month_name(params.month),
-                        params.selected_day,
-                        params.year
-                    ))))
-                    .when(self.calendar_loading, |d| {
-                        d.child(status_count_pill(
-                            ca(ACCENT_SOFT),
-                            c(ACCENT),
-                            "Syncing…".into(),
-                        ))
-                    }),
+                    .child(heading(selected_date_label(
+                        params.selected_date,
+                        params.today,
+                    )))
+                    .when(self.calendar_loading, |d| d.child(caption("Syncing…"))),
             )
             .child(side_list)
-            .when(has_episodes, |d| d.child(legend_footer))
     }
 
     #[expect(
@@ -932,7 +896,7 @@ impl Session {
         let slice = VirtualListSlice::compute(
             eps.len(),
             section_top,
-            CALENDAR_SIDE_CARD_HEIGHT,
+            CALENDAR_SIDE_ROW_HEIGHT,
             CALENDAR_SIDE_GAP,
             scroll_y,
             viewport_h,
@@ -946,7 +910,7 @@ impl Session {
             let mut list = div().w_full().flex().flex_col().gap(sp(CALENDAR_SIDE_GAP));
             for (offset, ep) in eps[slice.start_index..slice.end_index].iter().enumerate() {
                 let idx = slice.start_index + offset;
-                list = list.child(self.render_calendar_episode_card(
+                list = list.child(self.render_calendar_episode_row(
                     (id_prefix, idx),
                     ep.borrow(),
                     today,
@@ -962,7 +926,7 @@ impl Session {
         (container, slice.total_height)
     }
 
-    fn render_calendar_episode_card(
+    fn render_calendar_episode_row(
         &mut self,
         id: impl Into<ElementId>,
         ep: &CalendarEpisode,
@@ -973,63 +937,17 @@ impl Session {
         let click_meta = ep.meta.clone();
         let click_vid = ep.video_id.clone();
         let click_season = ep.season;
-        let is_upcoming = ep.released > today;
-
-        let mut meta_row = row().w_full().justify_between().gap(sp(6.)).child(
-            row()
-                .gap(sp(6.))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(c(ACCENT))
-                        .child(format!("S{:02}E{:02}", ep.season, ep.episode)),
-                )
-                .when(show_date, |r| {
-                    r.child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(ca(FG_TERTIARY))
-                            .child(relative_date_label(ep.released, today)),
-                    )
-                }),
-        );
-
-        if ep.watched {
-            meta_row = meta_row.child(
-                row()
-                    .px(sp(6.))
-                    .py(sp(1.))
-                    .rounded_full()
-                    .bg(ca(ACTION_SOFT))
-                    .gap(sp(3.))
-                    .child(icons::icon(icons::CHECK, 10., ch(ACTION)))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(ACTION))
-                            .child("Watched"),
-                    ),
-            );
-        } else if is_upcoming {
-            meta_row = meta_row.child(status_count_pill(
-                ca(WARNING_SOFT),
-                c(NOTICE),
-                "Upcoming".into(),
-            ));
-        }
-
+        let status = EpisodeStatus::of(ep, today);
         let blur_spoiler = self.data.blur_unwatched && !ep.watched;
         let thumb_box = div()
             .relative()
-            .w(sp(96.))
-            .h(sp(56.))
+            .w(sp(88.))
+            .h(sp(50.))
             .flex_shrink_0()
             .rounded(sp(8.))
             .overflow_hidden()
             .bg(c(CARD_BG))
+            .when(ep.watched, |d| d.opacity(0.5))
             .child(art_cover_rounded_chain_in(
                 self,
                 &[
@@ -1061,43 +979,98 @@ impl Session {
                 )
             });
 
-        let ep_tip = format!("Open {} S{:02}E{:02}", ep.meta.name, ep.season, ep.episode);
+        let ep_tip = format!("Open {} {}", ep.meta.name, episode_code(ep));
+        let detail = if ep.title.is_empty() {
+            episode_code(ep)
+        } else {
+            format!("{} · {}", episode_code(ep), ep.title)
+        };
 
-        surface_box(12.)
+        div()
             .id(id)
             .w_full()
-            .p(sp(10.))
+            .h(sp(CALENDAR_SIDE_ROW_HEIGHT))
+            .flex_shrink_0()
+            .px(sp(8.))
+            .rounded(sp(10.))
             .flex()
             .items_center()
-            .gap(sp(10.))
+            .gap(sp(12.))
             .cursor_pointer()
-            .hover(|s| s.bg(ca(SURFACE_HOVER)))
+            .hover(|s| s.bg(ca(SURFACE)))
             .child(thumb_box)
             .child(
-                column()
+                div()
                     .flex_1()
                     .min_w_0()
-                    .gap(sp(3.))
-                    .child(meta_row)
+                    .flex()
+                    .flex_col()
                     .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(ca(FG_PRIMARY))
-                            .truncate()
-                            .child(ep.meta.name.clone()),
+                        row()
+                            .w_full()
+                            .gap(sp(STATUS_MARK_GAP))
+                            .child(status_mark(status, FG_SECONDARY))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(ca(if ep.watched {
+                                        FG_SECONDARY
+                                    } else {
+                                        FG_PRIMARY
+                                    }))
+                                    .truncate()
+                                    .child(ep.meta.name.clone()),
+                            )
+                            .when(show_date, |d| {
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_xs()
+                                        .text_color(ca(FG_SECONDARY))
+                                        .child(relative_date_label(ep.released, today)),
+                                )
+                            }),
                     )
                     .child(
                         div()
+                            .w_full()
+                            .pl(sp(STATUS_MARK_SIZE + STATUS_MARK_GAP))
                             .text_xs()
                             .text_color(ca(FG_SECONDARY))
                             .truncate()
-                            .child(ep.title.clone()),
+                            .child(detail),
                     ),
             )
             .on_click(cx.listener(move |s, _, _, cx| {
                 s.open_calendar_episode((*click_meta).clone(), click_vid.clone(), click_season, cx);
             }))
             .tip(ep_tip)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CALENDAR_CELL_BORDER, CALENDAR_CELL_PAD, CALENDAR_DAY_BADGE, CALENDAR_LINE_HEIGHT,
+        CALENDAR_ROW_MIN_H, DayCellDetail,
+    };
+
+    #[test]
+    fn show_names_fit_the_shortest_cell_and_hide_in_narrow_cells() {
+        let DayCellDetail::Names { max_lines } = DayCellDetail::compute(1280.0, 400.0, 6) else {
+            panic!("a 1280px wide calendar should name its shows");
+        };
+        let used = max_lines as f32 * CALENDAR_LINE_HEIGHT
+            + CALENDAR_DAY_BADGE
+            + 2.0 * (CALENDAR_CELL_PAD + CALENDAR_CELL_BORDER);
+        assert!(max_lines >= 2);
+        assert!(used <= CALENDAR_ROW_MIN_H);
+        assert_eq!(
+            DayCellDetail::compute(853.0, 470.0, 5),
+            DayCellDetail::MarksOnly
+        );
     }
 }

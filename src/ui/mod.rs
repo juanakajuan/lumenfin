@@ -16,6 +16,7 @@ mod watch_stats;
 
 use crate::{ActiveInput, Dropdown, Modal, Page, Session, player::Control, store::NavStyle};
 use components::TooltipExt;
+use discover_library::{DiscoverLayout, LibraryLayout};
 use gpui::{prelude::*, *};
 use std::time::Instant;
 use theme::*;
@@ -304,10 +305,9 @@ impl Render for Session {
         let hero_width = content_width.max(320.0);
         let board_grid = GridLayout::compute(content_width - 64.0, 162.0, 16.0, 2, 24, 110.0);
         let board_cw = GridLayout::compute(content_width - 64.0, 288.0, 14.0, 1, 16, 200.0);
-        let library_grid = GridLayout::compute(content_width - 56.0, 162.0, 16.0, 2, 24, 110.0);
+        let library_layout = LibraryLayout::compute(content_width);
         let library_cw = GridLayout::compute(content_width - 56.0, 288.0, 14.0, 1, 16, 200.0);
-        let discover_grid =
-            GridLayout::compute(content_width - 380.0 - 48.0, 152.0, 16.0, 2, 24, 110.0);
+        let discover_layout = DiscoverLayout::compute(content_width);
 
         let body = match page {
             Page::Board => self.render_board(
@@ -318,10 +318,10 @@ impl Render for Session {
                 hero_width,
                 cx,
             ),
-            Page::Discover => self.render_discover(discover_grid, content_height, cx),
+            Page::Discover => self.render_discover(discover_layout, content_height, cx),
             Page::WatchStats => self.render_watch_stats(content_width, cx),
-            Page::Library => self.render_library(false, library_grid, content_height, cx),
-            Page::ContinueWatching => self.render_library(true, library_cw, content_height, cx),
+            Page::Library => self.render_watchlist_library(library_layout, content_height, cx),
+            Page::ContinueWatching => self.render_continue_watching(library_cw, content_height, cx),
             Page::Calendar => self.render_calendar(content_width, content_height, cx),
             Page::Addons => self.render_addons(cx),
             Page::Settings => self.render_settings(cx),

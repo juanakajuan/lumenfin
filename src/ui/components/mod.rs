@@ -6,13 +6,15 @@ pub mod watch_actions;
 pub use crate::media_id::cmp_ignore_case;
 pub(crate) use cards::continue_watching_episode_info;
 pub use cards::{
-    CardOptions, art_cover_rounded_chain_in, art_cover_rounded_chain_loaded_in, contained_logo,
+    CardOptions, POSTER_FOOTER_HEIGHT, art_cover_rounded_chain_in,
+    art_cover_rounded_chain_loaded_in, contained_logo, meta_caption,
 };
 pub use primitives::{
-    CircleIconButton, IconHalf, InputFieldProps, accent_pill_btn, action_pill_btn, chip_btn,
-    circle_icon_btn, danger_pill_btn, disabled_pill_btn, dropdown_option, dropdown_panel,
-    dropdown_scroll_panel, dropdown_trigger, form_input_field, imdb_badge, joined_icon_pill,
-    keycap, status_badge, surface_pill_btn, watched_badge,
+    CircleIconButton, IconHalf, InlineSearchBox, InputFieldProps, accent_pill_btn, circle_icon_btn,
+    danger_pill_btn, disabled_pill_btn, dropdown_option, dropdown_option_with_tip, dropdown_panel,
+    dropdown_scroll_panel, dropdown_trigger, filter_chip, form_input_field, imdb_badge,
+    inline_search_box, joined_icon_pill, keycap, menu_surface, nav_list_row, quiet_btn,
+    status_badge, surface_pill_btn, watched_badge,
 };
 pub use profile::{pin_dots_display, pin_keypad, profile_avatar_circle};
 pub(crate) use watch_actions::BoardHistoryCache;
@@ -191,6 +193,46 @@ pub fn muted(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
+pub fn page_title(text: impl Into<SharedString>) -> Div {
+    div()
+        .min_w_0()
+        .truncate()
+        .text_2xl()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(ca(FG_PRIMARY))
+        .child(text.into())
+}
+
+pub fn empty_state(
+    title: impl Into<SharedString>,
+    subtitle: impl Into<SharedString>,
+    actions: impl IntoIterator<Item = AnyElement>,
+) -> Div {
+    div()
+        .w_full()
+        .py(sp(64.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            column()
+                .max_w(sp(460.))
+                .w_full()
+                .items_center()
+                .gap(sp(12.))
+                .child(heading(title).text_center())
+                .child(caption(subtitle).text_center())
+                .child(
+                    row()
+                        .pt(sp(6.))
+                        .flex_wrap()
+                        .justify_center()
+                        .gap(sp(10.))
+                        .children(actions),
+                ),
+        )
+}
+
 pub fn heading(text: impl Into<SharedString>) -> Div {
     div()
         .text_xl()
@@ -299,11 +341,10 @@ pub fn skeleton_card(width: f32) -> Div {
             div()
                 .w_full()
                 .h(sp(38.))
-                .px(sp(4.))
+                .px(sp(2.))
                 .pt(sp(4.))
                 .flex()
                 .flex_col()
-                .items_center()
                 .gap(sp(6.))
                 .child(
                     div()
@@ -322,7 +363,7 @@ pub fn skeleton_card(width: f32) -> Div {
         )
 }
 
-pub fn metadata_pill_group(
+pub fn metadata_links(
     prefix: &'static str,
     label: &'static str,
     items: &[String],
@@ -331,31 +372,26 @@ pub fn metadata_pill_group(
     on_click: impl Fn(&mut Session, String, &mut Context<Session>) + 'static,
 ) -> Div {
     let cb = Rc::new(on_click);
-    let mut chips = div().flex().flex_wrap().gap(sp(6.));
+    let shown = items.len().min(limit);
+    let mut links = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_wrap()
+        .gap_x(sp(5.))
+        .gap_y(sp(2.));
     for (idx, item) in items.iter().take(limit).enumerate() {
         let value = item.clone();
         let cb_item = Rc::clone(&cb);
-        chips = chips.child(
+        let separator = if idx + 1 < shown { "," } else { "" };
+        links = links.child(
             div()
-                .id(ElementId::Name(SharedString::from(format!(
-                    "{prefix}-{idx}"
-                ))))
-                .px(sp(10.))
-                .py(sp(4.))
-                .rounded_full()
-                .bg(ca(SURFACE))
-                .border_1()
-                .border_color(ca(BORDER_SUBTLE))
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(ca(FG_SECONDARY))
+                .id((prefix, idx))
+                .text_sm()
+                .text_color(ca(FG_PRIMARY))
                 .cursor_pointer()
-                .hover(|s| {
-                    s.bg(ca(SURFACE_HOVER))
-                        .border_color(ca(BORDER_MEDIUM))
-                        .text_color(ca(FG_PRIMARY))
-                })
-                .child(item.clone())
+                .hover(|s| s.underline())
+                .child(format!("{item}{separator}"))
                 .on_click(cx.listener(move |s, _, _, cx| {
                     cx.stop_propagation();
                     cb_item(s, value.clone(), cx);
@@ -364,16 +400,11 @@ pub fn metadata_pill_group(
                 .tip(format!("Search {item}")),
         );
     }
-    column()
-        .gap(sp(6.))
-        .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::BOLD)
-                .text_color(ca(FG_TERTIARY))
-                .child(label),
-        )
-        .child(chips)
+    row()
+        .items_start()
+        .gap(sp(12.))
+        .child(caption(label).w(sp(64.)).flex_shrink_0())
+        .child(links)
 }
 
 pub fn toggle_switch(
@@ -389,7 +420,7 @@ pub fn toggle_switch(
         .p(sp(3.))
         .rounded_full()
         .bg(if checked {
-            c(ACTION)
+            c(ACCENT)
         } else {
             ca(SURFACE_STRONG)
         })
@@ -399,12 +430,12 @@ pub fn toggle_switch(
         .cursor_pointer()
         .hover(move |s| {
             if checked {
-                s.bg(c(ACTION_HOVER))
+                s.bg(c(ACCENT_HOVER))
             } else {
                 s.bg(ca(BORDER_MEDIUM))
             }
         })
-        .child(div().size(sp(20.)).rounded_full().bg(ca(FG_PRIMARY)))
+        .child(div().size(sp(20.)).rounded_full().bg(c(ON_MEDIA_FG)))
         .on_click(cx.listener(move |s, _, _, cx| {
             action(s, cx);
             cx.notify();

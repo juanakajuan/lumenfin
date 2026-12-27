@@ -35,7 +35,7 @@ impl Session {
         let install_btn = if self.installing {
             disabled_install_pill_btn("addon-modal-install")
         } else {
-            action_pill_btn("addon-modal-install", None, "Install", cx, |s, _| {
+            accent_pill_btn("addon-modal-install", None, "Install", cx, |s, _| {
                 if s.installing {
                     return;
                 }
@@ -134,7 +134,7 @@ impl Session {
             .child(quick_actions)
             .child(modal_footer("addon-modal-cancel", "Cancel", install_btn, cx));
 
-        self.modal_shell("Add Add-on", 500., body, cx)
+        self.modal_shell("Install from URL", 500., body, cx)
     }
 
     pub(super) fn render_addon_details_modal(
@@ -220,7 +220,7 @@ impl Session {
             } else {
                 let install_url = manifest_url.clone();
                 footer = footer.child(
-                    action_pill_btn("addon-detail-install", None, "Install", cx, move |s, _| {
+                    accent_pill_btn("addon-detail-install", None, "Install", cx, move |s, _| {
                         if s.installing {
                             return;
                         }

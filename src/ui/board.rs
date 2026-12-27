@@ -1,7 +1,7 @@
 use crate::{
-    ArtBucket, CINEMA, ContinueWatchingDismissScope, Page, Session, SettingsSection,
+    ArtBucket, CINEMA, ContinueWatchingDismissScope, Page, Session, SettingsSection, Shelf,
     ui::{
-        GridLayout, VirtualGridSlice, components::*, discover_library::kind_label, icons,
+        GridLayout, VirtualGridSlice, components::*, discover_library::kind_plural, icons,
         scroll_viewport_y, theme::*,
     },
 };
@@ -32,51 +32,8 @@ pub(crate) fn open_genre_in_discover(s: &mut Session, kind: &str, genre: String)
     }
 }
 
-fn shelf_action_btn(
-    id: impl Into<ElementId>,
-    label: &'static str,
-    show_chevron: bool,
-    tooltip: impl Into<SharedString>,
-    cx: &Context<Session>,
-    action: impl Fn(&mut Session, &mut Context<Session>) + 'static,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .h(sp(34.))
-        .px(sp(14.))
-        .rounded_full()
-        .bg(ca(SURFACE))
-        .border_1()
-        .border_color(ca(BORDER_SUBTLE))
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(sp(6.))
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(ca(FG_SECONDARY))
-        .whitespace_nowrap()
-        .flex_shrink_0()
-        .cursor_pointer()
-        .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
-        .child(label)
-        .when(show_chevron, |d| {
-            d.child(icons::icon(icons::CHEVRON_FORWARD, 14., cha(FG_SECONDARY)))
-        })
-        .on_click(cx.listener(move |s, _, _, cx| {
-            action(s, cx);
-            cx.notify();
-        }))
-        .tip(tooltip)
-}
-
-fn see_all_btn(
-    id: impl Into<ElementId>,
-    tooltip: impl Into<SharedString>,
-    cx: &Context<Session>,
-    action: impl Fn(&mut Session, &mut Context<Session>) + 'static,
-) -> Stateful<Div> {
-    shelf_action_btn(id, "See All", true, tooltip, cx, action)
+fn is_empty_result(shelf: &Shelf) -> bool {
+    shelf.items.is_empty() && !shelf.loading && shelf.error.is_none()
 }
 
 struct CatalogRowLayout {
@@ -167,45 +124,26 @@ impl Session {
 
         let shelf_count = self.screen.shelves.len();
         if shelf_count == 0 && !self.installing {
-            rows_body = rows_body.child(
-                div()
-                    .w_full()
-                    .py(sp(64.))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(sp(16.))
-                    .child(heading("No catalogs installed"))
-                    .child(caption("Add a catalog to browse movies and series here."))
-                    .child(
-                        row()
-                            .mt(sp(8.))
-                            .flex_wrap()
-                            .justify_center()
-                            .gap(sp(12.))
-                            .child(
-                                action_pill_btn(
-                                    "board-install-cinemeta",
-                                    Some(icons::ADD),
-                                    "Install Cinemeta",
-                                    cx,
-                                    |s, _| s.install(CINEMA.into(), true),
-                                )
-                                .tip("Install the official Cinemeta metadata add-on"),
-                            )
-                            .child(
-                                surface_pill_btn(
-                                    "board-open-addons",
-                                    Some(icons::ADDONS_OUTLINE),
-                                    "Browse Addons",
-                                    cx,
-                                    |s, _| s.navigate(Page::Addons),
-                                )
-                                .h(sp(44.))
-                                .tip_with_shortcut("Open Add-ons to install catalogs", "5"),
-                            ),
-                    ),
-            );
+            rows_body = rows_body.child(empty_state(
+                "No catalogs installed",
+                "Add a catalog to browse movies and series here.",
+                [
+                    accent_pill_btn(
+                        "board-install-cinemeta",
+                        None,
+                        "Install Cinemeta",
+                        cx,
+                        |s, _| s.install(CINEMA.into(), true),
+                    )
+                    .tip("The official movie and series catalog")
+                    .into_any_element(),
+                    surface_pill_btn("board-open-addons", None, "Browse add-ons", cx, |s, _| {
+                        s.navigate(Page::Addons)
+                    })
+                    .h(sp(44.))
+                    .into_any_element(),
+                ],
+            ));
         } else if shelf_count == 0 && self.installing {
             let skel_count = cols.max(2);
             for row_idx in 0..2usize {
@@ -357,14 +295,16 @@ impl Session {
             .justify_between()
             .gap(sp(12.))
             .child(heading("Continue Watching").flex_1().min_w_0().truncate())
-            .child(see_all_btn(
-                "cw-see-all",
-                "View all Continue Watching titles",
-                cx,
-                |s, _| {
-                    s.navigate(Page::ContinueWatching);
-                },
-            ));
+            .child(
+                quiet_btn(
+                    "cw-see-all",
+                    "See all",
+                    Some(icons::CHEVRON_FORWARD),
+                    cx,
+                    |s, _| s.navigate(Page::ContinueWatching),
+                )
+                .mr(sp(-12.)),
+            );
 
         let mut strip = div()
             .id("cw-row")
@@ -407,16 +347,19 @@ impl Session {
         let addon_idx = shelf.addon;
         let catalog_for_click = shelf.catalog.clone();
         let title = &shelf.catalog.name;
-        let kind = kind_label(&shelf.catalog.kind);
+        let kind = kind_plural(&shelf.catalog.kind);
+
+        let names_kind = title
+            .to_lowercase()
+            .contains(&shelf.catalog.kind.to_lowercase());
 
         let action_btn: Option<AnyElement> = if prefix == "search" {
             if shelf.more && !shelf.loading && !shelf.items.is_empty() {
                 Some(
-                    shelf_action_btn(
+                    quiet_btn(
                         SharedString::from(format!("{prefix}-load-more-{shelf_idx}")),
                         "Load more",
-                        false,
-                        format!("Load more from {title}"),
+                        None,
                         cx,
                         move |s, _| s.load(shelf_idx),
                     )
@@ -424,21 +367,9 @@ impl Session {
                 )
             } else if shelf.more && shelf.loading && !shelf.items.is_empty() {
                 Some(
-                    div()
-                        .h(sp(34.))
-                        .px(sp(14.))
-                        .rounded_full()
-                        .bg(ca(SURFACE))
-                        .border_1()
-                        .border_color(ca(BORDER_SUBTLE))
-                        .flex()
-                        .items_center()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(ca(FG_TERTIARY))
-                        .whitespace_nowrap()
+                    caption("Loading…")
+                        .px(sp(12.))
                         .flex_shrink_0()
-                        .child("Loading…")
                         .into_any_element(),
                 )
             } else {
@@ -446,9 +377,10 @@ impl Session {
             }
         } else {
             Some(
-                see_all_btn(
+                quiet_btn(
                     SharedString::from(format!("{prefix}-see-all-{shelf_idx}")),
-                    format!("Browse all in {title}"),
+                    "See all",
+                    Some(icons::CHEVRON_FORWARD),
                     cx,
                     move |s, _| s.discover(addon_idx, catalog_for_click.clone(), String::new()),
                 )
@@ -465,11 +397,16 @@ impl Session {
                     .flex_1()
                     .min_w_0()
                     .child(heading(title.clone()).min_w_0().truncate())
-                    .when(!title.eq_ignore_ascii_case(&kind), |d| {
-                        d.child(caption(kind).flex_shrink_0())
+                    .when(!names_kind, |d| {
+                        d.child(
+                            heading(kind)
+                                .flex_shrink_0()
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(ca(FG_SECONDARY)),
+                        )
                     }),
             )
-            .children(action_btn);
+            .children(action_btn.map(|btn| div().flex_shrink_0().mr(sp(-12.)).child(btn)));
 
         let body: AnyElement = if shelf.loading && shelf.items.is_empty() {
             let mut strip = div()
@@ -517,15 +454,7 @@ impl Session {
                 )
                 .into_any_element()
         } else if shelf.items.is_empty() {
-            div()
-                .w_full()
-                .p(sp(16.))
-                .rounded(sp(12.))
-                .bg(ca(SURFACE))
-                .border_1()
-                .border_color(ca(BORDER_SUBTLE))
-                .child(caption("No items found in this catalog."))
-                .into_any_element()
+            caption("This catalog has no titles right now.").into_any_element()
         } else {
             let mut strip = div()
                 .id(SharedString::from(format!("{prefix}-shelf-{shelf_idx}")))
@@ -550,6 +479,7 @@ impl Session {
                     CardOptions {
                         width: card_width,
                         watched,
+                        caption: meta_caption(item, false),
                         ..Default::default()
                     },
                     cx,
@@ -633,24 +563,16 @@ impl Session {
         if !self.screen.query.is_empty() {
             scroll = scroll.child(self.render_search_results(layout, content_height, cx));
         } else if self.dropdown != crate::Dropdown::SearchDropdown {
-            scroll = scroll.child(
-                column()
-                    .w_full()
-                    .pt(sp(64.))
-                    .items_center()
-                    .gap(sp(16.))
-                    .child(heading("Search by title, actor or director"))
-                    .child(caption("You can also paste a video or add-on link."))
-                    .child(surface_pill_btn(
-                        "search-discover",
-                        None,
-                        "Open Discover",
-                        cx,
-                        |s, _| {
-                            s.navigate(Page::Discover);
-                        },
-                    )),
-            );
+            scroll = scroll.child(empty_state(
+                "Search by title, actor or director",
+                "You can also paste a video or add-on link.",
+                [
+                    surface_pill_btn("search-discover", None, "Open Discover", cx, |s, _| {
+                        s.navigate(Page::Discover)
+                    })
+                    .into_any_element(),
+                ],
+            ));
         }
 
         div().size_full().child(scroll)
@@ -669,11 +591,14 @@ impl Session {
             self.ui_scale_factor(),
             content_height,
         );
-        let card_h = layout.card_width * 1.464 + 8.0 + 38.0;
+        let card_h = layout.card_width * 1.464 + 8.0 + POSTER_FOOTER_HEIGHT;
         let row_stride = card_h + 16.0;
         let mut shelf_y = 16.0f32;
         let mut missing_art = Vec::new();
         for shelf in &self.screen.shelves {
+            if is_empty_result(shelf) {
+                continue;
+            }
             let rows = shelf.items.len().div_ceil(layout.cols.max(1));
             let shelf_h = 48.0 + (rows as f32) * row_stride;
             let shelf_end_y = shelf_y + shelf_h;
@@ -707,33 +632,29 @@ impl Session {
 
         let shelf_count = self.screen.shelves.len();
         if shelf_count == 0 {
-            results = results.child(
-                div()
-                    .w_full()
-                    .py(sp(64.))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(sp(16.))
-                    .child(heading("No searchable add-ons installed"))
-                    .child(caption(
-                        "Install Cinemeta or another catalog add-on with search support.",
-                    ))
-                    .child(
-                        action_pill_btn(
-                            "search-open-addons",
-                            Some(icons::ADDONS_OUTLINE),
-                            "Open Add-ons",
-                            cx,
-                            |s, _| s.navigate(Page::Addons),
-                        )
-                        .tip_with_shortcut("Open Add-ons to install searchable catalogs", "5"),
-                    ),
-            );
+            results = results.child(empty_state(
+                "No searchable add-ons installed",
+                "Install Cinemeta or another catalog add-on with search support.",
+                [
+                    accent_pill_btn("search-open-addons", None, "Open Add-ons", cx, |s, _| {
+                        s.navigate(Page::Addons)
+                    })
+                    .into_any_element(),
+                ],
+            ));
+        } else if self.screen.shelves.iter().all(is_empty_result) {
+            results = results.child(empty_state(
+                format!("Nothing found for \"{}\"", self.screen.query),
+                "Check the spelling, or search for an actor or director.",
+                [],
+            ));
         } else {
             let skel_count = layout.cols.max(6);
             let history_index = HistoryIndex::build(&self.data);
             for i in 0..shelf_count {
+                if is_empty_result(&self.screen.shelves[i]) {
+                    continue;
+                }
                 results = results.child(self.render_catalog_row(
                     "search",
                     i,

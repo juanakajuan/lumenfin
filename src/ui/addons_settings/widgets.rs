@@ -1,5 +1,5 @@
 use crate::{
-    ActiveInput, Dropdown, Session,
+    Dropdown, Session, SettingsMenu,
     ui::{components::*, icons, theme::*},
 };
 use gpui::{prelude::*, *};
@@ -14,41 +14,57 @@ pub(super) const LANGUAGES: [(&str, &str); 7] = [
     ("por", "Portuguese"),
 ];
 
-pub(super) fn language_label(code: &str) -> &'static str {
-    LANGUAGES
-        .iter()
-        .find(|(c, _)| *c == code)
-        .map_or("Default", |(_, label)| *label)
+pub(super) fn settings_page(title: &str, sections: impl IntoIterator<Item = Div>) -> Div {
+    column()
+        .w_full()
+        .gap(sp(32.))
+        .child(page_title(title.to_owned()))
+        .children(sections)
 }
 
 pub(super) fn settings_group(title: &str, rows: Vec<AnyElement>) -> Div {
-    let mut card = div()
+    div()
         .w_full()
-        .rounded(sp(16.))
-        .bg(ca(SURFACE))
-        .overflow_hidden()
         .flex()
-        .flex_col();
-    for (idx, item) in rows.into_iter().enumerate() {
-        card = card.child(
-            div()
-                .w_full()
-                .when(idx > 0, |d| d.border_t_1().border_color(ca(BORDER_SUBTLE)))
-                .child(item),
-        );
-    }
-    column()
-        .w_full()
-        .gap(sp(10.))
+        .flex_col()
         .child(
             div()
-                .px(sp(4.))
+                .pb(sp(8.))
                 .text_base()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(ca(FG_PRIMARY))
                 .child(title.to_owned()),
         )
-        .child(card)
+        .children(rows.into_iter().map(|item| {
+            div()
+                .w_full()
+                .border_t_1()
+                .border_color(ca(BORDER_SUBTLE))
+                .child(item)
+        }))
+}
+
+fn settings_label(title: &str, subtitle: Option<&str>, dimmed: bool) -> Div {
+    column()
+        .flex_1()
+        .min_w(sp(180.))
+        .gap(sp(2.))
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ca(if dimmed { FG_SECONDARY } else { FG_PRIMARY }))
+                .child(title.to_owned()),
+        )
+        .when_some(subtitle, |d, sub| {
+            d.child(
+                div()
+                    .max_w(sp(520.))
+                    .text_xs()
+                    .text_color(ca(FG_SECONDARY))
+                    .child(sub.to_owned()),
+            )
+        })
 }
 
 pub(super) fn settings_row_with_dimmed(
@@ -57,32 +73,16 @@ pub(super) fn settings_row_with_dimmed(
     dimmed: bool,
     right: impl IntoElement,
 ) -> Div {
-    let mut left = column().flex_1().min_w(sp(180.)).gap(sp(2.)).child(
-        div()
-            .text_sm()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(ca(if dimmed { FG_SECONDARY } else { FG_PRIMARY }))
-            .child(title.to_owned()),
-    );
-    if let Some(sub) = subtitle {
-        left = left.child(
-            div()
-                .text_xs()
-                .text_color(ca(if dimmed { FG_MUTED } else { FG_TERTIARY }))
-                .child(sub.to_owned()),
-        );
-    }
     div()
         .w_full()
-        .min_h(sp(58.))
-        .px(sp(18.))
-        .py(sp(12.))
+        .min_h(sp(60.))
+        .py(sp(10.))
         .flex()
         .flex_wrap()
         .items_center()
         .justify_between()
         .gap(sp(12.))
-        .child(left)
+        .child(settings_label(title, subtitle, dimmed))
         .child(div().flex_shrink_0().max_w_full().child(right))
 }
 
@@ -93,120 +93,198 @@ pub(super) fn settings_row(title: &str, subtitle: Option<&str>, right: impl Into
 pub(super) fn settings_stacked_row(
     title: &str,
     subtitle: Option<&str>,
-    dimmed: bool,
-    right: Option<AnyElement>,
     body: impl IntoElement,
 ) -> Div {
-    let mut left = column().flex_1().min_w_0().gap(sp(2.)).child(
-        div()
-            .text_sm()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(ca(if dimmed { FG_SECONDARY } else { FG_PRIMARY }))
-            .child(title.to_owned()),
-    );
-    if let Some(sub) = subtitle {
-        left = left.child(
-            div()
-                .text_xs()
-                .text_color(ca(if dimmed { FG_MUTED } else { FG_TERTIARY }))
-                .child(sub.to_owned()),
-        );
-    }
-    let mut header = row()
-        .w_full()
-        .flex_wrap()
-        .justify_between()
-        .gap(sp(12.))
-        .child(left);
-    if let Some(right_el) = right {
-        header = header.child(div().flex_shrink_0().child(right_el));
-    }
     column()
         .w_full()
-        .px(sp(18.))
         .py(sp(14.))
         .gap(sp(10.))
-        .child(header)
+        .child(settings_label(title, subtitle, false))
         .child(body)
 }
 
-pub(super) fn settings_option_pill(
+pub(super) fn settings_swatch_chip(
     id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
+    label: &'static str,
+    fill: impl Into<Hsla>,
     active: bool,
-    dimmed: bool,
     cx: &Context<Session>,
     on_click: impl Fn(&mut Session, &mut Context<Session>) + 'static,
 ) -> Stateful<Div> {
     div()
         .id(id)
         .h(sp(32.))
-        .px(sp(12.))
+        .px(sp(10.))
         .rounded_full()
-        .bg(ca(if active { ACCENT_SOFT } else { SURFACE }))
+        .bg(ca(if active { SURFACE_HOVER } else { TRANSPARENT }))
         .border_1()
-        .border_color(ca(if active { ACCENT_BORDER } else { TRANSPARENT }))
+        .border_color(if active { c(ACCENT) } else { ca(BORDER_SUBTLE) })
         .flex()
         .items_center()
-        .justify_center()
+        .gap(sp(7.))
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
-        .text_color(if dimmed {
-            ca(if active { FG_SECONDARY } else { FG_TERTIARY })
-        } else {
-            ca(if active { FG_PRIMARY } else { FG_SECONDARY })
-        })
+        .text_color(ca(if active { FG_PRIMARY } else { FG_SECONDARY }))
         .whitespace_nowrap()
         .flex_shrink_0()
         .cursor_pointer()
-        .hover(move |s| {
-            if active {
-                s
-            } else {
-                s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
-            }
-        })
-        .child(label.into())
+        .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
+        .child(
+            div()
+                .size(sp(14.))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(fill.into())
+                .border_1()
+                .border_color(ca(BORDER_MEDIUM)),
+        )
+        .child(label)
         .on_click(cx.listener(move |s, _, _, cx| {
             on_click(s, cx);
             cx.notify();
         }))
 }
 
-pub(super) struct EnumPillRow<'a, T: Copy + Eq + 'static> {
-    pub(super) id_prefix: &'static str,
+const SELECT_WIDTH: f32 = 184.0;
+const SELECT_HEIGHT: f32 = 38.0;
+
+pub(super) struct SelectOption {
+    label: SharedString,
+    tip: SharedString,
+    selected: bool,
+    action: SessionAction,
+}
+
+impl SelectOption {
+    pub(super) fn new(
+        label: impl Into<SharedString>,
+        selected: bool,
+        action: impl Fn(&mut Session, &mut Context<Session>) + 'static,
+    ) -> Self {
+        let label = label.into();
+        Self {
+            tip: label.clone(),
+            label,
+            selected,
+            action: Box::new(action),
+        }
+    }
+
+    fn tip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.tip = tip.into();
+        self
+    }
+}
+
+pub(super) fn language_options(
+    default_label: &'static str,
+    selected: &str,
+    apply: fn(&mut Session, &str),
+) -> Vec<SelectOption> {
+    LANGUAGES
+        .into_iter()
+        .map(|(code, label)| {
+            SelectOption::new(
+                if code.is_empty() {
+                    default_label
+                } else {
+                    label
+                },
+                selected == code,
+                move |s, _| apply(s, code),
+            )
+        })
+        .collect()
+}
+
+impl Session {
+    pub(super) fn settings_select(
+        &self,
+        menu: SettingsMenu,
+        options: Vec<SelectOption>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let open = self.dropdown == Dropdown::Settings(menu);
+        let current = options
+            .iter()
+            .find(|option| option.selected)
+            .map_or_else(|| "Custom".into(), |option| option.label.clone());
+        let picker = div().relative().child(
+            dropdown_trigger(
+                ("settings-select", menu as usize),
+                current,
+                SELECT_WIDTH,
+                open,
+                Dropdown::Settings(menu),
+                cx,
+            )
+            .h(sp(SELECT_HEIGHT)),
+        );
+        if !open {
+            return picker;
+        }
+        let menu_handle = self
+            .smooth_scroll
+            .area(format!("settings-select-menu-{}", menu as usize));
+        let panel = menu_surface(SELECT_WIDTH)
+            .id("settings-select-menu")
+            .overflow_y_scroll()
+            .track_scroll(&menu_handle)
+            .flex()
+            .flex_col()
+            .gap(sp(2.))
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .children(options.into_iter().enumerate().map(|(idx, option)| {
+                let action = option.action;
+                dropdown_option_with_tip(
+                    ("settings-select-option", idx),
+                    option.label,
+                    option.tip,
+                    option.selected,
+                    cx,
+                    action,
+                )
+                .flex_shrink_0()
+            }));
+        picker.child(div().absolute().top(sp(SELECT_HEIGHT + 6.)).left_0().child(
+            deferred(anchored().snap_to_window_with_margin(px(12.)).child(panel)).with_priority(1),
+        ))
+    }
+
+    pub(super) fn settings_enum_row<T: Copy + Eq + 'static>(
+        &self,
+        cfg: EnumRow<'_, T>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let on_select = cfg.on_select;
+        let options = cfg
+            .options
+            .iter()
+            .copied()
+            .map(|option| {
+                SelectOption::new((cfg.label)(option), cfg.selected == option, move |s, _| {
+                    on_select(s, option)
+                })
+                .tip((cfg.description)(option))
+            })
+            .collect();
+        settings_row(
+            cfg.title,
+            Some(cfg.subtitle),
+            self.settings_select(cfg.menu, options, cx),
+        )
+    }
+}
+
+pub(super) struct EnumRow<'a, T: Copy + Eq + 'static> {
+    pub(super) menu: SettingsMenu,
     pub(super) title: &'a str,
     pub(super) subtitle: &'a str,
-    pub(super) tip_prefix: &'static str,
     pub(super) options: &'static [T],
     pub(super) selected: T,
     pub(super) label: fn(T) -> &'static str,
     pub(super) description: fn(T) -> &'static str,
     pub(super) on_select: fn(&mut Session, T),
-}
-
-pub(super) fn settings_enum_pill_row<T: Copy + Eq + 'static>(
-    cfg: EnumPillRow<'_, T>,
-    cx: &Context<Session>,
-) -> Div {
-    let mut pills = div().w_full().flex().flex_wrap().gap(sp(6.));
-    for (idx, option) in cfg.options.iter().copied().enumerate() {
-        let label = (cfg.label)(option);
-        let description = (cfg.description)(option);
-        let on_select = cfg.on_select;
-        pills = pills.child(
-            settings_option_pill(
-                (cfg.id_prefix, idx),
-                label,
-                cfg.selected == option,
-                false,
-                cx,
-                move |s, _| on_select(s, option),
-            )
-            .tip(format!("{}: {label} — {description}", cfg.tip_prefix)),
-        );
-    }
-    settings_stacked_row(cfg.title, Some(cfg.subtitle), false, None, pills)
 }
 
 pub(super) struct StepperConfig {
@@ -297,166 +375,33 @@ pub(super) fn settings_stepper(cfg: StepperConfig, cx: &Context<Session>) -> Div
         ))
 }
 
-pub(super) fn settings_readout_pill(label: impl Into<SharedString>, accent: bool) -> Div {
-    div()
-        .px(sp(10.))
-        .py(sp(3.))
-        .rounded_full()
-        .bg(ca(if accent { ACCENT_SOFT } else { SURFACE_HOVER }))
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(ca(FG_PRIMARY))
-        .whitespace_nowrap()
-        .flex_shrink_0()
-        .child(label.into())
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct DisabledPillStyle {
-    bg: RgbaToken,
-    border: RgbaToken,
-    fg: RgbaToken,
-    bold: bool,
-}
-
-impl DisabledPillStyle {
-    pub(super) const SURFACE: Self = Self {
-        bg: SURFACE,
-        border: BORDER_SUBTLE,
-        fg: FG_MUTED,
-        bold: false,
-    };
-
-    pub(super) const fn tinted(bg: RgbaToken, border: RgbaToken) -> Self {
-        Self {
-            bg,
-            border,
-            fg: FG_TERTIARY,
-            bold: true,
-        }
-    }
-}
-
 pub(super) fn disabled_pill(
     id: impl Into<ElementId>,
     icon_bytes: Option<&'static [u8]>,
     label: impl Into<SharedString>,
-    style: DisabledPillStyle,
 ) -> Stateful<Div> {
     let mut d = div()
         .id(id)
         .h(sp(40.))
         .px(sp(16.))
         .rounded_full()
-        .bg(ca(style.bg))
+        .bg(ca(SURFACE))
         .border_1()
-        .border_color(ca(style.border))
+        .border_color(ca(BORDER_SUBTLE))
         .flex()
         .items_center()
         .justify_center()
         .gap(sp(8.))
         .text_sm()
-        .font_weight(if style.bold {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
-        .text_color(ca(style.fg))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(ca(FG_MUTED))
         .whitespace_nowrap()
         .flex_shrink_0()
         .cursor_default();
     if let Some(svg_bytes) = icon_bytes {
-        d = d.child(icons::icon(svg_bytes, 16., cha(style.fg)));
+        d = d.child(icons::icon(svg_bytes, 16., cha(FG_MUTED)));
     }
     d.child(label.into())
-}
-
-pub(super) struct InlineSearchBox<'a> {
-    pub(super) id: &'static str,
-    pub(super) clear_id: &'static str,
-    pub(super) value: &'a str,
-    pub(super) placeholder: &'static str,
-    pub(super) tip: &'static str,
-    pub(super) clear_tip: &'static str,
-    pub(super) target: ActiveInput,
-    pub(super) focused: bool,
-    pub(super) on_clear: fn(&mut Session),
-}
-
-pub(super) fn inline_search_box(cfg: InlineSearchBox<'_>, cx: &Context<Session>) -> Stateful<Div> {
-    let target = cfg.target;
-    let on_clear = cfg.on_clear;
-    let display = if cfg.value.is_empty() {
-        if cfg.focused {
-            "│".to_owned()
-        } else {
-            cfg.placeholder.to_owned()
-        }
-    } else if cfg.focused {
-        format!("{}│", cfg.value)
-    } else {
-        cfg.value.to_owned()
-    };
-
-    div()
-        .id(cfg.id)
-        .h(sp(42.))
-        .px(sp(14.))
-        .rounded_full()
-        .bg(ca(SURFACE))
-        .border_1()
-        .border_color(ca(if cfg.focused {
-            BORDER_ACTIVE
-        } else {
-            BORDER_SUBTLE
-        }))
-        .flex()
-        .items_center()
-        .gap(sp(8.))
-        .cursor_text()
-        .on_click(cx.listener(move |s, _, _, cx| {
-            cx.stop_propagation();
-            s.active_input = target;
-            s.dropdown = Dropdown::None;
-            cx.notify();
-        }))
-        .tip(cfg.tip)
-        .child(icons::icon(icons::SEARCH, 16., cha(FG_SECONDARY)))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_sm()
-                .text_color(ca(if cfg.value.is_empty() {
-                    FG_TERTIARY
-                } else {
-                    FG_PRIMARY
-                }))
-                .child(display),
-        )
-        .when(!cfg.value.is_empty(), |d| {
-            d.child(
-                div()
-                    .id(cfg.clear_id)
-                    .size(sp(22.))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                    .child(icons::icon(icons::CLOSE, 13., cha(FG_SECONDARY)))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        cx.stop_propagation();
-                        on_clear(s);
-                        s.active_input = ActiveInput::None;
-                        cx.notify();
-                    }))
-                    .tip(cfg.clear_tip),
-            )
-        })
 }
 
 pub(super) fn shortcut_row(label: &str, keys: &[&str]) -> AnyElement {

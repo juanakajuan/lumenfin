@@ -220,18 +220,37 @@ pub enum SeasonDisplayMode {
     Chips,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SettingsMenu {
+    InterfaceLanguage,
+    DefaultLanguage,
+    SecondarySubtitles,
+    SubtitlePreset,
+    SubtitleFont,
+    OutlineThickness,
+    SecondaryAudio,
+    VolumeLeveling,
+    SkipInterval,
+    PlaybackSpeed,
+    NextVideoPopup,
+    AudioChannels,
+    HardwareDecoding,
+    CacheLimit,
+    TorrentProfile,
+    ProfileLockTimeout,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub enum Dropdown {
     #[default]
     None,
     ProfileMenu,
     SearchDropdown,
-    DiscoverType,
     DiscoverCatalog,
     DiscoverGenre,
-    LibraryType,
-    AddonsCatalog,
+    LibrarySort,
     AddonsType,
+    Settings(SettingsMenu),
     DetailsAddon,
     DetailsActions,
     DetailsLists,
