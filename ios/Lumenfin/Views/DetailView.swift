@@ -3,6 +3,22 @@ import UIKit
 
 public struct DetailView: View {
     @Environment(AppStore.self) private var store
+    private let meta: MediaMeta
+    private let initialEpisodeId: String?
+
+    public init(meta: MediaMeta, initialEpisodeId: String? = nil) {
+        self.meta = meta
+        self.initialEpisodeId = initialEpisodeId
+    }
+
+    public var body: some View {
+        DetailContent(meta: store.detailSeed(for: meta), initialEpisodeId: initialEpisodeId)
+            .id(store.detailGeneration)
+    }
+}
+
+private struct DetailContent: View {
+    @Environment(AppStore.self) private var store
     @Environment(AppNavigationRouter.self) private var router
     @Environment(\.openURL) private var openURL
 
@@ -29,12 +45,12 @@ public struct DetailView: View {
     private static let headerCollapseThreshold: CGFloat = 335
 
     @State private var fullMeta: MediaMeta
-    @State private var enrichment: DetailsEnrichment = .empty
+    private var enrichment: DetailsEnrichment { fullMeta.details ?? .empty }
     @State private var isLoadingMeta = true
     @State private var metaLoadError: String?
     @State private var selectedSeason: Int?
     @State private var hasUserSelectedSeason = false
-    @State private var prefersSeasonPosters: Bool?
+    @State private var prefersSeasonPosters: Bool
     @State private var isSynopsisExpanded = false
     @State private var episodeSearchQuery = ""
     @State private var selectedTrailerType: String?
@@ -49,6 +65,7 @@ public struct DetailView: View {
         self.initialMeta = meta
         self.initialEpisodeId = initialEpisodeId
         self._fullMeta = State(initialValue: meta)
+        self._prefersSeasonPosters = State(initialValue: meta.details?.seasonPosters.isEmpty == false)
     }
 
     private var historyEntry: WatchHistoryEntry? {
@@ -93,11 +110,7 @@ public struct DetailView: View {
     }
 
     private var isSeasonPostersVisible: Bool {
-        guard fullMeta.seasons.count > 1 else { return false }
-        if let prefersSeasonPosters {
-            return prefersSeasonPosters
-        }
-        return !enrichment.seasonPosters.isEmpty
+        fullMeta.seasons.count > 1 && prefersSeasonPosters
     }
 
     private var primaryOfflineDownload: DownloadItem? {
@@ -364,8 +377,9 @@ public struct DetailView: View {
                                 metaErrorBanner(message: metaLoadError)
                             }
 
-                            if hasMetadataRow {
+                            if hasMetadataRow || isLoadingMeta || fullMeta.kind != "local" {
                                 metadataSummaryRow
+                                    .frame(minHeight: 22)
                             }
 
                             if let titleStats = store.titleStats(for: fullMeta) {
@@ -484,6 +498,14 @@ public struct DetailView: View {
         .task(id: initialMeta.id) {
             await loadFullMeta()
         }
+        .task(id: warmVideoId, priority: .utility) {
+            guard let id = warmVideoId, !id.isEmpty, store.canWarmDetails else { return }
+            _ = try? await store.fetchStreams(kind: fullMeta.kind, videoId: id)
+        }
+        .task(id: isLoadingMeta ? nil : activeSeason ?? -1, priority: .utility) {
+            guard !isLoadingMeta else { return }
+            await store.warmArtwork(fullMeta, season: activeSeason)
+        }
     }
 
     @ViewBuilder
@@ -544,10 +566,10 @@ public struct DetailView: View {
 
             VStack(spacing: 10) {
                 titleOrLogoView
+                    .frame(height: 86, alignment: .bottom)
 
-                if !fullMeta.genres.isEmpty {
-                    centeredGenresLine
-                }
+                centeredGenresLine
+                    .frame(minHeight: 16)
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 10)
@@ -846,18 +868,6 @@ public struct DetailView: View {
                     .foregroundStyle(LumenfinTheme.fgPrimary)
             }
 
-            if let cert = resolvedCertification {
-                Text(cert)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .strokeBorder(LumenfinTheme.borderMedium, lineWidth: 1)
-                    )
-            }
-
             if let rating = nonEmptyTrimmed(fullMeta.rating) {
                 HStack(spacing: 5) {
                     Text("IMDb")
@@ -881,6 +891,18 @@ public struct DetailView: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(LumenfinTheme.action)
                     .accessibilityLabel("Watched")
+            }
+
+            if let cert = resolvedCertification {
+                Text(cert)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(LumenfinTheme.fgPrimary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(LumenfinTheme.borderMedium, lineWidth: 1)
+                    )
             }
 
             Spacer(minLength: 0)
@@ -1778,8 +1800,9 @@ public struct DetailView: View {
         let seasonStats = watchSnapshot.seasonStats(for: episode.season)
         let seasonName = episode.season == 0 ? "Specials" : "Season \(episode.season)"
         let episodeKey = EpisodeKey(season: episode.season, episode: episode.episode)
-        let episodeRating = enrichment.episodeRatings[episodeKey]
+        let episodeRating = enrichment.episodeRatings[episodeKey] ?? episode.rating
         let episodeRuntime = enrichment.episodeRuntimes[episodeKey]
+            ?? episode.runtime.flatMap { Int($0).flatMap(DetailsEnrichmentService.formatRuntimeMinutes) ?? $0 }
         let offlineDownloadItem = offlineDownload(for: episode)
 
         return HStack(alignment: .center, spacing: 10) {
@@ -2264,49 +2287,34 @@ public struct DetailView: View {
     private func loadFullMeta() async {
         isLoadingMeta = true
         metaLoadError = nil
-        enrichment = .empty
-        applyDefaultSeason(for: fullMeta)
-
-        let appStore = store
-        let seedMeta = fullMeta
-        let shouldPreloadEnrichment = DetailsEnrichmentService.resolveImdbId(for: seedMeta) != nil
-            || !seedMeta.resolvedCastMembers.isEmpty
-        async let earlyEnrichment: DetailsEnrichment? = shouldPreloadEnrichment
-            ? await appStore.enrichDetails(for: seedMeta, includeCertification: false)
-            : nil
-
+        let generation = store.detailGeneration
         do {
-            let loaded = try await appStore.fetchFullMeta(for: initialMeta)
-            fullMeta = loaded
-            applyDefaultSeason(for: loaded)
-            isLoadingMeta = false
-
-            if let early = await earlyEnrichment, !Task.isCancelled, !early.isEmpty {
-                enrichment = enrichment.merged(with: early)
+            let loaded = try await store.fetchFullMeta(for: initialMeta)
+            guard !Task.isCancelled, generation == store.detailGeneration else { return }
+            if loaded.id == fullMeta.id, loaded.kind == fullMeta.kind {
+                fullMeta = fullMeta.mergedPreservingRicher(with: loaded)
+            } else {
+                fullMeta = loaded
             }
-            if !Task.isCancelled {
-                let fullEnrichment = await appStore.enrichDetails(for: loaded)
-                if !Task.isCancelled, !fullEnrichment.isEmpty {
-                    enrichment = enrichment.merged(with: fullEnrichment)
-                }
-            }
-            return
+            applyDefaultSeason(for: fullMeta)
+            store.rememberDetails(fullMeta)
         } catch is CancellationError {
             return
         } catch {
             metaLoadError = error.localizedDescription
         }
-
         isLoadingMeta = false
-        if let early = await earlyEnrichment, !Task.isCancelled, !early.isEmpty {
-            enrichment = enrichment.merged(with: early)
+        let fresh = await store.enrichDetails(for: fullMeta)
+        guard !Task.isCancelled, generation == store.detailGeneration, !fresh.isEmpty else { return }
+        fullMeta.details = fresh.merged(with: enrichment)
+        store.rememberDetails(fullMeta)
+    }
+
+    private var warmVideoId: String? {
+        guard !isLoadingMeta, fullMeta.kind != "local", !canDirectResume, primaryOfflineDownload == nil else {
+            return nil
         }
-        if !Task.isCancelled {
-            let fallbackEnrichment = await appStore.enrichDetails(for: seedMeta)
-            if !Task.isCancelled, !fallbackEnrichment.isEmpty {
-                enrichment = enrichment.merged(with: fallbackEnrichment)
-            }
-        }
+        return fullMeta.isCalendarSeries ? primaryEpisode?.id : fullMeta.primaryVideoId
     }
 
     private func applyDefaultSeason(for meta: MediaMeta) {

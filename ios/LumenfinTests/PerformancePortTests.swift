@@ -297,6 +297,42 @@ final class PerformancePortTests: XCTestCase {
         XCTAssertLessThan(elapsed, .milliseconds(500))
     }
 
+    @MainActor
+    func testDetailPreviewsAreScopedToProfileAndKind() throws {
+        let store = AppStore(profileURL: makeTempProfileURL())
+        let seed = MediaMeta(id: "tt1234567", kind: "series", name: "Title")
+        var preview = seed
+        preview.details = DetailsEnrichment(certification: "TV-14")
+        store.rememberDetails(preview)
+        XCTAssertEqual(store.detailSeed(for: seed).details, preview.details)
+        XCTAssertNil(store.detailSeed(for: makeMovie(id: seed.id, name: seed.name)).details)
+        XCTAssertNil(store.savedMeta(kind: seed.kind, id: seed.id))
+        let other = try store.createProfile(name: "Second", color: .ocean, copyAddons: true)
+        store.switchProfile(to: other.id)
+        XCTAssertNil(store.detailSeed(for: seed).details)
+    }
+
+    func testStreamWarmupCoalescesAndRefreshReplacesCachedResponse() async throws {
+        let count = LockedBox(0)
+        let session = StubURLProtocol.jsonSession { _ in
+            count.withLock { $0 += 1 }
+            return (200, Data(#"{"streams":[{"url":"https://cdn.example/movie.mkv"}]}"#.utf8))
+        }
+        let client = AddonClient(session: session)
+        let addon = makeAddon(id: "streams", name: "Streams", baseURL: "https://streams.test", resources: ["stream"])
+        async let warm = client.fetchStreams(addon: addon, kind: "movie", videoId: "tt1234567")
+        async let picker = client.fetchStreams(addon: addon, kind: "movie", videoId: "tt1234567")
+        let sources = try await (warm, picker)
+        XCTAssertEqual(sources.0.count, 1)
+        XCTAssertEqual(sources.1.count, 1)
+        XCTAssertEqual(count.value, 1)
+        _ = try await client.fetchStreams(addon: addon, kind: "movie", videoId: "tt1234567", bypassCache: true)
+        _ = try await client.fetchStreams(addon: addon, kind: "movie", videoId: "tt1234567")
+        XCTAssertEqual(count.value, 2)
+        _ = try await client.isolatedClient().fetchStreams(addon: addon, kind: "movie", videoId: "tt1234567")
+        XCTAssertEqual(count.value, 3)
+    }
+
     func testAddonResponseCacheSingleflightAndInvalidation() async throws {
         let requestCount = LockedBox(0)
         let session = StubURLProtocol.jsonSession { _ in

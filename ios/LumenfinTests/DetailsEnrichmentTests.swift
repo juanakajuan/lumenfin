@@ -11,6 +11,38 @@ final class DetailsEnrichmentTests: XCTestCase {
         )!
     }
 
+    func testSparseEpisodeRefreshRetainsAddonRuntimeAndRating() throws {
+        let data = Data(#"{"id":"show","type":"series","name":"Show","videos":[{"id":"v","season":1,"episode":2,"runtime":52,"imdbRating":9.1}]}"#.utf8)
+        let parsed = try JSONValue.parse(from: data)
+        let original = try XCTUnwrap(AddonClient().parseMeta(parsed, fallbackKind: "series"))
+        let updated = VideoEpisode(id: "v", title: "Updated", season: 1, episode: 2)
+        let sparse = MediaMeta(id: "show", kind: "series", name: "Show", videos: [updated])
+        let merged = try XCTUnwrap(original.mergedPreservingRicher(with: sparse).videos.first)
+        XCTAssertEqual(merged.title, "Updated")
+        XCTAssertEqual(merged.runtime, "52")
+        XCTAssertEqual(merged.rating, "9.1")
+    }
+
+    func testSavedDetailsSurviveSparseRefreshAndSerialization() throws {
+        let image = try XCTUnwrap(URL(string: "https://example.test/photo.jpg"))
+        let key = EpisodeKey(season: 1, episode: 2)
+        let details = DetailsEnrichment(
+            seasonPosters: [1: image], cast: [CastMember(name: "Ada", character: nil, photo: image)],
+            episodeRatings: [key: "9.1"], episodeRuntimes: [key: "52m"], certification: "TV-14"
+        )
+        let saved = MediaMeta(id: "series", kind: "series", name: "Show", details: details)
+        let sparse = MediaMeta(id: saved.id, kind: saved.kind, name: saved.name, cast: ["Ada"])
+        let merged = saved.mergedPreservingRicher(with: sparse)
+        let decoded = try JSONDecoder().decode(MediaMeta.self, from: JSONEncoder().encode(merged))
+        XCTAssertEqual(decoded.details, details)
+        XCTAssertEqual(decoded.details?.mergedCast(for: decoded).first?.photo, image)
+        let newer = MediaMeta(id: saved.id, kind: saved.kind, name: saved.name,
+                              details: DetailsEnrichment(episodeRatings: [key: "9.3"]))
+        let updated = decoded.mergedPreservingRicher(with: newer)
+        XCTAssertEqual(updated.details?.episodeRatings[key], "9.3")
+        XCTAssertEqual(updated.details?.episodeRuntimes[key], "52m")
+    }
+
     func testResolveImdbIdExtractsValidIdsAndStripsEpisodeSuffix() {
         let directMovie = MediaMeta(id: "tt0137523", kind: "movie", name: "Fight Club")
         XCTAssertEqual(DetailsEnrichmentService.resolveImdbId(for: directMovie), "tt0137523")
@@ -518,7 +550,10 @@ final class DetailsEnrichmentTests: XCTestCase {
             cast: ["Bryan Cranston", "Aaron Paul"]
         )
 
-        let enrichment = await service.enrich(meta: seriesMeta)
+        async let first = service.enrich(meta: seriesMeta)
+        async let second = service.enrich(meta: seriesMeta)
+        let (enrichment, duplicate) = await (first, second)
+        XCTAssertEqual(enrichment, duplicate)
         XCTAssertEqual(enrichment.status, "Ended")
         XCTAssertEqual(enrichment.country, "United States")
         XCTAssertEqual(enrichment.language, "English")

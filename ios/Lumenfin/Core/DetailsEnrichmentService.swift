@@ -5,7 +5,7 @@ public struct EpisodeKey: Hashable, Codable, Sendable {
     public let episode: Int
 }
 
-public struct DetailsEnrichment: Equatable, Sendable {
+public struct DetailsEnrichment: Codable, Hashable, Sendable {
     public var seasonPosters: [Int: URL]
     public var cast: [CastMember]
     public var episodeRatings: [EpisodeKey: String]
@@ -229,11 +229,6 @@ public actor DetailsEnrichmentService {
         case missing
     }
 
-    private enum CachedShow: Sendable {
-        case found(DetailsEnrichment)
-        case missing
-    }
-
     private enum CachedCertification: Sendable {
         case found(String)
         case missing
@@ -254,9 +249,12 @@ public actor DetailsEnrichmentService {
     private let imdbSuggestionBaseURL: URL
     private let tvmazeBaseURL: URL
     private let justWatchGraphQLURL: URL
-    private var tvmazeCache: [String: CachedShow] = [:]
+    private var tvmazeCache: [String: DetailsEnrichment] = [:]
     private var castPhotoCache: [String: CachedPhoto] = [:]
     private var certificationCache: [String: CachedCertification] = [:]
+    private var pendingShows: [String: Task<DetailsEnrichment?, Never>] = [:]
+    private var pendingCertifications: [String: Task<CertificationFetchOutcome, Never>] = [:]
+    private var pending: [String: Task<DetailsEnrichment, Never>] = [:]
     private var enrichmentCache: [String: DetailsEnrichment] = [:]
 
     public init(
@@ -607,15 +605,16 @@ public actor DetailsEnrichmentService {
         guard let normalized = Self.normalizeImdbCandidate(imdbId) else {
             return nil
         }
-        if let cached = tvmazeCache[normalized] {
-            switch cached {
-            case .found(let enrichment):
-                return enrichment
-            case .missing:
-                return nil
-            }
-        }
+        if let cached = tvmazeCache[normalized] { return cached }
 
+        if let task = pendingShows[normalized] { return await task.value }
+        let task = Task { await loadShow(normalized) }
+        pendingShows[normalized] = task
+        defer { pendingShows[normalized] = nil }
+        return await task.value
+    }
+
+    private func loadShow(_ normalized: String) async -> DetailsEnrichment? {
         let lookupURL = Self.tvmazeLookupURL(baseURL: tvmazeBaseURL, imdbId: normalized)
         guard let lookupURL,
               let lookupData = await Self.fetchData(
@@ -633,15 +632,12 @@ public actor DetailsEnrichmentService {
                   maxBytes: Self.tvmazeShowResponseLimit
               )
         else {
-            if !Task.isCancelled {
-                cacheTVMazeResult(.missing, for: normalized)
-            }
             return nil
         }
 
         let parsed = Self.parseTVMazeShow(from: showData)
         if !Task.isCancelled {
-            cacheTVMazeResult(.found(parsed), for: normalized)
+            cacheTVMazeResult(parsed, for: normalized)
         }
         return parsed
     }
@@ -752,6 +748,14 @@ public actor DetailsEnrichmentService {
             return cached
         }
 
+        if let task = pending[cacheKey] { return await task.value }
+        let task = Task { await resolve(meta: meta, includeCertification: includeCertification, cacheKey: cacheKey) }
+        pending[cacheKey] = task
+        defer { pending[cacheKey] = nil }
+        return await task.value
+    }
+
+    private func resolve(meta: MediaMeta, includeCertification: Bool, cacheKey: String) async -> DetailsEnrichment {
         let hasExplicitCertification = !(meta.certification?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         let certQuery: CertificationQuery? = (includeCertification && !hasExplicitCertification)
             ? CertificationQuery.from(meta: meta)
@@ -761,9 +765,12 @@ public actor DetailsEnrichmentService {
 
         var enrichment = DetailsEnrichment.empty
 
+        var showFailed = false
         if meta.isSeries, let imdbId = Self.resolveImdbId(for: meta) {
             if let tvmaze = await fetchTVMazeEnrichment(imdbId: imdbId) {
                 enrichment.merge(tvmaze)
+            } else {
+                showFailed = true
             }
         }
 
@@ -790,7 +797,7 @@ public actor DetailsEnrichmentService {
             }
         }
 
-        if !Task.isCancelled && !certificationFailed {
+        if !Task.isCancelled && !certificationFailed && !showFailed {
             if enrichmentCache.count >= Self.maxShowCacheEntries {
                 enrichmentCache.removeAll(keepingCapacity: true)
             }
@@ -816,11 +823,13 @@ public actor DetailsEnrichmentService {
             }
         }
 
-        let outcome = await Self.fetchCertificationWithURL(
-            session: session,
-            endpoint: justWatchGraphQLURL,
-            query: query
-        )
+        if let task = pendingCertifications[key] { return await task.value }
+        let task = Task {
+            await Self.fetchCertificationWithURL(session: session, endpoint: justWatchGraphQLURL, query: query)
+        }
+        pendingCertifications[key] = task
+        defer { pendingCertifications[key] = nil }
+        let outcome = await task.value
         if case .resolved(let cert) = outcome, !Task.isCancelled {
             if certificationCache.count >= Self.maxCertificationCacheEntries {
                 certificationCache.removeAll(keepingCapacity: true)
@@ -830,7 +839,7 @@ public actor DetailsEnrichmentService {
         return outcome
     }
 
-    private func cacheTVMazeResult(_ result: CachedShow, for imdbId: String) {
+    private func cacheTVMazeResult(_ result: DetailsEnrichment, for imdbId: String) {
         if tvmazeCache.count >= Self.maxShowCacheEntries {
             tvmazeCache.removeAll(keepingCapacity: true)
         }
@@ -863,7 +872,7 @@ public actor DetailsEnrichmentService {
         let certScope = includeCertification && !hasCert
             ? (CertificationQuery.from(meta: meta).map(certificationCacheKey(for:)) ?? "none")
             : "skip"
-        return "\(meta.kind)::\(meta.id)::\(meta.isSeries ? "s" : "m")::\(certScope)::\(missing)"
+        return "\(meta.kind)::\(meta.id)::\(meta.isSeries ? "s" : "m")::\(resolveImdbId(for: meta) ?? "")::\(certScope)::\(missing)"
     }
 
     private static func normalizeImdbCandidate(_ raw: String) -> String? {
@@ -992,7 +1001,7 @@ public actor DetailsEnrichmentService {
         }
     }
 
-    private static func formatRuntimeMinutes(_ minutes: Int) -> String? {
+    static func formatRuntimeMinutes(_ minutes: Int) -> String? {
         guard minutes > 0 else { return nil }
         let hours = minutes / 60
         let mins = minutes % 60

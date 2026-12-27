@@ -104,6 +104,7 @@ public struct VideoEpisode: Codable, Hashable, Identifiable, Sendable {
     public let description: String?
     public let thumbnail: URL?
     public let runtime: String?
+    public let rating: String?
 
     public var shortCode: String {
         if season > 0 || episode > 0 {
@@ -120,7 +121,8 @@ public struct VideoEpisode: Codable, Hashable, Identifiable, Sendable {
         released: String? = nil,
         description: String? = nil,
         thumbnail: URL? = nil,
-        runtime: String? = nil
+        runtime: String? = nil,
+        rating: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -130,6 +132,7 @@ public struct VideoEpisode: Codable, Hashable, Identifiable, Sendable {
         self.description = description
         self.thumbnail = thumbnail
         self.runtime = runtime
+        self.rating = rating
     }
 }
 
@@ -286,6 +289,7 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
     public let certification: String?
     public let country: String?
     public let originalLanguage: String?
+    public var details: DetailsEnrichment?
 
     public var resolvedImdbId: String? {
         imdbId.flatMap(ImdbId.parse) ?? ImdbId.parse(id)
@@ -314,12 +318,28 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
         let resolvedName = incoming.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? name
             : incoming.name
-        let resolvedVideos = (!incoming.videos.isEmpty && incoming.videos.count >= videos.count)
-            ? incoming.videos
-            : videos
+        let resolvedVideos: [VideoEpisode]
+        if videos.isEmpty || incoming.videos.count < videos.count {
+            resolvedVideos = videos.isEmpty ? incoming.videos : videos
+        } else if videos == incoming.videos {
+            resolvedVideos = videos
+        } else {
+            let previous = Dictionary(videos.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            resolvedVideos = incoming.videos.map { episode in
+                guard let old = previous[episode.id], old.season == episode.season,
+                      old.episode == episode.episode else { return episode }
+                return VideoEpisode(
+                    id: episode.id, title: episode.title, season: episode.season, episode: episode.episode,
+                    released: episode.released ?? old.released, description: episode.description ?? old.description,
+                    thumbnail: episode.thumbnail ?? old.thumbnail, runtime: episode.runtime ?? old.runtime,
+                    rating: episode.rating ?? old.rating
+                )
+            }
+        }
         let resolvedGenres = incoming.genres.isEmpty ? genres : incoming.genres
         let resolvedCast = incoming.cast.isEmpty ? cast : incoming.cast
-        let resolvedCastMembers = incoming.castMembers.isEmpty ? castMembers : incoming.castMembers
+        let resolvedCastMembers = incoming.castMembers.isEmpty ? castMembers
+            : DetailsEnrichment(cast: castMembers).mergedCast(for: incoming)
         let resolvedDirectors = incoming.directors.isEmpty ? directors : incoming.directors
         let resolvedWriters = incoming.writers.isEmpty ? writers : incoming.writers
         let resolvedTrailers = incoming.trailers.isEmpty ? trailers : incoming.trailers
@@ -351,7 +371,8 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
             released: mergeOptionalString(released, incoming.released),
             certification: mergeOptionalString(certification, incoming.certification),
             country: mergeOptionalString(country, incoming.country),
-            originalLanguage: mergeOptionalString(originalLanguage, incoming.originalLanguage)
+            originalLanguage: mergeOptionalString(originalLanguage, incoming.originalLanguage),
+            details: incoming.details?.merged(with: details ?? .empty) ?? details
         )
     }
 
@@ -532,7 +553,8 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
         released: String? = nil,
         certification: String? = nil,
         country: String? = nil,
-        originalLanguage: String? = nil
+        originalLanguage: String? = nil,
+        details: DetailsEnrichment? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -561,13 +583,14 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
         self.certification = certification
         self.country = country
         self.originalLanguage = originalLanguage
+        self.details = details
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, kind, name, imdbId, poster, background, logo, posterShape
         case description, year, rating, genres, videos, defaultVideo
         case runtime, cast, castMembers, directors, writers, awards, trailer
-        case trailers, status, released, certification, country, originalLanguage
+        case trailers, status, released, certification, country, originalLanguage, details
     }
 
     public init(from decoder: Decoder) throws {
@@ -598,6 +621,7 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
         self.released = try c.decodeIfPresent(String.self, forKey: .released)
         self.certification = try c.decodeIfPresent(String.self, forKey: .certification)
         self.country = try c.decodeIfPresent(String.self, forKey: .country)
+        self.details = try c.decodeIfPresent(DetailsEnrichment.self, forKey: .details)
         self.originalLanguage = try c.decodeIfPresent(String.self, forKey: .originalLanguage)
     }
 }
