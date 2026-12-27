@@ -144,6 +144,7 @@ impl Session {
 
     fn sync_runtime_from_active_profile(&mut self) {
         addon::invalidate_cache();
+        self.prefetch = Default::default();
         self.sync_generation = self.sync_generation.wrapping_add(1);
         self.calendar_generation = self.calendar_generation.wrapping_add(1);
         self.release_check_generation = self.release_check_generation.wrapping_add(1);
@@ -160,6 +161,10 @@ impl Session {
         self.calendar_fetched_series.clear();
         self.hydrated_cw_meta.clear();
         self.hydrated_watched_meta.clear();
+        self.series_posters_requested.clear();
+        self.series_posters_in_flight.clear();
+        self.certifications_requested.clear();
+        self.certifications_in_flight.clear();
         self.nav_history.clear();
         self.account_security_form = AccountSecurityFormState::default();
         self.sync_server_input = self

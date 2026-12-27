@@ -1,13 +1,14 @@
 use super::model::{
     CustomList, Data, LIST_FAVORITES, LIST_FOLLOWING, LIST_WATCH_LATER, ListMembership,
     ProfilePayload, ReleaseNotificationState, WatchLaterTransition, is_active_list_id,
-    is_builtin_list_id, library_key, list_item_key, resolved_timestamp, stores_meta,
-    upsert_meta_into_map, validate_custom_list_name,
+    is_builtin_list_id, library_key, list_item_key, merge_certification_into_meta,
+    merge_season_posters_into_meta, resolved_timestamp, stores_meta, upsert_meta_into_map,
+    validate_custom_list_name,
 };
 use crate::{addon::Meta, profiles::generate_random_hex_id};
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
 };
 
 fn list_item_key_bounds(list_id: &str) -> (String, String) {
@@ -236,6 +237,25 @@ impl Data {
 
     pub fn saved_meta_mut(&mut self, kind: &str, id: &str) -> Option<&mut Meta> {
         self.saved_metas.get_mut(&library_key(kind, id))
+    }
+
+    pub fn merge_saved_season_posters(
+        &mut self,
+        kind: &str,
+        id: &str,
+        season_posters: &BTreeMap<u32, String>,
+    ) -> bool {
+        let Some(meta) = self.saved_meta_mut(kind, id) else {
+            return false;
+        };
+        merge_season_posters_into_meta(meta, season_posters)
+    }
+
+    pub fn merge_saved_certification(&mut self, kind: &str, id: &str, cert: &str) -> bool {
+        let Some(meta) = self.saved_meta_mut(kind, id) else {
+            return false;
+        };
+        merge_certification_into_meta(meta, cert)
     }
 
     pub fn upsert_saved_meta(&mut self, meta: Meta) {

@@ -1,4 +1,7 @@
-use super::{DetailsEnrichment, enrichment_client, image_url, normalize_person_name, trimmed_text};
+use super::{
+    DetailsEnrichment, cache_insert_bounded, enrichment_client, image_url, normalize_person_name,
+    trimmed_text,
+};
 use crate::{
     addon::{CastMember, Meta},
     http::{get_json, parallel_map_bounded},
@@ -17,6 +20,7 @@ const DEFAULT_TVMAZE_BASE: &str = "https://api.tvmaze.com";
 const MAX_CAST_PHOTO_LOOKUPS: usize = 16;
 const MAX_CAST_PHOTO_WORKERS: usize = 4;
 const MAX_CAST_PHOTO_CACHE_ENTRIES: usize = 1024;
+const MAX_TVMAZE_ENRICHMENT_CACHE_ENTRIES: usize = 128;
 const CAST_PHOTO_RESPONSE_LIMIT: u64 = 1024 * 1024;
 
 pub(crate) struct CastPhotoBases<'a> {
@@ -27,6 +31,34 @@ pub(crate) struct CastPhotoBases<'a> {
 fn cast_photo_cache() -> &'static Mutex<HashMap<String, String>> {
     static CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn tvmaze_enrichment_cache() -> &'static Mutex<HashMap<String, DetailsEnrichment>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, DetailsEnrichment>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cache_tvmaze_enrichment(imdb_id: &ImdbId, enrichment: &DetailsEnrichment) {
+    if let Ok(mut cache) = tvmaze_enrichment_cache().lock() {
+        cache_insert_bounded(
+            &mut cache,
+            MAX_TVMAZE_ENRICHMENT_CACHE_ENTRIES,
+            imdb_id.as_str().to_owned(),
+            enrichment.clone(),
+        );
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn cache_tvmaze_enrichment_for_test(
+    imdb_id: &str,
+    enrichment: &DetailsEnrichment,
+) -> bool {
+    let Some(normalized) = ImdbId::parse(imdb_id) else {
+        return false;
+    };
+    cache_tvmaze_enrichment(&normalized, enrichment);
+    true
 }
 
 fn resized_imdb_photo_url(raw: &str) -> Option<String> {
@@ -301,14 +333,18 @@ pub fn fetch_cast_photos(names: &[String]) -> Vec<CastMember> {
     resolve_cast(names, cached_cast_photos)
 }
 
-fn cached_cast_photos(names: &[String]) -> Vec<Option<String>> {
-    let mut photos: Vec<Option<String>> = match cast_photo_cache().lock() {
+pub(crate) fn known_cast_photos(names: &[String]) -> Vec<Option<String>> {
+    match cast_photo_cache().lock() {
         Ok(cache) => names
             .iter()
             .map(|name| cache.get(&normalize_person_name(name)).cloned())
             .collect(),
         Err(_) => vec![None; names.len()],
-    };
+    }
+}
+
+fn cached_cast_photos(names: &[String]) -> Vec<Option<String>> {
+    let mut photos = known_cast_photos(names);
     let (missing, missing_names): (Vec<usize>, Vec<String>) = names
         .iter()
         .enumerate()
@@ -348,8 +384,20 @@ fn cached_cast_photos(names: &[String]) -> Vec<Option<String>> {
     photos
 }
 
+pub fn cached_tvmaze_enrichment(imdb_id: &str) -> Option<DetailsEnrichment> {
+    let normalized = ImdbId::parse(imdb_id)?;
+    tvmaze_enrichment_cache()
+        .lock()
+        .ok()?
+        .get(normalized.as_str())
+        .cloned()
+}
+
 pub fn fetch_tvmaze_enrichment(imdb_id: &str) -> Option<DetailsEnrichment> {
     let normalized = ImdbId::parse(imdb_id)?;
+    if let Some(cached) = cached_tvmaze_enrichment(imdb_id) {
+        return Some(cached);
+    }
     let client = enrichment_client()?;
     let lookup_url = Url::parse(&format!(
         "{DEFAULT_TVMAZE_BASE}/lookup/shows?imdb={normalized}"
@@ -362,5 +410,7 @@ pub fn fetch_tvmaze_enrichment(imdb_id: &str) -> Option<DetailsEnrichment> {
     ))
     .ok()?;
     let show_json = get_json(client, &show_url, 8 * 1024 * 1024)?;
-    Some(parse_tvmaze_show(&show_json))
+    let enrichment = parse_tvmaze_show(&show_json);
+    cache_tvmaze_enrichment(&normalized, &enrichment);
+    Some(enrichment)
 }

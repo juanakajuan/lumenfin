@@ -723,6 +723,14 @@ pub enum Message {
     Shelf(u64, usize, Result<Vec<Meta>, String>),
     Details(u64, Result<Box<Meta>, String>),
     DetailsEnriched(u64, String, Option<details_enrichment::DetailsEnrichment>),
+    SeriesPostersPrefetched(
+        String,
+        String,
+        Option<details_enrichment::DetailsEnrichment>,
+    ),
+    CertificationPrefetched(String, String, Option<String>),
+    PreviewMeta(u64, Option<Box<Meta>>),
+    PreviewCast(std::sync::Weak<()>, String, Vec<addon::CastMember>),
     CastPhotosEnriched(u64, String, Vec<addon::CastMember>),
     CertificationEnriched(u64, String, Option<String>),
     PlayingMeta(u64, Result<Box<Meta>, String>),
@@ -733,7 +741,7 @@ pub enum Message {
     SkipSegments(u64, Vec<skip_segments::SkipSegment>),
     DiscordStatus(discord::Status),
     Mpris(mpris::MprisCommand),
-    Art(ArtKey, u64, ArtFetchResult),
+    Art(ArtKey, u64, bool, ArtFetchResult),
     SpotlightBackdrop(String, u32, Option<Arc<ui::spotlight::PreparedBackdrop>>),
     SaveError(String),
 }
@@ -778,6 +786,8 @@ pub(super) fn classify_message_for_notify(msg: &Message) -> PlaybackMsgNotifyKin
         Message::SyncPushed(..)
         | Message::DiscordStatus(_)
         | Message::Art(..)
+        | Message::SeriesPostersPrefetched(..)
+        | Message::CertificationPrefetched(..)
         | Message::HistoryMeta(..) => PlaybackMsgNotifyKind::BackgroundQuiet,
         _ => PlaybackMsgNotifyKind::AlwaysNotify,
     }

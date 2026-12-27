@@ -497,6 +497,7 @@ impl Session {
                 };
                 panel = panel.child(
                     item(i)
+                        .on_hover(Self::details_hover(m, None, cx))
                         .h(sp(60.))
                         .child(poster)
                         .child(

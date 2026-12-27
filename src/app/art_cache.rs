@@ -615,6 +615,7 @@ pub(crate) struct ArtRequest {
     pub key: ArtKey,
     pub host: String,
     pub generation: u64,
+    pub persistent: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -669,6 +670,14 @@ impl ArtQueue {
     }
 
     pub fn enqueue(&self, key: ArtKey, generation: u64) -> bool {
+        self.enqueue_request(key, generation, false)
+    }
+
+    pub fn enqueue_prefetch(&self, key: ArtKey, generation: u64) -> bool {
+        self.enqueue_request(key, generation, true)
+    }
+
+    fn enqueue_request(&self, key: ArtKey, generation: u64, persistent: bool) -> bool {
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
@@ -676,18 +685,42 @@ impl ArtQueue {
             return false;
         }
         if state.queued_keys.contains(&key) {
+            if !persistent
+                && let Some(pos) = state.pending.iter().position(|r| r.key == key)
+                && let Some(mut request) = state.pending.remove(pos)
+            {
+                request.generation = generation;
+                request.persistent = false;
+                state.pending.push_front(request);
+            }
             return true;
         }
-        if state.pending.len() >= self.capacity {
+        let limit = if persistent {
+            self.capacity - self.capacity / 4
+        } else {
+            self.capacity
+        };
+        if state.pending.len() >= limit {
             return false;
         }
         let host = art_host_key(&key.url);
         state.queued_keys.insert(key.clone());
-        state.pending.push_back(ArtRequest {
+        let request = ArtRequest {
             key,
             host,
             generation,
-        });
+            persistent,
+        };
+        if persistent {
+            state.pending.push_back(request);
+        } else {
+            let pos = state
+                .pending
+                .iter()
+                .position(|r| r.persistent)
+                .unwrap_or(state.pending.len());
+            state.pending.insert(pos, request);
+        }
         self.condvar.notify_one();
         true
     }
@@ -700,7 +733,9 @@ impl ArtQueue {
             return;
         }
         state.current_generation = generation;
-        state.pending.retain(|req| req.generation == generation);
+        state
+            .pending
+            .retain(|req| req.persistent || req.generation == generation);
         state.queued_keys = state.pending.iter().map(|req| req.key.clone()).collect();
         self.condvar.notify_all();
     }
@@ -741,9 +776,6 @@ impl ArtQueue {
     }
 
     fn try_pop_locked(state: &mut ArtQueueState) -> Option<ArtRequest> {
-        let current_gen = state.current_generation;
-        state.pending.retain(|req| req.generation == current_gen);
-        state.queued_keys.retain(|key| state.pending.iter().any(|req| &req.key == key));
         let pos = state.pending.iter().position(|req| {
             let active = state
                 .in_flight_by_host
@@ -1051,7 +1083,7 @@ pub(super) fn spawn_art_workers(
         let disk_cache = Arc::clone(&disk_cache);
         thread::spawn(move || {
             while let Some(req) = queue.pop_blocking() {
-                if req.generation != queue.current_generation() {
+                if !req.persistent && req.generation != queue.current_generation() {
                     queue.cancel_in_flight(&req.host);
                     continue;
                 }
@@ -1064,7 +1096,12 @@ pub(super) fn spawn_art_workers(
                 let (result, healthy) = fetch_art(client, &decode_pool, &disk_cache, &req.key);
                 queue.finish_request(&req.host, healthy);
                 if sender
-                    .send_blocking(Message::Art(req.key, req.generation, result))
+                    .send_blocking(Message::Art(
+                        req.key,
+                        req.generation,
+                        req.persistent,
+                        result,
+                    ))
                     .is_err()
                 {
                     queue.close();
@@ -1179,6 +1216,26 @@ impl Session {
         }
         let key = ArtKey::new(url, bucket);
         if self.art_queue.enqueue(key.clone(), self.generation) {
+            self.art
+                .mark_pending(key, self.generation, &mut self.stale_frames);
+        }
+    }
+
+    pub fn request_art_prefetch_in(&mut self, url: &str, bucket: ArtBucket) {
+        if url.is_empty() {
+            return;
+        }
+        if self.art_queue.current_generation() != self.generation {
+            self.sync_art_generation();
+        }
+        if !self.art.needs_fetch(url, bucket, self.generation) {
+            return;
+        }
+        let key = ArtKey::new(url, bucket);
+        if self
+            .art_queue
+            .enqueue_prefetch(key.clone(), self.generation)
+        {
             self.art
                 .mark_pending(key, self.generation, &mut self.stale_frames);
         }

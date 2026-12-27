@@ -1,7 +1,8 @@
 use super::{
-    ActiveInput, CINEMA, CardContextMenu, CardContextMenuTarget, ContinueWatchingDismissScope,
-    ContinueWatchingTarget, Dropdown, Message, Modal, NavButtonAction, Page, Screen, SearchAction,
-    Session, Shelf, classify_search_input, resolve_nav_button_action,
+    ActiveInput, ArtBucket, CINEMA, CardContextMenu, CardContextMenuTarget,
+    ContinueWatchingDismissScope, ContinueWatchingTarget, Dropdown, Message, Modal,
+    NavButtonAction, Page, Screen, SearchAction, Session, Shelf, classify_search_input,
+    resolve_nav_button_action,
 };
 use crate::{
     addon::{self, Addon, Catalog, Meta, MetaRequest, Stream},
@@ -17,6 +18,11 @@ use std::{
 };
 
 const MAX_META_HYDRATION_WORKERS: usize = 4;
+const MAX_SERIES_POSTER_ART_PREFETCH: usize = 160;
+const MAX_SERIES_TVMAZE_PREFETCH: usize = 24;
+const MAX_SERIES_TVMAZE_PREFETCH_WORKERS: usize = 4;
+const MAX_CERTIFICATION_PREFETCH: usize = 48;
+const MAX_CERTIFICATION_PREFETCH_WORKERS: usize = 4;
 
 pub(crate) fn should_hydrate_playing_meta(meta: &Meta, video_id: &str) -> bool {
     meta.local.is_none()
@@ -540,6 +546,135 @@ impl Session {
             }
             _ => {}
         }
+        self.prefetch_saved_metadata();
+    }
+
+    pub(super) fn prefetch_saved_metadata(&mut self) {
+        self.prefetch_library_media();
+        let mut poster_urls = Vec::new();
+        let mut pending = Vec::new();
+        let mut other_pending = Vec::new();
+        let mut listed_certs = Vec::new();
+        let mut other_certs = Vec::new();
+        let remaining_tvmaze =
+            MAX_SERIES_TVMAZE_PREFETCH.saturating_sub(self.series_posters_requested.len());
+        let remaining_certs =
+            MAX_CERTIFICATION_PREFETCH.saturating_sub(self.certifications_requested.len());
+        for meta in self.data.saved_metas.values() {
+            let in_library = !self.data.lists_containing(&meta.kind, &meta.id).is_empty();
+            if meta.local.is_none()
+                && !meta
+                    .certification
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|cert| !cert.is_empty())
+            {
+                let key = (meta.kind.clone(), meta.id.clone());
+                if !self.certifications_requested.contains(&key)
+                    && !self.certifications_in_flight.contains(&key)
+                    && self.has_remote_meta_addon(meta)
+                    && let Some(query) = details_enrichment::CertificationQuery::from_meta(meta)
+                {
+                    if in_library {
+                        listed_certs.push((meta.kind.clone(), meta.id.clone(), query));
+                    } else {
+                        other_certs.push((meta.kind.clone(), meta.id.clone(), query));
+                    }
+                }
+            }
+            if !meta.is_episodic() {
+                continue;
+            }
+            if !meta.season_posters.is_empty() {
+                for url in meta.season_posters.values() {
+                    if !url.trim().is_empty()
+                        && self
+                            .art
+                            .needs_fetch(url, ArtBucket::Poster, self.generation)
+                        && poster_urls.len() < MAX_SERIES_POSTER_ART_PREFETCH
+                    {
+                        poster_urls.push(url.clone());
+                    }
+                }
+            }
+            let key = (meta.kind.clone(), meta.id.clone());
+            if self.series_posters_requested.contains(&key)
+                || self.series_posters_in_flight.contains(&key)
+                || !self.has_remote_meta_addon(meta)
+            {
+                continue;
+            }
+            let Some(imdb_id) = details_enrichment::resolve_imdb_id(meta) else {
+                continue;
+            };
+            if in_library {
+                pending.push((meta.kind.clone(), meta.id.clone(), imdb_id));
+            } else {
+                other_pending.push((meta.kind.clone(), meta.id.clone(), imdb_id));
+            }
+        }
+        pending.extend(other_pending);
+        pending.truncate(remaining_tvmaze);
+        for url in poster_urls {
+            self.request_art_prefetch_in(&url, ArtBucket::Poster);
+        }
+        if !pending.is_empty() {
+            for (kind, id, _) in &pending {
+                let key = (kind.clone(), id.clone());
+                self.series_posters_requested.insert(key.clone());
+                self.series_posters_in_flight.insert(key);
+            }
+            let tx = self.tx.clone();
+            let chunk_size = pending
+                .len()
+                .div_ceil(MAX_SERIES_TVMAZE_PREFETCH_WORKERS)
+                .max(1);
+            for batch in pending.chunks(chunk_size) {
+                let batch = batch.to_vec();
+                let tx = tx.clone();
+                thread::spawn(move || {
+                    for (kind, id, imdb_id) in batch {
+                        let enrichment = details_enrichment::fetch_tvmaze_enrichment(&imdb_id);
+                        if tx
+                            .send_blocking(Message::SeriesPostersPrefetched(kind, id, enrichment))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+            }
+        }
+        listed_certs.extend(other_certs);
+        listed_certs.truncate(remaining_certs);
+        if listed_certs.is_empty() {
+            return;
+        }
+        for (kind, id, _) in &listed_certs {
+            let key = (kind.clone(), id.clone());
+            self.certifications_requested.insert(key.clone());
+            self.certifications_in_flight.insert(key);
+        }
+        let tx = self.tx.clone();
+        let chunk_size = listed_certs
+            .len()
+            .div_ceil(MAX_CERTIFICATION_PREFETCH_WORKERS)
+            .max(1);
+        for batch in listed_certs.chunks(chunk_size) {
+            let batch = batch.to_vec();
+            let tx = tx.clone();
+            thread::spawn(move || {
+                for (kind, id, query) in batch {
+                    let cert = details_enrichment::fetch_certification(&query);
+                    if tx
+                        .send_blocking(Message::CertificationPrefetched(kind, id, cert))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        }
     }
 
     pub fn navigate_root(&mut self, page: Page) {
@@ -650,7 +785,7 @@ impl Session {
         self.task(move || Message::Shelf(g, index, addon.catalog(&catalog, &query, &genre, skip)));
     }
 
-    fn has_remote_meta_addon(&self, meta: &Meta) -> bool {
+    pub(super) fn has_remote_meta_addon(&self, meta: &Meta) -> bool {
         let supports = |kind: &str, id: &str| {
             self.data
                 .addons
@@ -680,6 +815,20 @@ impl Session {
                 .details_cast_photos_requested
                 .insert(name.to_ascii_lowercase());
         }
+        let known = details_enrichment::resolve_cast(&names, details_enrichment::known_cast_photos);
+        if !known.is_empty() {
+            let complete = known.iter().all(|member| member.photo.is_some());
+            self.screen
+                .details_enrichment
+                .get_or_insert_default()
+                .merge(details_enrichment::DetailsEnrichment {
+                    cast: known,
+                    ..Default::default()
+                });
+            if complete {
+                return;
+            }
+        }
         let g = self.generation;
         let meta_id = meta.id.clone();
         let tx = self.tx.clone();
@@ -696,20 +845,59 @@ impl Session {
             return;
         }
         let is_series = meta.kind == "series" || !meta.videos.is_empty();
-        if is_series
-            && !self.screen.details_enrichment_requested
-            && let Some(imdb_id) = details_enrichment::resolve_imdb_id(meta)
-        {
-            self.screen.details_enrichment_requested = true;
-            self.screen.details_enrichment_in_flight = true;
-            let g = self.generation;
-            let meta_id = meta.id.clone();
-            let tx = self.tx.clone();
-            thread::spawn(move || {
-                let enrichment = details_enrichment::fetch_tvmaze_enrichment(&imdb_id);
-                let _ = tx.send_blocking(Message::DetailsEnriched(g, meta_id, enrichment));
-            });
-            return;
+        if is_series && !self.screen.details_enrichment_requested {
+            if self
+                .series_posters_in_flight
+                .contains(&(meta.kind.clone(), meta.id.clone()))
+            {
+                self.screen.details_enrichment_requested = true;
+                self.screen.details_enrichment_in_flight = true;
+                return;
+            }
+            if let Some(imdb_id) = details_enrichment::resolve_imdb_id(meta) {
+                if let Some(cached) = details_enrichment::cached_tvmaze_enrichment(&imdb_id) {
+                    self.screen.details_enrichment_requested = true;
+                    self.screen.details_enrichment_in_flight = false;
+                    let posters = cached.season_posters.clone();
+                    if self
+                        .data
+                        .merge_saved_season_posters(&meta.kind, &meta.id, &posters)
+                    {
+                        self.save();
+                    }
+                    for url in posters.values() {
+                        self.request_art_prefetch_in(url, ArtBucket::Poster);
+                    }
+                    if let Some(current_meta) = self
+                        .screen
+                        .title
+                        .clone()
+                        .filter(|m| m.kind == meta.kind && m.id == meta.id)
+                    {
+                        let mut updated = (*current_meta).clone();
+                        if store::merge_season_posters_into_meta(&mut updated, &posters) {
+                            self.screen.title = Some(Arc::new(updated));
+                        }
+                        let current = self.screen.title.clone().unwrap_or(current_meta);
+                        self.screen
+                            .details_enrichment
+                            .get_or_insert_default()
+                            .merge(cached);
+                        self.maybe_fetch_cast_photos(&current);
+                    }
+                    return;
+                }
+                self.screen.details_enrichment_requested = true;
+                self.screen.details_enrichment_in_flight = true;
+                let g = self.generation;
+                let meta_id = meta.id.clone();
+                let tx = self.tx.clone();
+                thread::spawn(move || {
+                    let enrichment = details_enrichment::fetch_tvmaze_enrichment(&imdb_id);
+                    let _ = tx.send_blocking(Message::DetailsEnriched(g, meta_id, enrichment));
+                });
+                return;
+            }
         }
         if !self.screen.details_enrichment_in_flight {
             self.maybe_fetch_cast_photos(meta);
@@ -729,6 +917,13 @@ impl Session {
             .map(str::trim)
             .is_some_and(|s| !s.is_empty())
         {
+            return;
+        }
+        if self
+            .certifications_in_flight
+            .contains(&(meta.kind.clone(), meta.id.clone()))
+        {
+            self.screen.details_certification_requested = true;
             return;
         }
         let Some(query) = details_enrichment::CertificationQuery::from_meta(meta) else {
@@ -759,6 +954,12 @@ impl Session {
     }
 
     pub(super) fn open_details(&mut self, m: Meta, prefetch_video: Option<String>) {
+        let m = self
+            .data
+            .saved_meta(&m.kind, &m.id)
+            .cloned()
+            .or_else(|| self.take_prefetched_meta(&m))
+            .unwrap_or(m);
         self.push(Page::Details);
         let arc = Arc::new(m.clone());
         self.screen.title = Some(arc.clone());
@@ -788,7 +989,7 @@ impl Session {
         }
         self.fetch_details_meta(m.clone());
         if let Some(video_id) = prefetch_video.or_else(|| auto_prefetch_details_video(&m)) {
-            self.fetch_streams(arc, video_id);
+            self.open_streams(arc, video_id);
         }
     }
 
@@ -801,6 +1002,14 @@ impl Session {
     }
 
     pub fn fetch_streams(&mut self, m: Arc<Meta>, video: String) {
+        self.request_streams(m, video, false);
+    }
+
+    pub(crate) fn open_streams(&mut self, m: Arc<Meta>, video: String) {
+        self.request_streams(m, video, true);
+    }
+
+    fn request_streams(&mut self, m: Arc<Meta>, video: String, show_cached: bool) {
         self.streams_generation += 1;
         self.screen.title = Some(m.clone());
         self.screen.video = video.clone();
@@ -833,17 +1042,25 @@ impl Session {
             return;
         }
         let g = self.streams_generation;
+        let mut ready = Vec::new();
         for (provider, a) in self.data.addons.iter().enumerate() {
             if a.supports("stream", &m.kind, &video) {
                 self.screen.streams_pending += 1;
-                let (a, kind, id) = (a.clone(), m.kind.clone(), video.clone());
-                self.task(move || Message::Sources(g, provider, a.streams(&kind, &id)));
+                if show_cached && let Some(streams) = a.cached_streams(&m.kind, &video) {
+                    ready.push(Message::Sources(g, provider, Ok(streams)));
+                } else {
+                    let (a, kind, id) = (a.clone(), m.kind.clone(), video.clone());
+                    self.task(move || Message::Sources(g, provider, a.streams(&kind, &id)));
+                }
             }
             if a.supports("subtitles", &m.kind, &video) {
                 self.screen.waiting_subs += 1;
                 let (a, kind, id) = (a.clone(), m.kind.clone(), video.clone());
                 self.task(move || Message::Subs(g, id.clone(), a.subtitles(&kind, &id)));
             }
+        }
+        for message in ready {
+            self.receive(message);
         }
     }
 

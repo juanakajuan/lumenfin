@@ -678,3 +678,76 @@ fn delete_custom_list_prunes_only_truly_orphaned_saved_metas() {
     assert!(data.saved_meta("movie", "tt_rated").is_some());
     assert!(data.saved_meta("movie", "tt_notified").is_some());
 }
+
+#[test]
+fn merge_saved_certification_updates_existing_meta_and_reports_changes() {
+    let mut data = Data::default();
+    assert!(!data.merge_saved_certification("series", "tt0108778", "TV-MA"));
+
+    data.upsert_saved_meta(Meta {
+        id: "tt0108778".into(),
+        kind: "series".into(),
+        name: "Friends".into(),
+        ..Default::default()
+    });
+    assert!(!data.merge_saved_certification("series", "tt0108778", "   "));
+    assert!(data.merge_saved_certification("series", "tt0108778", "  TV-MA  "));
+    assert_eq!(
+        data.saved_meta("series", "tt0108778")
+            .unwrap()
+            .certification
+            .as_deref(),
+        Some("TV-MA")
+    );
+    assert!(!data.merge_saved_certification("series", "tt0108778", "TV-MA"));
+    assert!(data.merge_saved_certification("series", "tt0108778", "TV-14"));
+    assert_eq!(
+        data.saved_meta("series", "tt0108778")
+            .unwrap()
+            .certification
+            .as_deref(),
+        Some("TV-14")
+    );
+}
+
+#[test]
+fn merge_saved_season_posters_updates_existing_meta_and_reports_changes() {
+    use std::collections::BTreeMap;
+
+    let mut data = Data::default();
+    let initial = BTreeMap::from([
+        (1, "https://img.example/s1.jpg".to_owned()),
+        (2, "   ".to_owned()),
+    ]);
+    assert!(!data.merge_saved_season_posters("series", "tt0108778", &initial));
+
+    data.upsert_saved_meta(Meta {
+        id: "tt0108778".into(),
+        kind: "series".into(),
+        name: "Friends".into(),
+        ..Default::default()
+    });
+    assert!(data.merge_saved_season_posters("series", "tt0108778", &initial));
+    let saved = data.saved_meta("series", "tt0108778").unwrap();
+    assert_eq!(
+        saved.season_posters.get(&1).map(String::as_str),
+        Some("https://img.example/s1.jpg")
+    );
+    assert!(!saved.season_posters.contains_key(&2));
+    assert!(!data.merge_saved_season_posters("series", "tt0108778", &initial));
+
+    let updated = BTreeMap::from([
+        (1, "https://img.example/s1-new.jpg".to_owned()),
+        (2, "https://img.example/s2.jpg".to_owned()),
+    ]);
+    assert!(data.merge_saved_season_posters("series", "tt0108778", &updated));
+    let saved = data.saved_meta("series", "tt0108778").unwrap();
+    assert_eq!(
+        saved.season_posters.get(&1).map(String::as_str),
+        Some("https://img.example/s1-new.jpg")
+    );
+    assert_eq!(
+        saved.season_posters.get(&2).map(String::as_str),
+        Some("https://img.example/s2.jpg")
+    );
+}

@@ -789,6 +789,9 @@ impl Session {
 
         let footer_left = components::row()
             .gap(sp(10.))
+            .when_some(ep_rating, |d, rating| {
+                d.child(nuvio_imdb_badge(rating, true))
+            })
             .when_some(runtime, |d, rt| {
                 d.child(
                     div()
@@ -797,9 +800,6 @@ impl Session {
                         .text_color(ca(ON_MEDIA_FG_SOFT))
                         .child(rt.to_owned()),
                 )
-            })
-            .when_some(ep_rating, |d, rating| {
-                d.child(nuvio_imdb_badge(rating, true))
             });
 
         let footer_row = components::row()
@@ -923,9 +923,12 @@ impl Session {
                     cx.notify();
                 }),
             )
+            .when(!upcoming && !is_active, |card| {
+                card.on_hover(Self::details_hover(ctx.meta, Some(&ep.id), cx))
+            })
             .on_click(cx.listener(move |s, _, _, cx| {
                 s.screen.season = ep_season;
-                s.fetch_streams(meta_click.clone(), ep_id_click.clone());
+                s.open_streams(meta_click.clone(), ep_id_click.clone());
                 cx.notify();
             }))
             .tip(format!(

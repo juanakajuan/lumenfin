@@ -209,7 +209,9 @@ impl Session {
             ));
         }
 
-        if self.screen.streams_pending > 0 || self.screen.pending > 0 {
+        if self.screen.sources.is_empty()
+            && (self.screen.streams_pending > 0 || self.screen.pending > 0)
+        {
             header = header.child(
                 div()
                     .w_full()

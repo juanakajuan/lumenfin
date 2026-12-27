@@ -176,26 +176,41 @@ impl Session {
             self.request_art(url);
             self.loaded_art(url).cloned()
         });
-        if let Some(image) = logo_img {
+        let title = div()
+            .max_w(sp(580.))
+            .text_size(sp(42.))
+            .line_height(relative(1.1))
+            .font_weight(FontWeight::EXTRA_BOLD)
+            .text_color(c(ON_MEDIA_FG))
+            .child(meta.name.clone());
+        if meta.logo.is_some() {
+            let content = match logo_img {
+                Some(image) => div()
+                    .w_full()
+                    .max_w(sp(400.))
+                    .flex()
+                    .items_center()
+                    .child(components::contained_logo(image, Some(sp(400.)), sp(104.))),
+                None => title,
+            };
             div()
                 .w_full()
-                .max_w(sp(400.))
+                .h(sp(104.))
                 .flex()
                 .items_center()
-                .child(components::contained_logo(image, Some(sp(400.)), sp(104.)))
+                .child(content)
         } else {
-            div()
-                .max_w(sp(580.))
-                .text_size(sp(42.))
-                .line_height(relative(1.1))
-                .font_weight(FontWeight::EXTRA_BOLD)
-                .text_color(c(ON_MEDIA_FG))
-                .child(meta.name.clone())
+            title
         }
     }
 
     fn render_details_hero_facts(&self, meta: &Meta, seasons: &[u32], is_series: bool) -> Div {
-        let mut facts_row = div().flex().flex_wrap().items_center().gap(sp(14.));
+        let mut facts_row = div()
+            .h(sp(24.))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(sp(14.));
         if let Some(year) = meta.year.as_ref() {
             facts_row = facts_row.child(
                 div()
@@ -224,20 +239,6 @@ impl Session {
                     .child(runtime.clone()),
             );
         }
-        if let Some(cert) = resolved_certification(meta, self.screen.details_enrichment.as_ref()) {
-            facts_row = facts_row.child(
-                div()
-                    .px(sp(7.))
-                    .py(sp(2.))
-                    .rounded(sp(4.))
-                    .border_1()
-                    .border_color(ca(ON_MEDIA_BORDER_MEDIUM))
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ca(ON_MEDIA_FG_SOFT))
-                    .child(cert.to_owned()),
-            );
-        }
         if let Some(rating) = meta.rating.as_deref() {
             facts_row = facts_row.child(nuvio_imdb_badge(rating, false));
         }
@@ -257,6 +258,20 @@ impl Session {
                             .child(format!("{}/5", stars.get())),
                     )
                     .tip("Your rating"),
+            );
+        }
+        if let Some(cert) = resolved_certification(meta, self.screen.details_enrichment.as_ref()) {
+            facts_row = facts_row.child(
+                div()
+                    .px(sp(7.))
+                    .py(sp(2.))
+                    .rounded(sp(4.))
+                    .border_1()
+                    .border_color(ca(ON_MEDIA_BORDER_MEDIUM))
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ca(ON_MEDIA_FG_SOFT))
+                    .child(cert.to_owned()),
             );
         }
         facts_row
@@ -833,6 +848,14 @@ fn render_details_primary_cta(
     let cta_action = cta.action;
     div()
         .id("details-primary-cta")
+        .when_some(
+            match &cta_action {
+                HeroCtaAction::OpenEpisode { video_id, .. }
+                | HeroCtaAction::Resume { video_id } => Some(video_id),
+                _ => None,
+            },
+            |button, id| button.on_hover(Session::details_hover(&meta, Some(id), cx)),
+        )
         .h(sp(50.))
         .min_w(sp(DETAILS_PRIMARY_CTA_MIN_W))
         .px(sp(28.))
@@ -863,7 +886,7 @@ fn render_details_primary_cta(
                 }
                 HeroCtaAction::OpenEpisode { video_id, season } => {
                     s.screen.season = *season;
-                    s.fetch_streams(meta.clone(), video_id.clone());
+                    s.open_streams(meta.clone(), video_id.clone());
                 }
                 HeroCtaAction::PlayMovie { video_id } => {
                     if meta.local.is_none()

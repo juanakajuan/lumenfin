@@ -46,7 +46,14 @@ fn merged_cast(meta: &Meta, enrichment: Option<&DetailsEnrichment>) -> Vec<CastM
     result
 }
 
-fn resolved_trailers(meta: &Meta) -> Vec<TrailerItem> {
+pub(crate) fn trailer_preview(item: &TrailerItem) -> Option<String> {
+    item.url
+        .query_pairs()
+        .find(|(k, _)| k == "v")
+        .map(|(_, id)| format!("https://img.youtube.com/vi/{id}/maxresdefault.jpg"))
+}
+
+pub(crate) fn resolved_trailers(meta: &Meta) -> Vec<TrailerItem> {
     if !meta.trailers.is_empty() {
         return meta.trailers.clone();
     }
@@ -349,11 +356,7 @@ impl Session {
             .py(sp(2.));
         for (idx, item) in filtered.into_iter().enumerate() {
             let group_name = SharedString::from(format!("details-trailer-group-{idx}"));
-            let yt_hd_thumb = item
-                .url
-                .query_pairs()
-                .find(|(k, _)| k == "v")
-                .map(|(_, id)| format!("https://img.youtube.com/vi/{id}/maxresdefault.jpg"));
+            let yt_hd_thumb = trailer_preview(&item);
             let thumb = art_cover_rounded_chain_in(
                 self,
                 &[
