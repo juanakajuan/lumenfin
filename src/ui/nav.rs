@@ -935,6 +935,7 @@ impl Session {
             content = content.child(menu_row(item));
         }
 
+        let menu_handle = self.smooth_scroll.area("profile-menu-dropdown");
         div()
             .id("profile-menu-dropdown")
             .absolute()
@@ -943,6 +944,7 @@ impl Session {
             .w(sp(296.))
             .max_h(max_h)
             .overflow_y_scroll()
+            .track_scroll(&menu_handle)
             .p(sp(10.))
             .rounded(sp(18.))
             .bg(glass_modal_bg())

@@ -106,6 +106,7 @@ impl Session {
         body: Div,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let body_handle = self.smooth_scroll.area("modal-body-scroll");
         div()
             .id("modal-backdrop")
             .absolute()
@@ -183,6 +184,7 @@ impl Session {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
+                            .track_scroll(&body_handle)
                             .pt(sp(20.))
                             .child(body),
                     ),

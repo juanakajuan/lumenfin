@@ -131,11 +131,13 @@ impl Session {
                 .child(pills)
         });
 
+        let scroll_handle = self.smooth_scroll.area("profile-lock-gate-scroll");
         div().size_full().child(
             div()
                 .id("profile-lock-gate-scroll")
                 .size_full()
                 .overflow_y_scroll()
+                .track_scroll(&scroll_handle)
                 .child(
                     div()
                         .min_h_full()
@@ -329,11 +331,13 @@ impl Session {
                 .tip("Open Downloads"),
             );
 
+        let scroll_handle = self.smooth_scroll.area("user-profiles-scroll");
         div().size_full().child(
             div()
                 .id("user-profiles-scroll")
                 .size_full()
                 .overflow_y_scroll()
+                .track_scroll(&scroll_handle)
                 .child(
                     div()
                         .min_h_full()

@@ -275,7 +275,7 @@ impl Session {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&self.screen.page_scroll)
+            .track_scroll(self.smooth_scroll.tracked(&self.screen.page_scroll))
             .pt(sp(8.));
 
         let entry_indices: Vec<usize> = self
@@ -461,7 +461,7 @@ impl Session {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&self.screen.page_scroll)
+            .track_scroll(self.smooth_scroll.tracked(&self.screen.page_scroll))
             .pt(sp(8.));
 
         if items.is_empty() {
@@ -722,10 +722,12 @@ impl Session {
             .tip("Filter by content type"),
         );
         if type_open {
+            let type_handle = self.smooth_scroll.area("library-type-list");
             let mut list = div()
                 .id("library-type-list")
                 .max_h(sp(284.))
                 .overflow_y_scroll()
+                .track_scroll(&type_handle)
                 .flex()
                 .flex_col()
                 .gap(sp(2.))

@@ -231,6 +231,9 @@ impl Session {
     }
 
     fn popup_shell(&self, width: f32) -> Stateful<Div> {
+        let popup_handle = self
+            .smooth_scroll
+            .area(format!("player-popup-{:?}", self.player_menu));
         div()
             .id("player-popup")
             .absolute()
@@ -240,6 +243,7 @@ impl Session {
             .max_w(relative(0.92))
             .max_h(relative(0.72))
             .overflow_y_scroll()
+            .track_scroll(&popup_handle)
             .p(sp(14.))
             .rounded(sp(16.))
             .bg(glass_modal_bg())
@@ -273,10 +277,12 @@ impl Session {
                 .tip("Cycle to next audio track"),
             )
         } else {
+            let audio_handle = self.smooth_scroll.area("audio-track-list");
             let mut list = div()
                 .id("audio-track-list")
                 .max_h(sp(260.))
                 .overflow_y_scroll()
+                .track_scroll(&audio_handle)
                 .flex()
                 .flex_col()
                 .gap(sp(4.));
@@ -361,10 +367,12 @@ impl Session {
             .collect();
         let any_selected = sub_tracks.iter().any(|t| t.selected);
 
+        let sub_handle = self.smooth_scroll.area("sub-track-list");
         let mut list = div()
             .id("sub-track-list")
             .max_h(sp(260.))
             .overflow_y_scroll()
+            .track_scroll(&sub_handle)
             .flex()
             .flex_col()
             .gap(sp(4.))
@@ -659,10 +667,12 @@ impl Session {
     }
 
     fn render_cast_popup(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let cast_handle = self.smooth_scroll.area("cast-device-list");
         let mut list = div()
             .id("cast-device-list")
             .max_h(sp(240.))
             .overflow_y_scroll()
+            .track_scroll(&cast_handle)
             .flex()
             .flex_col()
             .gap(sp(4.));

@@ -398,12 +398,14 @@ impl Session {
             );
         }
 
+        let sidebar_handle = self.smooth_scroll.area("settings-sidebar");
         let sidebar = div()
             .id("settings-sidebar")
             .w(sp(268.))
             .flex_shrink_0()
             .h_full()
             .overflow_y_scroll()
+            .track_scroll(&sidebar_handle)
             .child(sidebar_inner);
 
         let content = if !search_trimmed.is_empty() {
@@ -427,12 +429,19 @@ impl Session {
             section as usize
         };
 
+        let pane_key = if search_trimmed.is_empty() {
+            format!("settings-pane-{pane_id}")
+        } else {
+            "settings-pane-search".to_owned()
+        };
+        let pane_handle = self.smooth_scroll.area(pane_key);
         let pane = div()
             .id(("settings-pane", pane_id))
             .flex_1()
             .min_w_0()
             .h_full()
             .overflow_y_scroll()
+            .track_scroll(&pane_handle)
             .pr(sp(16.))
             .child(
                 div()
