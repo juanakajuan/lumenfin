@@ -239,6 +239,13 @@ fn subtitle_background_selection_and_opacity_follow_ios_defaults() {
         SubtitleBackgroundColor::SolidBlack
     );
 
+    prefs.set_subtitle_background_color(SubtitleBackgroundColor::SolidBlack);
+    prefs.set_subtitle_background_color(SubtitleBackgroundColor::TranslucentBlack);
+    assert_eq!(
+        prefs.subtitle_background_color(),
+        SubtitleBackgroundColor::TranslucentBlack
+    );
+
     prefs.set_subtitle_background_opacity_pct(0);
     assert_eq!(prefs.sub_bg_color, "#00000000");
     prefs.set_subtitle_background_opacity_pct(40);

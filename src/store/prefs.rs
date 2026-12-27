@@ -702,8 +702,8 @@ impl PlayerPrefs {
             SubtitleBackgroundColor::SolidBlack => SUB_BG_OPACITY_MAX,
             SubtitleBackgroundColor::TranslucentBlack | SubtitleBackgroundColor::Charcoal => {
                 let current = self.subtitle_background_opacity_pct();
-                if self.has_subtitle_background() {
-                    current.min(SUB_BG_OPACITY_MAX)
+                if self.has_subtitle_background() && current < SUB_BG_OPACITY_MAX {
+                    current
                 } else {
                     color.default_opacity_pct()
                 }
