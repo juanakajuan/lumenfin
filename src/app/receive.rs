@@ -1,12 +1,13 @@
 use super::{
-    AccountSecurityFormState, ActiveInput, Message, Page, PendingEngineAction,
+    AccountSecurityFormState, ActiveInput, ArtBucket, Message, Page, PendingEngineAction,
     PlaybackMsgNotifyKind, PlayerMenu, ReceiveNotifyCheck, Session, apply_sync_pull,
     apply_sync_push_ack, enrich_stored_meta, enrich_stored_metas_batch, handle_sync_push,
     pull_requires_save, should_notify_for_receive,
 };
 use crate::{
     addon::{self, Meta},
-    calendar, details_enrichment, discord, downloads, engine, player, release_notifications, sync,
+    calendar, details_enrichment, discord, downloads, engine, player, release_notifications, store,
+    sync,
 };
 use std::{sync::Arc, thread};
 
@@ -75,6 +76,10 @@ impl Session {
             | Message::Shelf(..)
             | Message::Details(..)
             | Message::DetailsEnriched(..)
+            | Message::SeriesPostersPrefetched(..)
+            | Message::CertificationPrefetched(..)
+            | Message::PreviewMeta(..)
+            | Message::PreviewCast(..)
             | Message::CastPhotosEnriched(..)
             | Message::CertificationEnriched(..)
             | Message::PlayingMeta(..)
@@ -619,8 +624,8 @@ impl Session {
                     Err(e) => self.show_toast(e),
                 }
             }
-            Message::Art(key, generation, result) => {
-                if generation == self.generation {
+            Message::Art(key, generation, persistent, result) => {
+                if persistent || generation == self.generation {
                     self.art.insert_result(key, result, &mut self.stale_frames);
                 }
             }
@@ -649,7 +654,14 @@ impl Session {
                 self.screen.pending = 0;
                 match result {
                     Ok(m) => {
-                        let m = *m;
+                        let mut m = *m;
+                        if let Some(saved) = self.data.saved_meta(&m.kind, &m.id) {
+                            super::prefetch::fill_movie_photos(&mut m, &saved.cast_members);
+                            store::merge_season_posters_into_meta(&mut m, &saved.season_posters);
+                            if let Some(cert) = saved.certification.as_deref() {
+                                store::merge_certification_into_meta(&mut m, cert);
+                            }
+                        }
                         let last = self
                             .data
                             .history
@@ -707,15 +719,126 @@ impl Session {
                 {
                     self.screen.details_enrichment_in_flight = false;
                     if let Some(incoming) = enrichment {
+                        let posters = incoming.season_posters.clone();
+                        if self.data.merge_saved_season_posters(
+                            &current_meta.kind,
+                            &current_meta.id,
+                            &posters,
+                        ) {
+                            self.save();
+                        }
+                        for url in posters.values() {
+                            self.request_art_prefetch_in(url, ArtBucket::Poster);
+                        }
+                        let mut updated = (*current_meta).clone();
+                        if store::merge_season_posters_into_meta(&mut updated, &posters) {
+                            self.screen.title = Some(Arc::new(updated));
+                        }
+                        let current_meta = self.screen.title.clone().unwrap_or(current_meta);
                         self.screen
                             .details_enrichment
                             .get_or_insert_default()
                             .merge(incoming);
+                        self.maybe_fetch_cast_photos(&current_meta);
+                    } else {
+                        self.maybe_fetch_cast_photos(&current_meta);
                     }
-                    self.maybe_fetch_cast_photos(&current_meta);
                 }
             }
+            Message::SeriesPostersPrefetched(kind, id, enrichment) => {
+                let key = (kind, id);
+                if !self.series_posters_in_flight.remove(&key) {
+                    return;
+                }
+                let title_matches = self.screen.page == Page::Details
+                    && self.screen.title.as_ref().is_some_and(|m| {
+                        m.kind.as_str() == key.0.as_str() && m.id.as_str() == key.1.as_str()
+                    });
+                match enrichment {
+                    Some(incoming) => {
+                        self.warm_cast_art(&incoming.cast);
+                        let posters = incoming.season_posters.clone();
+                        if self
+                            .data
+                            .merge_saved_season_posters(&key.0, &key.1, &posters)
+                        {
+                            self.save();
+                        }
+                        for url in posters.values() {
+                            self.request_art_prefetch_in(url, ArtBucket::Poster);
+                        }
+                        if title_matches && let Some(current_meta) = self.screen.title.clone() {
+                            let mut updated = (*current_meta).clone();
+                            if store::merge_season_posters_into_meta(&mut updated, &posters) {
+                                self.screen.title = Some(Arc::new(updated));
+                            }
+                            self.screen
+                                .details_enrichment
+                                .get_or_insert_default()
+                                .merge(incoming);
+                            self.screen.details_enrichment_in_flight = false;
+                            if let Some(current_meta) = self.screen.title.clone() {
+                                self.maybe_fetch_cast_photos(&current_meta);
+                            }
+                        }
+                    }
+                    None if title_matches => {
+                        self.screen.details_enrichment_in_flight = false;
+                        if let Some(current_meta) = self.screen.title.clone() {
+                            self.maybe_fetch_cast_photos(&current_meta);
+                        }
+                    }
+                    None => {}
+                }
+            }
+            Message::CertificationPrefetched(kind, id, certification) => {
+                let key = (kind, id);
+                if !self.certifications_in_flight.remove(&key) {
+                    return;
+                }
+                let Some(cert) = certification
+                    .map(|c| c.trim().to_owned())
+                    .filter(|c| !c.is_empty())
+                else {
+                    return;
+                };
+                if self.data.merge_saved_certification(&key.0, &key.1, &cert) {
+                    self.save();
+                }
+                let title_matches = self.screen.page == Page::Details
+                    && self.screen.title.as_ref().is_some_and(|m| {
+                        m.kind.as_str() == key.0.as_str() && m.id.as_str() == key.1.as_str()
+                    });
+                if title_matches && let Some(current_meta) = self.screen.title.clone() {
+                    let mut updated = (*current_meta).clone();
+                    if store::merge_certification_into_meta(&mut updated, &cert) {
+                        self.screen.title = Some(Arc::new(updated));
+                    }
+                    self.screen
+                        .details_enrichment
+                        .get_or_insert_default()
+                        .merge(details_enrichment::DetailsEnrichment {
+                            certification: Some(cert),
+                            ..Default::default()
+                        });
+                }
+            }
+            Message::PreviewMeta(g, Some(meta)) if g == self.generation => {
+                self.receive_preview(meta)
+            }
+            Message::PreviewCast(scope, id, cast) if scope.upgrade().is_some() => {
+                self.warm_cast_art(&cast);
+                self.remember_movie_photos(&id, &cast);
+            }
             Message::CastPhotosEnriched(g, meta_id, members) if g == self.generation => {
+                if self
+                    .screen
+                    .title
+                    .as_ref()
+                    .is_some_and(|m| m.kind == "movie" && m.id == meta_id)
+                {
+                    self.remember_movie_photos(&meta_id, &members);
+                }
                 if self.screen.title.as_ref().is_some_and(|m| m.id == meta_id)
                     && !members.is_empty()
                 {
@@ -729,17 +852,38 @@ impl Session {
                 }
             }
             Message::CertificationEnriched(g, meta_id, certification) if g == self.generation => {
-                if self.screen.title.as_ref().is_some_and(|m| m.id == meta_id)
-                    && let Some(cert) = certification
+                let Some(cert) = certification
+                    .map(|c| c.trim().to_owned())
+                    .filter(|c| !c.is_empty())
+                else {
+                    return;
+                };
+                let Some(current_meta) = self
+                    .screen
+                    .title
+                    .as_ref()
+                    .filter(|m| m.id == meta_id)
+                    .cloned()
+                else {
+                    return;
+                };
+                if self
+                    .data
+                    .merge_saved_certification(&current_meta.kind, &current_meta.id, &cert)
                 {
-                    self.screen
-                        .details_enrichment
-                        .get_or_insert_default()
-                        .merge(details_enrichment::DetailsEnrichment {
-                            certification: Some(cert),
-                            ..Default::default()
-                        });
+                    self.save();
                 }
+                let mut updated = (*current_meta).clone();
+                if store::merge_certification_into_meta(&mut updated, &cert) {
+                    self.screen.title = Some(Arc::new(updated));
+                }
+                self.screen
+                    .details_enrichment
+                    .get_or_insert_default()
+                    .merge(details_enrichment::DetailsEnrichment {
+                        certification: Some(cert),
+                        ..Default::default()
+                    });
             }
             Message::PlayingMeta(g, result) if g == self.playback_generation => {
                 if let Ok(loaded) = result

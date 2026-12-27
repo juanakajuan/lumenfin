@@ -2,6 +2,7 @@ mod justwatch;
 #[cfg(test)]
 mod tests;
 mod tvmaze;
+pub(crate) use tvmaze::{known_cast_photos, resolve_cast};
 
 #[cfg(test)]
 pub(crate) use justwatch::fetch_certification_with_url;
@@ -9,8 +10,10 @@ pub(crate) use justwatch::fetch_certification_with_url;
 pub use justwatch::parse_justwatch_certification;
 pub use justwatch::{CertificationQuery, fetch_certification};
 #[cfg(test)]
-pub(crate) use tvmaze::{CastPhotoBases, lookup_cast_photos, resolve_cast};
-pub use tvmaze::{fetch_cast_photos, fetch_tvmaze_enrichment, missing_cast_photo_names};
+pub(crate) use tvmaze::{CastPhotoBases, cache_tvmaze_enrichment_for_test, lookup_cast_photos};
+pub use tvmaze::{
+    cached_tvmaze_enrichment, fetch_cast_photos, fetch_tvmaze_enrichment, missing_cast_photo_names,
+};
 #[cfg(test)]
 pub use tvmaze::{parse_imdb_person_photo, parse_tvmaze_person_photo, parse_tvmaze_show};
 

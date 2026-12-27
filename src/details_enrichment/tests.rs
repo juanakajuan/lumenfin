@@ -1,5 +1,6 @@
 use super::{
-    CastPhotoBases, CertificationQuery, DetailsEnrichment, fetch_certification_with_url,
+    CastPhotoBases, CertificationQuery, DetailsEnrichment, cache_tvmaze_enrichment_for_test,
+    fetch_certification_with_url, fetch_tvmaze_enrichment,
     justwatch::{CertificationMatch, match_justwatch_certification},
     lookup_cast_photos, missing_cast_photo_names, parse_imdb_person_photo,
     parse_justwatch_certification, parse_tvmaze_person_photo, parse_tvmaze_show, resolve_cast,
@@ -7,7 +8,7 @@ use super::{
 use crate::addon::{CastMember, Meta, Video};
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
     thread,
@@ -687,4 +688,19 @@ fn resolve_cast_skips_blank_names_and_drops_an_all_missing_cast() {
         Some("https://img.example/bo.jpg")
     );
     assert!(resolve_cast(&names, |targets| vec![None; targets.len()]).is_empty());
+}
+
+#[test]
+fn tvmaze_enrichment_cache_round_trips_successful_results() {
+    let enrichment = DetailsEnrichment {
+        season_posters: BTreeMap::from([(1, "https://static.tvmaze.com/cached-s1.jpg".to_owned())]),
+        status: Some("Running".into()),
+        ..Default::default()
+    };
+    assert!(!cache_tvmaze_enrichment_for_test(
+        "not-an-imdb-id",
+        &enrichment
+    ));
+    assert!(cache_tvmaze_enrichment_for_test("TT9912345", &enrichment));
+    assert_eq!(fetch_tvmaze_enrichment("tt9912345"), Some(enrichment));
 }

@@ -1,6 +1,7 @@
 mod episodes;
 mod hero;
 mod media;
+pub(crate) use media::{resolved_trailers, trailer_preview};
 mod stream_rows;
 mod streams;
 mod streams_model;

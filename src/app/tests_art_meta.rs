@@ -527,6 +527,25 @@ fn art_queue_enforces_per_host_cap_distinct_ports_and_generation_cancel() {
 }
 
 #[test]
+fn art_queue_persistent_prefetch_survives_generation_bump() {
+    let queue = ArtQueue::new(16);
+    assert!(queue.enqueue(
+        ArtKey::new("http://127.0.0.1:10001/normal.png", ArtBucket::Poster),
+        0,
+    ));
+    assert!(queue.enqueue_prefetch(
+        ArtKey::new("http://127.0.0.1:10001/prefetch.png", ArtBucket::Poster),
+        0,
+    ));
+
+    queue.set_generation(1);
+    let popped = queue.try_pop_now().expect("persistent request survives");
+    assert_eq!(popped.key.url, "http://127.0.0.1:10001/prefetch.png");
+    assert!(popped.persistent);
+    assert!(queue.try_pop_now().is_none());
+}
+
+#[test]
 fn virtual_grid_zero_thrash_invariant_keeps_visible_window_within_art_budget() {
     use crate::ui::{GridLayout, VirtualGridSlice};
 
@@ -1068,4 +1087,19 @@ fn watch_stats_and_calendar_caches_hit_and_invalidate_on_mutations() {
     let c_guest = CalendarCache::get_or_build(&mut cal_slot, &data, 2026, 6, d2);
     assert!(!Arc::ptr_eq(&c_back, &c_guest));
     assert!(!c_guest.has_library_series);
+}
+
+#[test]
+fn visible_art_precedes_prefetch_even_when_background_slots_are_full() {
+    let queue = ArtQueue::new(4);
+    let key = |id| ArtKey::new(format!("https://example.org/{id}"), ArtBucket::Poster);
+    for i in 0..3 {
+        assert!(queue.enqueue_prefetch(key(i), 0));
+    }
+    assert!(!queue.enqueue_prefetch(key(3), 0));
+    assert!(queue.enqueue(key(4), 0));
+    assert_eq!(queue.try_pop_now().unwrap().key, key(4));
+    queue.set_generation(1);
+    assert!(queue.enqueue(key(2), 1));
+    assert_eq!(queue.try_pop_now().unwrap().key, key(2));
 }

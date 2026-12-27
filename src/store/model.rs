@@ -750,6 +750,31 @@ fn merge_non_empty_vec<T: PartialEq>(target: &mut Vec<T>, incoming: Vec<T>) -> b
     false
 }
 
+pub(crate) fn merge_certification_into_meta(meta: &mut Meta, cert: &str) -> bool {
+    let cert = cert.trim();
+    if cert.is_empty() || meta.certification.as_deref() == Some(cert) {
+        return false;
+    }
+    meta.certification = Some(cert.to_owned());
+    true
+}
+
+pub(crate) fn merge_season_posters_into_meta(
+    existing: &mut Meta,
+    incoming: &BTreeMap<u32, String>,
+) -> bool {
+    let mut changed = false;
+    for (season, url) in incoming {
+        if !url.trim().is_empty()
+            && existing.season_posters.get(season).map(String::as_str) != Some(url.as_str())
+        {
+            existing.season_posters.insert(*season, url.clone());
+            changed = true;
+        }
+    }
+    changed
+}
+
 pub(crate) fn merge_meta_preserve_richer(existing: &mut Meta, incoming: Meta) -> bool {
     let mut changed = false;
     if !incoming.name.trim().is_empty() && existing.name != incoming.name {
@@ -786,20 +811,15 @@ pub(crate) fn merge_meta_preserve_richer(existing: &mut Meta, incoming: Meta) ->
         changed = true;
     }
     changed |= merge_opt_string(&mut existing.status, incoming.status);
-    changed |= merge_opt_string(&mut existing.certification, incoming.certification);
+    if let Some(cert) = incoming.certification.as_deref() {
+        changed |= merge_certification_into_meta(existing, cert);
+    }
     changed |= merge_opt_string(&mut existing.country, incoming.country);
     changed |= merge_opt_string(&mut existing.language, incoming.language);
     changed |= merge_opt_string(&mut existing.imdb_id, incoming.imdb_id);
     changed |= merge_non_empty_vec(&mut existing.cast_members, incoming.cast_members);
     changed |= merge_non_empty_vec(&mut existing.trailers, incoming.trailers);
-    for (season, url) in incoming.season_posters {
-        if !url.trim().is_empty()
-            && existing.season_posters.get(&season).map(String::as_str) != Some(url.as_str())
-        {
-            existing.season_posters.insert(season, url);
-            changed = true;
-        }
-    }
+    changed |= merge_season_posters_into_meta(existing, &incoming.season_posters);
     changed
 }
 

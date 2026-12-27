@@ -5,6 +5,7 @@ mod navigation;
 mod playback;
 mod playback_types;
 mod player_controls;
+mod prefetch;
 mod profiles;
 mod ratings;
 mod receive;
@@ -165,6 +166,7 @@ pub struct Session {
     pub nav_history: NavigationHistory,
     pub update_watch: UpdateWatchState,
     pub generation: u64,
+    prefetch: prefetch::Prefetch,
     pub streams_generation: u64,
     pub playback_generation: u64,
     pub devices_generation: u64,
@@ -175,6 +177,10 @@ pub struct Session {
     pub(crate) art: ArtCache,
     hydrated_cw_meta: HashSet<(String, String)>,
     hydrated_watched_meta: HashSet<(String, String)>,
+    series_posters_requested: HashSet<(String, String)>,
+    series_posters_in_flight: HashSet<(String, String)>,
+    certifications_requested: HashSet<(String, String)>,
+    certifications_in_flight: HashSet<(String, String)>,
     pub status: String,
     pub toast: Option<String>,
     toast_seq: u64,
@@ -363,6 +369,7 @@ impl Session {
             nav_history: NavigationHistory::default(),
             update_watch: UpdateWatchState::capture_current_exe(),
             generation: 0,
+            prefetch: Default::default(),
             streams_generation: 0,
             playback_generation: 0,
             devices_generation: 0,
@@ -373,6 +380,10 @@ impl Session {
             art: ArtCache::with_default_budget(),
             hydrated_cw_meta: HashSet::new(),
             hydrated_watched_meta: HashSet::new(),
+            series_posters_requested: HashSet::new(),
+            series_posters_in_flight: HashSet::new(),
+            certifications_requested: HashSet::new(),
+            certifications_in_flight: HashSet::new(),
             status,
             toast: None,
             toast_seq: 0,

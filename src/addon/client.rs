@@ -372,12 +372,7 @@ impl Addon {
         self.meta_with_options(kind, id, false)
     }
 
-    fn meta_with_options(
-        &self,
-        kind: &str,
-        id: &str,
-        bypass_cache: bool,
-    ) -> Result<Meta, String> {
+    fn meta_with_options(&self, kind: &str, id: &str, bypass_cache: bool) -> Result<Meta, String> {
         let url = self.endpoint("meta", kind, id, &[])?;
         let result = fetch_resource(Some(self.url.as_str()), &url, FetchKind::Meta, bypass_cache)?;
         Meta::parse(&result["meta"], kind).ok_or_else(|| "Missing title details".into())
@@ -392,9 +387,22 @@ impl Addon {
         Ok(streams)
     }
 
-    pub fn streams(&self, kind: &str, id: &str) -> Result<Vec<Stream>, String> {
+    pub(crate) fn cached_streams(&self, kind: &str, id: &str) -> Option<Vec<Stream>> {
+        let url = self.endpoint("stream", kind, id, &[]).ok()?;
+        let value = shared_cache().get_cached(FetchKind::Stream, url.as_str(), Instant::now())?;
+        if value["streams"].as_array()?.len() > 128 {
+            return None;
+        }
+        Self::parse_streams_response(&value).ok()
+    }
+
+    pub(crate) fn stream_response(&self, kind: &str, id: &str) -> Result<Arc<Value>, String> {
         let url = self.endpoint("stream", kind, id, &[])?;
-        let result = fetch_resource(Some(self.url.as_str()), &url, FetchKind::Stream, false)?;
+        fetch_resource(Some(self.url.as_str()), &url, FetchKind::Stream, false)
+    }
+
+    pub fn streams(&self, kind: &str, id: &str) -> Result<Vec<Stream>, String> {
+        let result = self.stream_response(kind, id)?;
         Self::parse_streams_response(&result)
     }
 
