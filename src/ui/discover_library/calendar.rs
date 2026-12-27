@@ -544,7 +544,7 @@ impl Session {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .track_scroll(&self.screen.page_scroll)
+                    .track_scroll(self.smooth_scroll.tracked(&self.screen.page_scroll))
                     .child(day_grid),
             )
     }
@@ -759,7 +759,7 @@ impl Session {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&self.screen.calendar_side_scroll)
+            .track_scroll(self.smooth_scroll.tracked(&self.screen.calendar_side_scroll))
             .flex()
             .flex_col()
             .gap(sp(CALENDAR_SIDE_GAP));

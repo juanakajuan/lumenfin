@@ -136,12 +136,50 @@ impl PlayerPrefs {
         css_hex_to_mpv_argb(&self.sub_color)
     }
 
+    pub fn subtitle_back_color_css(&self) -> String {
+        if self.has_subtitle_background() {
+            self.sub_bg_color.clone()
+        } else if self.sub_drop_shadow {
+            "#000000BD".to_owned()
+        } else {
+            "#00000000".to_owned()
+        }
+    }
+
     pub fn mpv_sub_back_color(&self) -> String {
-        css_hex_to_mpv_argb(&self.sub_bg_color)
+        css_hex_to_mpv_argb(&self.subtitle_back_color_css())
     }
 
     pub fn mpv_sub_border_color(&self) -> String {
         css_hex_to_mpv_argb(&self.sub_outline_color)
+    }
+
+    pub fn mpv_sub_font(&self) -> &'static str {
+        self.sub_font.mpv_font()
+    }
+
+    pub fn mpv_sub_border_size(&self) -> f64 {
+        if self.subtitle_outline_enabled() {
+            self.sub_outline_thickness.mpv_size()
+        } else {
+            0.0
+        }
+    }
+
+    pub fn mpv_sub_shadow_offset(&self) -> f64 {
+        if self.has_subtitle_background() || self.sub_drop_shadow {
+            1.5
+        } else {
+            0.0
+        }
+    }
+
+    pub fn mpv_sub_border_style(&self) -> &'static str {
+        if self.has_subtitle_background() {
+            "background-box"
+        } else {
+            "outline-and-shadow"
+        }
     }
 
     pub fn mpv_af(&self) -> &'static str {
@@ -206,7 +244,7 @@ pub struct PlaybackConfig {
 impl PlaybackConfig {
     pub(super) fn startup_commands(&self) -> Vec<serde_json::Value> {
         let prefs = &self.prefs;
-        let mut cmds = Vec::with_capacity(13);
+        let mut cmds = Vec::with_capacity(18);
         let slang = prefs.mpv_slang(&self.language);
         if !slang.is_empty() {
             let langs: Vec<&str> = slang.split(',').collect();
@@ -219,6 +257,7 @@ impl PlaybackConfig {
         }
         cmds.push(json!(["set_property", "sub-scale", prefs.mpv_sub_scale()]));
         cmds.push(json!(["set_property", "sub-pos", prefs.mpv_sub_pos()]));
+        cmds.push(json!(["set_property", "sub-font", prefs.mpv_sub_font()]));
         cmds.push(json!(["set_property", "sub-color", prefs.mpv_sub_color()]));
         cmds.push(json!([
             "set_property",
@@ -229,6 +268,21 @@ impl PlaybackConfig {
             "set_property",
             "sub-border-color",
             prefs.mpv_sub_border_color()
+        ]));
+        cmds.push(json!([
+            "set_property",
+            "sub-border-size",
+            prefs.mpv_sub_border_size()
+        ]));
+        cmds.push(json!([
+            "set_property",
+            "sub-border-style",
+            prefs.mpv_sub_border_style()
+        ]));
+        cmds.push(json!([
+            "set_property",
+            "sub-shadow-offset",
+            prefs.mpv_sub_shadow_offset()
         ]));
         cmds.push(json!(["set_property", "sub-bold", prefs.sub_bold]));
         cmds.push(json!([

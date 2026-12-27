@@ -248,6 +248,7 @@ impl Session {
             .collect();
 
         let selected_filter = self.screen.details_addon_filter;
+        let addon_dd_handle = self.smooth_scroll.area("details-addon-dd-list");
         let dd_menu = addon_dd_open.then(|| {
             let mut list =
                 components::column()
@@ -270,7 +271,11 @@ impl Session {
                 ));
             }
             deferred(
-                components::dropdown_scroll_panel("details-addon-dd-list", 380.)
+                components::dropdown_scroll_panel(
+                    "details-addon-dd-list",
+                    &addon_dd_handle,
+                    380.,
+                )
                     .top(sp(46.))
                     .w_full()
                     .right_0()
@@ -306,11 +311,15 @@ impl Session {
         model: &StreamPanelModel<'_>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let streams_handle = self
+            .smooth_scroll
+            .area(format!("details-streams-{}", self.streams_generation));
         let mut body = div()
             .id(("details-streams", self.streams_generation))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&streams_handle)
             .px(sp(12.))
             .pb(sp(20.))
             .flex()

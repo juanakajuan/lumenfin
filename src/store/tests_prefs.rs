@@ -112,6 +112,9 @@ fn player_prefs_sanitizes_bounds_and_mpv_helpers() {
         sub_bg_color: "#151515cc".into(),
         sub_outline_color: "bad".into(),
         sub_bold: true,
+        sub_font: SubtitleFontFamily::Serif,
+        sub_outline_thickness: SubtitleOutlineThickness::Thick,
+        sub_drop_shadow: false,
         ass_styling: false,
         playback_speed: f64::NAN,
         volume: 250.0,
@@ -130,6 +133,9 @@ fn player_prefs_sanitizes_bounds_and_mpv_helpers() {
     assert_eq!(clean.sub_color, "#FFFFFF");
     assert_eq!(clean.sub_bg_color, "#151515CC");
     assert_eq!(clean.sub_outline_color, "#000000");
+    assert_eq!(clean.sub_font, SubtitleFontFamily::Serif);
+    assert_eq!(clean.sub_outline_thickness, SubtitleOutlineThickness::Thick);
+    assert!(!clean.sub_drop_shadow);
     assert_eq!(clean.playback_speed, PLAYBACK_SPEED_DEFAULT);
     assert_eq!(clean.volume, VOLUME_MAX);
     assert_eq!(clean.next_video_countdown_secs, NEXT_VIDEO_COUNTDOWN_MAX);
@@ -147,8 +153,104 @@ fn player_prefs_sanitizes_bounds_and_mpv_helpers() {
     assert_eq!(default_prefs.mpv_sub_pos(), 90);
     assert_eq!(default_prefs.mpv_sub_scale(), 1.0);
     assert_eq!(default_prefs.mpv_sub_ass_override(), "no");
-    assert_eq!(default_prefs.mpv_sub_back_color(), "#B3000000");
+    assert_eq!(default_prefs.mpv_sub_back_color(), "#BD000000");
+    assert_eq!(default_prefs.mpv_sub_border_style(), "outline-and-shadow");
+    assert_eq!(default_prefs.mpv_sub_border_size(), 1.85);
+    assert_eq!(default_prefs.mpv_sub_shadow_offset(), 1.5);
+    assert_eq!(default_prefs.mpv_sub_font(), "sans-serif");
     assert_eq!(default_prefs.mpv_slang(""), "");
+}
+
+#[test]
+fn subtitle_presets_match_ios_and_preserve_layout() {
+    let mut prefs = PlayerPrefs {
+        sub_size_pct: 125,
+        sub_offset_pct: 20,
+        ..Default::default()
+    };
+    assert!(prefs.subtitle_preset_active(SubtitleStylePreset::Classic));
+
+    prefs.apply_subtitle_preset(SubtitleStylePreset::Cinema);
+    assert_eq!(prefs.sub_color, "#F6D32D");
+    assert_eq!(prefs.sub_size_pct, 125);
+    assert_eq!(prefs.sub_offset_pct, 20);
+    assert_eq!(prefs.mpv_sub_border_size(), 1.85);
+    assert_eq!(prefs.mpv_sub_border_style(), "outline-and-shadow");
+    assert_eq!(prefs.mpv_sub_back_color(), "#BD000000");
+    assert!(prefs.subtitle_preset_active(SubtitleStylePreset::Cinema));
+
+    prefs.apply_subtitle_preset(SubtitleStylePreset::Boxed);
+    assert_eq!(
+        prefs.subtitle_background_color(),
+        SubtitleBackgroundColor::TranslucentBlack
+    );
+    assert_eq!(prefs.subtitle_background_opacity_pct(), 65);
+    assert_eq!(prefs.mpv_sub_border_style(), "background-box");
+    assert_eq!(prefs.mpv_sub_border_size(), 1.15);
+    assert_eq!(prefs.mpv_sub_shadow_offset(), 1.5);
+    assert_eq!(prefs.mpv_sub_back_color(), "#A6000000");
+    assert!(prefs.subtitle_preset_active(SubtitleStylePreset::Boxed));
+
+    prefs.apply_subtitle_preset(SubtitleStylePreset::Minimal);
+    assert_eq!(prefs.sub_font, SubtitleFontFamily::Rounded);
+    assert_eq!(prefs.sub_font.mpv_font(), "Cantarell");
+    assert_eq!(prefs.sub_outline_thickness, SubtitleOutlineThickness::None);
+    assert!(!prefs.subtitle_outline_enabled());
+    assert_eq!(prefs.mpv_sub_border_size(), 0.0);
+    assert_eq!(prefs.sub_bg_color, "#00000000");
+    assert_eq!(prefs.mpv_sub_border_style(), "outline-and-shadow");
+    assert!(prefs.subtitle_preset_active(SubtitleStylePreset::Minimal));
+
+    prefs.sub_drop_shadow = false;
+    assert_eq!(prefs.mpv_sub_back_color(), "#00000000");
+    assert_eq!(prefs.mpv_sub_shadow_offset(), 0.0);
+
+    prefs.reset_subtitle_style();
+    assert_eq!(prefs.sub_size_pct, 100);
+    assert_eq!(prefs.sub_offset_pct, 10);
+    assert!(prefs.subtitle_preset_active(SubtitleStylePreset::Classic));
+    assert!(!prefs.subtitle_style_customized());
+}
+
+#[test]
+fn subtitle_background_selection_and_opacity_follow_ios_defaults() {
+    let mut prefs = PlayerPrefs::default();
+    assert_eq!(
+        prefs.subtitle_background_color(),
+        SubtitleBackgroundColor::None
+    );
+    assert_eq!(prefs.subtitle_background_opacity_pct(), 0);
+
+    prefs.set_subtitle_background_color(SubtitleBackgroundColor::TranslucentBlack);
+    assert_eq!(prefs.sub_bg_color, "#0000008C");
+    assert_eq!(prefs.subtitle_background_opacity_pct(), 55);
+
+    prefs.set_subtitle_background_color(SubtitleBackgroundColor::Charcoal);
+    assert_eq!(prefs.sub_bg_color, "#1515158C");
+    assert_eq!(
+        prefs.subtitle_background_color(),
+        SubtitleBackgroundColor::Charcoal
+    );
+
+    prefs.set_subtitle_background_color(SubtitleBackgroundColor::SolidBlack);
+    assert_eq!(prefs.subtitle_background_opacity_pct(), SUB_BG_OPACITY_MAX);
+    assert_eq!(
+        prefs.subtitle_background_color(),
+        SubtitleBackgroundColor::SolidBlack
+    );
+
+    prefs.set_subtitle_background_color(SubtitleBackgroundColor::SolidBlack);
+    prefs.set_subtitle_background_color(SubtitleBackgroundColor::TranslucentBlack);
+    assert_eq!(
+        prefs.subtitle_background_color(),
+        SubtitleBackgroundColor::TranslucentBlack
+    );
+
+    prefs.set_subtitle_background_opacity_pct(0);
+    assert_eq!(prefs.sub_bg_color, "#00000000");
+    prefs.set_subtitle_background_opacity_pct(40);
+    assert_eq!(prefs.sub_bg_color, "#00000066");
+    assert_eq!(prefs.subtitle_background_opacity_pct(), 40);
 }
 
 #[test]

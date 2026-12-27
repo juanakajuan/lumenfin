@@ -342,6 +342,37 @@ impl Session {
         }));
     }
 
+    fn sync_subtitle_controls(&self) {
+        let prefs = &self.data.player_prefs;
+        self.send_control(player::Control::SetSubScale(prefs.mpv_sub_scale()));
+        self.send_control(player::Control::SetSubPos(prefs.mpv_sub_pos()));
+        self.send_control(player::Control::SetSubFont(prefs.mpv_sub_font()));
+        self.send_control(player::Control::SetSubColor(prefs.sub_color.clone()));
+        self.send_control(player::Control::SetSubBackColor(
+            prefs.subtitle_back_color_css(),
+        ));
+        self.send_control(player::Control::SetSubBorderColor(
+            prefs.sub_outline_color.clone(),
+        ));
+        self.send_control(player::Control::SetSubBorderSize(
+            prefs.mpv_sub_border_size(),
+        ));
+        self.send_control(player::Control::SetSubBorderStyle(
+            prefs.mpv_sub_border_style(),
+        ));
+        self.send_control(player::Control::SetSubShadowOffset(
+            prefs.mpv_sub_shadow_offset(),
+        ));
+        self.send_control(player::Control::SetSubBold(prefs.sub_bold));
+    }
+
+    fn commit_subtitle_style(&mut self) {
+        self.data.player_prefs = self.data.player_prefs.sanitized();
+        self.playback_state.sub_scale = self.data.player_prefs.mpv_sub_scale();
+        self.sync_subtitle_controls();
+        self.save();
+    }
+
     pub fn set_sub_size_pct(&mut self, pct: u16) {
         let clamped = pct.clamp(store::SUB_SIZE_MIN, store::SUB_SIZE_MAX);
         self.data.player_prefs.sub_size_pct = clamped;
@@ -361,32 +392,82 @@ impl Session {
 
     pub fn set_sub_color(&mut self, hex: &str) {
         self.data.player_prefs.sub_color = hex.to_owned();
-        self.data.player_prefs = self.data.player_prefs.sanitized();
-        let color = self.data.player_prefs.sub_color.clone();
-        self.send_control(player::Control::SetSubColor(color));
-        self.save();
+        self.commit_subtitle_style();
     }
 
-    pub fn set_sub_bg_color(&mut self, hex: &str) {
-        self.data.player_prefs.sub_bg_color = hex.to_owned();
-        self.data.player_prefs = self.data.player_prefs.sanitized();
-        let color = self.data.player_prefs.sub_bg_color.clone();
-        self.send_control(player::Control::SetSubBackColor(color));
-        self.save();
-    }
-
-    pub fn set_sub_outline_color(&mut self, hex: &str) {
-        self.data.player_prefs.sub_outline_color = hex.to_owned();
-        self.data.player_prefs = self.data.player_prefs.sanitized();
-        let color = self.data.player_prefs.sub_outline_color.clone();
-        self.send_control(player::Control::SetSubBorderColor(color));
-        self.save();
+    pub fn set_sub_font(&mut self, font: store::SubtitleFontFamily) {
+        self.data.player_prefs.sub_font = font;
+        self.commit_subtitle_style();
     }
 
     pub fn set_sub_bold(&mut self, bold: bool) {
         self.data.player_prefs.sub_bold = bold;
-        self.send_control(player::Control::SetSubBold(bold));
-        self.save();
+        self.commit_subtitle_style();
+    }
+
+    pub fn set_sub_outline_thickness(&mut self, thickness: store::SubtitleOutlineThickness) {
+        self.data.player_prefs.sub_outline_thickness = thickness;
+        if thickness == store::SubtitleOutlineThickness::None {
+            self.data.player_prefs.sub_outline_color = "#00000000".into();
+        } else if !self.data.player_prefs.subtitle_outline_enabled() {
+            self.data.player_prefs.sub_outline_color = "#000000".into();
+        }
+        self.commit_subtitle_style();
+    }
+
+    pub fn set_sub_outline_color(&mut self, hex: &str) {
+        self.data.player_prefs.sub_outline_color = hex.to_owned();
+        let enabled = store::parse_css_hex_rgba(hex).is_some_and(|rgba| (rgba & 0xFF) > 2);
+        if !enabled {
+            self.data.player_prefs.sub_outline_thickness = store::SubtitleOutlineThickness::None;
+        } else if self.data.player_prefs.sub_outline_thickness
+            == store::SubtitleOutlineThickness::None
+        {
+            self.data.player_prefs.sub_outline_thickness = store::SubtitleOutlineThickness::Medium;
+        }
+        self.commit_subtitle_style();
+    }
+
+    pub fn set_sub_drop_shadow(&mut self, enabled: bool) {
+        self.data.player_prefs.sub_drop_shadow = enabled;
+        self.commit_subtitle_style();
+    }
+
+    pub fn set_sub_background_color(&mut self, color: store::SubtitleBackgroundColor) {
+        self.data.player_prefs.set_subtitle_background_color(color);
+        self.commit_subtitle_style();
+    }
+
+    pub fn set_sub_background_opacity_pct(&mut self, pct: u8) {
+        self.data
+            .player_prefs
+            .set_subtitle_background_opacity_pct(pct);
+        self.commit_subtitle_style();
+    }
+
+    pub fn set_sub_bg_color(&mut self, hex: &str) {
+        self.data.player_prefs.sub_bg_color = hex.to_owned();
+        self.commit_subtitle_style();
+    }
+
+    pub fn apply_subtitle_preset(&mut self, preset: store::SubtitleStylePreset) {
+        self.data.player_prefs.apply_subtitle_preset(preset);
+        self.commit_subtitle_style();
+    }
+
+    pub fn reset_subtitle_style(&mut self) {
+        self.data.player_prefs.reset_subtitle_style();
+        self.commit_subtitle_style();
+    }
+
+    pub fn set_sub_delay(&mut self, delay: f64) {
+        let delay = if delay.is_finite() {
+            delay.clamp(store::SUB_DELAY_MIN, store::SUB_DELAY_MAX)
+        } else {
+            store::SUB_DELAY_DEFAULT
+        };
+        self.playback_state.sub_delay = delay;
+        self.send_control(player::Control::SetSubDelay(delay));
     }
 
     pub fn set_ass_styling(&mut self, ass_styling: bool) {

@@ -194,7 +194,7 @@ impl Session {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&self.screen.page_scroll)
+            .track_scroll(self.smooth_scroll.tracked(&self.screen.page_scroll))
             .child(list_inner);
 
         div()
@@ -222,8 +222,14 @@ impl Session {
         let catalog_open = self.dropdown == Dropdown::AddonsCatalog;
         let type_open = self.dropdown == Dropdown::AddonsType;
 
+        let catalog_menu_handle = self.smooth_scroll.area("addons-catalog-menu");
+        let type_menu_handle = self.smooth_scroll.area("addons-type-menu");
         let catalog_menu = catalog_open.then(|| {
-            let mut panel = dropdown_scroll_panel("addons-catalog-menu", 180.)
+            let mut panel = dropdown_scroll_panel(
+                "addons-catalog-menu",
+                &catalog_menu_handle,
+                180.,
+            )
                 .flex()
                 .flex_col()
                 .gap(sp(2.));
@@ -250,7 +256,11 @@ impl Session {
         });
 
         let type_menu = type_open.then(|| {
-            let mut panel = dropdown_scroll_panel("addons-type-menu", 160.)
+            let mut panel = dropdown_scroll_panel(
+                "addons-type-menu",
+                &type_menu_handle,
+                160.,
+            )
                 .flex()
                 .flex_col()
                 .gap(sp(2.));

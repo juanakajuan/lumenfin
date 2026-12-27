@@ -15,7 +15,8 @@ use crate::{
     addon::{Stream, Subtitle},
     store::{
         AudioChannels, AudioLeveler, PLAYBACK_SPEED_DEFAULT, PLAYBACK_SPEED_MAX,
-        PLAYBACK_SPEED_MIN, SUB_SIZE_DEFAULT, SUB_SIZE_MAX, SUB_SIZE_MIN, sanitize_volume,
+        PLAYBACK_SPEED_MIN, SUB_DELAY_MAX, SUB_DELAY_MIN, SUB_SIZE_DEFAULT, SUB_SIZE_MAX,
+        SUB_SIZE_MIN, sanitize_volume,
     },
 };
 use config::{
@@ -63,11 +64,16 @@ pub enum Control {
     SelectAudio(i64),
     SelectSub(Option<i64>),
     AddSubDelay(f64),
+    SetSubDelay(f64),
     SetSubScale(f64),
     SetSubPos(i64),
+    SetSubFont(&'static str),
     SetSubColor(String),
     SetSubBackColor(String),
     SetSubBorderColor(String),
+    SetSubBorderSize(f64),
+    SetSubBorderStyle(&'static str),
+    SetSubShadowOffset(f64),
     SetSubBold(bool),
     SetSubAssOverride(bool),
     SetAudioLeveler(AudioLeveler),
@@ -134,6 +140,14 @@ impl Control {
                 let delta = if delta.is_finite() { delta } else { 0. };
                 json!(["add", "sub-delay", delta])
             }
+            Self::SetSubDelay(delay) => {
+                let delay = if delay.is_finite() {
+                    delay.clamp(SUB_DELAY_MIN, SUB_DELAY_MAX)
+                } else {
+                    0.0
+                };
+                json!(["set_property", "sub-delay", delay])
+            }
             Self::SetSubScale(scale) => {
                 let scale = if scale.is_finite() {
                     scale.clamp(SUB_SCALE_MIN, SUB_SCALE_MAX)
@@ -143,6 +157,7 @@ impl Control {
                 json!(["set_property", "sub-scale", scale])
             }
             Self::SetSubPos(pos) => json!(["set_property", "sub-pos", pos.clamp(0, 100)]),
+            Self::SetSubFont(font) => json!(["set_property", "sub-font", font]),
             Self::SetSubColor(color) => {
                 json!(["set_property", "sub-color", css_hex_to_mpv_argb(&color)])
             }
@@ -159,6 +174,21 @@ impl Control {
                     "sub-border-color",
                     css_hex_to_mpv_argb(&color)
                 ])
+            }
+            Self::SetSubBorderSize(size) => {
+                let size = if size.is_finite() { size.max(0.0) } else { 0.0 };
+                json!(["set_property", "sub-border-size", size])
+            }
+            Self::SetSubBorderStyle(style) => {
+                json!(["set_property", "sub-border-style", style])
+            }
+            Self::SetSubShadowOffset(offset) => {
+                let offset = if offset.is_finite() {
+                    offset.max(0.0)
+                } else {
+                    0.0
+                };
+                json!(["set_property", "sub-shadow-offset", offset])
             }
             Self::SetSubBold(bold) => json!(["set_property", "sub-bold", bold]),
             Self::SetSubAssOverride(ass_styling) => {

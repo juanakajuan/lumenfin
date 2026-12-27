@@ -14,12 +14,16 @@ use crate::{
     ui::{
         components::{self, TooltipExt},
         icons,
+        smooth_scroll::SmoothHandle,
         theme::*,
     },
 };
 use chrono::NaiveDate;
 use gpui::{prelude::*, *};
-use std::collections::{BTreeSet, HashMap};
+use std::{
+    collections::{BTreeSet, HashMap},
+    time::Instant,
+};
 
 pub(super) fn auto_scroll_target_index(selected: usize, len: usize) -> Option<usize> {
     if len <= 1 || selected == 0 || selected >= len {
@@ -282,17 +286,14 @@ fn horizontal_rail_paging_visibility(
     (show_left, show_right)
 }
 
-fn scroll_horizontal_rail(handle: &ScrollHandle, direction: f32, scale: f32) {
-    let cur = handle.offset();
-    let max = handle.max_offset();
+fn scroll_horizontal_rail(handle: &SmoothHandle, direction: f32, scale: f32) {
     let viewport_w = f32::from(handle.bounds().size.width);
     let step_px = if viewport_w > 1.0 {
         (viewport_w * 0.82).max(320.0 * scale)
     } else {
         720.0 * scale
     };
-    let next_x = (cur.x + px(direction * step_px)).clamp(-max.x, px(0.0));
-    handle.set_offset(point(next_x, cur.y));
+    handle.scroll_by(direction * step_px, 0.0, false, Instant::now(), None);
 }
 
 fn rail_arrow_button(
@@ -300,7 +301,7 @@ fn rail_arrow_button(
     is_left: bool,
     arrow_top: f32,
     tip: &'static str,
-    handle: ScrollHandle,
+    handle: SmoothHandle,
     cx: &Context<Session>,
 ) -> Stateful<Div> {
     let direction = if is_left { 1.0 } else { -1.0 };
@@ -340,7 +341,7 @@ fn rail_arrow_button(
 
 pub(super) fn wrap_horizontal_rail(
     track: Stateful<Div>,
-    handle: ScrollHandle,
+    handle: SmoothHandle,
     spec: HorizontalRailSpec,
     cx: &Context<Session>,
 ) -> Div {
@@ -550,7 +551,7 @@ impl Session {
             .id(("details-page-scroll", self.generation))
             .size_full()
             .overflow_y_scroll()
-            .track_scroll(&self.screen.page_scroll)
+            .track_scroll(self.smooth_scroll.tracked(&self.screen.page_scroll))
             .child(
                 div()
                     .w_full()

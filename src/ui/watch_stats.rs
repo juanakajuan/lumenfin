@@ -252,7 +252,7 @@ impl Session {
                 .id("watch-stats-scroll")
                 .size_full()
                 .overflow_y_scroll()
-                .track_scroll(&self.screen.page_scroll)
+                .track_scroll(self.smooth_scroll.tracked(&self.screen.page_scroll))
                 .child(body.child(history)),
         )
     }

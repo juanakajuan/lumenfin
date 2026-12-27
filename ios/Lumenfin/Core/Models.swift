@@ -200,10 +200,69 @@ public struct MediaTrailer: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
+public enum ImdbId {
+    public static func parse(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let headSlice = trimmed.split(
+            separator: ":",
+            maxSplits: 1,
+            omittingEmptySubsequences: false
+        ).first else {
+            return nil
+        }
+        let candidate = String(headSlice).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard candidate.count >= 9, candidate.count <= 12 else {
+            return nil
+        }
+        let prefix = candidate.prefix(2)
+        guard prefix.caseInsensitiveCompare("tt") == .orderedSame else {
+            return nil
+        }
+        let digits = candidate.dropFirst(2)
+        guard (7...10).contains(digits.count),
+              digits.allSatisfy({ $0.isASCII && $0.isNumber })
+        else {
+            return nil
+        }
+        return "tt\(digits)"
+    }
+}
+
+public struct MetaRequest: Equatable, Hashable, Sendable {
+    public var kind: String
+    public var id: String
+    public var name: String
+    public var year: String?
+    public var imdbId: String?
+
+    public init(
+        kind: String,
+        id: String,
+        name: String = "",
+        year: String? = nil,
+        imdbId: String? = nil
+    ) {
+        self.kind = kind
+        self.id = id
+        self.name = name
+        self.year = year
+        self.imdbId = imdbId
+    }
+
+    public init(meta: MediaMeta) {
+        self.kind = meta.kind
+        self.id = meta.id
+        self.name = meta.name
+        self.year = meta.year
+        self.imdbId = meta.imdbId
+    }
+}
+
 public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
     public let id: String
     public let kind: String
     public let name: String
+    public let imdbId: String?
     public let poster: URL?
     public let background: URL?
     public let logo: URL?
@@ -227,6 +286,10 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
     public let certification: String?
     public let country: String?
     public let originalLanguage: String?
+
+    public var resolvedImdbId: String? {
+        imdbId.flatMap(ImdbId.parse) ?? ImdbId.parse(id)
+    }
 
     public var primaryVideoId: String {
         defaultVideo ?? id
@@ -265,6 +328,7 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
             id: id,
             kind: kind,
             name: resolvedName,
+            imdbId: mergeOptionalString(imdbId, incoming.imdbId),
             poster: incoming.poster ?? poster,
             background: incoming.background ?? background,
             logo: incoming.logo ?? logo,
@@ -414,6 +478,7 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
             id: id,
             kind: kind,
             name: name,
+            imdbId: imdbId,
             poster: poster,
             background: background,
             logo: logo,
@@ -444,6 +509,7 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
         id: String,
         kind: String,
         name: String,
+        imdbId: String? = nil,
         poster: URL? = nil,
         background: URL? = nil,
         logo: URL? = nil,
@@ -471,6 +537,7 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
         self.id = id
         self.kind = kind
         self.name = name
+        self.imdbId = imdbId
         self.poster = poster
         self.background = background
         self.logo = logo
@@ -497,7 +564,7 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, kind, name, poster, background, logo, posterShape
+        case id, kind, name, imdbId, poster, background, logo, posterShape
         case description, year, rating, genres, videos, defaultVideo
         case runtime, cast, castMembers, directors, writers, awards, trailer
         case trailers, status, released, certification, country, originalLanguage
@@ -508,6 +575,7 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
         self.id = try c.decode(String.self, forKey: .id)
         self.kind = try c.decode(String.self, forKey: .kind)
         self.name = try c.decode(String.self, forKey: .name)
+        self.imdbId = try c.decodeIfPresent(String.self, forKey: .imdbId)
         self.poster = try c.decodeIfPresent(URL.self, forKey: .poster)
         self.background = try c.decodeIfPresent(URL.self, forKey: .background)
         self.logo = try c.decodeIfPresent(URL.self, forKey: .logo)

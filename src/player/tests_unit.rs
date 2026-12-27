@@ -65,7 +65,15 @@ fn startup_and_control_commands_serialize_for_mpv() {
     assert!(cmds.contains(&json!(["set_property", "slang", ["eng", "spa"]])));
     assert!(cmds.contains(&json!(["set_property", "alang", ["eng", "jpn"]])));
     assert!(cmds.contains(&json!(["set_property", "sub-pos", 80])));
+    assert!(cmds.contains(&json!(["set_property", "sub-font", "sans-serif"])));
     assert!(cmds.contains(&json!(["set_property", "sub-back-color", "#B3000000"])));
+    assert!(cmds.contains(&json!(["set_property", "sub-border-size", 1.85])));
+    assert!(cmds.contains(&json!([
+        "set_property",
+        "sub-border-style",
+        "background-box"
+    ])));
+    assert!(cmds.contains(&json!(["set_property", "sub-shadow-offset", 1.5])));
     assert!(cmds.contains(&json!(["set_property", "sub-ass-override", "force"])));
 
     let custom_defaults_cmds = PlaybackConfig {
@@ -149,8 +157,32 @@ fn startup_and_control_commands_serialize_for_mpv() {
         ])
     );
     assert_eq!(
+        Control::SetSubDelay(120.0).command(),
+        json!(["set_property", "sub-delay", 60.0])
+    );
+    assert_eq!(
+        Control::SetSubDelay(f64::NAN).command(),
+        json!(["set_property", "sub-delay", 0.0])
+    );
+    assert_eq!(
         Control::SetSubBackColor("#151515CC".into()).command(),
         json!(["set_property", "sub-back-color", "#CC151515"])
+    );
+    assert_eq!(
+        Control::SetSubFont("serif").command(),
+        json!(["set_property", "sub-font", "serif"])
+    );
+    assert_eq!(
+        Control::SetSubBorderSize(1.15).command(),
+        json!(["set_property", "sub-border-size", 1.15])
+    );
+    assert_eq!(
+        Control::SetSubBorderStyle("background-box").command(),
+        json!(["set_property", "sub-border-style", "background-box"])
+    );
+    assert_eq!(
+        Control::SetSubShadowOffset(1.5).command(),
+        json!(["set_property", "sub-shadow-offset", 1.5])
     );
     assert_eq!(
         Control::SetSubAssOverride(true).command(),
@@ -568,7 +600,12 @@ fn late_subtitles_attach_via_ipc_and_respect_preferences_and_dedup() {
         url: Url::parse("https://subs.example/en2.vtt").unwrap(),
     };
     manager
-        .on_late_subtitles(vec![late_eng, late_eng_2], &ipc_writer, &session_done, &temp_dirs)
+        .on_late_subtitles(
+            vec![late_eng, late_eng_2],
+            &ipc_writer,
+            &session_done,
+            &temp_dirs,
+        )
         .unwrap();
 
     drop(ipc_writer);
@@ -580,10 +617,34 @@ fn late_subtitles_attach_via_ipc_and_respect_preferences_and_dedup() {
     assert_eq!(
         commands,
         vec![
-            json!(["sub-add", "https://subs.example/es.vtt", "select", "spa", "spa"]),
-            json!(["sub-add", "https://subs.example/en.vtt", "select", "eng", "eng"]),
-            json!(["sub-add", "https://subs.example/fr.vtt", "auto", "fra", "fra"]),
-            json!(["sub-add", "https://subs.example/en2.vtt", "auto", "eng", "eng"]),
+            json!([
+                "sub-add",
+                "https://subs.example/es.vtt",
+                "select",
+                "spa",
+                "spa"
+            ]),
+            json!([
+                "sub-add",
+                "https://subs.example/en.vtt",
+                "select",
+                "eng",
+                "eng"
+            ]),
+            json!([
+                "sub-add",
+                "https://subs.example/fr.vtt",
+                "auto",
+                "fra",
+                "fra"
+            ]),
+            json!([
+                "sub-add",
+                "https://subs.example/en2.vtt",
+                "auto",
+                "eng",
+                "eng"
+            ]),
         ]
     );
 }
