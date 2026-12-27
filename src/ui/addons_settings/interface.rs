@@ -1,16 +1,14 @@
 use super::widgets::{
-    StepperConfig, settings_group, settings_option_pill, settings_row, settings_stacked_row,
-    settings_stepper,
+    SelectOption, StepperConfig, settings_group, settings_page, settings_row, settings_stacked_row,
+    settings_stepper, settings_swatch_chip,
 };
 use crate::{
-    Session,
+    Session, SettingsMenu,
     i18n::{InterfaceLanguage, TextKey, tr},
     store::{NavStyle, UI_SCALE_MAX, UI_SCALE_MIN},
     ui::{components::*, theme::*},
 };
 use gpui::{prelude::*, *};
-
-const UI_SCALES: [u16; 5] = [75, 100, 125, 150, 175];
 
 fn nav_style_card(
     id: &'static str,
@@ -28,11 +26,6 @@ fn nav_style_card(
         .max_w_full()
         .p(sp(14.))
         .rounded(sp(14.))
-        .bg(if selected {
-            ca(SURFACE_HOVER)
-        } else {
-            c(CARD_BG)
-        })
         .border_2()
         .border_color(if selected {
             c(ACCENT)
@@ -43,7 +36,7 @@ fn nav_style_card(
         .flex_col()
         .gap(sp(12.))
         .cursor_pointer()
-        .hover(|s| s.bg(ca(SURFACE_HOVER)))
+        .hover(|s| s.bg(ca(SURFACE)))
         .child(preview)
         .child(
             row()
@@ -62,7 +55,7 @@ fn nav_style_card(
                                 .text_color(ca(FG_PRIMARY))
                                 .child(title),
                         )
-                        .child(muted(subtitle)),
+                        .child(caption(subtitle)),
                 )
                 .child(
                     div()
@@ -88,7 +81,6 @@ fn nav_style_card(
             s.save();
             cx.notify();
         }))
-        .tip(format!("Use {title} navigation ({subtitle})"))
 }
 
 fn minimal_nav_preview() -> Div {
@@ -206,89 +198,30 @@ fn standard_nav_preview() -> Div {
 impl Session {
     pub(super) fn render_settings_interface(&self, cx: &Context<Self>) -> Div {
         let current_theme = ThemeId::from_id(&self.data.theme_id);
-        let mut theme_pills = div().w_full().flex().flex_wrap().gap(sp(8.));
-        for (idx, theme) in ThemeId::ALL.into_iter().enumerate() {
-            let active = theme == current_theme;
-            theme_pills = theme_pills.child(
-                div()
-                    .id(("set-theme", idx))
-                    .h(sp(32.))
-                    .px(sp(12.))
-                    .rounded_full()
-                    .bg(ca(if active { SURFACE_HOVER } else { SURFACE }))
-                    .border_1()
-                    .border_color(if active { c(ACCENT) } else { ca(BORDER_SUBTLE) })
-                    .flex()
-                    .items_center()
-                    .gap(sp(8.))
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(ca(if active { FG_PRIMARY } else { FG_SECONDARY }))
-                    .whitespace_nowrap()
-                    .flex_shrink_0()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
-                    .child(
-                        div()
-                            .size(sp(12.))
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .bg(c(theme.swatch()))
-                            .border_1()
-                            .border_color(ca(if active { BORDER_MEDIUM } else { BORDER_SUBTLE })),
-                    )
-                    .child(theme.label())
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.set_theme(theme);
-                        cx.notify();
-                    }))
-                    .tip(format!("Switch theme to {}", theme.label())),
-            );
-        }
-
-        let theme_block =
-            settings_stacked_row(tr(TextKey::SettingsTheme), None, false, None, theme_pills);
-
-        let current_lang = self.data.interface_language;
-        let mut lang_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
-        for (idx, lang) in InterfaceLanguage::ALL.into_iter().enumerate() {
-            lang_pills = lang_pills.child(
-                settings_option_pill(
-                    ("set-interface-lang", idx),
-                    lang.label(),
-                    current_lang == lang,
-                    false,
+        let themes = div().w_full().flex().flex_wrap().gap(sp(8.)).children(
+            ThemeId::ALL.into_iter().enumerate().map(|(idx, theme)| {
+                settings_swatch_chip(
+                    ("set-theme", idx),
+                    theme.label(),
+                    c(theme.swatch()),
+                    theme == current_theme,
                     cx,
-                    move |s, _| s.set_interface_language(lang),
+                    move |s, _| s.set_theme(theme),
                 )
-                .tip(format!("Set interface language to {}", lang.label())),
-            );
-        }
-
-        let lang_block = settings_stacked_row(
-            tr(TextKey::SettingsInterfaceLanguage),
-            None,
-            false,
-            None,
-            lang_pills,
+            }),
         );
 
-        let current_scale = self.data.ui_scale;
-        let mut scale_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
-        for (idx, scale_pct) in UI_SCALES.into_iter().enumerate() {
-            scale_pills = scale_pills.child(
-                settings_option_pill(
-                    ("set-ui-scale", idx),
-                    format!("{scale_pct}%"),
-                    current_scale == scale_pct,
-                    false,
-                    cx,
-                    move |s, _| s.set_ui_scale(scale_pct),
-                )
-                .tip(format!("Set UI scale to {scale_pct}%")),
-            );
-        }
+        let current_lang = self.data.interface_language;
+        let languages = InterfaceLanguage::ALL
+            .into_iter()
+            .map(|lang| {
+                SelectOption::new(lang.label(), current_lang == lang, move |s, _| {
+                    s.set_interface_language(lang)
+                })
+            })
+            .collect();
 
+        let current_scale = self.data.ui_scale;
         let scale_stepper = settings_stepper(
             StepperConfig {
                 dec_id: "set-ui-scale-dec".into(),
@@ -304,61 +237,52 @@ impl Session {
             cx,
         );
 
-        let scale_block = settings_stacked_row(
-            tr(TextKey::SettingsUiScale),
-            None,
-            false,
-            Some(scale_stepper.into_any_element()),
-            scale_pills,
-        );
-
-        let lang_display_group = settings_group(
+        let display_group = settings_group(
             tr(TextKey::SettingsLanguageAndDisplay),
             vec![
-                lang_block.into_any_element(),
-                theme_block.into_any_element(),
-                scale_block.into_any_element(),
+                settings_row(
+                    tr(TextKey::SettingsInterfaceLanguage),
+                    None,
+                    self.settings_select(SettingsMenu::InterfaceLanguage, languages, cx),
+                )
+                .into_any_element(),
+                settings_row(tr(TextKey::SettingsUiScale), None, scale_stepper).into_any_element(),
+                settings_stacked_row(tr(TextKey::SettingsTheme), None, themes).into_any_element(),
             ],
         );
 
         let is_minimal = self.data.nav_style == NavStyle::Minimalistic;
-        let nav_style_group = settings_group(
-            "Navigation Style",
-            vec![
-                div()
-                    .w_full()
-                    .p(sp(16.))
-                    .flex()
-                    .flex_wrap()
-                    .gap(sp(14.))
-                    .child(nav_style_card(
-                        "nav-style-minimal",
-                        "Minimalistic",
-                        "Floating toolbar",
-                        is_minimal,
-                        NavStyle::Minimalistic,
-                        minimal_nav_preview(),
-                        cx,
-                    ))
-                    .child(nav_style_card(
-                        "nav-style-standard",
-                        "Standard",
-                        "Top bar and sidebar",
-                        !is_minimal,
-                        NavStyle::Standard,
-                        standard_nav_preview(),
-                        cx,
-                    ))
-                    .into_any_element(),
-            ],
-        );
+        let nav_choices = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .gap(sp(14.))
+            .child(nav_style_card(
+                "nav-style-minimal",
+                "Minimalistic",
+                "Floating toolbar",
+                is_minimal,
+                NavStyle::Minimalistic,
+                minimal_nav_preview(),
+                cx,
+            ))
+            .child(nav_style_card(
+                "nav-style-standard",
+                "Standard",
+                "Top bar and sidebar",
+                !is_minimal,
+                NavStyle::Standard,
+                standard_nav_preview(),
+                cx,
+            ));
 
-        let board_group = settings_group(
-            "Board",
+        let layout_group = settings_group(
+            "Layout",
             vec![
+                settings_stacked_row("Navigation Style", None, nav_choices).into_any_element(),
                 settings_row(
                     "Show Spotlight",
-                    None,
+                    Some("Feature titles in a large banner at the top of Board"),
                     toggle_switch(
                         "set-show-spotlight",
                         self.data.show_spotlight,
@@ -378,12 +302,6 @@ impl Session {
                     }),
                 )
                 .into_any_element(),
-            ],
-        );
-
-        let behavior_group = settings_group(
-            "Behavior",
-            vec![
                 settings_row(
                     "Blur unwatched episode images",
                     Some("Blur episode thumbnails on Details until marked watched"),
@@ -406,13 +324,6 @@ impl Session {
             ],
         );
 
-        column()
-            .w_full()
-            .gap(sp(22.))
-            .child(heading("Interface"))
-            .child(lang_display_group)
-            .child(nav_style_group)
-            .child(board_group)
-            .child(behavior_group)
+        settings_page("Interface", [display_group, layout_group])
     }
 }

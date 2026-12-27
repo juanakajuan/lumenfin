@@ -48,10 +48,10 @@ fn hero_circle_icon_btn(
 ) -> Stateful<Div> {
     let (bg, border, hover_bg, icon_color) = match tone {
         HeroButtonTone::Active => (
-            ca(ACTION_SOFT),
-            ca(ACTION_BORDER),
-            ca(ACTION_BORDER),
-            ch(ACTION),
+            ca(ACCENT_SOFT),
+            ca(ACCENT_BORDER),
+            ca(ACCENT_BORDER),
+            ch(ACCENT),
         ),
         HeroButtonTone::Open => (
             ca(ON_MEDIA_SURFACE_STRONG),
@@ -754,7 +754,7 @@ fn list_toggle_row(
     action: impl Fn(&mut Session) + 'static,
 ) -> Stateful<Div> {
     let icon_color = if active {
-        ch(ACTION)
+        ch(ACCENT)
     } else {
         cha(FG_SECONDARY)
     };
@@ -770,7 +770,7 @@ fn list_toggle_row(
         .gap(sp(8.))
         .text_sm()
         .font_weight(FontWeight::MEDIUM)
-        .text_color(if active { c(ACTION) } else { ca(FG_PRIMARY) })
+        .text_color(ca(FG_PRIMARY))
         .cursor_pointer()
         .hover(|s| s.bg(ca(SURFACE_HOVER)))
         .child(
@@ -784,7 +784,7 @@ fn list_toggle_row(
                 .child(div().flex_1().min_w_0().truncate().child(label.into())),
         )
         .when(active, |d| {
-            d.child(icons::icon(icons::CHECK, 15., ch(ACTION)))
+            d.child(icons::icon(icons::CHECK, 15., ch(ACCENT)))
         })
         .on_click(cx.listener(move |s, _, _, cx| {
             cx.stop_propagation();

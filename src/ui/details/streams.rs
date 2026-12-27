@@ -597,7 +597,7 @@ impl Session {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(ca(FG_PRIMARY))
                         .cursor_pointer()
-                        .hover(|s| s.bg(c(ACTION)))
+                        .hover(|s| s.bg(c(ACCENT)))
                         .child(icons::icon(icons::CAST, 13., cha(FG_PRIMARY)))
                         .child(device.name.clone())
                         .on_click(cx.listener(move |s, _, _, cx| {

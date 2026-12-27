@@ -1,12 +1,57 @@
-use super::{kind_label, open_discover_series};
+use super::{calendar::relative_date_label, kind_plural, open_discover_series};
 use crate::{
     ArtBucket, CardContextMenuTarget, ContinueWatchingDismissScope, Dropdown, LibrarySort, Page,
     Session, WatchlistView,
     addon::Meta,
+    calendar::parse_ymd,
     store::{Data, LIST_FAVORITES, LIST_FOLLOWING, LIST_WATCH_LATER, StarRating},
     ui::{GridLayout, VirtualGridSlice, components::*, icons, scroll_viewport_y, theme::*},
 };
+use chrono::{Local, NaiveDate};
 use gpui::{prelude::*, *};
+
+const PAGE_PAD_X: f32 = 28.0;
+const RAIL_WIDTH: f32 = 208.0;
+const RAIL_GAP: f32 = 32.0;
+const RAIL_MIN_CONTENT_WIDTH: f32 = 960.0;
+const GRID_BOTTOM_PAD: f32 = 32.0;
+const SORT_WIDTH: f32 = 164.0;
+
+#[derive(Clone, Copy)]
+enum ListNavLayout {
+    Rail,
+    Wrap,
+}
+
+#[derive(Clone, Copy)]
+pub struct LibraryLayout {
+    nav: ListNavLayout,
+    grid: GridLayout,
+}
+
+impl LibraryLayout {
+    pub fn compute(content_width: f32) -> Self {
+        let (nav, reserved) = if content_width >= RAIL_MIN_CONTENT_WIDTH {
+            (ListNavLayout::Rail, RAIL_WIDTH + RAIL_GAP)
+        } else {
+            (ListNavLayout::Wrap, 0.0)
+        };
+        let avail = content_width - 2.0 * PAGE_PAD_X - reserved;
+        Self {
+            nav,
+            grid: GridLayout::compute(avail, 162.0, 16.0, 2, 24, 110.0),
+        }
+    }
+}
+
+struct ListNavItem {
+    id: ElementId,
+    icon: &'static [u8],
+    label: SharedString,
+    count: usize,
+    view: WatchlistView,
+    tooltip: SharedString,
+}
 
 struct LibraryRow {
     orig_idx: usize,
@@ -20,11 +65,11 @@ enum WatchlistToolbarAction {
     Calendar,
     WatchStats,
     CustomList(String),
-    AddLocalFiles,
     None,
 }
 
 struct WatchlistViewSpec {
+    title: String,
     list_id: Option<String>,
     empty_title: String,
     empty_subtitle: String,
@@ -37,14 +82,16 @@ impl WatchlistViewSpec {
     fn for_view(view: &WatchlistView, data: &Data) -> Self {
         match view {
             WatchlistView::WatchLater => Self {
+                title: "Watch Later".to_owned(),
                 list_id: Some(LIST_WATCH_LATER.to_owned()),
                 empty_title: "Your Watch Later queue is empty".to_owned(),
                 empty_subtitle: "Bookmark a movie or series to watch it later.".to_owned(),
                 removed_toast: "Removed from Watch Later.".to_owned(),
                 invalidates_calendar: false,
-                toolbar_action: WatchlistToolbarAction::AddLocalFiles,
+                toolbar_action: WatchlistToolbarAction::None,
             },
             WatchlistView::Following => Self {
+                title: "Following".to_owned(),
                 list_id: Some(LIST_FOLLOWING.to_owned()),
                 empty_title: "Not following any series yet".to_owned(),
                 empty_subtitle: "Follow a series to see new episodes on your calendar.".to_owned(),
@@ -53,6 +100,7 @@ impl WatchlistViewSpec {
                 toolbar_action: WatchlistToolbarAction::Calendar,
             },
             WatchlistView::Favorites => Self {
+                title: "Favorites".to_owned(),
                 list_id: Some(LIST_FAVORITES.to_owned()),
                 empty_title: "No favorites yet".to_owned(),
                 empty_subtitle: "Choose Favorites in Save to List on a title page.".to_owned(),
@@ -61,6 +109,7 @@ impl WatchlistViewSpec {
                 toolbar_action: WatchlistToolbarAction::None,
             },
             WatchlistView::Watched => Self {
+                title: "Watched".to_owned(),
                 list_id: None,
                 empty_title: "No watched titles yet".to_owned(),
                 empty_subtitle:
@@ -71,6 +120,7 @@ impl WatchlistViewSpec {
                 toolbar_action: WatchlistToolbarAction::WatchStats,
             },
             WatchlistView::Rated => Self {
+                title: "Rated".to_owned(),
                 list_id: None,
                 empty_title: "Nothing rated yet".to_owned(),
                 empty_subtitle:
@@ -85,6 +135,7 @@ impl WatchlistViewSpec {
                 let empty_name = list_name.unwrap_or("This list");
                 let toast_name = list_name.unwrap_or("List");
                 Self {
+                    title: list_name.unwrap_or("List").to_owned(),
                     list_id: Some(list_id.clone()),
                     empty_title: format!("\"{empty_name}\" is empty"),
                     empty_subtitle:
@@ -96,6 +147,7 @@ impl WatchlistViewSpec {
                 }
             }
             WatchlistView::LocalFiles => Self {
+                title: "Local Files".to_owned(),
                 list_id: None,
                 empty_title: "No local files added".to_owned(),
                 empty_subtitle:
@@ -103,7 +155,7 @@ impl WatchlistViewSpec {
                         .to_owned(),
                 removed_toast: "Removed from Local Files.".to_owned(),
                 invalidates_calendar: false,
-                toolbar_action: WatchlistToolbarAction::AddLocalFiles,
+                toolbar_action: WatchlistToolbarAction::None,
             },
         }
     }
@@ -168,107 +220,106 @@ fn library_page_shell(header: Div, grid_scroll: Stateful<Div>) -> Div {
         .child(grid_scroll)
 }
 
+fn list_nav_row(
+    id: impl Into<ElementId>,
+    icon: &'static [u8],
+    active: bool,
+    layout: ListNavLayout,
+) -> Stateful<Div> {
+    nav_list_row(id, icon, active).when(matches!(layout, ListNavLayout::Rail), |d| d.w_full())
+}
+
+fn next_episode_label(meta: &Meta, today: NaiveDate) -> Option<String> {
+    meta.videos
+        .iter()
+        .filter_map(|v| Some((v.released.as_deref().and_then(parse_ymd)?, v)))
+        .filter(|(date, _)| *date >= today)
+        .min_by_key(|(date, v)| (*date, v.season, v.episode))
+        .map(|(date, v)| {
+            format!(
+                "{} · S{:02}E{:02}",
+                relative_date_label(date, today),
+                v.season,
+                v.episode
+            )
+        })
+}
+
+fn library_card_caption(
+    meta: &Meta,
+    view: &WatchlistView,
+    show_kind: bool,
+    today: NaiveDate,
+) -> SharedString {
+    if *view == WatchlistView::Following
+        && let Some(next) = next_episode_label(meta, today)
+    {
+        return next.into();
+    }
+    meta_caption(meta, show_kind)
+}
+
 impl Session {
-    fn watchlist_switcher_pill(
-        id: impl Into<ElementId>,
-        icon_bytes: Option<&'static [u8]>,
-        label: impl Into<SharedString>,
-        count: usize,
+    fn list_nav_item(
+        item: ListNavItem,
         active: bool,
+        layout: ListNavLayout,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let view = item.view;
+        list_nav_row(item.id, item.icon, active, layout)
+            .child(
+                div()
+                    .min_w_0()
+                    .max_w(sp(200.))
+                    .truncate()
+                    .when(matches!(layout, ListNavLayout::Rail), |d| d.flex_1())
+                    .child(item.label),
+            )
+            .when(item.count > 0, |d| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_color(ca(FG_SECONDARY))
+                        .child(item.count.to_string()),
+                )
+            })
+            .on_click(cx.listener(move |s, _, _, cx| {
+                select_watchlist_view(s, view.clone());
+                cx.notify();
+            }))
+            .tip(item.tooltip)
+    }
+
+    fn list_nav_action(
+        id: &'static str,
+        icon: &'static [u8],
+        label: &'static str,
+        tooltip: &'static str,
+        layout: ListNavLayout,
         cx: &Context<Self>,
         action: impl Fn(&mut Session, &mut Context<Self>) + 'static,
     ) -> Stateful<Div> {
-        let mut pill = div()
-            .id(id)
-            .h(sp(38.))
-            .px(sp(14.))
-            .rounded_full()
-            .bg(if active { c(ACCENT) } else { ca(SURFACE) })
-            .border_1()
-            .border_color(if active { c(ACCENT) } else { ca(BORDER_SUBTLE) })
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(sp(8.))
-            .text_sm()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(ca(if active { FG_PRIMARY } else { FG_SECONDARY }))
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .hover(move |s| {
-                if active {
-                    s.bg(c(ACCENT_HOVER))
-                } else {
-                    s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
-                }
-            });
-
-        if let Some(ic) = icon_bytes {
-            pill = pill.child(icons::icon(
-                ic,
-                16.,
-                cha(if active { FG_PRIMARY } else { FG_SECONDARY }),
-            ));
-        }
-        pill = pill.child(label.into());
-        if count > 0 {
-            pill = pill.child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ca(if active { FG_PRIMARY } else { FG_TERTIARY }))
-                    .child(count.to_string()),
-            );
-        }
-
-        pill.on_click(cx.listener(move |s, _, _, cx| {
-            action(s, cx);
-            cx.notify();
-        }))
+        list_nav_row(id, icon, false, layout)
+            .child(label)
+            .on_click(cx.listener(move |s, _, _, cx| {
+                action(s, cx);
+                cx.notify();
+            }))
+            .tip(tooltip)
     }
 
-    pub fn render_library(
-        &mut self,
-        continue_only: bool,
-        layout: GridLayout,
-        content_height: f32,
-        cx: &Context<Self>,
-    ) -> Div {
-        if continue_only {
-            self.render_continue_watching(layout, content_height, cx)
-        } else {
-            self.render_watchlist_library(layout, content_height, cx)
-        }
-    }
-
-    fn render_continue_watching(
+    pub fn render_continue_watching(
         &mut self,
         layout: GridLayout,
         content_height: f32,
         cx: &Context<Self>,
     ) -> Div {
-        let header_left = row()
-            .flex_wrap()
-            .gap(sp(16.))
-            .child(heading("Continue Watching"))
-            .child(
-                surface_pill_btn(
-                    "cw-go-watchlist",
-                    Some(icons::BOOKMARK_OUTLINE),
-                    "Go to Watchlist",
-                    cx,
-                    |s, _| s.navigate(Page::Library),
-                )
-                .tip("View your Watchlist and lists"),
-            );
-
         let header = div()
-            .py(sp(12.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(sp(14.))
-            .child(header_left.flex_1().min_w_0());
+            .pt(sp(12.))
+            .pb(sp(12.))
+            .child(page_title("Continue Watching"));
 
         let mut grid_scroll = div()
             .id(("library-grid", self.generation))
@@ -346,12 +397,13 @@ impl Session {
         library_page_shell(header, grid_scroll)
     }
 
-    fn render_watchlist_library(
+    pub fn render_watchlist_library(
         &mut self,
-        layout: GridLayout,
+        page_layout: LibraryLayout,
         content_height: f32,
         cx: &Context<Self>,
     ) -> Div {
+        let layout = page_layout.grid;
         let active_view = self.active_watchlist_view();
         self.screen.watchlist_view = active_view.clone();
         if active_view == WatchlistView::Watched {
@@ -388,22 +440,25 @@ impl Session {
         } else {
             history_index.watched_count(&self.data)
         };
-        let mut kinds: Vec<String> = Vec::new();
+        let mut kinds: Vec<(String, usize)> = Vec::new();
         for m in &view_metas {
-            if !kinds.contains(&m.kind) {
-                kinds.push(m.kind.clone());
+            match kinds.iter_mut().find(|(kind, _)| *kind == m.kind) {
+                Some((_, count)) => *count += 1,
+                None => kinds.push((m.kind.clone(), 1)),
             }
         }
         if let Some(wanted) = self.screen.library_type.as_deref()
-            && !kinds.iter().any(|k| k == wanted)
+            && !kinds.iter().any(|(kind, _)| kind == wanted)
         {
             self.screen.library_type = None;
         }
         let sort = self.screen.library_sort.resolve_for(&active_view);
         self.screen.library_sort = sort;
 
+        let list_nav = self.render_list_nav(&active_view, watched_count, page_layout.nav, cx);
         let header =
-            self.render_watchlist_header(&active_view, &spec, &kinds, watched_count, sort, cx);
+            self.render_watchlist_header(&active_view, &spec, &kinds, view_metas.len(), sort, cx);
+        let show_kind = kinds.len() > 1 && self.screen.library_type.is_none();
         let type_filter = self.screen.library_type.clone();
 
         let mut items: Vec<LibraryRow> = view_metas
@@ -515,7 +570,7 @@ impl Session {
                 self.ui_scale_factor(),
                 content_height,
             );
-            let card_h = layout.card_width * 1.464 + 8.0 + 38.0;
+            let card_h = layout.card_width * 1.464 + 8.0 + POSTER_FOOTER_HEIGHT;
             let slice = VirtualGridSlice::compute(
                 items.len(),
                 layout.cols,
@@ -540,6 +595,7 @@ impl Session {
                 self.request_art_in(&url, ArtBucket::Poster);
             }
 
+            let today = Local::now().date_naive();
             let mut grid = div()
                 .w_full()
                 .grid()
@@ -562,8 +618,9 @@ impl Session {
                     CardOptions {
                         width: layout.card_width,
                         progress: item.progress,
-                        watched: item.watched,
+                        watched: item.watched && active_view != WatchlistView::Watched,
                         rating: item.rating,
+                        caption: library_card_caption(meta, &active_view, show_kind, today),
                         ..Default::default()
                     },
                     cx,
@@ -579,292 +636,282 @@ impl Session {
             if slice.bottom_spacer > 0.0 {
                 virtual_col = virtual_col.child(div().w_full().h(sp(slice.bottom_spacer)));
             }
-            grid_scroll = grid_scroll.child(virtual_col);
+            grid_scroll = grid_scroll
+                .child(virtual_col.child(div().w_full().flex_shrink_0().h(sp(GRID_BOTTOM_PAD))));
         }
 
-        library_page_shell(header, grid_scroll)
+        let content = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(grid_scroll);
+        let page = div()
+            .size_full()
+            .px(sp(PAGE_PAD_X))
+            .pt(sp(12.))
+            .flex()
+            .child(list_nav);
+        match page_layout.nav {
+            ListNavLayout::Rail => page.gap(sp(RAIL_GAP)),
+            ListNavLayout::Wrap => page.flex_col().gap(sp(12.)),
+        }
+        .child(content)
+    }
+
+    fn render_list_nav(
+        &self,
+        active_view: &WatchlistView,
+        watched_count: usize,
+        layout: ListNavLayout,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let is_active = |view: &WatchlistView| active_view == view;
+        let saved = BUILTIN_WATCHLIST_TABS
+            .iter()
+            .map(|tab| {
+                let view = (tab.view)();
+                ListNavItem {
+                    id: tab.id.into(),
+                    icon: if is_active(&view) {
+                        tab.active_icon
+                    } else {
+                        tab.inactive_icon
+                    },
+                    label: tab.label.into(),
+                    count: self.data.list_item_count(tab.list_id),
+                    view,
+                    tooltip: tab.tooltip.into(),
+                }
+            })
+            .collect();
+        let derived = vec![
+            ListNavItem {
+                id: "wl-tab-watched".into(),
+                icon: icons::CHECK,
+                label: "Watched".into(),
+                count: watched_count,
+                view: WatchlistView::Watched,
+                tooltip: "Movies and series you have finished watching".into(),
+            },
+            ListNavItem {
+                id: "wl-tab-rated".into(),
+                icon: if is_active(&WatchlistView::Rated) {
+                    icons::STAR
+                } else {
+                    icons::STAR_OUTLINE
+                },
+                label: "Rated".into(),
+                count: self.data.rated_count(),
+                view: WatchlistView::Rated,
+                tooltip: "Movies and series you have rated".into(),
+            },
+        ];
+        let mut own: Vec<ListNavItem> = self
+            .data
+            .active_custom_lists()
+            .into_iter()
+            .enumerate()
+            .map(|(idx, list)| ListNavItem {
+                id: ("wl-tab-custom", idx).into(),
+                icon: icons::LIBRARY_OUTLINE,
+                label: list.name.clone().into(),
+                count: self.data.list_item_count(&list.id),
+                view: WatchlistView::Custom(list.id.clone()),
+                tooltip: format!("Open \"{}\" list", list.name).into(),
+            })
+            .collect();
+        if !self.data.local_files.is_empty() {
+            own.push(ListNavItem {
+                id: "wl-tab-local-files".into(),
+                icon: icons::FOLDER,
+                label: "Local Files".into(),
+                count: self.data.local_files.len(),
+                view: WatchlistView::LocalFiles,
+                tooltip: "Local video files imported on this device".into(),
+            });
+        }
+
+        let nav = div().id("library-list-nav").flex_shrink_0().flex();
+        let mut nav = match layout {
+            ListNavLayout::Rail => nav
+                .w(sp(RAIL_WIDTH))
+                .h_full()
+                .pb(sp(24.))
+                .flex_col()
+                .gap(sp(18.))
+                .overflow_y_scroll(),
+            ListNavLayout::Wrap => nav.w_full().flex_wrap().gap(sp(4.)),
+        };
+        let group = || {
+            let group = div().flex().flex_shrink_0().gap(sp(4.));
+            match layout {
+                ListNavLayout::Rail => group.w_full().flex_col(),
+                ListNavLayout::Wrap => group.max_w_full().flex_wrap(),
+            }
+        };
+        let groups: [Vec<ListNavItem>; 3] = [saved, derived, own];
+        for items in groups.into_iter().filter(|items| !items.is_empty()) {
+            nav = nav.child(group().children(items.into_iter().map(|item| {
+                let active = is_active(&item.view);
+                Self::list_nav_item(item, active, layout, cx)
+            })));
+        }
+        nav.child(
+            group()
+                .child(Self::list_nav_action(
+                    "wl-new-list",
+                    icons::ADD,
+                    "New list",
+                    "Create a new custom list",
+                    layout,
+                    cx,
+                    |s, _| s.open_create_list_modal(None),
+                ))
+                .child(Self::list_nav_action(
+                    "library-add-local",
+                    icons::FOLDER,
+                    "Add local files",
+                    "Import local video files",
+                    layout,
+                    cx,
+                    |s, cx| s.open_files(cx),
+                )),
+        )
     }
 
     fn render_watchlist_header(
         &self,
         active_view: &WatchlistView,
         spec: &WatchlistViewSpec,
-        kinds: &[String],
-        watched_count: usize,
+        kinds: &[(String, usize)],
+        total: usize,
         effective_sort: LibrarySort,
         cx: &Context<Self>,
     ) -> Div {
-        let local_count = self.data.local_files.len();
-        let custom_tabs: Vec<(String, String, usize)> = self
-            .data
-            .active_custom_lists()
-            .into_iter()
-            .map(|list| {
-                (
-                    list.id.clone(),
-                    list.name.clone(),
-                    self.data.list_item_count(&list.id),
-                )
-            })
-            .collect();
+        let mut header = div()
+            .w_full()
+            .min_h(sp(40.))
+            .pb(sp(12.))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(sp(8.))
+            .child(page_title(spec.title.clone()).max_w(sp(360.)).pr(sp(12.)));
 
-        let mut switcher = row().flex_wrap().gap(sp(8.));
-        for tab in &BUILTIN_WATCHLIST_TABS {
-            let tab_view = (tab.view)();
-            let is_active = *active_view == tab_view;
-            switcher = switcher.child(
-                Self::watchlist_switcher_pill(
-                    tab.id,
-                    Some(if is_active {
-                        tab.active_icon
-                    } else {
-                        tab.inactive_icon
-                    }),
-                    tab.label,
-                    self.data.list_item_count(tab.list_id),
-                    is_active,
-                    cx,
-                    move |s, _| select_watchlist_view(s, tab_view.clone()),
-                )
-                .tip(tab.tooltip),
-            );
-        }
-
-        switcher = switcher.child(
-            Self::watchlist_switcher_pill(
-                "wl-tab-watched",
-                Some(icons::CHECK),
-                "Watched",
-                watched_count,
-                *active_view == WatchlistView::Watched,
+        if kinds.len() > 1 {
+            header = header.child(filter_chip(
+                "library-type-all",
+                "All",
+                Some(total),
+                self.screen.library_type.is_none(),
                 cx,
-                |s, _| select_watchlist_view(s, WatchlistView::Watched),
-            )
-            .tip("Movies and series you have finished watching"),
-        );
-
-        let rated_active = *active_view == WatchlistView::Rated;
-        switcher = switcher.child(
-            Self::watchlist_switcher_pill(
-                "wl-tab-rated",
-                Some(if rated_active {
-                    icons::STAR
-                } else {
-                    icons::STAR_OUTLINE
-                }),
-                "Rated",
-                self.data.rated_count(),
-                rated_active,
-                cx,
-                |s, _| select_watchlist_view(s, WatchlistView::Rated),
-            )
-            .tip("Movies and series you have rated"),
-        );
-
-        for (idx, (list_id, list_name, count)) in custom_tabs.into_iter().enumerate() {
-            let is_active = *active_view == WatchlistView::Custom(list_id.clone());
-            let target_id = list_id;
-            switcher = switcher.child(
-                Self::watchlist_switcher_pill(
-                    ("wl-tab-custom", idx),
-                    None,
-                    list_name.clone(),
-                    count,
-                    is_active,
-                    cx,
-                    move |s, _| select_watchlist_view(s, WatchlistView::Custom(target_id.clone())),
-                )
-                .tip(format!("Open \"{list_name}\" list")),
-            );
-        }
-
-        if local_count > 0 {
-            switcher = switcher.child(
-                Self::watchlist_switcher_pill(
-                    "wl-tab-local-files",
-                    Some(icons::FOLDER),
-                    "Local Files",
-                    local_count,
-                    *active_view == WatchlistView::LocalFiles,
-                    cx,
-                    |s, _| select_watchlist_view(s, WatchlistView::LocalFiles),
-                )
-                .tip("Local video files imported on this device"),
-            );
-        }
-
-        switcher = switcher.child(
-            surface_pill_btn("wl-new-list", Some(icons::ADD), "New List", cx, |s, _| {
-                s.open_create_list_modal(None)
-            })
-            .h(sp(38.))
-            .tip("Create a new custom list"),
-        );
-
-        let type_open = self.dropdown == Dropdown::LibraryType;
-        let type_label = self
-            .screen
-            .library_type
-            .as_deref()
-            .map(kind_label)
-            .unwrap_or_else(|| "All".into());
-
-        let mut type_dropdown = div().relative().child(
-            dropdown_trigger(
-                "library-type-trigger",
-                type_label,
-                170.,
-                type_open,
-                Dropdown::LibraryType,
-                cx,
-            )
-            .h(sp(40.))
-            .tip("Filter by content type"),
-        );
-        if type_open {
-            let mut list = div()
-                .id("library-type-list")
-                .max_h(sp(284.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(sp(2.))
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .child(dropdown_option(
-                    "library-type-all",
-                    "All",
-                    self.screen.library_type.is_none(),
-                    cx,
-                    |s, _| s.screen.library_type = None,
-                ));
-            for (idx, kind) in kinds.iter().enumerate() {
-                let selected = self.screen.library_type.as_deref() == Some(kind.as_str());
-                let k = kind.clone();
-                list = list.child(dropdown_option(
+                |s, _| s.screen.library_type = None,
+            ));
+            for (idx, (kind, count)) in kinds.iter().enumerate() {
+                let target = kind.clone();
+                header = header.child(filter_chip(
                     ("library-type-opt", idx),
-                    kind_label(kind),
-                    selected,
+                    kind_plural(kind),
+                    Some(*count),
+                    self.screen.library_type.as_deref() == Some(kind.as_str()),
                     cx,
-                    move |s, _| s.screen.library_type = Some(k.clone()),
+                    move |s, _| s.screen.library_type = Some(target.clone()),
                 ));
             }
-            type_dropdown =
-                type_dropdown.child(deferred(dropdown_panel(170.).child(list)).with_priority(1));
         }
+        header = header.child(div().flex_1());
 
-        let mut sort_chips = row().flex_wrap().gap(sp(4.));
-        for (idx, sort) in LibrarySort::available_for(active_view)
-            .iter()
-            .copied()
-            .enumerate()
-        {
-            sort_chips = sort_chips.child(
-                chip_btn(
-                    ("library-sort-chip", idx),
-                    sort.label(),
-                    effective_sort == sort,
-                    cx,
-                    move |s, _| s.screen.library_sort = sort,
-                )
-                .h(sp(40.))
-                .tip(if sort.is_watch_filter() {
-                    format!("Filter by {}", sort.label())
-                } else {
-                    format!("Sort by {}", sort.label())
-                }),
-            );
-        }
-
-        let toolbar_left = row()
-            .flex_1()
-            .min_w_0()
-            .flex_wrap()
-            .gap(sp(10.))
-            .when(kinds.len() > 1 || self.screen.library_type.is_some(), |d| {
-                d.child(type_dropdown)
-            })
-            .when(!kinds.is_empty(), |d| d.child(sort_chips));
-
-        let toolbar_right: Option<Div> = match &spec.toolbar_action {
-            WatchlistToolbarAction::WatchStats => Some(row().child(surface_pill_btn(
+        header = match &spec.toolbar_action {
+            WatchlistToolbarAction::WatchStats => header.child(surface_pill_btn(
                 "wl-watch-stats",
                 Some(icons::NETWORK_STATS),
                 "Watch Stats",
                 cx,
                 |s, _| s.navigate(Page::WatchStats),
-            ))),
-            WatchlistToolbarAction::Calendar => Some(
-                row().flex_shrink_0().gap(sp(8.)).child(
-                    surface_pill_btn(
-                        "wl-open-calendar",
-                        Some(icons::CALENDAR_OUTLINE),
-                        "Calendar",
-                        cx,
-                        |s, _| s.navigate(Page::Calendar),
-                    )
-                    .tip("Open release Calendar for followed series"),
-                ),
+            )),
+            WatchlistToolbarAction::Calendar => header.child(
+                surface_pill_btn(
+                    "wl-open-calendar",
+                    Some(icons::CALENDAR_OUTLINE),
+                    "Calendar",
+                    cx,
+                    |s, _| s.navigate(Page::Calendar),
+                )
+                .tip("Open release Calendar for followed series"),
             ),
             WatchlistToolbarAction::CustomList(list_id) => {
                 let rename_id = list_id.clone();
                 let delete_id = list_id.clone();
-                Some(
-                    row()
-                        .flex_shrink_0()
-                        .gap(sp(8.))
-                        .child(
-                            surface_pill_btn(
-                                "wl-rename-list",
-                                Some(icons::EDIT),
-                                "Rename",
-                                cx,
-                                move |s, _| s.open_rename_list_modal(rename_id.clone()),
-                            )
-                            .tip("Rename this custom list"),
+                header
+                    .child(
+                        surface_pill_btn(
+                            "wl-rename-list",
+                            Some(icons::EDIT),
+                            "Rename",
+                            cx,
+                            move |s, _| s.open_rename_list_modal(rename_id.clone()),
                         )
-                        .child(
-                            surface_pill_btn(
-                                "wl-delete-list",
-                                Some(icons::TRASH),
-                                "Delete",
-                                cx,
-                                move |s, _| s.open_delete_list_modal(delete_id.clone()),
-                            )
-                            .tip("Delete this custom list"),
-                        ),
-                )
-            }
-            WatchlistToolbarAction::AddLocalFiles => Some(
-                row().flex_shrink_0().gap(sp(8.)).child(
-                    surface_pill_btn(
-                        "library-add-local",
-                        Some(icons::ADD),
-                        "Add local files",
-                        cx,
-                        |s, cx| s.open_files(cx),
+                        .tip("Rename this custom list"),
                     )
-                    .tip("Import local video files"),
-                ),
-            ),
-            WatchlistToolbarAction::None => None,
+                    .child(
+                        surface_pill_btn(
+                            "wl-delete-list",
+                            Some(icons::TRASH),
+                            "Delete",
+                            cx,
+                            move |s, _| s.open_delete_list_modal(delete_id.clone()),
+                        )
+                        .tip("Delete this custom list"),
+                    )
+            }
+            WatchlistToolbarAction::None => header,
         };
 
-        div()
-            .py(sp(12.))
-            .flex()
-            .flex_col()
-            .gap(sp(12.))
-            .child(switcher)
-            .when(!kinds.is_empty() || toolbar_right.is_some(), |d| {
-                d.child(
-                    row()
-                        .w_full()
-                        .justify_between()
-                        .gap(sp(14.))
-                        .child(toolbar_left)
-                        .children(toolbar_right),
-                )
-            })
+        header.when(!kinds.is_empty(), |d| {
+            d.child(self.render_library_sort(active_view, effective_sort, cx))
+        })
+    }
+
+    fn render_library_sort(
+        &self,
+        active_view: &WatchlistView,
+        effective_sort: LibrarySort,
+        cx: &Context<Self>,
+    ) -> Div {
+        let open = self.dropdown == Dropdown::LibrarySort;
+        let picker = div().relative().flex_shrink_0().child(
+            dropdown_trigger(
+                "library-sort-trigger",
+                effective_sort.label(),
+                SORT_WIDTH,
+                open,
+                Dropdown::LibrarySort,
+                cx,
+            )
+            .h(sp(40.))
+            .tip("Sort and filter this list"),
+        );
+        if !open {
+            return picker;
+        }
+        let mut options = div().flex().flex_col().gap(sp(2.));
+        for (idx, sort) in LibrarySort::available_for(active_view)
+            .iter()
+            .copied()
+            .enumerate()
+        {
+            options = options.child(dropdown_option(
+                ("library-sort-opt", idx),
+                sort.label(),
+                effective_sort == sort,
+                cx,
+                move |s, _| s.screen.library_sort = sort,
+            ));
+        }
+        picker.child(deferred(dropdown_panel(SORT_WIDTH).child(options)).with_priority(1))
     }
 
     pub fn remove_from_watchlist_view(&mut self, view: &WatchlistView, kind: &str, id: &str) {
@@ -905,45 +952,47 @@ impl Session {
         active_view: &WatchlistView,
         cx: &Context<Self>,
     ) -> Div {
-        let mut actions = row().pt(sp(6.)).flex_wrap().justify_center().gap(sp(10.));
+        let mut actions: Vec<AnyElement> = Vec::new();
         if filtered_empty {
-            actions = actions.child(
+            actions.push(
                 accent_pill_btn("empty-show-all", None, "Show all", cx, |s, _| {
                     s.screen.library_type = None;
                     if s.screen.library_sort.is_watch_filter() {
                         s.screen.library_sort = LibrarySort::LastAdded;
                     }
                 })
-                .tip("Clear active filters and show all titles in this list"),
+                .tip("Clear active filters and show all titles in this list")
+                .into_any_element(),
             );
         } else {
             match active_view {
                 WatchlistView::Following => {
-                    actions = actions
-                        .child(
-                            accent_pill_btn(
-                                "empty-discover-series",
-                                Some(icons::DISCOVER_OUTLINE),
-                                "Discover Series",
-                                cx,
-                                |s, _| open_discover_series(s),
-                            )
-                            .tip("Browse TV series in Discover"),
+                    actions.push(
+                        accent_pill_btn(
+                            "empty-discover-series",
+                            Some(icons::DISCOVER_OUTLINE),
+                            "Discover Series",
+                            cx,
+                            |s, _| open_discover_series(s),
                         )
-                        .child(
-                            surface_pill_btn(
-                                "empty-open-calendar",
-                                Some(icons::CALENDAR_OUTLINE),
-                                "Open Calendar",
-                                cx,
-                                |s, _| s.navigate(Page::Calendar),
-                            )
-                            .h(sp(44.))
-                            .tip("Open release Calendar"),
-                        );
+                        .tip("Browse TV series in Discover")
+                        .into_any_element(),
+                    );
+                    actions.push(
+                        surface_pill_btn(
+                            "empty-open-calendar",
+                            Some(icons::CALENDAR_OUTLINE),
+                            "Open Calendar",
+                            cx,
+                            |s, _| s.navigate(Page::Calendar),
+                        )
+                        .h(sp(44.))
+                        .tip("Open release Calendar")
+                        .into_any_element(),
+                    );
                 }
                 WatchlistView::LocalFiles => {
-                    actions = actions.child(
+                    actions.push(
                         accent_pill_btn(
                             "empty-add-local",
                             Some(icons::ADD),
@@ -951,7 +1000,8 @@ impl Session {
                             cx,
                             |s, cx| s.open_files(cx),
                         )
-                        .tip("Import local video files"),
+                        .tip("Import local video files")
+                        .into_any_element(),
                     );
                 }
                 WatchlistView::WatchLater
@@ -959,7 +1009,7 @@ impl Session {
                 | WatchlistView::Watched
                 | WatchlistView::Rated
                 | WatchlistView::Custom(_) => {
-                    actions = actions.child(
+                    actions.push(
                         accent_pill_btn(
                             "empty-open-discover",
                             Some(icons::DISCOVER_OUTLINE),
@@ -967,27 +1017,13 @@ impl Session {
                             cx,
                             |s, _| s.navigate(Page::Discover),
                         )
-                        .tip("Browse catalogs in Discover"),
+                        .tip("Browse catalogs in Discover")
+                        .into_any_element(),
                     );
                 }
             }
         }
 
-        div()
-            .w_full()
-            .py(sp(64.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                column()
-                    .max_w(sp(460.))
-                    .w_full()
-                    .items_center()
-                    .gap(sp(12.))
-                    .child(heading(title))
-                    .child(div().text_center().child(caption(subtitle)))
-                    .child(actions),
-            )
+        empty_state(title, subtitle, actions)
     }
 }

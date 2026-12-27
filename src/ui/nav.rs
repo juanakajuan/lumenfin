@@ -132,7 +132,11 @@ fn profile_card_pill(
         .gap(sp(6.))
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(ca(FG_PRIMARY))
+        .text_color(if accent {
+            c(ON_MEDIA_FG)
+        } else {
+            ca(FG_PRIMARY)
+        })
         .whitespace_nowrap()
         .hover(move |s| {
             if accent {
@@ -723,7 +727,7 @@ impl Session {
             let action = item.action;
             let el = div()
                 .id(item.id)
-                .h(sp(42.))
+                .h(sp(40.))
                 .flex_shrink_0()
                 .px(sp(12.))
                 .rounded(sp(10.))
@@ -763,11 +767,10 @@ impl Session {
         };
 
         let header_card = column()
-            .p(sp(12.))
-            .mb(sp(4.))
-            .rounded(sp(12.))
-            .bg(ca(SURFACE))
-            .gap(sp(10.))
+            .px(sp(12.))
+            .pt(sp(8.))
+            .pb(sp(6.))
+            .gap(sp(12.))
             .child(
                 row()
                     .gap(sp(12.))
@@ -799,7 +802,7 @@ impl Session {
                                     .min_w_0()
                                     .truncate()
                                     .text_xs()
-                                    .text_color(ca(FG_TERTIARY))
+                                    .text_color(ca(FG_SECONDARY))
                                     .child(profile_subtitle),
                             ),
                     ),
@@ -842,84 +845,90 @@ impl Session {
                     ),
             );
 
-        let items = [
-            ProfileMenuItem::new(
-                "menu-addons",
-                icons::ADDONS_OUTLINE,
-                "Add-ons",
-                "Manage installed and community add-ons",
-                Some("5"),
-                |s, _| s.navigate(Page::Addons),
-            ),
-            ProfileMenuItem::new(
-                "menu-settings",
-                icons::SETTINGS_OUTLINE,
-                "Settings",
-                "Open application settings",
-                Some("6"),
-                |s, _| s.navigate(Page::Settings),
-            ),
-            ProfileMenuItem::new(
-                "menu-continue",
-                icons::PLAY,
-                "Continue Watching",
-                "View in-progress titles",
-                None,
-                |s, _| s.navigate(Page::ContinueWatching),
-            ),
-            ProfileMenuItem::new(
-                "menu-watch-stats",
-                icons::NETWORK_STATS,
-                "Watch Stats",
-                "View watch time, rewatches and history for this profile",
-                None,
-                |s, _| s.navigate(Page::WatchStats),
-            ),
-            ProfileMenuItem::new(
-                "menu-downloads",
-                icons::DOWNLOAD,
-                tr(TextKey::NavDownloads),
-                "View offline downloads",
-                None,
-                |s, _| s.navigate(Page::Downloads),
-            ),
-            ProfileMenuItem::new(
-                "menu-play-url",
-                icons::LINK,
-                "Play link from clipboard",
-                "Play a stream or magnet URL from clipboard",
-                None,
-                |s, cx| {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                        s.play_direct_url(text.trim());
-                    } else {
-                        s.show_toast("Copy an HTTP/HTTPS stream or magnet URL first.");
-                    }
-                },
-            ),
-            ProfileMenuItem::new(
-                "menu-shortcuts",
-                icons::KEYBOARD,
-                "Keyboard Shortcuts",
-                "View keyboard shortcuts",
-                Some("Ctrl+/"),
-                |s, _| s.open_modal(Modal::Shortcuts),
-            ),
-            ProfileMenuItem::new(
-                "menu-help",
-                icons::HELP,
-                "Help & Feedback",
-                "Open help, support, and feedback",
-                None,
-                |s, _| {
-                    s.navigate(Page::Settings);
-                    s.screen.settings_section = SettingsSection::Help;
-                },
-            ),
+        let item_groups: [Vec<ProfileMenuItem>; 3] = [
+            vec![
+                ProfileMenuItem::new(
+                    "menu-continue",
+                    icons::PLAY,
+                    "Continue Watching",
+                    "View in-progress titles",
+                    None,
+                    |s, _| s.navigate(Page::ContinueWatching),
+                ),
+                ProfileMenuItem::new(
+                    "menu-downloads",
+                    icons::DOWNLOAD,
+                    tr(TextKey::NavDownloads),
+                    "View offline downloads",
+                    None,
+                    |s, _| s.navigate(Page::Downloads),
+                ),
+                ProfileMenuItem::new(
+                    "menu-watch-stats",
+                    icons::NETWORK_STATS,
+                    "Watch Stats",
+                    "View watch time, rewatches and history for this profile",
+                    None,
+                    |s, _| s.navigate(Page::WatchStats),
+                ),
+                ProfileMenuItem::new(
+                    "menu-play-url",
+                    icons::LINK,
+                    "Play link from clipboard",
+                    "Play a stream or magnet URL from clipboard",
+                    None,
+                    |s, cx| {
+                        if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                            s.play_direct_url(text.trim());
+                        } else {
+                            s.show_toast("Copy an HTTP/HTTPS stream or magnet URL first.");
+                        }
+                    },
+                ),
+            ],
+            vec![
+                ProfileMenuItem::new(
+                    "menu-addons",
+                    icons::ADDONS_OUTLINE,
+                    "Add-ons",
+                    "Manage installed and community add-ons",
+                    Some("5"),
+                    |s, _| s.navigate(Page::Addons),
+                ),
+                ProfileMenuItem::new(
+                    "menu-settings",
+                    icons::SETTINGS_OUTLINE,
+                    "Settings",
+                    "Open application settings",
+                    Some("6"),
+                    |s, _| s.navigate(Page::Settings),
+                ),
+            ],
+            vec![
+                ProfileMenuItem::new(
+                    "menu-shortcuts",
+                    icons::KEYBOARD,
+                    "Keyboard Shortcuts",
+                    "View keyboard shortcuts",
+                    Some("Ctrl+/"),
+                    |s, _| s.open_modal(Modal::Shortcuts),
+                ),
+                ProfileMenuItem::new(
+                    "menu-help",
+                    icons::HELP,
+                    "Help & Feedback",
+                    "Open help, support, and feedback",
+                    None,
+                    |s, _| {
+                        s.navigate(Page::Settings);
+                        s.screen.settings_section = SettingsSection::Help;
+                    },
+                ),
+            ],
         ];
 
         let mut content = column()
-            .gap(sp(4.))
+            .gap(sp(2.))
             .child(header_card)
             .when(active_has_pin, |d| {
                 d.child(menu_row(ProfileMenuItem::new(
@@ -931,8 +940,17 @@ impl Session {
                     |s, _| s.lock_active_profile_now(),
                 )))
             });
-        for item in items {
-            content = content.child(menu_row(item));
+        for items in item_groups {
+            content = content
+                .child(
+                    div()
+                        .mx(sp(12.))
+                        .my(sp(4.))
+                        .h(sp(1.))
+                        .flex_shrink_0()
+                        .bg(ca(BORDER_SUBTLE)),
+                )
+                .children(items.into_iter().map(&menu_row));
         }
 
         div()

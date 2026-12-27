@@ -1,9 +1,9 @@
 use super::widgets::{
-    DisabledPillStyle, disabled_pill, settings_group, settings_option_pill, settings_readout_pill,
-    settings_row, settings_stacked_row,
+    SelectOption, disabled_pill, settings_group, settings_page, settings_row,
+    settings_row_with_dimmed,
 };
 use crate::{
-    ActiveInput, PinSetupMode, Session,
+    ActiveInput, PinSetupMode, Session, SettingsMenu,
     profiles::ProfileLockTimeout,
     ui::{components::*, icons, theme::*},
 };
@@ -16,13 +16,6 @@ fn format_account_summary(saved: usize, history: usize, addons: usize) -> String
         if history == 1 { "entry" } else { "entries" },
         if addons == 1 { "add-on" } else { "add-ons" },
     )
-}
-
-fn sign_in_required_btn(id: &'static str, tip: &'static str) -> AnyElement {
-    disabled_pill(id, None, "Sign in required", DisabledPillStyle::SURFACE)
-        .h(sp(36.))
-        .tip(tip)
-        .into_any_element()
 }
 
 impl Session {
@@ -52,37 +45,17 @@ impl Session {
                 subtitle.push_str(addr);
             }
 
-            let mut title_row = row().flex_wrap().gap(sp(8.)).child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ca(FG_PRIMARY))
-                    .child(meta.name.clone()),
-            );
+            let mut facts = Vec::new();
             if is_active {
-                title_row = title_row.child(status_badge(
-                    "Active",
-                    ACTION_SOFT,
-                    ACTION_BORDER,
-                    ch(ACTION),
-                ));
+                facts.push("Active".to_owned());
             }
             if meta.is_admin {
-                title_row = title_row.child(status_badge(
-                    "Admin",
-                    ACCENT_SOFT,
-                    ACCENT_BORDER,
-                    ch(ACCENT),
-                ));
+                facts.push("Admin".to_owned());
             }
             if meta.has_pin() {
-                title_row = title_row.child(status_badge(
-                    "PIN",
-                    SURFACE_HOVER,
-                    BORDER_MEDIUM,
-                    cha(FG_SECONDARY),
-                ));
+                facts.push("PIN locked".to_owned());
             }
+            facts.push(subtitle);
 
             let mut actions = row().flex_wrap().gap(sp(8.));
             if !is_active {
@@ -109,7 +82,7 @@ impl Session {
                 let delete_id = meta.id.clone();
                 let delete_name = meta.name.clone();
                 actions = actions.child(
-                    danger_pill_btn(("profile-delete", idx), None, "Delete", cx, move |s, _| {
+                    surface_pill_btn(("profile-delete", idx), None, "Delete", cx, move |s, _| {
                         s.open_delete_profile_modal(delete_id.clone());
                     })
                     .h(sp(34.))
@@ -121,7 +94,6 @@ impl Session {
                 div()
                     .id(("settings-profile-row", idx))
                     .w_full()
-                    .px(sp(18.))
                     .py(sp(14.))
                     .flex()
                     .flex_wrap()
@@ -145,8 +117,14 @@ impl Session {
                                     .flex_1()
                                     .min_w_0()
                                     .gap(sp(3.))
-                                    .child(title_row)
-                                    .child(muted(subtitle)),
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(ca(FG_PRIMARY))
+                                            .child(meta.name.clone()),
+                                    )
+                                    .child(muted(facts.join(" · ")).text_color(ca(FG_SECONDARY))),
                             ),
                     )
                     .child(actions)
@@ -154,22 +132,15 @@ impl Session {
             );
         }
 
-        let profiles_group = settings_group("Profiles", profile_rows);
+        let profiles_group = settings_group("On this device", profile_rows);
 
         let has_pin = active_profile.has_pin();
-        let pin_badge = if has_pin {
-            status_badge("Enabled", ACTION_SOFT, ACTION_BORDER, ch(ACTION))
-        } else {
-            status_badge("Off", SURFACE_HOVER, BORDER_SUBTLE, cha(FG_SECONDARY))
-        };
-
         let pin_actions = if has_pin {
             let change_id = active_id.clone();
             let remove_id = active_id;
             row()
                 .flex_wrap()
                 .gap(sp(8.))
-                .child(pin_badge)
                 .child(
                     surface_pill_btn(
                         "profile-pin-lock-now",
@@ -189,7 +160,7 @@ impl Session {
                     .tip("Change the active profile's 4-digit PIN"),
                 )
                 .child(
-                    danger_pill_btn("profile-pin-remove", None, "Remove PIN", cx, move |s, _| {
+                    surface_pill_btn("profile-pin-remove", None, "Remove PIN", cx, move |s, _| {
                         s.open_pin_setup_modal(remove_id.clone(), PinSetupMode::Remove);
                     })
                     .h(sp(36.))
@@ -197,7 +168,7 @@ impl Session {
                 )
         } else {
             let set_id = active_id;
-            row().flex_wrap().gap(sp(8.)).child(pin_badge).child(
+            row().child(
                 surface_pill_btn(
                     "profile-pin-set",
                     Some(icons::LOCK),
@@ -210,37 +181,25 @@ impl Session {
             )
         };
 
-        let mut timeout_pills = div().w_full().flex().flex_wrap().gap(sp(6.));
-        for (idx, timeout) in ProfileLockTimeout::ALL.into_iter().enumerate() {
-            timeout_pills = timeout_pills.child(
-                settings_option_pill(
-                    ("profile-lock-timeout", idx),
+        let timeout_options = ProfileLockTimeout::ALL
+            .into_iter()
+            .map(|timeout| {
+                SelectOption::new(
                     timeout.label(),
                     active_profile.lock_timeout == timeout,
-                    !has_pin,
-                    cx,
                     move |s, _| s.set_active_profile_lock_timeout(timeout),
                 )
-                .tip(format!(
-                    "Set inactivity lock timeout to {}",
-                    timeout.label()
-                )),
-            );
-        }
-        let timeout_subtitle = if has_pin {
-            "Automatically lock this profile after inactivity (paused during active playback)"
-        } else {
-            "Set a PIN to enable inactivity lock"
-        };
-        let timeout_row = settings_stacked_row(
-            "Profile Lock Timeout",
-            Some(timeout_subtitle),
+            })
+            .collect();
+        let timeout_row = settings_row_with_dimmed(
+            "Lock After Inactivity",
+            Some(if has_pin {
+                "Never locks while a video is playing"
+            } else {
+                "Takes effect once a PIN is set"
+            }),
             !has_pin,
-            Some(
-                settings_readout_pill(active_profile.lock_timeout.label(), has_pin)
-                    .into_any_element(),
-            ),
-            timeout_pills,
+            self.settings_select(SettingsMenu::ProfileLockTimeout, timeout_options, cx),
         );
 
         let active_addon_count = self.data.addons.len();
@@ -264,31 +223,15 @@ impl Session {
             .tip("Copy installed add-ons to another profile")
             .into_any_element()
         } else {
-            disabled_pill(
-                "profile-clone-addons",
-                None,
-                "Add a profile first",
-                DisabledPillStyle::SURFACE,
-            )
-            .h(sp(36.))
-            .tip("Create a second profile to clone add-ons")
-            .into_any_element()
+            disabled_pill("profile-clone-addons", None, "Add a profile first")
+                .h(sp(36.))
+                .tip("Create a second profile to clone add-ons")
+                .into_any_element()
         };
 
-        let controls_header = div()
-            .w_full()
-            .px(sp(18.))
-            .py(sp(10.))
-            .bg(ca(SURFACE_HOVER))
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(ca(FG_SECONDARY))
-            .child(format!("Controls for {}", active_profile.name));
-
         let controls_group = settings_group(
-            "Profile Controls",
+            &active_profile.name,
             vec![
-                controls_header.into_any_element(),
                 settings_row(
                     "PIN Lock",
                     Some("Require a 4-digit PIN before opening this profile"),
@@ -305,7 +248,7 @@ impl Session {
             .flex_wrap()
             .justify_between()
             .gap(sp(12.))
-            .child(heading("Manage Profiles").flex_1().min_w(sp(220.)))
+            .child(page_title("Manage Profiles").flex_1().min_w(sp(220.)))
             .child(
                 accent_pill_btn(
                     "profiles-add-btn",
@@ -320,7 +263,7 @@ impl Session {
 
         column()
             .w_full()
-            .gap(sp(22.))
+            .gap(sp(32.))
             .child(header)
             .child(profiles_group)
             .child(controls_group)
@@ -331,81 +274,34 @@ impl Session {
         let busy = self.sync_busy;
         let register_mode = self.sync_register_mode;
 
-        let badge = if busy {
-            status_badge("Syncing…", ACCENT_SOFT, ACCENT_BORDER, ch(ACCENT))
-        } else if sync_account.is_some() {
-            status_badge("Connected", ACTION_SOFT, ACTION_BORDER, ch(ACTION))
-        } else {
-            status_badge(
-                "Signed out",
-                SURFACE_HOVER,
-                BORDER_SUBTLE,
-                cha(FG_SECONDARY),
-            )
-        };
-
-        let header = row()
-            .w_full()
-            .gap(sp(14.))
+        let title = sync_account.as_ref().map_or_else(
+            || "Lumenfin Cloud Sync".to_owned(),
+            |account| account.email.clone(),
+        );
+        let status = self.sync_status_text.clone().unwrap_or_else(|| {
+            match (&sync_account, busy) {
+                (_, true) => "Syncing…",
+                (Some(_), false) => "Connected",
+                (None, false) => {
+                    "Keep your watch position and lists in step on desktop and iPhone."
+                }
+            }
+            .to_owned()
+        });
+        let header = column()
+            .gap(sp(4.))
             .child(
                 div()
-                    .size(sp(46.))
-                    .flex_shrink_0()
-                    .rounded_full()
-                    .bg(ca(ACCENT_SOFT))
-                    .border_2()
-                    .border_color(c(ACCENT))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icons::icon(icons::DOWNLOAD, 22., cha(FG_PRIMARY))),
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .child(title),
             )
-            .child(
-                column()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(sp(4.))
-                    .child(
-                        row()
-                            .flex_wrap()
-                            .gap(sp(10.))
-                            .child(
-                                div()
-                                    .text_lg()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(ca(FG_PRIMARY))
-                                    .child(
-                                        sync_account
-                                            .as_ref()
-                                            .map(|a| a.email.clone())
-                                            .unwrap_or_else(|| "Lumenfin Cloud Sync".to_owned()),
-                                    ),
-                            )
-                            .child(badge),
-                    )
-                    .child(muted(
-                        self.sync_status_text
-                            .clone()
-                            .or_else(|| {
-                                sync_account
-                                    .as_ref()
-                                    .map(|a| format!("Server: {}", a.server_url))
-                            })
-                            .unwrap_or_else(|| {
-                                "Sync exact watch position and lists between desktop and iPhone."
-                                    .to_owned()
-                            }),
-                    )),
-            );
+            .child(caption(status));
 
         let body = if let Some(acc) = sync_account {
             let sync_btn = if busy {
-                disabled_pill(
-                    "lumenfin-sync-now",
-                    Some(icons::REFRESH),
-                    "Syncing…",
-                    DisabledPillStyle::SURFACE,
-                )
+                disabled_pill("lumenfin-sync-now", Some(icons::REFRESH), "Syncing…")
             } else {
                 surface_pill_btn(
                     "lumenfin-sync-now",
@@ -415,13 +311,10 @@ impl Session {
                     |s, _| s.sync_now(false),
                 )
             };
-            let sign_out_btn = danger_pill_btn(
-                "lumenfin-sync-signout",
-                Some(icons::CLOSE),
-                "Sign out",
-                cx,
-                |s, _| s.sign_out_sync(),
-            );
+            let sign_out_btn =
+                surface_pill_btn("lumenfin-sync-signout", None, "Sign out", cx, |s, _| {
+                    s.sign_out_sync()
+                });
             column()
                 .w_full()
                 .gap(sp(12.))
@@ -435,23 +328,23 @@ impl Session {
                 )
         } else {
             let mode_toggle = row()
-                .gap(sp(8.))
-                .child(settings_option_pill(
+                .gap(sp(4.))
+                .child(filter_chip(
                     "sync-mode-signin",
                     "Sign in",
+                    None,
                     !register_mode,
-                    false,
                     cx,
                     |s, _| {
                         s.sync_register_mode = false;
                         s.sync_status_text = None;
                     },
                 ))
-                .child(settings_option_pill(
+                .child(filter_chip(
                     "sync-mode-register",
                     "Create account",
+                    None,
                     register_mode,
-                    false,
                     cx,
                     |s, _| {
                         s.sync_register_mode = true;
@@ -466,12 +359,7 @@ impl Session {
                 (false, false) => "Sign in",
             };
             let submit_btn = if busy {
-                disabled_pill(
-                    "lumenfin-sync-submit",
-                    None,
-                    submit_label,
-                    DisabledPillStyle::SURFACE,
-                )
+                disabled_pill("lumenfin-sync-submit", None, submit_label)
             } else {
                 accent_pill_btn("lumenfin-sync-submit", None, submit_label, cx, |s, _| {
                     s.submit_sync_auth()
@@ -480,6 +368,7 @@ impl Session {
 
             let mut form = column()
                 .w_full()
+                .max_w(sp(440.))
                 .gap(sp(12.))
                 .child(mode_toggle)
                 .child(form_input_field(
@@ -535,18 +424,7 @@ impl Session {
             form.child(row().pt(sp(4.)).child(submit_btn))
         };
 
-        div()
-            .w_full()
-            .p(sp(20.))
-            .rounded(sp(16.))
-            .bg(ca(SURFACE))
-            .border_1()
-            .border_color(ca(BORDER_SUBTLE))
-            .flex()
-            .flex_col()
-            .gap(sp(16.))
-            .child(header)
-            .child(body)
+        column().w_full().gap(sp(16.)).child(header).child(body)
     }
 
     pub(super) fn render_settings_account(&self, cx: &Context<Self>) -> Div {
@@ -566,151 +444,97 @@ impl Session {
             },
         );
 
-        let change_pw_btn: AnyElement = if signed_in {
-            surface_pill_btn(
-                "account-change-password",
-                Some(icons::LOCK),
-                "Change Password",
-                cx,
-                |s, _| s.open_change_password_modal(),
-            )
-            .h(sp(36.))
-            .tip("Update your Lumenfin Sync account password")
-            .into_any_element()
-        } else {
-            sign_in_required_btn(
-                "account-change-password",
-                "Sign in to Lumenfin Sync to change your password",
-            )
-        };
-
-        let sessions_right: AnyElement = if signed_in {
-            let mut wrap = row().flex_wrap().gap(sp(8.));
-            if self.account_security_form.sessions_loaded {
-                let count = self.account_security_form.sessions.len();
-                wrap = wrap.child(status_badge(
-                    format!("{count} active"),
-                    SURFACE_HOVER,
-                    BORDER_SUBTLE,
-                    cha(FG_SECONDARY),
-                ));
-            }
-            wrap.child(
+        let mut data_rows = vec![
+            settings_row(
+                "Export Account Data",
+                Some(&format!("{summary_line}. Saved to your Downloads folder.")),
                 surface_pill_btn(
-                    "account-manage-sessions",
-                    Some(icons::SERVER),
-                    "Manage Sessions",
+                    "account-export-data",
+                    Some(icons::DOWNLOAD),
+                    "Export JSON",
                     cx,
-                    |s, _| s.open_active_sessions_modal(),
+                    |s, _| s.export_account_data(),
                 )
-                .h(sp(36.))
-                .tip("View and revoke active sign-in sessions"),
+                .h(sp(36.)),
             )
-            .into_any_element()
-        } else {
-            sign_in_required_btn(
-                "account-manage-sessions",
-                "Sign in to Lumenfin Sync to manage active sessions",
-            )
-        };
-
-        let security_group = settings_group(
-            "Security",
-            vec![
-                settings_row("Password", None, change_pw_btn).into_any_element(),
-                settings_row(
-                    "Active Sessions",
-                    Some("View and revoke active sign-in sessions across devices"),
-                    sessions_right,
-                )
-                .into_any_element(),
-            ],
-        );
-
-        let clear_history_btn: AnyElement = if signed_in {
-            danger_pill_btn(
-                "account-clear-cloud-history",
-                None,
-                "Clear History",
-                cx,
-                |s, _| s.open_clear_cloud_history_modal(),
-            )
-            .h(sp(36.))
-            .tip("Reset synced watch progress on Lumenfin Cloud")
-            .into_any_element()
-        } else {
-            sign_in_required_btn(
-                "account-clear-cloud-history",
-                "Sign in to Lumenfin Sync to clear cloud watch history",
-            )
-        };
-
-        let data_group = settings_group(
-            "Your Data",
-            vec![
-                settings_row("Account Summary", Some(&summary_line), div().into_any_element())
-                    .into_any_element(),
-                settings_row(
-                    "Export Account Data",
-                    Some("Download a sanitized JSON copy of your lists, history, add-ons, and profiles"),
-                    surface_pill_btn(
-                        "account-export-data",
-                        Some(icons::DOWNLOAD),
-                        "Export JSON",
-                        cx,
-                        |s, _| s.export_account_data(),
-                    )
-                    .h(sp(36.))
-                    .tip("Export sanitized local and cloud account data as JSON"),
-                )
-                .into_any_element(),
+            .into_any_element(),
+        ];
+        let mut sections = vec![self.render_lumenfin_sync_card(cx)];
+        if signed_in {
+            sections.push(self.render_account_security(cx));
+            data_rows.push(
                 settings_row(
                     "Clear Cloud History",
-                    Some("Reset synced watch progress on Lumenfin"),
-                    clear_history_btn,
+                    Some("Reset synced watch progress on every device"),
+                    danger_pill_btn(
+                        "account-clear-cloud-history",
+                        None,
+                        "Clear History",
+                        cx,
+                        |s, _| s.open_clear_cloud_history_modal(),
+                    )
+                    .h(sp(36.)),
                 )
                 .into_any_element(),
-            ],
-        );
+            );
+            data_rows.push(
+                settings_row(
+                    "Delete Account",
+                    Some("Permanently remove your Lumenfin account and cloud data"),
+                    danger_pill_btn(
+                        "account-delete-account",
+                        None,
+                        "Delete Account",
+                        cx,
+                        |s, _| s.open_delete_account_modal(),
+                    )
+                    .h(sp(36.)),
+                )
+                .into_any_element(),
+            );
+        }
+        sections.push(settings_group("Your data", data_rows));
+        settings_page("Account", sections)
+    }
 
-        let delete_account_btn: AnyElement = if signed_in {
-            danger_pill_btn(
-                "account-delete-account",
-                None,
-                "Delete Account",
-                cx,
-                |s, _| s.open_delete_account_modal(),
-            )
-            .h(sp(36.))
-            .tip("Permanently remove your Lumenfin Sync cloud account")
-            .into_any_element()
+    fn render_account_security(&self, cx: &Context<Self>) -> Div {
+        let form = &self.account_security_form;
+        let sessions_subtitle = if form.sessions_loaded {
+            format!("{} active across your devices", form.sessions.len())
         } else {
-            sign_in_required_btn(
-                "account-delete-account",
-                "Sign in to Lumenfin Sync to delete your cloud account",
-            )
+            "See where you are signed in and revoke access".to_owned()
         };
-
-        let deletion_group = settings_group(
-            "Account Deletion",
+        settings_group(
+            "Security",
             vec![
                 settings_row(
-                    "Delete Lumenfin Account",
-                    Some("Permanently remove your Lumenfin account and cloud data"),
-                    delete_account_btn,
+                    "Password",
+                    None,
+                    surface_pill_btn(
+                        "account-change-password",
+                        None,
+                        "Change Password",
+                        cx,
+                        |s, _| s.open_change_password_modal(),
+                    )
+                    .h(sp(36.)),
+                )
+                .into_any_element(),
+                settings_row(
+                    "Sessions",
+                    Some(&sessions_subtitle),
+                    surface_pill_btn(
+                        "account-manage-sessions",
+                        None,
+                        "Manage Sessions",
+                        cx,
+                        |s, _| s.open_active_sessions_modal(),
+                    )
+                    .h(sp(36.)),
                 )
                 .into_any_element(),
             ],
-        );
-
-        column()
-            .w_full()
-            .gap(sp(22.))
-            .child(heading("Account"))
-            .child(self.render_lumenfin_sync_card(cx))
-            .child(security_group)
-            .child(data_group)
-            .child(deletion_group)
+        )
     }
 }
 

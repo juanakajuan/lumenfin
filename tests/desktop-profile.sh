@@ -16,7 +16,7 @@ key --wait 0.05 Return
 wait-profile --check search-saved
 key --wait 0.05 Escape
 key --wait 0.05 6
-click --wait 0.05 860 650
+click --wait 0.05 890 620
 wait-profile --check standard-nav
 key --wait 0.05 ctrl+equal ctrl+equal
 wait-profile --check zoom-120

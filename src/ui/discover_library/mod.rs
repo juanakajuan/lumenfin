@@ -4,8 +4,8 @@ mod downloads;
 mod library;
 mod profiles;
 
-#[cfg(test)]
-pub(crate) use calendar::CalendarCellMetrics;
+pub(super) use discover::DiscoverLayout;
+pub(super) use library::LibraryLayout;
 
 use crate::{Page, Session};
 
@@ -24,6 +24,14 @@ pub(super) fn kind_label(kind: &str) -> String {
                 None => "All".into(),
             }
         }
+    }
+}
+
+pub(super) fn kind_plural(kind: &str) -> String {
+    match kind {
+        "movie" => "Movies".into(),
+        "channel" => "Channels".into(),
+        _ => kind_label(kind),
     }
 }
 

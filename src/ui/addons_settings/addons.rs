@@ -1,4 +1,4 @@
-use super::widgets::{DisabledPillStyle, InlineSearchBox, disabled_pill, inline_search_box};
+use super::widgets::disabled_pill;
 use crate::{
     ActiveInput, AddonDetailInfo, AddonsCatalog, CINEMA, Dropdown, Modal, Session,
     ui::{components::*, icons, theme::*},
@@ -6,11 +6,14 @@ use crate::{
 use gpui::{prelude::*, *};
 use std::collections::HashSet;
 
+const ADDON_LOGO: f32 = 56.0;
+const ADDON_ACTION_WIDTH: f32 = 112.0;
+
 const ADDON_TYPES: [(Option<&str>, &str); 6] = [
-    (None, "All"),
-    (Some("movie"), "Movie"),
+    (None, "All types"),
+    (Some("movie"), "Movies"),
     (Some("series"), "Series"),
-    (Some("channel"), "Channel"),
+    (Some("channel"), "Channels"),
     (Some("tv"), "TV"),
     (Some("other"), "Other"),
 ];
@@ -94,66 +97,37 @@ fn matches_addon_query(name: &str, description: &str, query: &str) -> bool {
 }
 
 fn render_addon_skeleton(idx: usize) -> Stateful<Div> {
+    let bar = |width: f32, height: f32| {
+        div()
+            .w(sp(width))
+            .max_w_full()
+            .h(sp(height))
+            .rounded(sp(4.))
+            .bg(ca(SURFACE_HOVER))
+    };
     div()
         .id(("addon-skeleton", idx))
         .w_full()
-        .p(sp(20.))
-        .rounded(sp(14.))
-        .bg(ca(SURFACE))
+        .py(sp(16.))
+        .border_t_1()
+        .border_color(ca(BORDER_SUBTLE))
         .flex()
         .items_center()
-        .gap(sp(20.))
+        .gap(sp(16.))
         .child(
             div()
-                .size(sp(88.))
+                .size(sp(ADDON_LOGO))
                 .flex_shrink_0()
                 .rounded(sp(12.))
-                .overflow_hidden()
-                .bg(c(CARD_BG)),
+                .bg(ca(SURFACE)),
         )
         .child(
             column()
                 .flex_1()
                 .min_w_0()
-                .gap(sp(10.))
-                .child(
-                    div()
-                        .w(sp(220.))
-                        .max_w_full()
-                        .h(sp(20.))
-                        .rounded(sp(6.))
-                        .bg(ca(SURFACE_HOVER)),
-                )
-                .child(
-                    div()
-                        .w(sp(120.))
-                        .h(sp(12.))
-                        .rounded(sp(4.))
-                        .bg(ca(SURFACE_HOVER)),
-                )
-                .child(
-                    div()
-                        .w(sp(420.))
-                        .max_w_full()
-                        .h(sp(14.))
-                        .rounded(sp(4.))
-                        .bg(ca(SURFACE_HOVER)),
-                ),
-        )
-        .child(
-            column()
-                .w(sp(216.))
-                .flex_shrink_0()
-                .items_end()
                 .gap(sp(8.))
-                .child(
-                    div()
-                        .w(sp(168.))
-                        .h(sp(40.))
-                        .rounded_full()
-                        .bg(ca(SURFACE_HOVER)),
-                )
-                .child(div().w(sp(120.)).h(sp(30.)).rounded_full().bg(ca(SURFACE))),
+                .child(bar(180., 14.))
+                .child(bar(420., 12.)),
         )
 }
 
@@ -171,7 +145,7 @@ impl Session {
         let is_loading = catalog != AddonsCatalog::Installed && self.screen.pending > 0;
         let cards = self.collect_filtered_addons(catalog, selected_type.as_deref(), &filter_query);
 
-        let mut list_inner = div().w_full().pb(sp(32.)).flex().flex_col().gap(sp(14.));
+        let mut list_inner = div().w_full().pb(sp(32.)).flex().flex_col();
         if is_loading {
             for idx in 0..5usize {
                 list_inner = list_inner.child(render_addon_skeleton(idx));
@@ -217,40 +191,44 @@ impl Session {
         let type_label = ADDON_TYPES
             .iter()
             .find(|(val, _)| *val == selected_type)
-            .map_or("All", |(_, label)| *label);
+            .map_or("All types", |(_, label)| *label);
         let search_focused = self.active_input == ActiveInput::AddonsSearch;
-        let catalog_open = self.dropdown == Dropdown::AddonsCatalog;
         let type_open = self.dropdown == Dropdown::AddonsType;
 
-        let catalog_menu = catalog_open.then(|| {
-            let mut panel = dropdown_scroll_panel("addons-catalog-menu", 180.)
-                .flex()
-                .flex_col()
-                .gap(sp(2.));
-            for (idx, item) in AddonsCatalog::ALL.into_iter().enumerate() {
-                panel = panel.child(dropdown_option(
-                    ("addons-cat-opt", idx),
-                    item.label(),
-                    catalog == item,
-                    cx,
-                    move |s, _| {
-                        s.screen.addons_catalog = item;
-                        match item {
-                            AddonsCatalog::Installed => {
-                                s.bump_generation();
-                                s.screen.pending = 0;
-                            }
-                            AddonsCatalog::Official => s.list_addons(false),
-                            AddonsCatalog::Community => s.list_addons(true),
-                        }
-                    },
-                ));
-            }
-            panel
-        });
+        let catalogs =
+            row()
+                .flex_wrap()
+                .gap(sp(4.))
+                .children(
+                    AddonsCatalog::ALL
+                        .into_iter()
+                        .enumerate()
+                        .map(|(idx, item)| {
+                            let count = (item == AddonsCatalog::Installed)
+                                .then_some(self.data.addons.len());
+                            filter_chip(
+                                ("addons-cat-opt", idx),
+                                item.label(),
+                                count,
+                                catalog == item,
+                                cx,
+                                move |s, _| {
+                                    s.screen.addons_catalog = item;
+                                    match item {
+                                        AddonsCatalog::Installed => {
+                                            s.bump_generation();
+                                            s.screen.pending = 0;
+                                        }
+                                        AddonsCatalog::Official => s.list_addons(false),
+                                        AddonsCatalog::Community => s.list_addons(true),
+                                    }
+                                },
+                            )
+                        }),
+                );
 
         let type_menu = type_open.then(|| {
-            let mut panel = dropdown_scroll_panel("addons-type-menu", 160.)
+            let mut panel = dropdown_scroll_panel("addons-type-menu", 140.)
                 .flex()
                 .flex_col()
                 .gap(sp(2.));
@@ -266,24 +244,6 @@ impl Session {
             panel
         });
 
-        let catalog_dropdown = div()
-            .relative()
-            .flex_shrink_0()
-            .child(
-                dropdown_trigger(
-                    "addons-catalog-trigger",
-                    catalog.label(),
-                    180.,
-                    catalog_open,
-                    Dropdown::AddonsCatalog,
-                    cx,
-                )
-                .tip("Filter add-ons by catalog source"),
-            )
-            .when_some(catalog_menu, |d, menu| {
-                d.child(deferred(menu).with_priority(1))
-            });
-
         let type_dropdown = div()
             .relative()
             .flex_shrink_0()
@@ -291,11 +251,12 @@ impl Session {
                 dropdown_trigger(
                     "addons-type-trigger",
                     type_label,
-                    160.,
+                    140.,
                     type_open,
                     Dropdown::AddonsType,
                     cx,
                 )
+                .h(sp(40.))
                 .tip("Filter add-ons by content type"),
             )
             .when_some(type_menu, |d, menu| {
@@ -316,52 +277,34 @@ impl Session {
             },
             cx,
         )
-        .flex_1()
-        .min_w(sp(160.))
-        .max_w(sp(260.));
+        .h(sp(40.))
+        .w(sp(208.));
 
         div()
             .w_full()
-            .py(sp(14.))
+            .pt(sp(12.))
+            .pb(sp(16.))
             .flex()
             .flex_wrap()
             .items_center()
-            .justify_between()
-            .gap(sp(12.))
+            .gap(sp(10.))
+            .child(page_title("Add-ons").pr(sp(12.)))
+            .child(catalogs)
+            .child(div().flex_1())
+            .child(type_dropdown)
+            .child(search_box)
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(sp(12.))
-                    .child(catalog_dropdown)
-                    .child(type_dropdown),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w(sp(316.))
-                    .max_w_full()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_end()
-                    .gap(sp(12.))
-                    .child(
-                        action_pill_btn(
-                            "addons-add-btn",
-                            Some(icons::ADD),
-                            "Add Add-on",
-                            cx,
-                            |s, _| {
-                                s.addon_url_input.clear();
-                                s.open_modal(Modal::AddAddon);
-                            },
-                        )
-                        .h(sp(42.))
-                        .tip("Install an add-on from a manifest URL"),
-                    )
-                    .child(search_box),
+                accent_pill_btn(
+                    "addons-add-btn",
+                    Some(icons::ADD),
+                    "Install from URL",
+                    cx,
+                    |s, _| {
+                        s.addon_url_input.clear();
+                        s.open_modal(Modal::AddAddon);
+                    },
+                )
+                .h(sp(40.)),
             )
     }
 
@@ -460,68 +403,63 @@ impl Session {
         cx: &Context<Self>,
     ) -> Div {
         let has_filters = !filter_query.is_empty() || selected_type.is_some();
-        let empty_title = if has_filters {
-            "No add-ons match your current filters."
+        let (title, subtitle) = if has_filters {
+            (
+                "No add-ons match",
+                "Try another search or show every content type.",
+            )
         } else if catalog == AddonsCatalog::Installed {
-            "No add-ons installed yet."
+            (
+                "No add-ons installed yet",
+                "Add-ons supply the catalogs, streams and subtitles Lumenfin shows.",
+            )
         } else {
-            "No add-ons loaded from this catalog."
+            (
+                "This directory did not load",
+                "Check your connection, then load it again.",
+            )
         };
-        let mut empty_card = column()
-            .w_full()
-            .py(sp(56.))
-            .px(sp(24.))
-            .rounded(sp(14.))
-            .bg(ca(SURFACE))
-            .items_center()
-            .justify_center()
-            .gap(sp(12.))
-            .child(icons::icon(icons::ADDONS_OUTLINE, 40., cha(FG_TERTIARY)))
-            .child(
-                div()
-                    .text_base()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ca(FG_PRIMARY))
-                    .child(empty_title),
-            );
-        let mut empty_actions = row().flex_wrap().justify_center().gap(sp(10.));
-        let mut has_actions = false;
+        let mut actions: Vec<AnyElement> = Vec::new();
         if has_filters {
-            has_actions = true;
-            empty_actions = empty_actions.child(
-                surface_pill_btn(
-                    "addons-clear-filters",
-                    Some(icons::CLOSE),
-                    "Clear Filters",
-                    cx,
-                    |s, _| {
-                        s.screen.addons_filter.clear();
-                        s.screen.addons_type = None;
-                        s.active_input = ActiveInput::None;
-                    },
-                )
-                .tip("Reset add-on search and type filter"),
+            actions.push(
+                surface_pill_btn("addons-clear-filters", None, "Clear filters", cx, |s, _| {
+                    s.screen.addons_filter.clear();
+                    s.screen.addons_type = None;
+                    s.active_input = ActiveInput::None;
+                })
+                .into_any_element(),
             );
         }
-        if catalog != AddonsCatalog::Installed && (!has_filters || self.screen.listings.is_empty())
-        {
-            has_actions = true;
+        if catalog == AddonsCatalog::Installed {
+            if !has_filters {
+                actions.push(
+                    accent_pill_btn(
+                        "addons-browse-official",
+                        None,
+                        "Browse official add-ons",
+                        cx,
+                        |s, _| {
+                            s.screen.addons_catalog = AddonsCatalog::Official;
+                            s.list_addons(false);
+                        },
+                    )
+                    .into_any_element(),
+                );
+            }
+        } else if !has_filters || self.screen.listings.is_empty() {
             let is_community = catalog == AddonsCatalog::Community;
-            empty_actions = empty_actions.child(
+            actions.push(
                 surface_pill_btn(
                     "addons-reload-catalog",
                     Some(icons::REFRESH),
-                    "Reload Catalog",
+                    "Load again",
                     cx,
                     move |s, _| s.list_addons(is_community),
                 )
-                .tip("Reload add-on directory from server"),
+                .into_any_element(),
             );
         }
-        if has_actions {
-            empty_card = empty_card.child(empty_actions);
-        }
-        empty_card
+        empty_state(title, subtitle, actions)
     }
 
     fn render_addon_card(
@@ -560,10 +498,10 @@ impl Session {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icons::icon(icons::ADDONS, 36., cha(FG_SECONDARY)))
+                .child(icons::icon(icons::ADDONS, 24., cha(FG_SECONDARY)))
         };
         let logo_node = div()
-            .size(sp(88.))
+            .size(sp(ADDON_LOGO))
             .flex_shrink_0()
             .rounded(sp(12.))
             .bg(c(CARD_BG))
@@ -581,64 +519,67 @@ impl Session {
         };
         let version_label = card.version.as_deref().and_then(format_addon_version);
 
+        let facts = version_label
+            .into_iter()
+            .chain([types_str])
+            .collect::<Vec<_>>()
+            .join(" · ");
         let center_info = column()
             .flex_1()
             .min_w_0()
-            .gap(sp(6.))
-            .child(
-                row()
-                    .w_full()
-                    .min_w_0()
-                    .gap(sp(10.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(ca(FG_PRIMARY))
-                            .child(card.name.clone()),
-                    )
-                    .when_some(version_label, |d, v| {
-                        d.child(
-                            div()
-                                .flex_shrink_0()
-                                .whitespace_nowrap()
-                                .text_xs()
-                                .text_color(ca(FG_TERTIARY))
-                                .child(v),
-                        )
-                    }),
-            )
+            .gap(sp(2.))
             .child(
                 div()
-                    .w_full()
-                    .min_w_0()
                     .truncate()
-                    .text_xs()
-                    .text_color(ca(FG_TERTIARY))
-                    .child(types_str),
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(ca(FG_PRIMARY))
+                    .child(card.name.clone()),
             )
             .child(
-                div()
+                caption(desc_text)
                     .w_full()
-                    .min_w_0()
-                    .text_sm()
-                    .text_color(ca(FG_SECONDARY))
-                    .line_clamp(2)
-                    .child(desc_text),
-            );
+                    .max_w(sp(680.))
+                    .text_ellipsis()
+                    .line_clamp(2),
+            )
+            .child(muted(facts).truncate().text_color(ca(FG_SECONDARY)));
 
         let is_core = card.manifest_url == CINEMA;
-        let mut top_actions = div()
-            .w_full()
+        let mut actions = div()
+            .id(("addon-actions", idx))
+            .flex_shrink_0()
+            .on_click(|_, _, cx| cx.stop_propagation())
             .flex()
             .items_center()
             .justify_end()
             .gap(sp(8.));
+        let share_title = card.name.clone();
+        let share_url = card.manifest_url.clone();
+        actions = actions.child(
+            circle_icon_btn(
+                ("addon-share", idx),
+                CircleIconButton {
+                    diameter: 40.,
+                    icon: icons::SHARE,
+                    icon_size: 16.,
+                    active: false,
+                    tooltip: format!("Share {}", card.name).into(),
+                },
+                cx,
+                move |s, _| {
+                    s.open_modal(Modal::Share {
+                        title: share_title.clone(),
+                        url: share_url.clone(),
+                    });
+                },
+            )
+            .flex_shrink_0(),
+        );
+
         if card.installed {
             if let Some(cfg_url) = card.configure_url.clone() {
-                top_actions = top_actions.child(
+                actions = actions.child(
                     circle_icon_btn(
                         ("addon-cfg", idx),
                         CircleIconButton {
@@ -683,37 +624,34 @@ impl Session {
                 )
                 .flex_shrink_0()
             };
-            top_actions = top_actions.child(refresh_btn);
+            actions = actions.child(refresh_btn);
             if is_core {
-                top_actions = top_actions.child(
+                actions = actions.child(
                     div()
-                        .w(sp(120.))
-                        .h(sp(40.))
+                        .w(sp(ADDON_ACTION_WIDTH))
                         .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(status_badge("Core", ACCENT_SOFT, ACCENT_BORDER, ch(ACCENT))),
+                        .text_center()
+                        .child(caption("Built in")),
                 );
             } else {
                 let remove_url = card.manifest_url.clone();
-                top_actions = top_actions.child(
-                    danger_pill_btn(
+                actions = actions.child(
+                    surface_pill_btn(
                         ("addon-uninstall", idx),
                         None,
                         "Uninstall",
                         cx,
                         move |s, _| s.uninstall_addon(&remove_url),
                     )
-                    .w(sp(120.))
+                    .w(sp(ADDON_ACTION_WIDTH))
                     .tip(format!("Uninstall {}", card.name)),
                 );
             }
         } else {
             if let Some(cfg_url) = card.configure_url.clone() {
                 if card.required {
-                    top_actions = top_actions.child(
-                        accent_pill_btn(
+                    actions = actions.child(
+                        surface_pill_btn(
                             ("addon-cfg-req", idx),
                             Some(icons::SETTINGS_OUTLINE),
                             "Configure",
@@ -721,14 +659,13 @@ impl Session {
                             move |_, cx| cx.open_url(&cfg_url),
                         )
                         .h(sp(40.))
-                        .w_full()
                         .tip(format!(
                             "Configure {} in browser before installing",
                             card.name
                         )),
                     );
                 } else {
-                    top_actions = top_actions.child(
+                    actions = actions.child(
                         circle_icon_btn(
                             ("addon-dir-cfg", idx),
                             CircleIconButton {
@@ -748,84 +685,38 @@ impl Session {
             if !card.required {
                 let install_url = card.manifest_url.clone();
                 let install_btn = if installing {
-                    disabled_pill(
-                        ("addon-install", idx),
-                        None,
-                        "Install",
-                        DisabledPillStyle::tinted(ACTION_SOFT, ACTION_BORDER),
-                    )
-                    .w(sp(120.))
-                    .tip("Installing another add-on…")
+                    disabled_pill(("addon-install", idx), None, "Install")
+                        .w(sp(ADDON_ACTION_WIDTH))
+                        .tip("Installing another add-on…")
                 } else {
-                    action_pill_btn(("addon-install", idx), None, "Install", cx, move |s, _| {
+                    surface_pill_btn(("addon-install", idx), None, "Install", cx, move |s, _| {
                         s.install(install_url.clone(), false)
                     })
                     .h(sp(40.))
-                    .w(sp(120.))
+                    .w(sp(ADDON_ACTION_WIDTH))
                     .tip(format!("Install {}", card.name))
                 };
-                top_actions = top_actions.child(install_btn);
+                actions = actions.child(install_btn);
             }
         }
-
-        let share_title = card.name.clone();
-        let share_url = card.manifest_url.clone();
-        let share_btn = div()
-            .id(("addon-share", idx))
-            .h(sp(32.))
-            .px(sp(12.))
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(sp(6.))
-            .text_xs()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(ca(FG_SECONDARY))
-            .whitespace_nowrap()
-            .cursor_pointer()
-            .hover(|s| s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY)))
-            .child(icons::icon(icons::SHARE, 14., cha(FG_SECONDARY)))
-            .child("Share Add-on")
-            .on_click(cx.listener(move |s, _, _, cx| {
-                s.open_modal(Modal::Share {
-                    title: share_title.clone(),
-                    url: share_url.clone(),
-                });
-                cx.notify();
-            }))
-            .tip(format!("Share {} manifest link", card.name));
-
-        let right_actions = div()
-            .id(("addon-actions", idx))
-            .w(sp(216.))
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .items_end()
-            .gap(sp(8.))
-            .on_click(|_, _, cx| cx.stop_propagation())
-            .child(top_actions)
-            .child(share_btn);
 
         div()
             .id(("addon-card", idx))
             .w_full()
-            .p(sp(20.))
-            .rounded(sp(14.))
-            .bg(ca(SURFACE))
+            .py(sp(16.))
+            .border_t_1()
+            .border_color(ca(BORDER_SUBTLE))
             .flex()
             .items_center()
-            .gap(sp(20.))
+            .gap(sp(16.))
             .cursor_pointer()
-            .hover(|s| s.bg(ca(SURFACE_HOVER)))
+            .hover(|s| s.bg(ca(SURFACE)))
             .on_click(cx.listener(move |s, _, _, cx| {
                 s.open_modal(Modal::AddonDetails(detail_info.clone()));
                 cx.notify();
             }))
-            .tip(format!("View details for {}", card.name))
             .child(logo_node)
             .child(center_info)
-            .child(right_actions)
+            .child(actions)
     }
 }

@@ -393,7 +393,7 @@ pub(super) fn details_dropdown_item(
         .gap(sp(10.))
         .text_sm()
         .font_weight(FontWeight::MEDIUM)
-        .text_color(if active { c(ACTION) } else { ca(FG_PRIMARY) })
+        .text_color(ca(FG_PRIMARY))
         .whitespace_nowrap()
         .cursor_pointer()
         .hover(|s| s.bg(ca(SURFACE_HOVER)))
@@ -401,7 +401,7 @@ pub(super) fn details_dropdown_item(
             icon_bytes,
             16.,
             if active {
-                ch(ACTION)
+                ch(ACCENT)
             } else {
                 cha(FG_SECONDARY)
             },

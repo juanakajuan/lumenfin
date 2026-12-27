@@ -54,38 +54,54 @@ pub(super) fn detail_summary(stats: &TitleStats) -> String {
     parts.join(", ")
 }
 
-fn breakdown<S: AsRef<str>>(heading: &'static str, values: &[(S, u64)], max: u64) -> Div {
-    let mut panel = column()
-        .flex_1()
-        .min_w_0()
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(heading));
-    for (label, time) in values {
-        let ratio = time.to_f32().unwrap_or_default() / max.max(1).to_f32().unwrap_or(1.);
-        panel = panel.child(
+fn breakdown<S: AsRef<str>>(title: &'static str, values: &[(S, u64)], max: u64) -> Div {
+    let bars = values
+        .iter()
+        .filter(|(_, time)| *time > 0)
+        .map(|(label, time)| {
+            let ratio = time.to_f32().unwrap_or_default() / max.max(1).to_f32().unwrap_or(1.);
             row()
                 .gap(sp(14.))
                 .child(
                     caption(label.as_ref().to_owned())
                         .truncate()
-                        .w(relative(0.32)),
+                        .flex_shrink_0()
+                        .w(sp(96.)),
                 )
                 .child(
                     div()
                         .flex_1()
-                        .h(sp(6.))
-                        .bg(ca(SURFACE_STRONG))
-                        .child(div().h_full().bg(ca(FG_PRIMARY)).w(relative(ratio))),
+                        .h(sp(8.))
+                        .rounded_full()
+                        .overflow_hidden()
+                        .bg(ca(SURFACE))
+                        .child(
+                            div()
+                                .h_full()
+                                .rounded_full()
+                                .bg(ca(FG_PRIMARY))
+                                .w(relative(ratio)),
+                        ),
                 )
                 .child(
                     div()
                         .text_sm()
-                        .w(sp(84.))
+                        .flex_shrink_0()
+                        .w(sp(72.))
                         .text_right()
                         .child(watch_time(*time)),
-                ),
-        );
-    }
-    panel
+                )
+        });
+    column()
+        .flex_1()
+        .min_w_0()
+        .child(
+            div()
+                .text_base()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .children(bars)
 }
 
 impl Session {
@@ -95,84 +111,73 @@ impl Session {
         let stats = self.cached_watch_stats(sort);
         let mut body = column()
             .w_full()
-            .gap(sp(20.))
+            .gap(sp(32.))
             .pt(sp(12.))
             .pb(sp(60.))
-            .child(
-                row()
-                    .gap(sp(14.))
-                    .child(heading("Watch Stats"))
-                    .child(caption(self.data.active_profile().name.clone()).truncate()),
-            );
+            .child(page_title("Watch Stats"));
         if stats.titles.is_empty() {
-            return body.items_center().child(
-                column()
-                    .items_center()
-                    .pt(sp(72.))
-                    .child(heading("No watch history yet"))
-                    .child(caption("Start a movie or episode to see your stats here."))
-                    .child(surface_pill_btn(
-                        "stats-discover",
-                        Some(icons::DISCOVER_OUTLINE),
-                        "Open Discover",
-                        cx,
-                        |s, _| s.navigate(Page::Discover),
+            return body.child(empty_state(
+                "No watch history yet",
+                "Start a movie or episode to see your stats here.",
+                [
+                    accent_pill_btn("stats-discover", None, "Open Discover", cx, |s, _| {
+                        s.navigate(Page::Discover)
+                    })
+                    .into_any_element(),
+                ],
+            ));
+        }
+        let summary = column()
+            .gap(sp(4.))
+            .child(
+                div()
+                    .text_lg()
+                    .text_color(ca(FG_PRIMARY))
+                    .child(format!(
+                        "{} watched across {} and {}.",
+                        watch_time(stats.total_ms),
+                        count(stats.movies, "finished movie"),
+                        count(stats.episodes, "episode"),
                     )),
-            );
-        }
-        let mut metrics = row().items_stretch().flex_wrap().gap(sp(12.));
-        for (label, value) in [
-            ("All time", watch_time(stats.total_ms)),
-            ("This month", watch_time(stats.periods.month_ms)),
-            ("This year", watch_time(stats.periods.year_ms)),
-            ("Movies completed", stats.movies.to_string()),
-            ("Episodes watched", stats.episodes.to_string()),
-        ] {
-            metrics = metrics.child(
-                column()
-                    .flex_1()
-                    .min_w(sp(if width < 900. {
-                        ((width - 84.) / 3.).max(158.)
-                    } else {
-                        158.
-                    }))
-                    .gap(sp(6.))
-                    .child(caption(label))
-                    .child(
-                        div()
-                            .text_size(sp(26.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(value),
-                    ),
-            );
-        }
+            )
+            .child(caption(format!(
+                "{} this month, {} this year. Rewatches and unfinished titles count toward the total; older history counts only its latest play by month and year.",
+                watch_time(stats.periods.month_ms),
+                watch_time(stats.periods.year_ms),
+            )).max_w(sp(640.)));
         let charts = div()
             .flex()
-            .gap(sp(28.))
-            .when(width < 760., |d| d.flex_col())
+            .gap(sp(48.))
+            .when(width < 760., |d| d.flex_col().gap(sp(28.)))
             .child(breakdown("Time by type", &stats.kinds, stats.total_ms))
             .when(!stats.genres.is_empty(), |d| {
                 d.child(breakdown("Top genres", &stats.genres, stats.total_ms))
             });
-        let mut controls = row().gap(sp(4.)).flex_wrap();
-        for (idx, (order, label)) in [
-            (WatchSort::MostRewatched, "Most Rewatched"),
-            (WatchSort::MostTimeWatched, "Most Time Watched"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            controls = controls.child(chip_btn(
-                ("watch-sort", idx),
-                label,
-                sort == order,
-                cx,
-                move |s, _| s.screen.watch_sort = order,
-            ));
-        }
-        body = body.child(metrics).child(charts)
-            .child(caption("Estimates include rewatches and current progress. For older history, only the latest play counts toward month and year totals."))
-            .child(row().flex_wrap().justify_between().child(heading("Watch history")).child(controls));
+        let controls = row().gap(sp(4.)).flex_wrap().children(
+            [
+                (WatchSort::MostRewatched, "Most rewatched"),
+                (WatchSort::MostTimeWatched, "Most time"),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (order, label))| {
+                filter_chip(
+                    ("watch-sort", idx),
+                    label,
+                    None,
+                    sort == order,
+                    cx,
+                    move |s, _| s.screen.watch_sort = order,
+                )
+            }),
+        );
+        body = body.child(summary).child(charts).child(
+            row()
+                .flex_wrap()
+                .gap(sp(16.))
+                .child(heading("Watch history"))
+                .child(controls),
+        );
         let mut history = column().gap(sp(4.));
         let mut missing_art = Vec::new();
         for (idx, (meta, title)) in stats.titles.iter().take(self.screen.limit).enumerate() {
@@ -198,11 +203,10 @@ impl Session {
                     row()
                         .id(("watch-history", idx))
                         .gap(sp(14.))
-                        .p(sp(10.))
+                        .py(sp(8.))
                         .rounded(sp(12.))
                         .cursor_pointer()
                         .hover(|s| s.bg(ca(SURFACE_HOVER)))
-                        .child(muted((idx + 1).to_string()).w(sp(26.)).text_center())
                         .child(div().w(sp(38.)).h(sp(54.)).flex_shrink_0().child(art))
                         .child(
                             column()
@@ -216,9 +220,12 @@ impl Session {
                                         .child(name.clone()),
                                 )
                                 .child(
-                                    row().child(muted(kind_label(&meta.kind))).child(
-                                        caption(history_summary(title)).min_w_0().truncate(),
-                                    ),
+                                    caption(format!(
+                                        "{} · {}",
+                                        kind_label(&meta.kind),
+                                        history_summary(title)
+                                    ))
+                                    .truncate(),
                                 ),
                         )
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(
@@ -228,7 +235,6 @@ impl Session {
                                 "—".into()
                             },
                         ))
-                        .child(icons::icon(icons::CHEVRON_FORWARD, 14., cha(FG_TERTIARY)))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.details(target.clone());
                             cx.notify();
