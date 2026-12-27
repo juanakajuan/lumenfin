@@ -1,5 +1,7 @@
 use super::{
-    models::{Addon, Catalog, Meta, Resource, Stream, Subtitle, http, items, strings, text},
+    models::{
+        Addon, Catalog, Meta, MetaRequest, Resource, Stream, Subtitle, http, items, strings, text,
+    },
     net::{
         ADDON_CONNECT_TIMEOUT, BreakerDecision, CircuitBreaker, FetchKind, META_HEDGE_DELAY,
         ResponseCache,
@@ -7,11 +9,12 @@ use super::{
 };
 use crate::{
     http::{ReadBoundedError, is_loopback_url, read_bounded_bytes},
-    media_id::contains_ascii_ignore_case,
+    media_id::{ImdbId, contains_ascii_ignore_case},
 };
 use reqwest::blocking::Client;
 use serde_json::Value;
 use std::{
+    collections::HashSet,
     sync::{
         Arc, OnceLock,
         mpsc::{self, RecvTimeoutError},
@@ -418,16 +421,265 @@ impl Addon {
     }
 }
 
-pub fn fetch_meta_from_addons(addons: &[Addon], kind: &str, id: &str) -> Result<Meta, String> {
-    fetch_meta_from_addons_with_options(addons, kind, id, false, META_HEDGE_DELAY)
+pub fn fetch_meta_from_addons(addons: &[Addon], request: &MetaRequest) -> Result<Meta, String> {
+    fetch_meta_request_with_options(addons, request, false, META_HEDGE_DELAY)
 }
 
 pub fn fetch_meta_from_addons_fresh(
     addons: &[Addon],
-    kind: &str,
-    id: &str,
+    request: &MetaRequest,
 ) -> Result<Meta, String> {
-    fetch_meta_from_addons_with_options(addons, kind, id, true, META_HEDGE_DELAY)
+    fetch_meta_request_with_options(addons, request, true, META_HEDGE_DELAY)
+}
+
+pub fn can_lookup_meta(addons: &[Addon], request: &MetaRequest) -> bool {
+    let supported = |id: &str| {
+        lookup_kinds(&request.kind)
+            .into_iter()
+            .any(|kind| addons.iter().any(|addon| addon.supports("meta", kind, id)))
+    };
+    if supported(&request.id) {
+        return true;
+    }
+    if let Some(imdb) = request.imdb_id.as_deref().and_then(ImdbId::parse)
+        && supported(imdb.as_str())
+    {
+        return true;
+    }
+    if request.name.trim().is_empty() {
+        return false;
+    }
+    let can_search = addons.iter().any(|addon| {
+        addon.catalogs.iter().any(|catalog| {
+            catalog.search
+                && catalog.required.iter().all(|required| required == "search")
+                && kinds_match(&request.kind, &catalog.kind)
+        })
+    });
+    let has_provider = addons.iter().any(|addon| {
+        addon.resources.iter().any(|resource| {
+            resource.name == "meta"
+                && (resource.types.is_empty()
+                    || resource
+                        .types
+                        .iter()
+                        .any(|kind| kinds_match(&request.kind, kind)))
+        })
+    });
+    can_search && has_provider
+}
+
+fn fetch_meta_request_with_options(
+    addons: &[Addon],
+    request: &MetaRequest,
+    bypass_cache: bool,
+    hedge_delay: Duration,
+) -> Result<Meta, String> {
+    let direct = fetch_meta_from_addons_with_options(
+        addons,
+        &request.kind,
+        &request.id,
+        bypass_cache,
+        hedge_delay,
+    );
+    let err = match direct {
+        Ok(meta) => return Ok(meta),
+        Err(err) => err,
+    };
+    if addons
+        .iter()
+        .any(|addon| addon.supports("meta", &request.kind, &request.id))
+    {
+        return Err(err);
+    }
+    resolve_meta_request(addons, request, bypass_cache, hedge_delay).ok_or(err)
+}
+
+fn resolve_meta_request(
+    addons: &[Addon],
+    request: &MetaRequest,
+    bypass_cache: bool,
+    hedge_delay: Duration,
+) -> Option<Meta> {
+    let mut tried = HashSet::new();
+    tried.insert(request.id.clone());
+    if let Some(meta) = fetch_resolved_meta(
+        addons,
+        request,
+        &request.id,
+        None,
+        bypass_cache,
+        hedge_delay,
+    ) {
+        return Some(meta);
+    }
+    if let Some(imdb) = request.imdb_id.as_deref().and_then(ImdbId::parse) {
+        let imdb = imdb.into_inner();
+        if tried.insert(imdb.clone())
+            && let Some(meta) =
+                fetch_resolved_meta(addons, request, &imdb, None, bypass_cache, hedge_delay)
+        {
+            return Some(meta);
+        }
+    }
+    let wanted_name = normalize_title(&request.name);
+    if wanted_name.is_empty() {
+        return None;
+    }
+    let wanted_year = request.year.as_deref().and_then(parse_year);
+    let mut candidates: Vec<(u8, String, String)> = Vec::new();
+    for addon in addons {
+        for catalog in &addon.catalogs {
+            if !catalog.search
+                || !catalog.required.iter().all(|required| required == "search")
+                || !kinds_match(&request.kind, &catalog.kind)
+            {
+                continue;
+            }
+            let Ok(items) = addon.catalog(catalog, request.name.trim(), "", 0) else {
+                continue;
+            };
+            for item in items {
+                if normalize_title(&item.name) != wanted_name
+                    || !kinds_match(&request.kind, &item.kind)
+                {
+                    continue;
+                }
+                let item_year = item.year.as_deref().and_then(parse_year);
+                let score = match (wanted_year, item_year) {
+                    (Some(wanted), Some(actual)) if wanted == actual => 2,
+                    (Some(_), Some(_)) => continue,
+                    (Some(_), None) => 1,
+                    (None, _) => 2,
+                };
+                let mut ids = vec![item.id];
+                if let Some(imdb) = item.imdb_id.as_deref().and_then(ImdbId::parse) {
+                    let imdb = imdb.into_inner();
+                    if !ids.contains(&imdb) {
+                        ids.push(imdb);
+                    }
+                }
+                let item_kind = item.kind;
+                for id in ids {
+                    if !tried.contains(&id) {
+                        candidates.push((score, id, item_kind.clone()));
+                    }
+                }
+            }
+        }
+    }
+    candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.0));
+    for (_, id, kind) in candidates {
+        if !tried.insert(id.clone()) {
+            continue;
+        }
+        if let Some(meta) =
+            fetch_resolved_meta(addons, request, &id, Some(&kind), bypass_cache, hedge_delay)
+        {
+            return Some(meta);
+        }
+    }
+    None
+}
+
+fn fetch_resolved_meta(
+    addons: &[Addon],
+    request: &MetaRequest,
+    id: &str,
+    candidate_kind: Option<&str>,
+    bypass_cache: bool,
+    hedge_delay: Duration,
+) -> Option<Meta> {
+    let mut kinds = lookup_kinds(&request.kind);
+    if let Some(candidate_kind) = candidate_kind {
+        for kind in lookup_kinds(candidate_kind) {
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
+    }
+    for kind in kinds {
+        if !addons.iter().any(|addon| addon.supports("meta", kind, id)) {
+            continue;
+        }
+        if let Ok(mut meta) =
+            fetch_meta_from_addons_with_options(addons, kind, id, bypass_cache, hedge_delay)
+        {
+            rebase_resolved_meta(&mut meta, request);
+            return Some(meta);
+        }
+    }
+    None
+}
+
+fn rebase_resolved_meta(meta: &mut Meta, request: &MetaRequest) {
+    let resolved_id = meta.id.clone();
+    if resolved_id != request.id {
+        let old_prefix = format!("{resolved_id}:");
+        let new_prefix = format!("{}:", request.id);
+        for video in &mut meta.videos {
+            if let Some(rest) = video.id.strip_prefix(&old_prefix) {
+                video.id = format!("{new_prefix}{rest}");
+            } else if video.id == resolved_id {
+                video.id = request.id.clone();
+            }
+        }
+        if let Some(default_video) = meta.default_video.take() {
+            meta.default_video = Some(
+                if let Some(rest) = default_video.strip_prefix(&old_prefix) {
+                    format!("{new_prefix}{rest}")
+                } else if default_video == resolved_id {
+                    request.id.clone()
+                } else {
+                    default_video
+                },
+            );
+        }
+        if meta.imdb_id.is_none()
+            && let Some(imdb) = ImdbId::parse(&resolved_id)
+        {
+            meta.imdb_id = Some(imdb.into_inner());
+        }
+        meta.id = request.id.clone();
+    }
+    meta.kind = request.kind.clone();
+}
+
+fn lookup_kinds(kind: &str) -> Vec<&str> {
+    match kind {
+        "tv" | "anime" => vec![kind, "series"],
+        _ => vec![kind],
+    }
+}
+
+fn kinds_match(left: &str, right: &str) -> bool {
+    let episodic = |kind: &str| matches!(kind, "series" | "anime" | "tv");
+    left == right || (episodic(left) && episodic(right))
+}
+
+fn normalize_title(raw: &str) -> String {
+    let mut normalized = String::with_capacity(raw.len());
+    let mut pending_space = false;
+    for ch in raw.chars().flat_map(char::to_lowercase) {
+        if ch.is_alphanumeric() {
+            if pending_space && !normalized.is_empty() {
+                normalized.push(' ');
+            }
+            pending_space = false;
+            normalized.push(ch);
+        } else {
+            pending_space = true;
+        }
+    }
+    normalized
+}
+
+fn parse_year(raw: &str) -> Option<u32> {
+    let bytes = raw.as_bytes();
+    bytes
+        .windows(4)
+        .find(|window| window.iter().all(u8::is_ascii_digit))
+        .and_then(|window| std::str::from_utf8(window).ok()?.parse().ok())
 }
 
 pub(super) fn fetch_meta_from_addons_with_options(

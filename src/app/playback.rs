@@ -2,12 +2,12 @@ use super::{
     AutoWatchState, ContinueWatchingResumePlan, ContinueWatchingTarget, Message, Page,
     PendingEngineAction, PendingEpisodeTransition, PlaybackProgressSaveCheck, PlaybackStopReason,
     PlayerMenu, Session, apply_playback_state, apply_playback_watch_completion,
-    fetch_meta_from_addons, is_advancing_to_next_episode, pick_fallback_stream,
-    resolve_continue_watching_resume, should_hydrate_playing_meta,
-    should_pause_for_window_visibility, should_prompt_rating, should_save_playback_progress,
+    is_advancing_to_next_episode, pick_fallback_stream, resolve_continue_watching_resume,
+    should_hydrate_playing_meta, should_pause_for_window_visibility, should_prompt_rating,
+    should_save_playback_progress,
 };
 use crate::{
-    addon::{self, Meta, Stream},
+    addon::{self, Meta, MetaRequest, Stream},
     player,
     store::{self, Entry},
 };
@@ -540,12 +540,11 @@ impl Session {
         let playback_gen = self.reset_playback_runtime(entry, &playback_url, &stream, &prefs);
         if hydrate_meta {
             let addons = self.data.addons.clone();
-            let kind = meta.kind.clone();
-            let meta_id = meta.id.clone();
+            let request = MetaRequest::from_meta(&meta);
             self.task(move || {
                 Message::PlayingMeta(
                     playback_gen,
-                    fetch_meta_from_addons(&addons, &kind, &meta_id).map(Box::new),
+                    addon::fetch_meta_from_addons(&addons, &request).map(Box::new),
                 )
             });
         }

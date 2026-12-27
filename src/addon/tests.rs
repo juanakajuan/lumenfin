@@ -685,6 +685,115 @@ fn response_cache_ttl_singleflight_and_invalidation() {
 }
 
 #[test]
+fn resolves_external_ids_by_title_and_preserves_original_identity() {
+    use super::{MetaRequest, fetch_meta_from_addons, reset_network_state_for_tests};
+    use std::thread;
+
+    reset_network_state_for_tests();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let expected = [
+        "/manifest.json",
+        "/catalog/series/tmdb-top/search=The%20Pitt.json",
+        "/catalog/series/imdb-search/search=The%20Pitt.json",
+        "/meta/series/tt31938062.json",
+    ];
+    let handle = thread::spawn(move || {
+        for (i, path) in expected.iter().enumerate() {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&conn);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line, format!("GET {path} HTTP/1.1\r\n"));
+            for l in reader.lines() {
+                if l.unwrap().is_empty() {
+                    break;
+                }
+            }
+            let body = match i {
+                0 => json!({
+                    "id": "repro.tmdb",
+                    "name": "Repro",
+                    "types": ["series"],
+                    "idPrefixes": ["tt"],
+                    "resources": [
+                        {"name": "catalog", "types": ["series"]},
+                        {"name": "meta", "types": ["series"], "idPrefixes": ["tt"]}
+                    ],
+                    "catalogs": [
+                        {
+                            "type": "series",
+                            "id": "tmdb-top",
+                            "name": "TMDB",
+                            "extra": [{"name": "search"}, {"name": "skip"}]
+                        },
+                        {
+                            "type": "series",
+                            "id": "imdb-search",
+                            "name": "IMDb",
+                            "extra": [{"name": "search"}, {"name": "skip"}]
+                        }
+                    ]
+                }),
+                1 => json!({
+                    "metas": [
+                        {"id": "tmdb:999", "type": "series", "name": "The Pitt", "releaseInfo": "2003"},
+                        {"id": "tmdb:250307", "type": "series", "name": "The Pitt", "releaseInfo": "2025"}
+                    ]
+                }),
+                2 => json!({
+                    "metas": [
+                        {"id": "tt0000001", "type": "series", "name": "The Pitts", "releaseInfo": "2025"},
+                        {"id": "tt0000002", "type": "series", "name": "The Pitt", "releaseInfo": "2003"},
+                        {"id": "tt31938062", "type": "series", "name": "The Pitt", "releaseInfo": "2025"}
+                    ]
+                }),
+                _ => json!({
+                    "meta": {
+                        "id": "tt31938062",
+                        "type": "series",
+                        "name": "The Pitt",
+                        "description": "Pitt description",
+                        "imdb_id": "tt31938062",
+                        "releaseInfo": "2025",
+                        "videos": [
+                            {"id": "tt31938062:1:1", "title": "Hour 1", "season": 1, "episode": 1}
+                        ]
+                    }
+                }),
+            }
+            .to_string();
+            let _ = write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let addon = Addon::install(&format!("http://{addr}/manifest.json")).unwrap();
+    let meta = fetch_meta_from_addons(
+        &[addon],
+        &MetaRequest {
+            kind: "series".into(),
+            id: "tmdb:250307".into(),
+            name: "The Pitt".into(),
+            year: Some("2025".into()),
+            imdb_id: None,
+        },
+    )
+    .unwrap();
+    handle.join().unwrap();
+    assert_eq!(meta.id, "tmdb:250307");
+    assert_eq!(meta.kind, "series");
+    assert_eq!(meta.name, "The Pitt");
+    assert_eq!(meta.description.as_deref(), Some("Pitt description"));
+    assert_eq!(meta.imdb_id.as_deref(), Some("tt31938062"));
+    assert_eq!(meta.videos.len(), 1);
+    assert_eq!(meta.videos[0].id, "tmdb:250307:1:1");
+}
+
+#[test]
 fn hedged_meta_failover_preserves_priority_and_bypasses_slow_primary() {
     use super::client::fetch_meta_from_addons_with_options;
     use super::reset_network_state_for_tests;

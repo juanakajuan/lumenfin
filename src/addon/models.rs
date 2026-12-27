@@ -58,6 +58,27 @@ pub struct TrailerItem {
     pub thumbnail: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MetaRequest {
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+    pub year: Option<String>,
+    pub imdb_id: Option<String>,
+}
+
+impl MetaRequest {
+    pub fn from_meta(meta: &Meta) -> Self {
+        Self {
+            kind: meta.kind.clone(),
+            id: meta.id.clone(),
+            name: meta.name.clone(),
+            year: meta.year.clone(),
+            imdb_id: meta.imdb_id.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Meta {
     pub id: String,

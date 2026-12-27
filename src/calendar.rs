@@ -1,5 +1,5 @@
 use crate::{
-    addon::{Addon, Meta, Video},
+    addon::{Addon, Meta, MetaRequest, Video},
     http::parallel_map_bounded,
     media_id::cmp_ignore_case,
     store::{Entry, library_key},
@@ -276,20 +276,15 @@ pub fn send_desktop_notification(summary: &str, body: &str) {
         .spawn();
 }
 
-fn fetch_series_meta(
-    addons: &[Addon],
-    kind: &str,
-    id: &str,
-    force_refresh: bool,
-) -> Option<Meta> {
+fn fetch_series_meta(addons: &[Addon], request: &MetaRequest, force_refresh: bool) -> Option<Meta> {
     let result = if force_refresh {
-        crate::addon::fetch_meta_from_addons_fresh(addons, kind, id)
+        crate::addon::fetch_meta_from_addons_fresh(addons, request)
     } else {
-        crate::addon::fetch_meta_from_addons(addons, kind, id)
+        crate::addon::fetch_meta_from_addons(addons, request)
     };
     result
         .ok()
-        .filter(|meta| meta.kind == kind && meta.id == id)
+        .filter(|meta| meta.kind == request.kind && meta.id == request.id)
 }
 
 #[cfg(test)]
@@ -306,12 +301,12 @@ pub fn fetch_library_series_metas_report_with_options(
     force_refresh: bool,
 ) -> CalendarFetchReport {
     let mut seen = HashSet::new();
-    let targets: Vec<(String, String)> = library
+    let targets: Vec<MetaRequest> = library
         .iter()
         .filter(|meta| meta.is_episodic())
         .filter(|meta| seen.insert((meta.kind.clone(), meta.id.clone())))
         .take(MAX_SERIES_FETCH)
-        .map(|meta| (meta.kind.clone(), meta.id.clone()))
+        .map(MetaRequest::from_meta)
         .collect();
 
     let attempted = targets.len();
@@ -326,8 +321,8 @@ pub fn fetch_library_series_metas_report_with_options(
         };
     }
 
-    let outcomes = parallel_map_bounded(&targets, FETCH_WORKERS, |(kind, id)| {
-        fetch_series_meta(addons, kind, id, force_refresh)
+    let outcomes = parallel_map_bounded(&targets, FETCH_WORKERS, |request| {
+        fetch_series_meta(addons, request, force_refresh)
             .map(|meta| (meta.kind, meta.id, meta.videos))
     });
     let mut updated = Vec::new();

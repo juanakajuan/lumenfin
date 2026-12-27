@@ -4,7 +4,7 @@ use super::{
     Session, Shelf, classify_search_input, resolve_nav_button_action,
 };
 use crate::{
-    addon::{self, Addon, Catalog, Meta, Stream},
+    addon::{self, Addon, Catalog, Meta, MetaRequest, Stream},
     details_enrichment, http,
     store::{self, Data, Entry},
     sync,
@@ -152,12 +152,20 @@ pub(super) fn is_richer_meta_for_entry(candidate: &Meta, entry: &Entry) -> bool 
     adds_background || adds_videos || (!current_has_thumb && candidate_has_thumb)
 }
 
-pub(super) fn fetch_meta_from_addons(
-    addons: &[Addon],
-    kind: &str,
-    id: &str,
-) -> Result<Meta, String> {
-    addon::fetch_meta_from_addons(addons, kind, id)
+fn meta_request_for_entry(entry: &Entry, saved: Option<&Meta>) -> MetaRequest {
+    let mut request = MetaRequest::from_meta(&entry.meta);
+    if let Some(saved) = saved {
+        if request.name.trim().is_empty() {
+            request.name = saved.name.clone();
+        }
+        if request.year.is_none() {
+            request.year = saved.year.clone();
+        }
+        if request.imdb_id.is_none() {
+            request.imdb_id = saved.imdb_id.clone();
+        }
+    }
+    request
 }
 
 pub(super) fn auto_prefetch_details_video(meta: &Meta) -> Option<String> {
@@ -209,7 +217,7 @@ pub(super) fn dismiss_continue_watching_history(
 
 impl Session {
     pub(crate) fn hydrate_watched_meta_if_needed(&mut self) {
-        let to_fetch: Vec<(String, String)> = {
+        let to_fetch: Vec<MetaRequest> = {
             let mut series_with_videos: HashSet<(&str, &str)> = HashSet::new();
             for m in self.data.saved_metas.values() {
                 if !m.videos.is_empty() {
@@ -249,26 +257,26 @@ impl Session {
                             && saved.is_none_or(|m| m.genres.is_empty()))
                 })
                 .filter(|entry| seen.insert((entry.meta.kind.as_str(), entry.meta.id.as_str())))
-                .map(|entry| (entry.meta.kind.clone(), entry.meta.id.clone()))
+                .map(|entry| {
+                    let saved = self.data.saved_meta(&entry.meta.kind, &entry.meta.id);
+                    meta_request_for_entry(entry, saved)
+                })
                 .collect()
         };
 
         let pending: Vec<_> = to_fetch
             .into_iter()
-            .filter(|(kind, id)| {
-                self.data
-                    .addons
-                    .iter()
-                    .any(|a| a.supports("meta", kind, id))
+            .filter(|request| {
+                addon::can_lookup_meta(&self.data.addons, request)
                     && self
                         .hydrated_watched_meta
-                        .insert((kind.clone(), id.clone()))
+                        .insert((request.kind.clone(), request.id.clone()))
             })
             .collect();
         self.spawn_meta_hydration_workers(pending);
     }
 
-    fn spawn_meta_hydration_workers(&self, pending: Vec<(String, String)>) {
+    fn spawn_meta_hydration_workers(&self, pending: Vec<MetaRequest>) {
         if pending.is_empty() {
             return;
         }
@@ -278,8 +286,8 @@ impl Session {
             let addons = self.data.addons.clone();
             let tx = self.tx.clone();
             thread::spawn(move || {
-                for (kind, id) in batch {
-                    if let Ok(meta) = fetch_meta_from_addons(&addons, &kind, &id)
+                for request in batch {
+                    if let Ok(meta) = addon::fetch_meta_from_addons(&addons, &request)
                         && tx
                             .send_blocking(Message::HistoryMeta(Box::new(meta)))
                             .is_err()
@@ -296,7 +304,7 @@ impl Session {
             return;
         }
         let mut seen_fetch: HashSet<(&str, &str)> = HashSet::new();
-        let to_fetch: Vec<(String, String)> = entry_indices
+        let to_fetch: Vec<MetaRequest> = entry_indices
             .iter()
             .filter_map(|&idx| self.data.history.get(idx))
             .filter(|entry| {
@@ -304,17 +312,19 @@ impl Session {
                 entry_needs_continue_watching_meta_hydration(entry, saved)
             })
             .filter(|entry| seen_fetch.insert((entry.meta.kind.as_str(), entry.meta.id.as_str())))
-            .map(|entry| (entry.meta.kind.clone(), entry.meta.id.clone()))
+            .map(|entry| {
+                let saved = self.data.saved_meta(&entry.meta.kind, &entry.meta.id);
+                meta_request_for_entry(entry, saved)
+            })
             .collect();
 
-        let pending: Vec<(String, String)> = to_fetch
+        let pending: Vec<MetaRequest> = to_fetch
             .into_iter()
-            .filter(|(kind, id)| {
-                self.data
-                    .addons
-                    .iter()
-                    .any(|a| a.supports("meta", kind, id))
-                    && self.hydrated_cw_meta.insert((kind.clone(), id.clone()))
+            .filter(|request| {
+                addon::can_lookup_meta(&self.data.addons, request)
+                    && self
+                        .hydrated_cw_meta
+                        .insert((request.kind.clone(), request.id.clone()))
             })
             .collect();
 
@@ -641,10 +651,16 @@ impl Session {
     }
 
     fn has_remote_meta_addon(&self, meta: &Meta) -> bool {
-        self.data
-            .addons
-            .iter()
-            .any(|a| a.supports("meta", &meta.kind, &meta.id) && !http::is_loopback_url(&a.url))
+        let supports = |kind: &str, id: &str| {
+            self.data
+                .addons
+                .iter()
+                .any(|addon| addon.supports("meta", kind, id) && !http::is_loopback_url(&addon.url))
+        };
+        supports(&meta.kind, &meta.id)
+            || meta
+                .imdb_id()
+                .is_some_and(|id| supports(&meta.kind, id.as_str()))
     }
 
     pub(super) fn maybe_fetch_cast_photos(&mut self, meta: &Meta) {
@@ -732,11 +748,12 @@ impl Session {
         self.maybe_fetch_details_enrichment(&m);
         let g = self.generation;
         let addons = self.data.addons.clone();
+        let request = MetaRequest::from_meta(&m);
         self.screen.pending = 1;
         self.task(move || {
             Message::Details(
                 g,
-                fetch_meta_from_addons(&addons, &m.kind, &m.id).map(Box::new),
+                addon::fetch_meta_from_addons(&addons, &request).map(Box::new),
             )
         });
     }
