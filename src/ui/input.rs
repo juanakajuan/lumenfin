@@ -7,6 +7,7 @@ use crate::{
     ui::theme::BASE_REM_PX,
 };
 use gpui::{Context, KeyDownEvent, Keystroke, NavigationDirection, Window, px};
+use unicode_segmentation::UnicodeSegmentation;
 
 const TEXT_FREE: InputKind = InputKind::Text {
     allow_space: true,
@@ -72,6 +73,12 @@ pub(crate) fn apply_input_chars(target: &mut String, text: &str, kind: InputKind
         }
     }
     changed
+}
+
+fn remove_last_grapheme(target: &mut String) {
+    if let Some((start, _)) = target.grapheme_indices(true).next_back() {
+        target.truncate(start);
+    }
 }
 
 fn digit_from_keystroke(k: &Keystroke) -> Option<char> {
@@ -232,7 +239,7 @@ impl Session {
             "backspace" => {
                 self.clear_active_input_error();
                 if let Some((buf, _)) = self.active_input_mut() {
-                    buf.pop();
+                    remove_last_grapheme(buf);
                     cx.notify();
                     return true;
                 }
@@ -685,7 +692,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::{InputKind, apply_input_chars, nav_direction_from_keystroke};
+    use super::{InputKind, apply_input_chars, nav_direction_from_keystroke, remove_last_grapheme};
     use gpui::{Keystroke, Modifiers, NavigationDirection};
 
     #[test]
@@ -729,6 +736,15 @@ mod tests {
         ));
         assert_eq!(name, "Café Room");
         assert_eq!(name.chars().count(), 9);
+    }
+
+    #[test]
+    fn backspace_removes_one_complete_grapheme() {
+        let mut text = "room 👩‍🚀e\u{301}".to_owned();
+        remove_last_grapheme(&mut text);
+        assert_eq!(text, "room 👩‍🚀");
+        remove_last_grapheme(&mut text);
+        assert_eq!(text, "room ");
     }
 
     #[test]
