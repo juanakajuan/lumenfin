@@ -4,8 +4,11 @@ use crate::{
     i18n::{TextKey, tr},
     player::{Control, Track},
     store::{
-        AudioLeveler, PLAYBACK_SPEED_PRESETS, SUB_BG_COLORS, SUB_OFFSET_MAX, SUB_OFFSET_STEP,
-        SUB_SIZE_MAX, SUB_SIZE_MIN, SUB_SIZE_STEP, SUB_TEXT_COLORS, parse_css_hex_rgba,
+        AudioLeveler, PLAYBACK_SPEED_PRESETS, SUB_BG_OPACITY_MAX, SUB_BG_OPACITY_STEP,
+        SUB_DELAY_MAX, SUB_DELAY_MIN, SUB_DELAY_STEP, SUB_OFFSET_MAX, SUB_OFFSET_STEP,
+        SUB_OUTLINE_COLORS, SUB_SIZE_MAX, SUB_SIZE_MIN, SUB_SIZE_STEP, SUB_TEXT_COLORS,
+        SubtitleBackgroundColor, SubtitleFontFamily, SubtitleOutlineThickness, SubtitleStylePreset,
+        parse_css_hex_rgba,
     },
     ui::{components::*, icons, theme::*},
 };
@@ -257,6 +260,96 @@ impl Session {
             .on_click(|_, _, cx| cx.stop_propagation())
     }
 
+    fn popup_scroll_shell(
+        &self,
+        width: f32,
+        height: f32,
+        content: impl IntoElement,
+    ) -> Stateful<Div> {
+        let popup_handle = self
+            .smooth_scroll
+            .area(format!("player-popup-{:?}", self.player_menu));
+        let scrollbar_handle = popup_handle.clone();
+        let scrollbar = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _cx| {
+                let max_y = f32::from(scrollbar_handle.max_offset().y);
+                let viewport = f32::from(scrollbar_handle.bounds().size.height);
+                let track_h = f32::from(bounds.size.height);
+                if max_y <= 0.5 || viewport <= 0.0 || track_h <= 0.0 {
+                    return;
+                }
+                let content_h = viewport + max_y;
+                let thumb_h =
+                    (track_h * viewport / content_h).clamp(24.0_f32.min(track_h), track_h);
+                let offset_y = (-f32::from(scrollbar_handle.offset().y)).clamp(0.0, max_y);
+                let thumb_y = f32::from(bounds.top()) + (track_h - thumb_h) * (offset_y / max_y);
+                window.paint_quad(quad(
+                    bounds,
+                    px(2.),
+                    ca(BORDER_MEDIUM),
+                    px(0.),
+                    gpui::transparent_black(),
+                    Default::default(),
+                ));
+                window.paint_quad(quad(
+                    Bounds::new(
+                        point(bounds.left(), px(thumb_y)),
+                        size(bounds.size.width, px(thumb_h)),
+                    ),
+                    px(2.),
+                    ca(FG_SECONDARY),
+                    px(0.),
+                    gpui::transparent_black(),
+                    Default::default(),
+                ));
+            },
+        )
+        .absolute()
+        .right(sp(6.))
+        .top(sp(10.))
+        .bottom(sp(10.))
+        .w(sp(4.));
+
+        div()
+            .id("player-popup")
+            .absolute()
+            .right(sp(28.))
+            .bottom(sp(108.))
+            .w(sp(width))
+            .max_w(relative(0.92))
+            .h(sp(height))
+            .max_h(relative(0.62))
+            .rounded(sp(16.))
+            .bg(glass_modal_bg())
+            .border_1()
+            .border_color(ca(BORDER_GLASS))
+            .shadow(glass_shadow_lg())
+            .occlude()
+            .overflow_hidden()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .id("player-popup-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&popup_handle)
+                            .p(sp(14.))
+                            .pr(sp(22.))
+                            .flex()
+                            .flex_col()
+                            .gap(sp(10.))
+                            .child(content),
+                    )
+                    .child(scrollbar),
+            )
+    }
+
     fn render_audio_popup(&self, cx: &Context<Self>) -> Stateful<Div> {
         let tracks: Vec<&Track> = self
             .playback_state
@@ -421,11 +514,23 @@ impl Session {
                     .text_color(ca(FG_TERTIARY))
                     .child("Subtitles"),
             )
-            .child(list);
+            .child(list)
+            .child(
+                popup_action_pill(
+                    "sub-download",
+                    icons::DOWNLOAD,
+                    tr(TextKey::PlayerDownloadSubtitles),
+                    cx,
+                    |s, _| s.download_current_subtitles(),
+                )
+                .tip("Save active subtitles to Downloads/Lumenfin"),
+            );
 
         let right_col = self.render_subtitle_appearance_col(cx);
 
-        self.popup_shell(480.).child(
+        self.popup_scroll_shell(
+            560.,
+            430.,
             div()
                 .flex()
                 .items_start()
@@ -441,6 +546,153 @@ impl Session {
         let sub_size_pct = prefs.sub_size_pct;
         let sub_offset_pct = prefs.sub_offset_pct;
         let sub_bold = prefs.sub_bold;
+        let bg_opacity_pct = prefs.subtitle_background_opacity_pct();
+
+        let sync_status = if sub_delay.abs() < 0.005 {
+            "Subtitles are in sync"
+        } else if sub_delay > 0.0 {
+            "Subtitles appear later than audio"
+        } else {
+            "Subtitles appear earlier than audio"
+        };
+        let sync_buttons = row()
+            .gap(sp(4.))
+            .child(
+                stepper_btn("sub-delay-minus-1", "−1s", cx, |s| {
+                    s.set_sub_delay(s.playback_state.sub_delay - 1.0);
+                })
+                .flex_1()
+                .tip("Decrease subtitle delay by 1s"),
+            )
+            .child(
+                stepper_btn("sub-delay-minus", "−.25s", cx, |s| {
+                    s.set_sub_delay(s.playback_state.sub_delay - SUB_DELAY_STEP);
+                })
+                .flex_1()
+                .tip_with_shortcut("Decrease subtitle delay by 0.25s", "G"),
+            )
+            .child(
+                stepper_btn("sub-delay-reset", "Reset", cx, |s| {
+                    s.set_sub_delay(0.0);
+                })
+                .flex_1()
+                .tip("Reset subtitle delay to sync"),
+            )
+            .child(
+                stepper_btn("sub-delay-plus", "+.25s", cx, |s| {
+                    s.set_sub_delay(s.playback_state.sub_delay + SUB_DELAY_STEP);
+                })
+                .flex_1()
+                .tip_with_shortcut("Increase subtitle delay by 0.25s", "H"),
+            )
+            .child(
+                stepper_btn("sub-delay-plus-1", "+1s", cx, |s| {
+                    s.set_sub_delay(s.playback_state.sub_delay + 1.0);
+                })
+                .flex_1()
+                .tip("Increase subtitle delay by 1s"),
+            );
+        let sync_block = column()
+            .gap(sp(4.))
+            .child(
+                row().justify_between().child(muted("Sync")).child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(if sub_delay.abs() < 0.005 {
+                            ca(FG_PRIMARY)
+                        } else {
+                            c(ACCENT)
+                        })
+                        .child(format!("{sub_delay:+.2}s")),
+                ),
+            )
+            .child(sync_buttons)
+            .child(muted(format!(
+                "{sync_status} · {}s to {}s",
+                SUB_DELAY_MIN, SUB_DELAY_MAX
+            )));
+
+        let mut preset_pills = row().w_full().gap(sp(4.));
+        for (idx, preset) in SubtitleStylePreset::ALL.into_iter().enumerate() {
+            preset_pills = preset_pills.child(
+                popup_choice_pill(
+                    ("pop-sub-preset", idx),
+                    preset.label(),
+                    prefs.subtitle_preset_active(preset),
+                    cx,
+                    move |s| s.apply_subtitle_preset(preset),
+                )
+                .flex_1()
+                .px(sp(6.))
+                .tip(format!("Apply {} subtitle preset", preset.label())),
+            );
+        }
+
+        let mut font_pills = row().w_full().gap(sp(4.));
+        for (idx, font) in SubtitleFontFamily::ALL.into_iter().enumerate() {
+            font_pills = font_pills.child(
+                popup_choice_pill(
+                    ("pop-sub-font", idx),
+                    font.label(),
+                    prefs.sub_font == font,
+                    cx,
+                    move |s| s.set_sub_font(font),
+                )
+                .flex_1()
+                .px(sp(4.))
+                .tip(format!("Subtitle font: {}", font.label())),
+            );
+        }
+
+        let mut outline_pills = row().w_full().gap(sp(4.));
+        for (idx, thickness) in SubtitleOutlineThickness::ALL.into_iter().enumerate() {
+            outline_pills = outline_pills.child(
+                popup_choice_pill(
+                    ("pop-sub-outline", idx),
+                    thickness.label(),
+                    prefs.sub_outline_thickness == thickness,
+                    cx,
+                    move |s| s.set_sub_outline_thickness(thickness),
+                )
+                .flex_1()
+                .px(sp(4.))
+                .tip(format!("Subtitle outline thickness: {}", thickness.label())),
+            );
+        }
+
+        let mut outline_color_pills = row().w_full().gap(sp(4.));
+        for (idx, &(hex, label)) in SUB_OUTLINE_COLORS.iter().enumerate() {
+            let active = prefs.sub_outline_color.eq_ignore_ascii_case(hex);
+            outline_color_pills = outline_color_pills.child(
+                popup_choice_pill(
+                    ("pop-sub-outline-color", idx),
+                    label,
+                    active,
+                    cx,
+                    move |s| s.set_sub_outline_color(hex),
+                )
+                .flex_1()
+                .px(sp(4.))
+                .tip(format!("Subtitle outline color: {label}")),
+            );
+        }
+
+        let mut bg_pills = row().w_full().gap(sp(4.));
+        for (idx, bg) in SubtitleBackgroundColor::ALL.into_iter().enumerate() {
+            bg_pills = bg_pills.child(
+                popup_choice_pill(
+                    ("pop-sub-bg", idx),
+                    bg.label(),
+                    prefs.subtitle_background_color() == bg,
+                    cx,
+                    move |s| s.set_sub_background_color(bg),
+                )
+                .flex_1()
+                .px(sp(2.))
+                .tip(format!("Subtitle background: {}", bg.label())),
+            );
+        }
 
         let mut text_swatches = row().flex_wrap().gap(sp(6.));
         for (idx, &(hex, label)) in SUB_TEXT_COLORS.iter().enumerate() {
@@ -471,74 +723,65 @@ impl Session {
             );
         }
 
-        let mut bg_swatches = row().flex_wrap().gap(sp(6.));
-        for (idx, &(hex, label)) in SUB_BG_COLORS.iter().enumerate() {
-            let active = prefs.sub_bg_color.eq_ignore_ascii_case(hex);
-            let fill = parse_css_hex_rgba(hex).unwrap_or(0x000000B3);
-            let transparent = (fill & 0xFF) == 0;
-            bg_swatches = bg_swatches.child(
+        let drop_shadow = prefs.sub_drop_shadow;
+        let drop_shadow_row = row()
+            .justify_between()
+            .child(
                 div()
-                    .id(("pop-sub-bg", idx))
-                    .h(sp(32.))
-                    .px(sp(10.))
-                    .rounded_full()
-                    .bg(if active {
-                        ca(SURFACE_HOVER)
-                    } else {
-                        ca(SURFACE)
-                    })
-                    .border_1()
-                    .border_color(if active { c(ACCENT) } else { ca(BORDER_SUBTLE) })
-                    .flex()
-                    .items_center()
-                    .gap(sp(5.))
-                    .cursor_pointer()
-                    .hover(move |s| {
-                        if active {
-                            s.bg(ca(SURFACE_STRONG)).border_color(c(ACCENT_HOVER))
-                        } else {
-                            s.bg(ca(SURFACE_HOVER)).text_color(ca(FG_PRIMARY))
-                        }
-                    })
-                    .child(
-                        div()
-                            .size(sp(11.))
-                            .rounded_full()
-                            .bg(if transparent {
-                                ca(TRANSPARENT)
-                            } else {
-                                ca(fill)
-                            })
-                            .border_1()
-                            .border_color(if transparent {
-                                ca(FG_TERTIARY)
-                            } else {
-                                ca(BORDER_MEDIUM)
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if active {
-                                ca(FG_PRIMARY)
-                            } else {
-                                ca(FG_SECONDARY)
-                            })
-                            .whitespace_nowrap()
-                            .child(label),
-                    )
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        cx.stop_propagation();
-                        s.set_sub_bg_color(hex);
-                        cx.notify();
-                    }))
-                    .tip(format!("Subtitle background: {label}")),
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ca(FG_PRIMARY))
+                    .child("Drop Shadow"),
+            )
+            .child(
+                toggle_switch("pop-sub-drop-shadow", drop_shadow, cx, move |s, _| {
+                    s.set_sub_drop_shadow(!drop_shadow);
+                })
+                .tip(if drop_shadow {
+                    "Disable subtitle drop shadow"
+                } else {
+                    "Enable subtitle drop shadow"
+                }),
             );
-        }
+
+        let ass_styling = prefs.ass_styling;
+        let ass_row = row()
+            .justify_between()
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ca(FG_PRIMARY))
+                    .child("ASS Styling"),
+            )
+            .child(
+                toggle_switch("pop-sub-ass", ass_styling, cx, move |s, _| {
+                    s.set_ass_styling(!ass_styling);
+                })
+                .tip(if ass_styling {
+                    "Disable embedded ASS subtitle styling"
+                } else {
+                    "Enable embedded ASS subtitle styling"
+                }),
+            );
+
+        let style_header = row()
+            .w_full()
+            .justify_between()
+            .child(muted("Presets"))
+            .when(prefs.subtitle_style_customized(), |d| {
+                d.child(
+                    stepper_btn("pop-sub-reset-style", "Reset", cx, |s| {
+                        s.reset_subtitle_style();
+                    })
+                    .h(sp(24.))
+                    .px(sp(8.))
+                    .tip("Reset subtitle style to Classic defaults"),
+                )
+            });
 
         column()
-            .w(sp(230.))
+            .w(sp(270.))
             .flex_shrink_0()
             .pl(sp(14.))
             .border_l_1()
@@ -551,18 +794,7 @@ impl Session {
                     .text_color(ca(FG_TERTIARY))
                     .child("Subtitle appearance"),
             )
-            .child(sub_stepper_group(
-                "Delay",
-                stepper_btn("sub-delay-minus", "−0.25s", cx, |s| {
-                    s.send_control(Control::AddSubDelay(-0.25))
-                })
-                .tip_with_shortcut("Decrease subtitle delay by 0.25s", "G"),
-                format!("{sub_delay:+.2}s"),
-                stepper_btn("sub-delay-plus", "+0.25s", cx, |s| {
-                    s.send_control(Control::AddSubDelay(0.25))
-                })
-                .tip_with_shortcut("Increase subtitle delay by 0.25s", "H"),
-            ))
+            .child(sync_block)
             .child(sub_stepper_group(
                 "Size",
                 stepper_btn("sub-size-minus", "−", cx, move |s| {
@@ -593,18 +825,9 @@ impl Session {
                 })
                 .tip("Move subtitles higher"),
             ))
-            .child(
-                column()
-                    .gap(sp(5.))
-                    .child(muted("Text Color"))
-                    .child(text_swatches),
-            )
-            .child(
-                column()
-                    .gap(sp(5.))
-                    .child(muted("Background"))
-                    .child(bg_swatches),
-            )
+            .child(style_header)
+            .child(preset_pills)
+            .child(column().gap(sp(5.)).child(muted("Font")).child(font_pills))
             .child(
                 row()
                     .justify_between()
@@ -626,6 +849,47 @@ impl Session {
                         }),
                     ),
             )
+            .child(
+                column()
+                    .gap(sp(5.))
+                    .child(muted("Text Color"))
+                    .child(text_swatches),
+            )
+            .child(
+                column()
+                    .gap(sp(5.))
+                    .child(muted("Outline"))
+                    .child(outline_pills)
+                    .child(outline_color_pills),
+            )
+            .child(drop_shadow_row)
+            .child(
+                column()
+                    .gap(sp(5.))
+                    .child(muted("Background"))
+                    .child(bg_pills),
+            )
+            .child(sub_stepper_group(
+                "Background Opacity",
+                stepper_btn("sub-bg-opacity-minus", "−", cx, move |s| {
+                    let next = bg_opacity_pct.saturating_sub(SUB_BG_OPACITY_STEP);
+                    s.set_sub_background_opacity_pct(next);
+                })
+                .tip("Decrease subtitle background opacity"),
+                if bg_opacity_pct == 0 {
+                    "Off".into()
+                } else {
+                    format!("{bg_opacity_pct}%")
+                },
+                stepper_btn("sub-bg-opacity-plus", "+", cx, move |s| {
+                    let next = bg_opacity_pct
+                        .saturating_add(SUB_BG_OPACITY_STEP)
+                        .min(SUB_BG_OPACITY_MAX);
+                    s.set_sub_background_opacity_pct(next);
+                })
+                .tip("Increase subtitle background opacity"),
+            ))
+            .child(ass_row)
     }
 
     fn render_speed_popup(&self, cx: &Context<Self>) -> Stateful<Div> {

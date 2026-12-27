@@ -81,7 +81,7 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
     SettingsSearchItem::new(
         "Subtitles & Default Language",
         "Default subtitle/audio language and subtitle appearance",
-        "subtitles language english spanish french german japanese portuguese size text color bold ass captions",
+        "subtitles language english spanish french german japanese portuguese size text color bold ass captions preset presets classic cinema yellow boxed minimal font rounded serif mono outline thickness drop shadow background opacity",
         SettingsSection::Player,
     ),
     SettingsSearchItem::new(
@@ -105,7 +105,7 @@ const SETTINGS_SEARCH_INDEX: &[SettingsSearchItem] = &[
     SettingsSearchItem::new(
         "Subtitle Outline Color",
         "Border stroke around subtitle glyphs",
-        "subtitle outline color border stroke",
+        "subtitle outline color border stroke thickness thin medium thick off",
         SettingsSection::Player,
     ),
     SettingsSearchItem::new(

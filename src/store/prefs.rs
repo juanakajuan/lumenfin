@@ -143,6 +143,14 @@ pub const SUB_OFFSET_MAX: u8 = 30;
 pub const SUB_OFFSET_STEP: u8 = 2;
 pub const SUB_OFFSET_DEFAULT: u8 = 10;
 
+pub const SUB_BG_OPACITY_MAX: u8 = 85;
+pub const SUB_BG_OPACITY_STEP: u8 = 5;
+
+pub const SUB_DELAY_MIN: f64 = -60.0;
+pub const SUB_DELAY_MAX: f64 = 60.0;
+pub const SUB_DELAY_STEP: f64 = 0.25;
+pub const SUB_DELAY_DEFAULT: f64 = 0.0;
+
 pub const PLAYBACK_SPEED_MIN: f64 = 0.25;
 pub const PLAYBACK_SPEED_MAX: f64 = 2.5;
 pub const PLAYBACK_SPEED_DEFAULT: f64 = 1.0;
@@ -158,17 +166,10 @@ pub const NEXT_VIDEO_COUNTDOWN_OPTIONS: [u8; 6] = [0, 5, 10, 15, 20, 30];
 
 pub const SUB_TEXT_COLORS: [(&str, &str); 5] = [
     ("#FFFFFF", "White"),
-    ("#F6C700", "Yellow"),
+    ("#F6D32D", "Yellow"),
     ("#5CE1E6", "Cyan"),
-    ("#22B365", "Green"),
+    ("#57E389", "Green"),
     ("#E0E0E0", "Silver"),
-];
-
-pub const SUB_BG_COLORS: [(&str, &str); 4] = [
-    ("#000000B3", "Semi-Black"),
-    ("#00000000", "None"),
-    ("#000000FF", "Solid Black"),
-    ("#151515CC", "Charcoal"),
 ];
 
 pub const SUB_OUTLINE_COLORS: [(&str, &str); 3] = [
@@ -176,6 +177,214 @@ pub const SUB_OUTLINE_COLORS: [(&str, &str); 3] = [
     ("#222222", "Dark Gray"),
     ("#00000000", "None"),
 ];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitleFontFamily {
+    #[default]
+    Sans,
+    Rounded,
+    Serif,
+    Monospaced,
+}
+
+impl SubtitleFontFamily {
+    pub const ALL: [Self; 4] = [Self::Sans, Self::Rounded, Self::Serif, Self::Monospaced];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Sans => "Sans",
+            Self::Rounded => "Rounded",
+            Self::Serif => "Serif",
+            Self::Monospaced => "Mono",
+        }
+    }
+
+    pub fn mpv_font(self) -> &'static str {
+        match self {
+            Self::Sans => "sans-serif",
+            Self::Rounded => "Cantarell",
+            Self::Serif => "serif",
+            Self::Monospaced => "monospace",
+        }
+    }
+
+    pub fn ui_font(self) -> &'static str {
+        match self {
+            Self::Sans => ".SystemUIFont",
+            Self::Rounded => "Cantarell",
+            Self::Serif => "DejaVu Serif",
+            Self::Monospaced => "DejaVu Sans Mono",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitleOutlineThickness {
+    None,
+    Thin,
+    #[default]
+    Medium,
+    Thick,
+}
+
+impl SubtitleOutlineThickness {
+    pub const ALL: [Self; 4] = [Self::None, Self::Thin, Self::Medium, Self::Thick];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "Off",
+            Self::Thin => "Thin",
+            Self::Medium => "Med",
+            Self::Thick => "Thick",
+        }
+    }
+
+    pub fn mpv_size(self) -> f64 {
+        match self {
+            Self::None => 0.0,
+            Self::Thin => 1.15,
+            Self::Medium => 1.85,
+            Self::Thick => 2.7,
+        }
+    }
+
+    pub fn ui_stroke_px(self) -> f32 {
+        match self {
+            Self::None => 0.0,
+            Self::Thin => 1.0,
+            Self::Medium => 2.0,
+            Self::Thick => 3.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitleBackgroundColor {
+    #[default]
+    None,
+    TranslucentBlack,
+    Charcoal,
+    SolidBlack,
+}
+
+impl SubtitleBackgroundColor {
+    pub const ALL: [Self; 4] = [
+        Self::None,
+        Self::TranslucentBlack,
+        Self::Charcoal,
+        Self::SolidBlack,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::TranslucentBlack => "Black",
+            Self::Charcoal => "Charcoal",
+            Self::SolidBlack => "Solid",
+        }
+    }
+
+    pub fn rgb_hex(self) -> u32 {
+        match self {
+            Self::None | Self::TranslucentBlack | Self::SolidBlack => 0x000000,
+            Self::Charcoal => 0x151515,
+        }
+    }
+
+    pub fn default_opacity_pct(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::TranslucentBlack => 55,
+            Self::Charcoal => 65,
+            Self::SolidBlack => 85,
+        }
+    }
+
+    pub fn css_swatch(self) -> String {
+        rgba_css(
+            self.rgb_hex(),
+            alpha_for_opacity_pct(self.default_opacity_pct()),
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitleStylePreset {
+    #[default]
+    Classic,
+    Cinema,
+    Boxed,
+    Minimal,
+}
+
+impl SubtitleStylePreset {
+    pub const ALL: [Self; 4] = [Self::Classic, Self::Cinema, Self::Boxed, Self::Minimal];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic",
+            Self::Cinema => "Cinema",
+            Self::Boxed => "Boxed",
+            Self::Minimal => "Minimal",
+        }
+    }
+
+    pub fn spec(self) -> SubtitleStyleSpec {
+        match self {
+            Self::Classic => SubtitleStyleSpec {
+                color: "#FFFFFF",
+                font_family: SubtitleFontFamily::Sans,
+                outline_thickness: SubtitleOutlineThickness::Medium,
+                drop_shadow: true,
+                background: SubtitleBackgroundColor::None,
+                background_opacity_pct: 0,
+                outline_color: "#000000",
+            },
+            Self::Cinema => SubtitleStyleSpec {
+                color: "#F6D32D",
+                font_family: SubtitleFontFamily::Sans,
+                outline_thickness: SubtitleOutlineThickness::Medium,
+                drop_shadow: true,
+                background: SubtitleBackgroundColor::None,
+                background_opacity_pct: 0,
+                outline_color: "#000000",
+            },
+            Self::Boxed => SubtitleStyleSpec {
+                color: "#FFFFFF",
+                font_family: SubtitleFontFamily::Sans,
+                outline_thickness: SubtitleOutlineThickness::Thin,
+                drop_shadow: false,
+                background: SubtitleBackgroundColor::TranslucentBlack,
+                background_opacity_pct: 65,
+                outline_color: "#000000",
+            },
+            Self::Minimal => SubtitleStyleSpec {
+                color: "#FFFFFF",
+                font_family: SubtitleFontFamily::Rounded,
+                outline_thickness: SubtitleOutlineThickness::None,
+                drop_shadow: true,
+                background: SubtitleBackgroundColor::None,
+                background_opacity_pct: 0,
+                outline_color: "#00000000",
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubtitleStyleSpec {
+    pub color: &'static str,
+    pub font_family: SubtitleFontFamily,
+    pub outline_thickness: SubtitleOutlineThickness,
+    pub drop_shadow: bool,
+    pub background: SubtitleBackgroundColor,
+    pub background_opacity_pct: u8,
+    pub outline_color: &'static str,
+}
 
 pub const WINDOW_DEFAULT_WIDTH: f32 = 1280.0;
 pub const WINDOW_DEFAULT_HEIGHT: f32 = 820.0;
@@ -253,11 +462,23 @@ fn default_sub_color() -> String {
 }
 
 fn default_sub_bg_color() -> String {
-    "#000000B3".into()
+    "#00000000".into()
 }
 
 fn default_sub_outline_color() -> String {
     "#000000".into()
+}
+
+fn default_sub_font() -> SubtitleFontFamily {
+    SubtitleFontFamily::Sans
+}
+
+fn default_sub_outline_thickness() -> SubtitleOutlineThickness {
+    SubtitleOutlineThickness::Medium
+}
+
+fn default_sub_drop_shadow() -> bool {
+    true
 }
 
 fn default_playback_speed() -> f64 {
@@ -298,6 +519,27 @@ fn sanitize_css_hex(hex: &str, fallback: &str) -> String {
     normalize_css_hex(hex).unwrap_or_else(|| fallback.to_owned())
 }
 
+fn alpha_for_opacity_pct(pct: u8) -> u8 {
+    ((f32::from(pct.clamp(0, 100)) / 100.0) * 255.0).round() as u8
+}
+
+fn rgba_css(mut rgb: u32, alpha: u8) -> String {
+    rgb &= 0x00FF_FFFF;
+    format!("#{rgb:06X}{alpha:02X}")
+}
+
+fn sanitize_subtitle_bg_color(hex: &str) -> String {
+    let Some(normalized) = normalize_css_hex(hex) else {
+        return default_sub_bg_color();
+    };
+    let Some(rgba) = parse_css_hex_rgba(&normalized) else {
+        return default_sub_bg_color();
+    };
+    let alpha = (rgba & 0xFF) as u8;
+    let max_alpha = alpha_for_opacity_pct(SUB_BG_OPACITY_MAX);
+    rgba_css(rgba >> 8, alpha.min(max_alpha))
+}
+
 pub fn parse_css_hex_rgba(hex: &str) -> Option<u32> {
     let raw = hex.trim().strip_prefix('#')?;
     match raw.len() {
@@ -325,6 +567,12 @@ pub struct PlayerPrefs {
     pub sub_outline_color: String,
     #[serde(default)]
     pub sub_bold: bool,
+    #[serde(default = "default_sub_font")]
+    pub sub_font: SubtitleFontFamily,
+    #[serde(default = "default_sub_outline_thickness")]
+    pub sub_outline_thickness: SubtitleOutlineThickness,
+    #[serde(default = "default_sub_drop_shadow")]
+    pub sub_drop_shadow: bool,
     #[serde(default = "default_true")]
     pub ass_styling: bool,
     #[serde(default = "default_playback_speed")]
@@ -356,6 +604,9 @@ impl Default for PlayerPrefs {
             sub_bg_color: default_sub_bg_color(),
             sub_outline_color: default_sub_outline_color(),
             sub_bold: false,
+            sub_font: default_sub_font(),
+            sub_outline_thickness: default_sub_outline_thickness(),
+            sub_drop_shadow: default_sub_drop_shadow(),
             ass_styling: true,
             playback_speed: default_playback_speed(),
             volume: default_volume(),
@@ -383,9 +634,12 @@ impl PlayerPrefs {
             sub_size_pct: self.sub_size_pct.clamp(SUB_SIZE_MIN, SUB_SIZE_MAX),
             sub_offset_pct: self.sub_offset_pct.clamp(SUB_OFFSET_MIN, SUB_OFFSET_MAX),
             sub_color: sanitize_css_hex(&self.sub_color, "#FFFFFF"),
-            sub_bg_color: sanitize_css_hex(&self.sub_bg_color, "#000000B3"),
+            sub_bg_color: sanitize_subtitle_bg_color(&self.sub_bg_color),
             sub_outline_color: sanitize_css_hex(&self.sub_outline_color, "#000000"),
             sub_bold: self.sub_bold,
+            sub_font: self.sub_font,
+            sub_outline_thickness: self.sub_outline_thickness,
+            sub_drop_shadow: self.sub_drop_shadow,
             ass_styling: self.ass_styling,
             playback_speed,
             volume: sanitize_volume(self.volume),
@@ -405,5 +659,130 @@ impl PlayerPrefs {
         }
         self.volume = next;
         true
+    }
+
+    pub fn subtitle_background_alpha(&self) -> u8 {
+        parse_css_hex_rgba(&self.sub_bg_color).map_or(0, |rgba| (rgba & 0xFF) as u8)
+    }
+
+    pub fn subtitle_background_rgb(&self) -> u32 {
+        parse_css_hex_rgba(&self.sub_bg_color).map_or(0, |rgba| (rgba >> 8) & 0x00FF_FFFF)
+    }
+
+    pub fn subtitle_background_opacity_pct(&self) -> u8 {
+        ((f32::from(self.subtitle_background_alpha()) / 255.0) * 100.0).round() as u8
+    }
+
+    pub fn subtitle_background_color(&self) -> SubtitleBackgroundColor {
+        let alpha = self.subtitle_background_alpha();
+        if alpha <= 2 {
+            return SubtitleBackgroundColor::None;
+        }
+        match self.subtitle_background_rgb() {
+            0x151515 => SubtitleBackgroundColor::Charcoal,
+            _ if self.subtitle_background_opacity_pct() >= SUB_BG_OPACITY_MAX => {
+                SubtitleBackgroundColor::SolidBlack
+            }
+            _ => SubtitleBackgroundColor::TranslucentBlack,
+        }
+    }
+
+    pub fn has_subtitle_background(&self) -> bool {
+        self.subtitle_background_alpha() > 2
+    }
+
+    pub fn subtitle_outline_enabled(&self) -> bool {
+        parse_css_hex_rgba(&self.sub_outline_color).is_some_and(|rgba| (rgba & 0xFF) > 2)
+            && self.sub_outline_thickness != SubtitleOutlineThickness::None
+    }
+
+    pub fn set_subtitle_background_color(&mut self, color: SubtitleBackgroundColor) {
+        let opacity = match color {
+            SubtitleBackgroundColor::None => 0,
+            SubtitleBackgroundColor::SolidBlack => SUB_BG_OPACITY_MAX,
+            SubtitleBackgroundColor::TranslucentBlack | SubtitleBackgroundColor::Charcoal => {
+                let current = self.subtitle_background_opacity_pct();
+                if self.has_subtitle_background() {
+                    current.min(SUB_BG_OPACITY_MAX)
+                } else {
+                    color.default_opacity_pct()
+                }
+            }
+        };
+        self.sub_bg_color = rgba_css(color.rgb_hex(), alpha_for_opacity_pct(opacity));
+    }
+
+    pub fn set_subtitle_background_opacity_pct(&mut self, pct: u8) {
+        let pct = pct.min(SUB_BG_OPACITY_MAX);
+        if pct == 0 {
+            self.sub_bg_color = rgba_css(0, 0);
+            return;
+        }
+        let rgb = if self.has_subtitle_background() {
+            self.subtitle_background_rgb()
+        } else {
+            0
+        };
+        self.sub_bg_color = rgba_css(rgb, alpha_for_opacity_pct(pct));
+    }
+
+    pub fn apply_subtitle_preset(&mut self, preset: SubtitleStylePreset) {
+        let spec = preset.spec();
+        self.sub_color = spec.color.to_owned();
+        self.sub_font = spec.font_family;
+        self.sub_outline_thickness = spec.outline_thickness;
+        self.sub_drop_shadow = spec.drop_shadow;
+        self.sub_bg_color = rgba_css(
+            spec.background.rgb_hex(),
+            alpha_for_opacity_pct(spec.background_opacity_pct),
+        );
+        self.sub_outline_color = spec.outline_color.to_owned();
+        self.sub_bold = false;
+    }
+
+    pub fn subtitle_preset_active(&self, preset: SubtitleStylePreset) -> bool {
+        let spec = preset.spec();
+        self.sub_color.eq_ignore_ascii_case(spec.color)
+            && self.sub_font == spec.font_family
+            && self.sub_outline_thickness == spec.outline_thickness
+            && self.sub_drop_shadow == spec.drop_shadow
+            && self.subtitle_background_color() == spec.background
+            && self
+                .subtitle_background_opacity_pct()
+                .abs_diff(spec.background_opacity_pct)
+                <= 8
+            && self
+                .sub_outline_color
+                .eq_ignore_ascii_case(spec.outline_color)
+    }
+
+    pub fn subtitle_style_customized(&self) -> bool {
+        let defaults = Self::default();
+        self.sub_size_pct != defaults.sub_size_pct
+            || self.sub_offset_pct != defaults.sub_offset_pct
+            || !self.sub_color.eq_ignore_ascii_case(&defaults.sub_color)
+            || !self
+                .sub_bg_color
+                .eq_ignore_ascii_case(&defaults.sub_bg_color)
+            || !self
+                .sub_outline_color
+                .eq_ignore_ascii_case(&defaults.sub_outline_color)
+            || self.sub_bold != defaults.sub_bold
+            || self.sub_font != defaults.sub_font
+            || self.sub_outline_thickness != defaults.sub_outline_thickness
+            || self.sub_drop_shadow != defaults.sub_drop_shadow
+    }
+
+    pub fn reset_subtitle_style(&mut self) {
+        let defaults = Self::default();
+        self.sub_size_pct = defaults.sub_size_pct;
+        self.sub_offset_pct = defaults.sub_offset_pct;
+        self.sub_color = defaults.sub_color;
+        self.sub_bg_color = defaults.sub_bg_color;
+        self.sub_outline_color = defaults.sub_outline_color;
+        self.sub_bold = defaults.sub_bold;
+        self.sub_font = defaults.sub_font;
+        self.sub_outline_thickness = defaults.sub_outline_thickness;
+        self.sub_drop_shadow = defaults.sub_drop_shadow;
     }
 }
