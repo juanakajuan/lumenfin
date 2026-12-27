@@ -1021,6 +1021,7 @@ impl Session {
         self.screen.streams_pending = 0;
         self.screen.waiting_subs = 0;
         self.screen.selected = None;
+        self.screen.autoplay_group = None;
 
         if let Some(path) = &m.local {
             if !path.is_file() {
