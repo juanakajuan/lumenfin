@@ -1,0 +1,30 @@
+{
+  "targets": {
+    "sync": ["sync-server"],
+    "linux": [
+      "src",
+      "crates",
+      "assets",
+      "build.rs",
+      "Cargo.toml",
+      "Cargo.lock",
+      "rust-toolchain.toml",
+      ".cargo",
+      "scripts/deploy.sh",
+      "scripts/package.sh"
+    ],
+    "ios": ["ios"]
+  },
+  "ignore": [
+    ".agents",
+    ".claude",
+    ".gitignore",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "DESIGN.md",
+    "README.md",
+    "scripts/seed-target.sh",
+    "scripts/ship.sh",
+    "tests"
+  ]
+}
