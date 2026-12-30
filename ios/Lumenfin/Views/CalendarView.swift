@@ -274,8 +274,8 @@ public struct CalendarView: View {
             HStack(spacing: 4) {
                 ForEach(Self.weekdayLabels, id: \.self) { label in
                     Text(label)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(LumenfinTheme.fgTertiary)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(LumenfinTheme.fgSecondary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 4)
                 }
@@ -370,6 +370,7 @@ public struct CalendarView: View {
             }
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityLabel("\(monthTitle) \(day), \(episodes.count) \(episodeWord)")
     }
 
@@ -787,7 +788,7 @@ public struct CalendarView: View {
     }
 
     private var legendFooter: some View {
-        HStack(spacing: 16) {
+        AdaptiveControlRow(spacing: 12) {
             legendItem(color: LumenfinTheme.action, label: L10n.tr(.calendarWatched))
             legendItem(color: LumenfinTheme.accent, label: L10n.tr(.calendarUnwatched))
             legendItem(color: upcomingIndicatorColor, label: L10n.tr(.calendarUpcoming))
@@ -804,7 +805,7 @@ public struct CalendarView: View {
                 .fill(color)
                 .frame(width: 7, height: 7)
             Text(label)
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.caption.weight(.medium))
                 .foregroundStyle(LumenfinTheme.fgSecondary)
         }
     }
@@ -816,7 +817,7 @@ public struct CalendarView: View {
                 .foregroundStyle(LumenfinTheme.warning)
 
             Text(message)
-                .font(.system(size: 12.5))
+                .font(.subheadline)
                 .foregroundStyle(LumenfinTheme.fgSecondary)
                 .lineLimit(2)
 
@@ -837,7 +838,7 @@ public struct CalendarView: View {
         ContentUnavailableView {
             Label("No Followed or Active Series", systemImage: "calendar")
         } description: {
-            Text("Follow TV series or start watching one in Continue Watching to populate your release calendar.")
+            Text("Follow a series or start watching one to see when new episodes air.")
         } actions: {
             VStack(spacing: 10) {
                 Button {
@@ -976,19 +977,19 @@ private struct CalendarEpisodeRow: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(episode.meta.name)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.headline)
                     .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .lineLimit(1)
+                    .lineLimit(2)
 
                 Text(episodeLabel)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.subheadline)
                     .foregroundStyle(LumenfinTheme.fgSecondary)
-                    .lineLimit(1)
+                    .lineLimit(2)
 
-                HStack(spacing: 8) {
+                AdaptiveControlRow {
                     Text(episode.released.formattedRelative(from: today))
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(LumenfinTheme.fgTertiary)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(LumenfinTheme.fgSecondary)
 
                     if episode.watched {
                         statusPill(

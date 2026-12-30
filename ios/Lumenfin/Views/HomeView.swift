@@ -20,7 +20,6 @@ public struct HomeView: View {
     @State private var isInstallingCinemeta: Bool = false
     @State private var streamPickerTarget: StreamPickerTarget?
 
-    private static let boardPosterWidth: CGFloat = 118
     private static let boardPosterSpacing: CGFloat = 10
     private static let continueWatchingCardWidth: CGFloat = 248
     private static let continueWatchingCardSpacing: CGFloat = 12
@@ -122,9 +121,7 @@ public struct HomeView: View {
                 }?.items ?? []
                 CatalogGridView(option: option, initialItems: seedItems)
             }
-            .sheet(item: $streamPickerTarget) { target in
-                StreamPickerSheet(meta: target.meta, episode: target.episode)
-            }
+            .streamPickerSheet(item: $streamPickerTarget)
             .onAppear {
                 activatePendingSearchIfNeeded()
                 openPendingWatchStatsIfNeeded()
@@ -167,7 +164,7 @@ public struct HomeView: View {
     private var boardContent: some View {
         let cwEntries = store.continueWatchingEntries
         return ScrollView(.vertical, showsIndicators: false) {
-            LazyVStack(alignment: .leading, spacing: 26) {
+            LazyVStack(alignment: .leading, spacing: 18) {
                 if let error = store.boardError {
                     boardErrorBanner(error)
                         .padding(.horizontal, 16)
@@ -179,7 +176,7 @@ public struct HomeView: View {
 
                 if store.isLoadingBoard && store.boardRails.isEmpty {
                     HomeSkeletonRails(
-                        posterWidth: Self.boardPosterWidth,
+                        posterWidth: PosterLayout.shelfWidth,
                         posterSpacing: Self.boardPosterSpacing
                     )
                 } else if store.boardRails.isEmpty && store.boardError == nil {
@@ -202,20 +199,8 @@ public struct HomeView: View {
     }
 
     private func continueWatchingSection(entries: [WatchHistoryEntry]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text(L10n.tr(.libraryContinueWatching))
-                    .font(.title2.bold())
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-
-                Spacer(minLength: 8)
-
-                NavigationLink(value: HomeRoute.continueWatching) {
-                    seeAllLabel
-                }
-                .lumenfinButton(.secondary, size: .small)
-            }
-            .padding(.horizontal, 16)
+        VStack(alignment: .leading, spacing: 6) {
+            shelfHeader(L10n.tr(.libraryContinueWatching), destination: HomeRoute.continueWatching)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: Self.continueWatchingCardSpacing) {
@@ -271,23 +256,8 @@ public struct HomeView: View {
         let isRetrying = retryingShelves.contains(rail.id)
         let headerTitle = formattedShelfTitle(rail: rail, option: option)
 
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text(headerTitle)
-                    .font(.title2.bold())
-                    .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .lineLimit(1)
-
-                Spacer(minLength: 8)
-
-                if let option {
-                    NavigationLink(value: option) {
-                        seeAllLabel
-                    }
-                    .lumenfinButton(.secondary, size: .small)
-                }
-            }
-            .padding(.horizontal, 16)
+        return VStack(alignment: .leading, spacing: 6) {
+            shelfHeader(headerTitle, destination: option)
 
             if let shelfError {
                 shelfErrorCard(message: shelfError, isRetrying: isRetrying) {
@@ -303,40 +273,20 @@ public struct HomeView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: Self.boardPosterSpacing) {
                         ForEach(items) { meta in
-                            let inWatchLater = store.isInWatchLater(meta)
                             let isWatched = store.isMediaWatched(meta)
 
                             ZStack(alignment: .topTrailing) {
                                 NavigationLink(value: meta) {
                                     PosterCard(
                                         meta: meta,
-                                        width: Self.boardPosterWidth,
+                                        width: PosterLayout.shelfWidth,
                                         showWatchedBadge: isWatched,
                                         showTitle: false
                                     )
                                 }
                                 .buttonStyle(.plain)
 
-                                Button {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    store.toggleWatchLater(meta)
-                                } label: {
-                                    Image(systemName: inWatchLater ? "bookmark.fill" : "bookmark")
-                                        .font(.system(size: 11, weight: .bold))
-                                        .foregroundStyle(inWatchLater ? LumenfinTheme.action : Color.white)
-                                        .frame(width: 26, height: 26)
-                                        .background(
-                                            Circle()
-                                                .fill(Color.black.opacity(0.62))
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                                .padding(6)
-                                .accessibilityLabel(
-                                    inWatchLater
-                                        ? "Remove \(meta.name) from Watch Later"
-                                        : "Add \(meta.name) to Watch Later"
-                                )
+                                WatchLaterButton(meta: meta)
                             }
                             .contextMenu {
                                 PosterMenuActions(meta: meta)
@@ -349,29 +299,46 @@ public struct HomeView: View {
         }
     }
 
-    private var seeAllLabel: some View {
-        HStack(spacing: 3) {
-            Text("See All")
-            Image(systemName: "chevron.right")
-                .font(.caption2.weight(.semibold))
+    @ViewBuilder
+    private func shelfHeader<Value: Hashable>(_ title: String, destination: Value?) -> some View {
+        let heading = Text(title)
+            .font(.title2.bold())
+            .foregroundStyle(LumenfinTheme.fgPrimary)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+
+        Group {
+            if let destination {
+                NavigationLink(value: destination) {
+                    HStack(spacing: 6) {
+                        heading
+                        Image(systemName: "chevron.forward")
+                            .font(.subheadline.bold())
+                            .foregroundStyle(LumenfinTheme.fgSecondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("See All, \(title)")
+            } else {
+                heading
+            }
         }
+        .accessibilityAddTraits(.isHeader)
+        .padding(.horizontal, 16)
     }
 
     private func formattedShelfTitle(rail: CatalogRail, option: DiscoverCatalogOption?) -> String {
-        let kindLabel = MediaKindFormatter.label(for: rail.kind)
-        if let option {
-            let trimmed = option.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                return "\(trimmed) – \(kindLabel)"
-            }
+        let kind = MediaKindFormatter.label(for: rail.kind)
+        let title = option?.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let name = title.isEmpty ? rail.title : title
+        let category = rail.kind.lowercased() == "movie" ? "Movies" : kind
+        let words = name.lowercased().split { !$0.isLetter }
+        if words.contains(Substring(category.lowercased())) || words.contains(Substring(kind.lowercased())) {
+            return name
         }
-        let cleaned = rail.title
-            .replacingOccurrences(of: " · ", with: " – ")
-            .replacingOccurrences(of: " - ", with: " – ")
-        if cleaned.contains(" – ") {
-            return cleaned
-        }
-        return "\(cleaned) – \(kindLabel)"
+        return "\(name) \(category)"
     }
 
     private func retryShelf(rail: CatalogRail, option: DiscoverCatalogOption?) {
@@ -604,9 +571,7 @@ public struct ContinueWatchingListView: View {
             guard !hydrationKey.isEmpty else { return }
             await store.hydrateContinueWatchingMetadataIfNeeded()
         }
-        .sheet(item: $streamPickerTarget) { target in
-            StreamPickerSheet(meta: target.meta, episode: target.episode)
-        }
+        .streamPickerSheet(item: $streamPickerTarget)
     }
 }
 
@@ -682,7 +647,7 @@ private struct HomeSkeletonRails: View {
     let posterSpacing: CGFloat
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 26) {
+        VStack(alignment: .leading, spacing: 18) {
             ForEach(0..<3, id: \.self) { _ in
                 VStack(alignment: .leading, spacing: 12) {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -695,7 +660,7 @@ private struct HomeSkeletonRails: View {
                             ForEach(0..<4, id: \.self) { _ in
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                                     .fill(LumenfinTheme.surface)
-                                    .frame(width: posterWidth, height: 173)
+                                    .frame(width: posterWidth, height: posterWidth / PosterLayout.aspectRatio)
                             }
                         }
                         .padding(.horizontal, 16)

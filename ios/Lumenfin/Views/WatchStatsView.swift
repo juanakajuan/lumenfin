@@ -4,6 +4,7 @@ public struct WatchStatsView: View {
     @Environment(AppStore.self) private var store
     @Environment(AppNavigationRouter.self) private var router
 
+    @Environment(\.dynamicTypeSize) private var textSize
     @State private var sort: WatchSort = .mostRewatched
     @State private var displayLimit: Int = 40
 
@@ -80,27 +81,18 @@ public struct WatchStatsView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 14) {
-            Text("No watch history yet")
-                .font(.title3.weight(.bold))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
-
+        ContentUnavailableView {
+            Label("No watch history yet", systemImage: "chart.bar.xaxis")
+        } description: {
             Text("Start a movie or episode to see your stats here.")
-                .font(.subheadline)
-                .foregroundStyle(LumenfinTheme.fgSecondary)
-                .multilineTextAlignment(.center)
-
+        } actions: {
             Button {
                 router.openTab(.discover)
             } label: {
                 Label("Open Discover", systemImage: "safari")
             }
-            .lumenfinButton(.secondary)
-            .padding(.top, 4)
+            .lumenfinButton(.primary)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 48)
-        .padding(.horizontal, 20)
     }
 
     private func watchSummary(_ stats: WatchStats) -> some View {
@@ -125,21 +117,16 @@ public struct WatchStatsView: View {
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 Text(heading)
-                    .font(.headline)
+                    .font(.title3.bold())
+                    .accessibilityAddTraits(.isHeader)
                     .foregroundStyle(LumenfinTheme.fgPrimary)
                 ForEach(items) { item in
                     VStack(spacing: 5) {
                         LabeledContent(item.label, value: WatchStatsFormatter.watchTime(ms: item.timeMs))
                             .font(.subheadline)
                             .foregroundStyle(LumenfinTheme.fgPrimary, LumenfinTheme.fgSecondary)
-                        GeometryReader { geo in
-                            let ratio = min(max(Double(item.timeMs) / Double(max(total, 1)), 0), 1)
-                            Rectangle()
-                                .fill(LumenfinTheme.fgPrimary)
-                                .frame(width: geo.size.width * ratio)
-                        }
-                        .frame(height: 5)
-                        .background(LumenfinTheme.surfaceStrong)
+                        ProgressView(value: Double(item.timeMs), total: Double(max(total, 1)))
+                            .tint(LumenfinTheme.accent)
                         .accessibilityHidden(true)
                     }
                 }
@@ -152,15 +139,20 @@ public struct WatchStatsView: View {
 
         return VStack(alignment: .leading, spacing: 12) {
             Text("Watch history")
+                .accessibilityAddTraits(.isHeader)
                 .font(.title3.weight(.bold))
                 .foregroundStyle(LumenfinTheme.fgPrimary)
 
-            Picker("Sort history", selection: $sort) {
+            let picker = Picker("Sort history", selection: $sort) {
                 ForEach(WatchSort.allCases) { option in
                     Text(option.label).tag(option)
                 }
             }
-            .pickerStyle(.segmented)
+            if textSize >= .xxLarge {
+                picker.pickerStyle(.menu)
+            } else {
+                picker.pickerStyle(.segmented)
+            }
 
             LazyVStack(spacing: 8) {
                 ForEach(Array(visibleItems.enumerated()), id: \.element.id) { index, item in
@@ -217,7 +209,7 @@ public struct WatchStatsView: View {
                 Text(displayName)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .lineLimit(1)
+                    .lineLimit(2)
 
                 Text(subtitle)
                     .font(.caption)

@@ -42,7 +42,8 @@ private struct DetailContent: View {
     }
 
     private static let heroHeight: CGFloat = 465
-    private static let headerCollapseThreshold: CGFloat = 335
+    private var hasBackdrop: Bool { !fullMeta.backdropArtworkURLs.isEmpty }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var fullMeta: MediaMeta
     private var enrichment: DetailsEnrichment { fullMeta.details ?? .empty }
@@ -368,7 +369,20 @@ private struct DetailContent: View {
         ScrollViewReader { scrollProxy in
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
-                    heroSection
+                    if hasBackdrop {
+                        heroSection
+                    } else {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(fullMeta.name)
+                                .font(.largeTitle.bold())
+                                .foregroundStyle(LumenfinTheme.fgPrimary)
+                                .accessibilityAddTraits(.isHeader)
+                            genresLine
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, topBarHeight + 8)
+                        .padding(.bottom, 16)
+                    }
 
                     VStack(alignment: .leading, spacing: 22) {
                         VStack(alignment: .leading, spacing: 16) {
@@ -434,14 +448,14 @@ private struct DetailContent: View {
             }
             .onScrollGeometryChange(for: ScrollHeaderMetrics.self) { geo in
                 let insetTop = max(geo.contentInsets.top, 0)
-                let collapsed = (geo.contentOffset.y + insetTop) > Self.headerCollapseThreshold
+                let collapsed = (geo.contentOffset.y + insetTop) > (hasBackdrop ? 335 : 72)
                 return ScrollHeaderMetrics(collapsed: collapsed, topBarHeight: insetTop)
             } action: { _, metrics in
                 if metrics.topBarHeight > 44, abs(metrics.topBarHeight - topBarHeight) > 0.5 {
                     topBarHeight = metrics.topBarHeight
                 }
                 if metrics.collapsed != isHeaderCollapsed {
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
                         isHeaderCollapsed = metrics.collapsed
                     }
                 }
@@ -450,7 +464,7 @@ private struct DetailContent: View {
                 guard let request = episodeScrollRequest else { return }
                 await Task.yield()
                 guard !Task.isCancelled else { return }
-                withAnimation(.easeInOut(duration: 0.3)) {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
                     scrollProxy.scrollTo(request.episodeId, anchor: .center)
                 }
             }
@@ -497,9 +511,7 @@ private struct DetailContent: View {
             }
         }
         .preferredColorScheme(LumenfinTheme.preferredColorScheme)
-        .sheet(item: $streamPickerTarget) { target in
-            StreamPickerSheet(meta: target.meta, episode: target.episode)
-        }
+        .streamPickerSheet(item: $streamPickerTarget)
         .sheet(isPresented: $showRating) {
             RatingSheet(meta: fullMeta)
         }
@@ -580,10 +592,12 @@ private struct DetailContent: View {
 
             VStack(spacing: 10) {
                 titleOrLogoView
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(fullMeta.name)
+                    .accessibilityAddTraits(.isHeader)
                     .frame(height: 86, alignment: .bottom)
 
-                centeredGenresLine
-                    .frame(minHeight: 16)
+                genresLine
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 10)
@@ -628,22 +642,27 @@ private struct DetailContent: View {
             .shadow(color: Color.black.opacity(0.6), radius: 8, y: 2)
     }
 
-    private var centeredGenresLine: some View {
-        let genres = Array(fullMeta.genres.prefix(4))
-        return HStack(spacing: 12) {
-            ForEach(genres, id: \.self) { genre in
-                Button {
-                    router.openDiscover(kind: fullMeta.kind, genre: genre)
-                } label: {
-                    Text(genre)
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.68))
-                        .lineLimit(1)
+    @ViewBuilder
+    private var genresLine: some View {
+        if !fullMeta.genres.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 16) {
+                    ForEach(Array(fullMeta.genres.prefix(4)), id: \.self) { genre in
+                        Button {
+                            router.openDiscover(kind: fullMeta.kind, genre: genre)
+                        } label: {
+                            Text(genre)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(hasBackdrop ? Color.white.opacity(0.9) : LumenfinTheme.fgSecondary)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-                .buttonStyle(.plain)
             }
+            .defaultScrollAnchor(hasBackdrop ? .center : .leading, for: .alignment)
         }
-        .frame(maxWidth: .infinity, alignment: .center)
     }
 
     private var primaryActionBar: some View {
@@ -1015,20 +1034,22 @@ private struct DetailContent: View {
         let isLong = description.count > 190
         return VStack(alignment: .leading, spacing: 6) {
             Text(description)
-                .font(.system(size: 15, weight: .regular))
+                .font(.body)
                 .foregroundStyle(LumenfinTheme.fgPrimary)
-                .lineSpacing(4)
-                .lineLimit(isSynopsisExpanded ? nil : 4)
+                .lineSpacing(3)
+                .lineLimit(isLong && !isSynopsisExpanded ? 4 : nil)
                 .fixedSize(horizontal: false, vertical: true)
 
             if isLong {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
                         isSynopsisExpanded.toggle()
                     }
                 } label: {
                     Text(isSynopsisExpanded ? "Less" : "More")
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                         .foregroundStyle(LumenfinTheme.fgSecondary)
                 }
                 .buttonStyle(.plain)
@@ -1040,7 +1061,8 @@ private struct DetailContent: View {
         let members = Array(mergedCastMembers.prefix(20))
         return VStack(alignment: .leading, spacing: 14) {
             Text(L10n.tr(.detailsCast))
-                .font(.system(size: 21, weight: .bold))
+                .font(.title2.bold())
+                .accessibilityAddTraits(.isHeader)
                 .foregroundStyle(LumenfinTheme.fgPrimary)
                 .padding(.horizontal, 16)
 
@@ -1059,6 +1081,8 @@ private struct DetailContent: View {
             }
         }
     }
+
+    @ScaledMetric(relativeTo: .footnote) private var castWidth: CGFloat = 96
 
     private func castMemberCard(_ member: CastMember) -> some View {
         VStack(spacing: 8) {
@@ -1084,20 +1108,21 @@ private struct DetailContent: View {
 
             VStack(spacing: 2) {
                 Text(member.name)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .lineLimit(1)
+                    .lineLimit(2, reservesSpace: true)
                     .truncationMode(.tail)
 
                 if let character = member.character, !character.isEmpty {
                     Text(character)
-                        .font(.system(size: 11.5, weight: .regular))
+                        .font(.caption)
                         .foregroundStyle(LumenfinTheme.fgSecondary)
-                        .lineLimit(1)
+                        .lineLimit(2)
                         .truncationMode(.tail)
                 }
             }
-            .frame(width: 82)
+            .multilineTextAlignment(.center)
+            .frame(width: castWidth)
         }
     }
 
@@ -1121,7 +1146,8 @@ private struct DetailContent: View {
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 Text(L10n.tr(.detailsTrailers))
-                    .font(.system(size: 21, weight: .bold))
+                    .font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
                     .foregroundStyle(LumenfinTheme.fgPrimary)
 
                 if !types.isEmpty {
@@ -1235,7 +1261,8 @@ private struct DetailContent: View {
         let rows = detailRows
         return VStack(alignment: .leading, spacing: 6) {
             Text(fullMeta.isSeries ? L10n.tr(.detailsSeriesDetails) : L10n.tr(.detailsMovieDetails))
-                .font(.system(size: 21, weight: .bold))
+                .font(.title2.bold())
+                .accessibilityAddTraits(.isHeader)
                 .foregroundStyle(LumenfinTheme.fgPrimary)
                 .padding(.bottom, 4)
 
@@ -1274,7 +1301,8 @@ private struct DetailContent: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
                 Text(L10n.tr(.detailsEpisodes))
-                    .font(.system(size: 21, weight: .bold))
+                    .font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
                     .foregroundStyle(LumenfinTheme.fgPrimary)
 
                 Spacer()
@@ -1740,7 +1768,7 @@ private struct DetailContent: View {
             if fullMeta.seasons.count > 1 {
                 Button {
                     triggerLightHaptic()
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
                         prefersSeasonPosters = !isSeasonPostersVisible
                     }
                 } label: {

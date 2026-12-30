@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 public struct DiscoverView: View {
     private struct QueryKey: Hashable, Sendable {
@@ -545,17 +544,12 @@ private struct DiscoverPosterGrid: View {
     let onItemAppear: (MediaMeta) -> Void
     let onLoadMore: () -> Void
 
-    private let columns: [GridItem] = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12)
-    ]
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         VStack(spacing: 18) {
-            LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
+            LazyVGrid(columns: PosterLayout.columns(for: dynamicTypeSize), alignment: .leading, spacing: 18) {
                 ForEach(items) { meta in
-                    let inWatchLater = store.isInWatchLater(meta)
                     let isWatched = store.isMediaWatched(meta)
 
                     ZStack(alignment: .topTrailing) {
@@ -564,26 +558,7 @@ private struct DiscoverPosterGrid: View {
                         }
                         .buttonStyle(.plain)
 
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            store.toggleWatchLater(meta)
-                        } label: {
-                            Image(systemName: inWatchLater ? "bookmark.fill" : "bookmark")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(inWatchLater ? LumenfinTheme.action : Color.white)
-                                .frame(width: 26, height: 26)
-                                .background(
-                                    Circle()
-                                        .fill(Color.black.opacity(0.62))
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .padding(6)
-                        .accessibilityLabel(
-                            inWatchLater
-                                ? "Remove \(meta.name) from Watch Later"
-                                : "Add \(meta.name) to Watch Later"
-                        )
+                        WatchLaterButton(meta: meta)
                     }
                     .contextMenu {
                         PosterMenuActions(meta: meta)
@@ -637,19 +612,15 @@ private struct DiscoverPosterGrid: View {
 }
 
 private struct DiscoverSkeletonGrid: View {
-    private let columns: [GridItem] = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12)
-    ]
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
+        LazyVGrid(columns: PosterLayout.columns(for: dynamicTypeSize), alignment: .leading, spacing: 18) {
             ForEach(0..<9, id: \.self) { _ in
                 VStack(alignment: .leading, spacing: 7) {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(LumenfinTheme.surface)
-                        .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                        .aspectRatio(PosterLayout.aspectRatio, contentMode: .fit)
 
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .fill(LumenfinTheme.surface)

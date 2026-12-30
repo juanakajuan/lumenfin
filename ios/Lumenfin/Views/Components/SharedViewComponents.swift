@@ -104,3 +104,17 @@ struct StreamMetadata: View {
         }
     }
 }
+
+/// Keeps related controls on one row until larger text needs the full width.
+struct AdaptiveControlRow<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var size
+    var spacing: CGFloat = 8
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        let layout = size >= .xxLarge
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: spacing))
+            : AnyLayout(HStackLayout(spacing: spacing))
+        layout { content() }
+    }
+}

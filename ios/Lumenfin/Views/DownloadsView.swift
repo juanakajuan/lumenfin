@@ -30,7 +30,7 @@ public struct DownloadsView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            controlsHeader
+            if !allItems.isEmpty { controlsHeader }
 
             if allItems.isEmpty {
                 ScrollView(.vertical, showsIndicators: false) {
@@ -78,14 +78,12 @@ public struct DownloadsView: View {
                 .padding(.vertical, 1)
             }
 
-            HStack(spacing: 8) {
-                storageSummaryBadge
+            AdaptiveControlRow {
+                storageSummary
 
                 Spacer()
 
-                if !allItems.isEmpty {
-                    clearMenuButton
-                }
+                clearMenuButton
             }
         }
         .padding(.horizontal, 16)
@@ -109,7 +107,9 @@ public struct DownloadsView: View {
                     searchQuery = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 14, weight: .medium))
+                        .font(.body)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                         .foregroundStyle(LumenfinTheme.fgTertiary)
                 }
                 .buttonStyle(.plain)
@@ -117,7 +117,7 @@ public struct DownloadsView: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .frame(minHeight: 44)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(LumenfinTheme.surface)
@@ -141,7 +141,7 @@ public struct DownloadsView: View {
                 Text("(\(count))")
                     .monospacedDigit()
             }
-            .font(.caption.weight(.semibold))
+            .font(.footnote.weight(.semibold))
             .foregroundStyle(isSelected ? LumenfinTheme.accent : LumenfinTheme.fgSecondary)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
@@ -156,11 +156,14 @@ public struct DownloadsView: View {
                             )
                     )
             )
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    private var storageSummaryBadge: some View {
+    private var storageSummary: some View {
         HStack(spacing: 6) {
             Image(systemName: "internaldrive")
                 .font(.system(size: 11, weight: .semibold))
@@ -170,16 +173,9 @@ public struct DownloadsView: View {
                 .font(.caption.weight(.semibold).monospacedDigit())
                 .foregroundStyle(LumenfinTheme.fgSecondary)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(
-            Capsule()
-                .fill(LumenfinTheme.surface)
-                .overlay(
-                    Capsule()
-                        .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
-                )
-        )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Storage used")
+        .accessibilityValue(storageText)
     }
 
     private var clearMenuButton: some View {

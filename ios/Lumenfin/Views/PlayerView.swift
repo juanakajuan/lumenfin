@@ -317,6 +317,7 @@ public struct PlayerView: View {
                         }
                     } else if showControls {
                         hudOverlay
+                            .environment(\.colorScheme, .dark)
                             .transition(.opacity)
                     }
                 }
@@ -679,11 +680,11 @@ public struct PlayerView: View {
                 .allowsHitTesting(false)
 
             VStack(spacing: 0) {
-                LumenfinTheme.heroTopScrim
-                    .frame(height: 110)
+                LumenfinTheme.playerTopScrim
+                    .frame(height: 130)
                 Spacer(minLength: 0)
-                LumenfinTheme.cardBottomScrim
-                    .frame(height: 152)
+                LumenfinTheme.playerBottomScrim
+                    .frame(height: 180)
             }
             .ignoresSafeArea()
             .allowsHitTesting(false)
@@ -717,25 +718,25 @@ public struct PlayerView: View {
     private var topBar: some View {
         HStack(spacing: 10) {
             Button("Close Player", systemImage: "chevron.left", action: closePlayer)
-                .lumenfinIconButton(size: .large)
+                .lumenfinIconButton(size: .large, foreground: .white)
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
                     Text(session.meta.name)
                         .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
+                        .foregroundStyle(Color.white)
                         .lineLimit(1)
 
                     if let quality = liveQualityBadge {
                         Text(quality.text)
                             .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(quality.highlighted ? LumenfinTheme.accent : LumenfinTheme.fgPrimary)
+                            .foregroundStyle(Color.white)
                             .fixedSize()
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
                             .background(
                                 Capsule(style: .continuous)
-                                    .fill(quality.highlighted ? LumenfinTheme.accentSoft : LumenfinTheme.overlayBadge)
+                                    .fill(Color.black.opacity(0.65))
                                     .overlay(
                                         Capsule(style: .continuous)
                                             .strokeBorder(
@@ -750,7 +751,7 @@ public struct PlayerView: View {
                 if let subtitle = episodeSubtitleLine {
                     Text(subtitle)
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(LumenfinTheme.fgSecondary)
+                        .foregroundStyle(Color.white.opacity(0.85))
                         .lineLimit(1)
                 }
             }
@@ -808,12 +809,12 @@ public struct PlayerView: View {
             Text(context.date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)))
                 .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                 .monospacedDigit()
-                .foregroundStyle(LumenfinTheme.fgPrimary)
+                .foregroundStyle(Color.white)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
                 .nativeGlassSurface(in: Capsule())
         }
-        .accessibilityLabel("Current Time")
+        .accessibilityHint("Current time")
     }
 
     private var centerControls: some View {
@@ -906,11 +907,14 @@ public struct PlayerView: View {
                         Image(systemName: "xmark")
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(LumenfinTheme.fgSecondary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
+                    .accessibilityLabel("Dismiss error")
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 7)
+                .padding(.vertical, 2)
                 .background(
                     Capsule(style: .continuous)
                         .fill(LumenfinTheme.overlayPanel)
@@ -1085,12 +1089,15 @@ public struct PlayerView: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(isActive ? LumenfinTheme.accent : LumenfinTheme.fgPrimary)
+                .foregroundStyle(isActive ? Color.black : Color.white)
+                .frame(width: 32, height: 32)
+                .background(isActive ? Color.white : Color.clear, in: Circle())
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
         .accessibilityLabel(accessibilityLabel)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 
     private var errorOverlayCard: some View {
@@ -1632,7 +1639,7 @@ private struct PlayerTimelineRow: View {
 
         HStack(spacing: 16) {
             Text(PlayerTimeFormatter.clock(displayedTime))
-                .foregroundStyle(LumenfinTheme.fgPrimary)
+                .foregroundStyle(Color.white)
                 .frame(width: timeWidth, alignment: .leading)
 
             PlayerScrubBar(
@@ -1670,12 +1677,14 @@ private struct PlayerTimelineRow: View {
                         ? PlayerTimeFormatter.clock(duration)
                         : "-\(PlayerTimeFormatter.clock(remaining))"
                 )
-                .foregroundStyle(LumenfinTheme.fgSecondary)
+                .foregroundStyle(Color.white.opacity(0.9))
                 .frame(width: timeWidth, height: 44, alignment: .trailing)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .accessibilityLabel(showTotalDuration ? "Total Duration" : "Time Remaining")
+            .accessibilityValue(PlayerTimeFormatter.clock(showTotalDuration ? duration : remaining))
+            .accessibilityHint(showTotalDuration ? "Show time remaining" : "Show total duration")
         }
         .font(.system(size: 13, weight: .medium).monospacedDigit())
         .lineLimit(1)

@@ -582,7 +582,7 @@ public struct PlayerTracksSheet: View {
                     Image(systemName: dlState == .none ? "arrow.down.circle" : "checkmark.circle.fill")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(downloadStateTint(dlState))
-                        .frame(width: 38, height: 42)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -611,9 +611,10 @@ public struct PlayerTracksSheet: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
                         Text(title)
-                            .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? Color.white : LumenfinTheme.fgPrimary)
-                            .lineLimit(1)
+                            .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                            .foregroundStyle(LumenfinTheme.fgPrimary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
 
                         if !badge.isEmpty && !title.localizedCaseInsensitiveContains(badge) {
                             Text(badge)
@@ -644,9 +645,10 @@ public struct PlayerTracksSheet: View {
 
                     if let subtitle, !subtitle.isEmpty {
                         Text(subtitle)
-                            .font(.system(size: 11))
-                            .foregroundStyle(LumenfinTheme.fgTertiary)
-                            .lineLimit(1)
+                            .font(.caption)
+                            .foregroundStyle(LumenfinTheme.fgSecondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -657,6 +659,7 @@ public struct PlayerTracksSheet: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
+            .frame(minHeight: 44)
             .background((applySelectionBackground && isSelected) ? LumenfinTheme.accentSoft.opacity(0.65) : Color.clear)
             .contentShape(Rectangle())
         }

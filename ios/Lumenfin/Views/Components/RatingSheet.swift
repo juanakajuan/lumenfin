@@ -4,6 +4,8 @@ struct RatingSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
 
+    @Environment(\.dynamicTypeSize) private var textSize
+
     let meta: MediaMeta
     var finished = false
 
@@ -33,7 +35,7 @@ struct RatingSheet: View {
                     .accessibilityAddTraits(current == rating ? .isSelected : [])
                 }
             }
-            HStack(spacing: 32) {
+            AdaptiveControlRow(spacing: 16) {
                 Button(L10n.tr(.downloadsCancel), role: .cancel) { dismiss() }
                 if current != nil {
                     Button(L10n.tr(.removeRating), role: .destructive) {
@@ -45,7 +47,7 @@ struct RatingSheet: View {
             .frame(minHeight: 44)
         }
         .padding()
-        .presentationDetents([.height(270), .large])
+        .presentationDetents(textSize >= .xxLarge ? [.large] : [.height(270), .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(LumenfinTheme.surface)
     }

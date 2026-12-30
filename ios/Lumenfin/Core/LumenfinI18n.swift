@@ -99,6 +99,7 @@ public enum L10nKey: CaseIterable, Hashable, Sendable {
     case noRatings
     case librarySaved
     case libraryContinueWatching
+    case libraryResume
     case libraryDownloads
 }
 
@@ -538,11 +539,17 @@ public enum L10n {
         case (.pt, .librarySaved): return "Salvos"
         case (.ja, .librarySaved): return "保存済み"
 
+        case (.en, .libraryResume): return "Resume"
         case (.en, .libraryContinueWatching): return "Continue Watching"
+        case (.es, .libraryResume): return "Seguir"
         case (.es, .libraryContinueWatching): return "Seguir viendo"
+        case (.fr, .libraryResume): return "Reprendre"
         case (.fr, .libraryContinueWatching): return "Reprendre la lecture"
+        case (.de, .libraryResume): return "Weiter"
         case (.de, .libraryContinueWatching): return "Weiterschauen"
+        case (.pt, .libraryResume): return "Retomar"
         case (.pt, .libraryContinueWatching): return "Continuar assistindo"
+        case (.ja, .libraryResume): return "再開"
         case (.ja, .libraryContinueWatching): return "視聴を続ける"
 
         case (.en, .libraryDownloads): return "Downloads"

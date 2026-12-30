@@ -9,7 +9,7 @@ private struct AvatarColorPicker: View {
     @Binding var selectedColor: ProfileAvatarColor
 
     var body: some View {
-        HStack {
+        AdaptiveControlRow {
             Text("Avatar Color")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(LumenfinTheme.fgPrimary)
@@ -54,6 +54,7 @@ public struct CreateProfileSheet: View {
                             .foregroundStyle(LumenfinTheme.fgSecondary)
 
                         TextField("e.g. Kids, Living Room", text: $name)
+                            .accessibilityLabel("Profile Name")
                             .textInputAutocapitalization(.words)
                             .autocorrectionDisabled()
                             .textFieldStyle(.roundedBorder)
@@ -68,7 +69,8 @@ public struct CreateProfileSheet: View {
                                 .foregroundStyle(LumenfinTheme.fgPrimary)
                             Text("Start with the same catalogs and stream providers.")
                                 .font(.caption)
-                                .foregroundStyle(LumenfinTheme.fgTertiary)
+                                .foregroundStyle(LumenfinTheme.fgSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .tint(LumenfinTheme.accent)
@@ -717,7 +719,7 @@ public struct ActiveSessionsSheet: View {
     }
 
     private func sessionRow(_ session: SessionInfo) -> some View {
-        HStack(alignment: .center, spacing: 12) {
+        AdaptiveControlRow(spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Text("Session \(String(session.id.prefix(8)))")
@@ -740,8 +742,8 @@ public struct ActiveSessionsSheet: View {
                     .foregroundStyle(LumenfinTheme.fgSecondary)
 
                 Text("Expires: \(formatTimestamp(session.expiresAtMs))")
-                    .font(.caption2)
-                    .foregroundStyle(LumenfinTheme.fgTertiary)
+                    .font(.caption)
+                    .foregroundStyle(LumenfinTheme.fgSecondary)
             }
 
             Spacer(minLength: 8)
@@ -1151,6 +1153,8 @@ public struct AddonDetailSheet: View {
                                 .font(.caption.monospaced())
                                 .foregroundStyle(LumenfinTheme.fgSecondary)
                                 .lineLimit(2)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
 
                             Spacer(minLength: 4)
 
@@ -1158,7 +1162,7 @@ public struct AddonDetailSheet: View {
                                 UIPasteboard.general.string = manifestURL.absoluteString
                                 statusMessage = "Copied manifest URL."
                             }
-                            .lumenfinIconButton(size: .small)
+                            .lumenfinIconButton(size: .large)
                         }
                         .padding(12)
                         .groupedCard(cornerRadius: 12)

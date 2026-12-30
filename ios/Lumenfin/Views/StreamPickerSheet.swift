@@ -1,9 +1,35 @@
 import SwiftUI
 import UIKit
 
+extension View {
+    func streamPickerSheet(item: Binding<StreamPickerTarget?>) -> some View {
+        modifier(StreamPickerPresentation(target: item))
+    }
+}
+
+private struct StreamPickerPresentation: ViewModifier {
+    @Binding var target: StreamPickerTarget?
+    @State private var pendingPlayback: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        // The full-screen player needs the sheet's presenter to be free.
+        content.sheet(item: $target, onDismiss: {
+            let play = pendingPlayback
+            pendingPlayback = nil
+            play?()
+        }) { item in
+            StreamPickerSheet(meta: item.meta, episode: item.episode) { play in
+                pendingPlayback = play
+                target = nil
+            }
+        }
+    }
+}
+
 public struct StreamPickerSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(AppNavigationRouter.self) private var router
+    @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
@@ -64,7 +90,14 @@ public struct StreamPickerSheet: View {
     @State private var reloadToken = 0
     @State private var copiedToastText: String?
 
-    public init(meta: MediaMeta, episode: VideoEpisode?) {
+    private let playAfterDismissal: (@escaping () -> Void) -> Void
+
+    public init(
+        meta: MediaMeta,
+        episode: VideoEpisode?,
+        playAfterDismissal: @escaping (@escaping () -> Void) -> Void = { $0() }
+    ) {
+        self.playAfterDismissal = playAfterDismissal
         self.meta = meta
         self.episode = episode
     }
@@ -125,7 +158,7 @@ public struct StreamPickerSheet: View {
     public var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                HStack(spacing: 8) {
+                AdaptiveControlRow {
                     if let snap = snapshot, snap.shouldShowFilterBar {
                         filterMenu(snap: snap)
                     }
@@ -188,7 +221,7 @@ public struct StreamPickerSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents(textSize.isAccessibilitySize ? [.large] : [.medium, .large])
         .presentationDragIndicator(.visible)
         .lumenfinSheetColorScheme()
         .task(id: reloadToken) {
@@ -214,7 +247,7 @@ public struct StreamPickerSheet: View {
             .font(.caption.weight(.semibold))
             .foregroundStyle(watched ? LumenfinTheme.action : LumenfinTheme.fgSecondary)
             .padding(.horizontal, 10)
-            .padding(.vertical, 5)
+            .padding(.vertical, 9)
             .background(
                 Capsule()
                     .fill(watched ? LumenfinTheme.actionSoft : LumenfinTheme.surface)
@@ -260,7 +293,7 @@ public struct StreamPickerSheet: View {
         } label: {
             Label(filterLabelText(snap: snap), systemImage: "line.3.horizontal.decrease")
         }
-        .lumenfinButton(filter == .all ? .secondary : .primary, size: .small)
+        .lumenfinButton(filter == .all ? .secondary : .primary)
     }
 
     @ViewBuilder
@@ -348,8 +381,7 @@ public struct StreamPickerSheet: View {
     private func offlineDownloadBanner(for downloaded: DownloadItem) -> some View {
         Button {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            dismiss()
-            _ = store.startOfflinePlayback(for: downloaded)
+            playAfterDismissal { [store] in _ = store.startOfflinePlayback(for: downloaded) }
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "checkmark.circle.fill")
@@ -394,62 +426,50 @@ public struct StreamPickerSheet: View {
         let isLastUsed = row.isLastUsed
         let downloadable = isDownloadableStream(stream)
 
-        return HStack(alignment: .center, spacing: 10) {
+        return HStack(spacing: 6) {
             Button {
                 handleSelection(stream)
             } label: {
-                VStack(alignment: .leading, spacing: 6) {
-                    StreamMetadata(
-                        stream: stream,
-                        status: isLastUsed ? "Last used" : nil,
-                        hideAddon: hideAddon
-                    )
+                HStack(spacing: 12) {
+                    Image(systemName: stream.external ? "arrow.up.right" : "play.fill")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(LumenfinTheme.accent)
+                        .accessibilityHidden(true)
 
-                    if !row.trimmedName.isEmpty {
-                        Text(row.trimmedName)
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(LumenfinTheme.fgPrimary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        StreamMetadata(
+                            stream: stream,
+                            status: isLastUsed ? "Last used" : nil,
+                            hideAddon: hideAddon
+                        )
 
-                    if !row.formattedDescription.isEmpty {
-                        Text(row.formattedDescription)
-                            .font(.caption)
-                            .foregroundStyle(LumenfinTheme.fgSecondary)
-                            .lineLimit(3)
-                            .multilineTextAlignment(.leading)
+                        if !row.trimmedName.isEmpty {
+                            Text(row.trimmedName)
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(LumenfinTheme.fgPrimary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                        }
+
+                        if !row.formattedDescription.isEmpty {
+                            Text(row.formattedDescription)
+                                .font(.footnote)
+                                .foregroundStyle(LumenfinTheme.fgSecondary)
+                                .lineLimit(textSize.isAccessibilitySize ? nil : 3)
+                                .multilineTextAlignment(.leading)
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityHint(stream.external ? "Opens in another app" : "Plays this stream")
 
             if downloadable {
                 streamDownloadButton(for: stream)
             }
-
-            Button {
-                handleSelection(stream)
-            } label: {
-                Image(systemName: stream.external ? "arrow.up.right" : "play.fill")
-                    .font(.system(size: stream.external ? 12 : 12.5, weight: .bold))
-                    .foregroundStyle(stream.external ? LumenfinTheme.fgPrimary : LumenfinTheme.action)
-                    .frame(width: 30, height: 30)
-                    .background(
-                        Circle()
-                            .fill(stream.external ? LumenfinTheme.surface : LumenfinTheme.actionSoft)
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(
-                                        stream.external ? LumenfinTheme.borderMedium : LumenfinTheme.actionBorder,
-                                        lineWidth: 1
-                                    )
-                            )
-                    )
-            }
-            .buttonStyle(.plain)
         }
         .listRowBackground(isLastUsed ? LumenfinTheme.accentSoft : nil)
         .contextMenu {
@@ -526,35 +546,20 @@ public struct StreamPickerSheet: View {
                         .tint(LumenfinTheme.accent)
                 } else if downloaded {
                     Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.title3.weight(.medium))
                         .foregroundStyle(LumenfinTheme.action)
                 } else {
                     Image(systemName: "arrow.down.circle")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.title3.weight(.medium))
                         .foregroundStyle(LumenfinTheme.fgSecondary)
                 }
             }
-            .frame(width: 30, height: 30)
-            .background(
-                Circle()
-                    .fill(
-                        downloading
-                            ? LumenfinTheme.accentSoft
-                            : (downloaded ? LumenfinTheme.actionSoft : LumenfinTheme.surface)
-                    )
-                    .overlay(
-                        Circle()
-                            .strokeBorder(
-                                downloading
-                                    ? LumenfinTheme.accentBorder
-                                    : (downloaded ? LumenfinTheme.actionBorder : LumenfinTheme.borderSubtle),
-                                lineWidth: 1
-                            )
-                    )
-            )
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(L10n.tr(.playerDownloadVideo))
+        .accessibilityValue(downloading ? "In progress" : downloaded ? "Downloaded" : "")
     }
 
     private func startDownload(for stream: StreamSource) {
@@ -601,7 +606,9 @@ public struct StreamPickerSheet: View {
         if stream.external {
             openURL(stream.url)
         } else {
-            store.startPlayback(meta: meta, episode: episode, stream: stream)
+            playAfterDismissal { [store, meta, episode] in
+                store.startPlayback(meta: meta, episode: episode, stream: stream)
+            }
         }
     }
 

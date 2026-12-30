@@ -15,6 +15,38 @@ struct DetailPreview: ViewModifier {
     }
 }
 
+enum PosterLayout {
+    static let aspectRatio: CGFloat = 2 / 3
+    static let shelfWidth: CGFloat = 118
+
+    static func columns(for size: DynamicTypeSize) -> [GridItem] {
+        [GridItem(.adaptive(minimum: size.isAccessibilitySize ? 160 : 104), spacing: 12, alignment: .top)]
+    }
+}
+
+struct WatchLaterButton: View {
+    @Environment(AppStore.self) private var store
+    let meta: MediaMeta
+
+    var body: some View {
+        let saved = store.isInWatchLater(meta)
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            store.toggleWatchLater(meta)
+        } label: {
+            Image(systemName: saved ? "bookmark.fill" : "bookmark")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 28, height: 28)
+                .background(saved ? LumenfinTheme.accent : Color.black.opacity(0.68), in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(saved ? "Remove \(meta.name) from Watch Later" : "Add \(meta.name) to Watch Later")
+    }
+}
+
 public struct PosterCard: View {
     @Environment(AppStore.self) private var store
     public let meta: MediaMeta
@@ -49,13 +81,13 @@ public struct PosterCard: View {
     }
 
     public var body: some View {
-        VStack(alignment: .center, spacing: showTitle ? 8 : 0) {
+        VStack(alignment: .leading, spacing: showTitle ? 8 : 0) {
             Color.clear
-                .aspectRatio(1.0 / 1.464, contentMode: .fit)
+                .aspectRatio(PosterLayout.aspectRatio, contentMode: .fit)
                 .overlay {
                     posterImage
                 }
-                .overlay(alignment: .topTrailing) {
+                .overlay(alignment: .bottomLeading) {
                     if let stars = store.rating(for: meta) {
                         HStack(spacing: 3) {
                             Image(systemName: "star.fill").foregroundStyle(LumenfinTheme.imdbGold)
@@ -65,7 +97,8 @@ public struct PosterCard: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 4)
                         .background(.black.opacity(0.8), in: Capsule())
-                        .padding(6)
+                        .padding(8)
+                        .padding(.bottom, visibleProgress == nil ? 0 : 10)
                     }
                 }
                 .overlay(alignment: .topLeading) {
@@ -89,18 +122,28 @@ public struct PosterCard: View {
 
             if showTitle {
                 Text(meta.name)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity, minHeight: 34, alignment: .top)
-                    .padding(.horizontal, 4)
+                    .lineLimit(2, reservesSpace: true)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
             }
         }
         .frame(width: width, alignment: .top)
         .frame(maxWidth: width == nil ? .infinity : nil, alignment: .top)
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(meta.name)
+        .accessibilityValue(accessibilityStatus)
         .modifier(DetailPreview(meta: meta))
+    }
+
+    private var accessibilityStatus: String {
+        var status: [String] = []
+        if showWatchedBadge { status.append("Watched") }
+        if let stars = store.rating(for: meta) { status.append("\(stars.rawValue) out of 5 stars") }
+        if let visibleProgress { status.append(visibleProgress.formatted(.percent)) }
+        return status.joined(separator: ", ")
     }
 
     @ViewBuilder
@@ -123,12 +166,14 @@ public struct PosterCard: View {
                     .font(.system(size: 22, weight: .light))
                     .foregroundStyle(LumenfinTheme.fgMuted)
 
-                Text(meta.name)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(LumenfinTheme.fgTertiary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 8)
+                if !showTitle {
+                    Text(meta.name)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(LumenfinTheme.fgPrimary)
+                        .lineLimit(3)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 8)
+                }
             }
         }
     }
@@ -238,7 +283,7 @@ public struct ContinueWatchingCard: View {
                         .padding(.vertical, 3)
                         .background(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(LumenfinTheme.overlayBadge)
+                                .fill(Color.black.opacity(0.72))
                         )
                         .padding(10)
                 }
@@ -249,19 +294,19 @@ public struct ContinueWatchingCard: View {
                         if let code = episodeCodeLabel {
                             Text(code)
                                 .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(LumenfinTheme.fgSecondary)
+                                .foregroundStyle(.white.opacity(0.9))
                                 .lineLimit(1)
                         }
 
                         Text(entry.meta.name)
                             .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(LumenfinTheme.fgPrimary)
+                            .foregroundStyle(.white)
                             .lineLimit(1)
 
                         if let epTitle = episodeTitleLabel {
                             Text(epTitle)
                                 .font(.system(size: 12, weight: .regular))
-                                .foregroundStyle(LumenfinTheme.fgSecondary)
+                                .foregroundStyle(.white.opacity(0.9))
                                 .lineLimit(1)
                         }
                     }

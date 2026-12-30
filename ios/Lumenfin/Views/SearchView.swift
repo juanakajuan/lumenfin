@@ -465,7 +465,7 @@ public struct SearchContentView: View {
                         ForEach(0..<4, id: \.self) { _ in
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
                                 .fill(LumenfinTheme.surface)
-                                .frame(width: 118, height: 177)
+                                .frame(width: PosterLayout.shelfWidth, height: PosterLayout.shelfWidth / PosterLayout.aspectRatio)
                         }
                     }
                 }
@@ -476,7 +476,7 @@ public struct SearchContentView: View {
                             NavigationLink(value: meta) {
                                 PosterCard(
                                     meta: meta,
-                                    width: 118,
+                                    width: PosterLayout.shelfWidth,
                                     showWatchedBadge: store.isMediaWatched(meta)
                                 )
                             }

@@ -3,6 +3,8 @@ import UIKit
 
 public struct AddonsSettingsView: View {
     @Environment(AppStore.self) private var store
+    @ScaledMetric(relativeTo: .footnote) private var themeWidth: CGFloat = 144
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum SettingsRoute: Hashable {
         case watchStats
@@ -314,7 +316,7 @@ public struct AddonsSettingsView: View {
                         Text("New")
                     }
                 }
-                .lumenfinButton(.primary, size: .small)
+                .lumenfinButton(.primary)
             }
 
             VStack(spacing: 10) {
@@ -327,24 +329,22 @@ public struct AddonsSettingsView: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 NavigationLink(value: SettingsRoute.watchStats) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "chart.bar.xaxis")
-                            .foregroundStyle(LumenfinTheme.accent)
-                        VStack(alignment: .leading, spacing: 2) {
+                    Label {
+                        VStack(alignment: .leading, spacing: 3) {
                             Text("Watch Stats")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(LumenfinTheme.fgPrimary)
-                            Text("View watch time, rewatches and history for \(store.activeProfile.name)")
+                            Text("Watch time and history for \(store.activeProfile.name)")
                                 .font(.caption)
-                                .foregroundStyle(LumenfinTheme.fgTertiary)
+                                .foregroundStyle(LumenfinTheme.fgSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        Spacer(minLength: 8)
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(LumenfinTheme.fgTertiary)
+                    } icon: {
+                        Image(systemName: "chart.bar.xaxis")
+                            .foregroundStyle(LumenfinTheme.accent)
                     }
-                    .padding(12)
-                    .groupedCard(cornerRadius: 12)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
@@ -359,7 +359,7 @@ public struct AddonsSettingsView: View {
                         }
                         .frame(maxWidth: .infinity)
                     }
-                    .lumenfinButton(.secondary, size: .small)
+                    .lumenfinButton(.secondary)
 
                     if store.activeProfile.hasPin {
                         Button {
@@ -391,14 +391,15 @@ public struct AddonsSettingsView: View {
                     }
                 }
 
-                HStack {
+                AdaptiveControlRow {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Auto-Lock Timeout")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(LumenfinTheme.fgPrimary)
-                        Text("Lock PIN-protected active profile after inactivity.")
+                        Text("Lock this profile after inactivity if a PIN is set.")
                             .font(.caption)
-                            .foregroundStyle(LumenfinTheme.fgTertiary)
+                            .foregroundStyle(LumenfinTheme.fgSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
 
                     Spacer(minLength: 8)
@@ -426,7 +427,7 @@ public struct AddonsSettingsView: View {
     private func profileRow(_ profile: ProfileMeta) -> some View {
         let isActive = profile.id == store.activeProfileId
 
-        return HStack(alignment: .center, spacing: 12) {
+        return AdaptiveControlRow(spacing: 10) {
             Circle()
                 .fill(profile.avatarColor.swiftUIColor)
                 .frame(width: 40, height: 40)
@@ -470,21 +471,17 @@ public struct AddonsSettingsView: View {
                 Button("Edit \(profile.name)", systemImage: "pencil") {
                     editingProfile = profile
                 }
-                .lumenfinIconButton(size: .small)
+                .lumenfinIconButton(size: .large)
 
                 if store.profiles.count > 1 {
                     Button("Delete \(profile.name)", systemImage: "trash", role: .destructive) {
                         deletingProfile = profile
                     }
-                    .lumenfinIconButton(size: .small, foreground: LumenfinTheme.danger)
+                    .lumenfinIconButton(size: .large, foreground: LumenfinTheme.danger)
                 }
             }
         }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(isActive ? LumenfinTheme.surfaceHover : LumenfinTheme.surface)
-        )
+        .padding(.vertical, 2)
     }
 
     private var interfaceCard: some View {
@@ -502,11 +499,12 @@ public struct AddonsSettingsView: View {
                         .foregroundStyle(LumenfinTheme.fgPrimary)
                     Text(L10n.tr(.settingsThemeSubtitle))
                         .font(.caption)
-                        .foregroundStyle(LumenfinTheme.fgTertiary)
+                        .foregroundStyle(LumenfinTheme.fgSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 132), spacing: 8)],
+                    columns: [GridItem(.adaptive(minimum: themeWidth), spacing: 8)],
                     spacing: 8
                 ) {
                     ForEach(AppThemeId.allCases) { theme in
@@ -517,7 +515,7 @@ public struct AddonsSettingsView: View {
 
             Divider().overlay(LumenfinTheme.borderSubtle)
 
-            HStack(alignment: .center, spacing: 12) {
+            AdaptiveControlRow {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(L10n.tr(.settingsInterfaceLanguage))
                         .font(.subheadline.weight(.medium))
@@ -573,7 +571,7 @@ public struct AddonsSettingsView: View {
     private func themeChip(_ theme: AppThemeId, isSelected: Bool) -> some View {
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            withAnimation(.snappy(duration: 0.2)) {
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
                 store.themeId = theme.id
             }
         } label: {
@@ -585,23 +583,23 @@ public struct AddonsSettingsView: View {
                         Circle()
                             .strokeBorder(LumenfinTheme.borderMedium, lineWidth: 1)
                     )
+                    .overlay {
+                        if isSelected {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(theme.isLight ? Color.black : Color.white)
+                                .accessibilityHidden(true)
+                        }
+                    }
 
                 Text(theme.label)
-                    .font(.caption.weight(isSelected ? .semibold : .medium))
+                    .font(.footnote.weight(isSelected ? .semibold : .medium))
                     .foregroundStyle(LumenfinTheme.fgPrimary)
-                    .lineLimit(1)
-
-                Spacer(minLength: 2)
-
-                if isSelected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(LumenfinTheme.accent)
-                }
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 9)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(isSelected ? LumenfinTheme.accentSoft : LumenfinTheme.surface)

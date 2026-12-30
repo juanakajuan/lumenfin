@@ -125,14 +125,12 @@ public enum LumenfinTheme {
     public static let dangerSoft = Color(hex: 0xDC2626, alpha: 0.15)
     public static let dangerBorder = Color(hex: 0xDC2626, alpha: 0.40)
 
-    public static var heroTopScrim: LinearGradient {
-        let base = palette.scrimRgb
-        return LinearGradient(
-            colors: [Color(hex: base, alpha: 0.70), Color(hex: base, alpha: 0.0)],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-    }
+    public static let playerTopScrim = LinearGradient(
+        colors: [.black.opacity(0.8), .clear], startPoint: .top, endPoint: .bottom
+    )
+    public static let playerBottomScrim = LinearGradient(
+        colors: [.clear, .black.opacity(0.86)], startPoint: .top, endPoint: .bottom
+    )
 
     public static let cardBottomScrim = LinearGradient(
         stops: [

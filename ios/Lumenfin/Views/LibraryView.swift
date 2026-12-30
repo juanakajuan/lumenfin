@@ -49,11 +49,7 @@ public struct LibraryView: View {
 
     private static let savedScrollTopAnchorId = "library-saved-scroll-top"
 
-    private let gridColumns: [GridItem] = [
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12),
-        GridItem(.flexible(), spacing: 12)
-    ]
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     public init() {}
 
@@ -201,9 +197,7 @@ public struct LibraryView: View {
                     WatchStatsView()
                 }
             }
-            .sheet(item: $streamPickerTarget) { target in
-                StreamPickerSheet(meta: target.meta, episode: target.episode)
-            }
+            .streamPickerSheet(item: $streamPickerTarget)
             .sheet(item: $listSheetMode) { mode in
                 switch mode {
                 case .create:
@@ -303,12 +297,20 @@ public struct LibraryView: View {
 
     private var libraryHeader: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Picker(L10n.tr(.navLibrary), selection: $selectedSegment) {
+            let picker = Picker(L10n.tr(.navLibrary), selection: $selectedSegment) {
                 ForEach(LibrarySegment.allCases) { segment in
-                    Text("\(segment.title) (\(count(for: segment)))").tag(segment)
+                    let title = segment == .history && dynamicTypeSize < .xxLarge
+                        ? L10n.tr(.libraryResume) : segment.title
+                    Text("\(title) (\(count(for: segment)))")
+                        .accessibilityLabel("\(segment.title) (\(count(for: segment)))")
+                        .tag(segment)
                 }
             }
-            .pickerStyle(.segmented)
+            if dynamicTypeSize >= .xxLarge {
+                picker.pickerStyle(.menu)
+            } else {
+                picker.pickerStyle(.segmented)
+            }
 
             if selectedSegment == .saved {
                 watchlistSwitcherRow
@@ -643,7 +645,7 @@ public struct LibraryView: View {
                             .frame(height: 0)
                             .id(Self.savedScrollTopAnchorId)
 
-                        LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 18) {
+                        LazyVGrid(columns: PosterLayout.columns(for: dynamicTypeSize), alignment: .leading, spacing: 18) {
                             ForEach(items) { meta in
                                 let watched = resolvedActiveView == .watched || store.isMediaWatched(meta)
                                 let entry = store.historyEntry(for: meta)

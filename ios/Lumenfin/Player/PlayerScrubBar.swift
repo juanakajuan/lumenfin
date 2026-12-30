@@ -165,7 +165,7 @@ public struct PlayerScrubBar: View {
                 HStack(spacing: 6) {
                     Text("\(PlayerTimeFormatter.clock(displayedTime))  \(PlayerTimeFormatter.signedDelta(displayedTime - dragOrigin))")
                         .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(LumenfinTheme.fgPrimary)
+                        .foregroundStyle(Color.white)
 
                     if let hoveredSegment = activeSegmentAtPlayhead {
                         Text(hoveredSegment.kind.shortLabel)

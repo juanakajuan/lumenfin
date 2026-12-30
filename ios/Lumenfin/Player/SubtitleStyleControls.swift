@@ -225,6 +225,7 @@ public struct SubtitleStyleEditor: View {
                         in: SubtitleAppearance.fontSizeRange,
                         step: 1.0
                     )
+                    .accessibilityLabel("Subtitle size")
                     .tint(LumenfinTheme.accent)
                 }
 
@@ -277,7 +278,7 @@ public struct SubtitleStyleEditor: View {
                             .foregroundStyle(LumenfinTheme.fgSecondary)
                     }
 
-                    HStack(spacing: 12) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 4)], spacing: 4) {
                         ForEach(SubtitleColorPreset.allCases) { preset in
                             let selected = appearance.color == preset
                             Button {
@@ -298,14 +299,13 @@ public struct SubtitleStyleEditor: View {
                                             .frame(width: 34, height: 34)
                                     }
                                 }
-                                .frame(width: 34, height: 34)
-                                .contentShape(Circle())
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Text Color \(preset.title)")
                             .accessibilityAddTraits(selected ? .isSelected : [])
                         }
-                        Spacer(minLength: 0)
                     }
                 }
 
@@ -439,6 +439,7 @@ public struct SubtitleStyleEditor: View {
                             in: SubtitleAppearance.backgroundOpacityRange,
                             step: 0.05
                         )
+                        .accessibilityLabel("Background opacity")
                         .tint(LumenfinTheme.accent)
 
                         Text("\(Int(((store.subtitleBackgroundColor == .none ? 0.0 : appearance.backgroundOpacity) * 100).rounded()))%")
@@ -486,6 +487,7 @@ public struct SubtitleStyleEditor: View {
                         in: SubtitleAppearance.verticalMarginRange,
                         step: 2.0
                     )
+                    .accessibilityLabel("Subtitle position")
                     .tint(LumenfinTheme.accent)
                 }
 
@@ -588,8 +590,11 @@ public struct SubtitleStyleEditor: View {
                                 .strokeBorder(LumenfinTheme.borderSubtle, lineWidth: 1)
                         )
                 )
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(systemImage == "plus" ? "Increase subtitle size" : "Decrease subtitle size")
         .disabled(disabled)
     }
 
