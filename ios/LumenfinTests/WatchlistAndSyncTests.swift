@@ -2,6 +2,122 @@ import Foundation
 import XCTest
 
 final class WatchlistAndSyncTests: XCTestCase {
+    @MainActor
+    func testRatingsPersistPerProfileAndRetainSharedMetadata() async throws {
+        let url = makeTempProfileURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = AppStore(profileURL: url)
+        let movie = makeMovie(id: "same", name: "Film")
+        let show = makeSeries(id: "same", name: "Show")
+        store.setRating(.four, for: movie)
+        store.setRating(.two, for: show)
+        store.setRating(.five, for: movie)
+        store.flushPendingSave()
+        for _ in 0..<100 {
+            if FileManager.default.fileExists(atPath: url.path) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let restored = AppStore(profileURL: url)
+        XCTAssertEqual(restored.rating(for: movie), .five)
+        XCTAssertEqual(restored.rating(for: show), .two)
+        XCTAssertEqual(restored.sortedListMetas(for: .rated, kindFilter: "series", sort: .lastRated), [show])
+        restored.setRating(.one, for: show)
+        XCTAssertEqual(restored.sortedListMetas(for: .rated, kindFilter: nil, sort: .highestRated), [movie, show])
+        XCTAssertEqual(restored.sortedListMetas(for: .rated, kindFilter: nil, sort: .lastRated), [show, movie])
+        let exported = try await restored.exportAccountDataJSON()
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let account = try decoder.decode(AccountExport.self, from: exported)
+        XCTAssertEqual(account.profiles.first?.ratings.count, 2)
+        restored.addToList(WatchlistConstants.favoritesId, meta: movie)
+        restored.setRating(nil, for: movie)
+        XCTAssertEqual(restored.listMetas(for: WatchlistConstants.favoritesId).first?.meta.name, movie.name)
+        XCTAssertEqual(restored.sortedListMetas(for: .rated, kindFilter: nil, sort: .lastRated), [show])
+        let other = try restored.createProfile(name: "Other", color: .ocean, copyAddons: false)
+        restored.switchProfile(to: other.id)
+        XCTAssertNil(restored.rating(for: show))
+    }
+
+    @MainActor
+    func testRatingPromptRequiresUnratedCompletedMovieOrFinalEpisode() {
+        let url = makeTempProfileURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = AppStore(profileURL: url)
+        let movie = makeMovie(id: "movie", name: "Film")
+        let series = makeSeries(id: "series", name: "Show", videos: [
+            makeEpisode(id: "a", season: 1, episode: 1, title: "First", released: nil),
+            makeEpisode(id: "b", season: 2, episode: 1, title: "Last", released: nil)
+        ])
+        XCTAssertFalse(store.shouldPromptRating(for: movie, videoId: movie.id, completed: false))
+        XCTAssertTrue(store.shouldPromptRating(for: movie, videoId: movie.id, completed: true))
+        XCTAssertFalse(store.shouldPromptRating(for: series, videoId: "a", completed: true))
+        XCTAssertTrue(store.shouldPromptRating(for: series, videoId: "b", completed: true))
+        store.setRating(.three, for: series)
+        XCTAssertFalse(store.shouldPromptRating(for: series, videoId: "b", completed: true))
+        let local = MediaMeta(id: "file", kind: "local", name: "File")
+        store.setRating(.one, for: local)
+        XCTAssertNil(store.rating(for: local))
+        XCTAssertFalse(store.shouldPromptRating(for: local, videoId: local.id, completed: true))
+    }
+
+    @MainActor
+    func testRatingSyncRejectsInvalidStarsAndStaleUpdatesAfterRemoval() throws {
+        let url = makeTempProfileURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = AppStore(profileURL: url)
+        let movie = makeMovie(id: "tt1", name: "Film")
+        let json = #"{"ratings":[{"kind":"movie","meta_id":"tt1","title":"Film","poster":null,"stars":4,"updated_at_ms":123}]}"#
+        let pull = try JSONDecoder().decode(SyncPullResponse.self, from: Data(json.utf8))
+        _ = store.applySyncPull(pull)
+        XCTAssertEqual(store.rating(for: movie), .four)
+        for invalid in [0, 6] {
+            let bad = json.replacingOccurrences(of: ":4,", with: ":\(invalid),")
+            XCTAssertThrowsError(try JSONDecoder().decode(SyncPullResponse.self, from: Data(bad.utf8)))
+        }
+        store.setRating(.five, for: movie)
+        let (_, staleAck) = store.buildSyncPushPayload()
+        store.setRating(nil, for: movie)
+        _ = store.applySyncPull(pull)
+        XCTAssertNil(store.rating(for: movie))
+        let (payload, ack) = store.buildSyncPushPayload()
+        XCTAssertGreaterThan(try XCTUnwrap(ack.ratings.first?.seq), try XCTUnwrap(staleAck.ratings.first?.seq))
+        let removal = try XCTUnwrap(payload.ratings.first)
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(removal)) as? [String: Any])
+        XCTAssertTrue(wire["stars"] is NSNull)
+        XCTAssertTrue(wire["poster"] is NSNull)
+        XCTAssertEqual(wire["meta_id"] as? String, movie.id)
+    }
+
+    @MainActor
+    func testExistingProfileBackfillsRatingsOnceWithoutRewindingCursor() async throws {
+        let url = makeTempProfileURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = AppStore(profileURL: url)
+        let recorder = RequestRecorder()
+        let base = URL(string: "http://127.0.0.1:8787")!
+        let client = LumenfinSyncClient(baseURL: base, authToken: "test", session: StubURLProtocol.jsonSession(handler: recorder.handle))
+        store.configureSyncSessionForTesting(serverURL: base.absoluteString, token: "test", cursor: 40, client: client)
+        await store.syncNow(pushLocal: false)
+        await store.syncNow(pushLocal: false)
+        XCTAssertEqual(recorder.recordedEndpoints(), ["GET /v1/sync/pull?since=0", "GET /v1/sync/pull?since=40"])
+        XCTAssertEqual(store.currentSyncCursorForTesting, 40)
+    }
+
+    func testRatingsPushSplitsLargeBatchesAndReportsAppliedCount() async throws {
+        let session = StubURLProtocol.jsonSession { request in
+            let body = try? JSONDecoder().decode(SyncPullResponse.self, from: request.readBody())
+            guard let records = body?.ratings, !records.isEmpty,
+                  records.count <= LumenfinSyncClient.pushBatchChunkSize else { return (400, Data()) }
+            return (200, Data("{\"applied_ratings\":\(records.count)}".utf8))
+        }
+        let client = LumenfinSyncClient(baseURL: URL(string: "http://127.0.0.1:8787")!, authToken: "test", session: session)
+        let records = (0...LumenfinSyncClient.pushBatchChunkSize).map {
+            SyncRatingRecord(kind: "movie", metaId: String($0), title: "Film", poster: nil, stars: .three, updatedAtMs: 10)
+        }
+        let response = try await client.pushBatch(progress: [], library: [], ratings: records)
+        XCTAssertEqual(response.appliedRatings, records.count)
+    }
+
     private func makeTempProfileURL() -> URL {
         FileManager.default.temporaryDirectory
             .appendingPathComponent("lumenfin-watchlist-tests-\(UUID().uuidString)", isDirectory: true)

@@ -57,6 +57,9 @@ public struct PlayerView: View {
     @State private var activeExternalSubtitle: SubtitleTrack?
     @State private var feedbackToast: PlayerFeedbackToast?
     @State private var feedbackDismissTask: Task<Void, Never>?
+    @State private var showRating = false
+    @State private var promptedForRating = false
+    @State private var closeAfterRating = false
     @State private var hasMarkedWatchedThisSession = false
 
     private let quickSpeedPresets: [Float] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
@@ -433,13 +436,21 @@ public struct PlayerView: View {
                 }
             }
         }
+        .sheet(isPresented: $showRating, onDismiss: {
+            if closeAfterRating { onClose() }
+        }) {
+            RatingSheet(meta: effectiveMeta, finished: true)
+        }
         .onChange(of: controller.didEndPlayback) { _, didEnd in
             if didEnd {
                 hideControlsTask?.cancel()
                 withAnimation(.easeInOut(duration: 0.22)) {
                     showControls = true
                 }
-                if store.autoplayNextEpisode,
+                if store.shouldPromptRating(for: effectiveMeta, videoId: session.videoId, completed: hasMarkedWatchedThisSession) {
+                    promptedForRating = true
+                    showRating = true
+                } else if store.autoplayNextEpisode,
                    let next = nextEpisode,
                    !dismissedNextEpisodePopup,
                    !didTriggerAutoplayNext,
@@ -1207,6 +1218,7 @@ public struct PlayerView: View {
             }
         }
         didStopController = false
+        promptedForRating = false
         hasMarkedWatchedThisSession = false
         copiedURL = false
         nextEpisodeError = nil
@@ -1352,7 +1364,14 @@ public struct PlayerView: View {
                 persistProgress()
             }
         }
-        onClose()
+        if !promptedForRating && store.shouldPromptRating(
+            for: effectiveMeta, videoId: session.videoId, completed: hasMarkedWatchedThisSession
+        ) {
+            closeAfterRating = true
+            showRating = true
+        } else {
+            onClose()
+        }
     }
 
     private func toggleControls() {

@@ -69,6 +69,8 @@ public struct LibraryView: View {
             return store.listMetas(for: WatchlistConstants.followingId).map(\.meta)
         case .favorites:
             return store.listMetas(for: WatchlistConstants.favoritesId).map(\.meta)
+        case .rated:
+            return store.sortedListMetas(for: .rated, kindFilter: nil, sort: .lastRated)
         case .watched:
             return store.watchedMetas()
         case .custom(let listId):
@@ -113,6 +115,8 @@ public struct LibraryView: View {
             return "Following"
         case .favorites:
             return "Favorites"
+        case .rated:
+            return L10n.tr(.libraryRated)
         case .watched:
             return "Watched"
         case .custom(let listId):
@@ -355,6 +359,15 @@ public struct LibraryView: View {
                     isSelected: currentView == .favorites
                 ) {
                     selectWatchlistView(.favorites)
+                }
+
+                watchlistPill(
+                    title: L10n.tr(.libraryRated),
+                    count: store.ratings.values.count { $0.stars != nil },
+                    systemImage: currentView == .rated ? "star.fill" : "star",
+                    isSelected: currentView == .rated
+                ) {
+                    selectWatchlistView(.rated)
                 }
 
                 watchlistPill(
@@ -666,7 +679,11 @@ public struct LibraryView: View {
                                         Button(role: .destructive) {
                                             removeFromActiveList(meta)
                                         } label: {
-                                            Label("Remove from \(activeListTitle)", systemImage: "bookmark.slash")
+                                            if resolvedActiveView == .rated {
+                                                Label(L10n.tr(.removeRating), systemImage: "star.slash")
+                                            } else {
+                                                Label("Remove from \(activeListTitle)", systemImage: "bookmark.slash")
+                                            }
                                         }
                                     }
                                 }
@@ -698,6 +715,8 @@ public struct LibraryView: View {
             store.removeFromList(WatchlistConstants.followingId, kind: meta.kind, id: meta.id)
         case .favorites:
             store.removeFromList(WatchlistConstants.favoritesId, kind: meta.kind, id: meta.id)
+        case .rated:
+            store.setRating(nil, for: meta)
         case .watched:
             break
         case .custom(let listId):
@@ -850,6 +869,8 @@ public struct LibraryView: View {
                 .padding(.top, 4)
             }
 
+        case .rated:
+            ContentUnavailableView(L10n.tr(.libraryRated), systemImage: "star", description: Text(L10n.tr(.noRatings)))
         case .watched:
             ContentUnavailableView {
                 Label("No Watched Titles Yet", systemImage: "checkmark")

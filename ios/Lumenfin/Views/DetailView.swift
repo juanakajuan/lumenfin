@@ -50,6 +50,7 @@ private struct DetailContent: View {
     @State private var metaLoadError: String?
     @State private var selectedSeason: Int?
     @State private var hasUserSelectedSeason = false
+    @State private var showRating = false
     @State private var prefersSeasonPosters: Bool
     @State private var isSynopsisExpanded = false
     @State private var episodeSearchQuery = ""
@@ -378,8 +379,18 @@ private struct DetailContent: View {
                             }
 
                             if hasMetadataRow || isLoadingMeta || fullMeta.kind != "local" {
-                                metadataSummaryRow
-                                    .frame(minHeight: 22)
+                                ViewThatFits(in: .horizontal) {
+                                    HStack {
+                                        metadataSummaryRow.fixedSize()
+                                        Spacer(minLength: 0)
+                                        ratingButton
+                                    }
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        metadataSummaryRow
+                                        ratingButton
+                                    }
+                                }
+                                .frame(minHeight: 22)
                             }
 
                             if let titleStats = store.titleStats(for: fullMeta) {
@@ -488,6 +499,9 @@ private struct DetailContent: View {
         .preferredColorScheme(LumenfinTheme.preferredColorScheme)
         .sheet(item: $streamPickerTarget) { target in
             StreamPickerSheet(meta: target.meta, episode: target.episode)
+        }
+        .sheet(isPresented: $showRating) {
+            RatingSheet(meta: fullMeta)
         }
         .sheet(isPresented: $showSaveToListSheet) {
             SaveToListSheet(meta: fullMeta)
@@ -852,6 +866,29 @@ private struct DetailContent: View {
                         .strokeBorder(LumenfinTheme.warningBorder, lineWidth: 1)
                 )
         )
+    }
+
+    @ViewBuilder
+    private var ratingButton: some View {
+        if fullMeta.canRate {
+            let stars = store.rating(for: fullMeta)
+            Button {
+                showRating = true
+            } label: {
+                Label(stars.map { "\($0.rawValue)/5" } ?? L10n.tr(.rateTitle),
+                      systemImage: stars == nil ? "star" : "star.fill")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(stars == nil ? LumenfinTheme.fgPrimary : LumenfinTheme.action)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(LumenfinTheme.surfaceHover, in: Capsule())
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.tr(.rateTitle))
+            .accessibilityValue(stars.map { "\($0.rawValue)/5" } ?? "")
+        }
     }
 
     private var metadataSummaryRow: some View {

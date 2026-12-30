@@ -92,6 +92,11 @@ public enum L10nKey: CaseIterable, Hashable, Sendable {
     case calendarRecentlyAired
     case calendarWatched
     case calendarUnwatched
+    case libraryRated
+    case rateTitle
+    case removeRating
+    case ratingPrompt
+    case noRatings
     case librarySaved
     case libraryContinueWatching
     case libraryDownloads
@@ -490,6 +495,41 @@ public enum L10n {
         case (.de, .calendarUnwatched): return "Ungesehen"
         case (.pt, .calendarUnwatched): return "Não assistidos"
         case (.ja, .calendarUnwatched): return "未視聴"
+
+        case (.en, .libraryRated): return "Rated"
+        case (.es, .libraryRated): return "Valorados"
+        case (.fr, .libraryRated): return "Notés"
+        case (.de, .libraryRated): return "Bewertet"
+        case (.pt, .libraryRated): return "Avaliados"
+        case (.ja, .libraryRated): return "評価済み"
+
+        case (.en, .rateTitle): return "Rate"
+        case (.es, .rateTitle): return "Valorar"
+        case (.fr, .rateTitle): return "Noter"
+        case (.de, .rateTitle): return "Bewerten"
+        case (.pt, .rateTitle): return "Avaliar"
+        case (.ja, .rateTitle): return "評価する"
+
+        case (.en, .removeRating): return "Remove rating"
+        case (.es, .removeRating): return "Quitar valoración"
+        case (.fr, .removeRating): return "Supprimer la note"
+        case (.de, .removeRating): return "Bewertung entfernen"
+        case (.pt, .removeRating): return "Remover avaliação"
+        case (.ja, .removeRating): return "評価を削除"
+
+        case (.en, .ratingPrompt): return "How was it?"
+        case (.es, .ratingPrompt): return "¿Qué te pareció?"
+        case (.fr, .ratingPrompt): return "Votre avis ?"
+        case (.de, .ratingPrompt): return "Wie war’s?"
+        case (.pt, .ratingPrompt): return "O que achou?"
+        case (.ja, .ratingPrompt): return "いかがでしたか？"
+
+        case (.en, .noRatings): return "Tap the star on a movie or series to rate it."
+        case (.es, .noRatings): return "Toca la estrella de una película o serie para valorarla."
+        case (.fr, .noRatings): return "Touchez l’étoile d’un film ou d’une série pour donner une note."
+        case (.de, .noRatings): return "Tippe zum Bewerten auf den Stern eines Films oder einer Serie."
+        case (.pt, .noRatings): return "Toque na estrela de um filme ou série para avaliar."
+        case (.ja, .noRatings): return "映画やシリーズの星をタップして評価します。"
 
         case (.en, .librarySaved): return "Saved"
         case (.es, .librarySaved): return "Guardados"

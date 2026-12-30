@@ -303,6 +303,10 @@ public struct MediaMeta: Codable, Hashable, Identifiable, Sendable {
         kind == "series" || videos.contains { $0.season > 0 || $0.episode > 0 }
     }
 
+    public var canRate: Bool {
+        !kind.isEmpty && kind != "local" && !id.isEmpty
+    }
+
     public var isCalendarSeries: Bool {
         kind != "local" && (kind == "series" || kind == "anime" || (kind != "movie" && !videos.isEmpty))
     }
@@ -1606,6 +1610,7 @@ public enum WatchlistViewSelection: Hashable, Sendable {
     case following
     case favorites
     case watched
+    case rated
     case custom(String)
     case localFiles
 }
@@ -1641,6 +1646,8 @@ public enum CustomListError: LocalizedError, Equatable, Sendable {
 
 public enum LibrarySort: String, CaseIterable, Codable, Identifiable, Hashable, Sendable {
     case lastAdded
+    case highestRated
+    case lastRated
     case lastWatched
     case name
     case nameReverse
@@ -1651,6 +1658,8 @@ public enum LibrarySort: String, CaseIterable, Codable, Identifiable, Hashable, 
 
     public var label: String {
         switch self {
+        case .highestRated: return "Highest Rated"
+        case .lastRated: return "Last Rated"
         case .lastAdded: return "Last Added"
         case .lastWatched: return "Last Watched"
         case .name: return "Name"
@@ -1663,7 +1672,7 @@ public enum LibrarySort: String, CaseIterable, Codable, Identifiable, Hashable, 
     public var requiresWatchHistory: Bool {
         switch self {
         case .lastWatched, .notWatched, .watched: return true
-        case .lastAdded, .name, .nameReverse: return false
+        case .lastAdded, .name, .nameReverse, .highestRated, .lastRated: return false
         }
     }
 
@@ -1679,20 +1688,16 @@ public enum LibrarySort: String, CaseIterable, Codable, Identifiable, Hashable, 
             return [.lastAdded, .name, .nameReverse]
         case .watched:
             return watchedOptions
+        case .rated:
+            return [.highestRated, .lastRated, .name, .nameReverse]
         case .following, .favorites, .custom, .localFiles:
             return [.lastAdded, .lastWatched, .name, .nameReverse, .notWatched, .watched]
         }
     }
 
     public func resolved(for view: WatchlistViewSelection) -> LibrarySort {
-        switch view {
-        case .watchLater where requiresWatchHistory:
-            return .lastAdded
-        case .watched where !Self.watchedOptions.contains(self):
-            return .lastWatched
-        default:
-            return self
-        }
+        let options = Self.availableOptions(for: view)
+        return options.contains(self) ? self : options[0]
     }
 }
 
@@ -1957,6 +1962,8 @@ public struct ProfileData: Codable, Equatable, Sendable {
     public var syncToken: String?
     public var syncEmail: String?
     public var syncAccountId: String?
+    public var ratings: [String: SyncRatingRecord] = [:]
+    public var ratingsBackfilled = false
     public var syncCursor: Int64
     public var themeId: String
     public var interfaceLanguage: String
@@ -2007,6 +2014,8 @@ public struct ProfileData: Codable, Equatable, Sendable {
         syncToken: String? = nil,
         syncEmail: String? = nil,
         syncAccountId: String? = nil,
+        ratings: [String: SyncRatingRecord] = [:],
+        ratingsBackfilled: Bool = false,
         syncCursor: Int64 = 0,
         subtitleAppearance: SubtitleAppearance = SubtitleAppearance(),
         rememberedSeasons: [String: Int] = [:],
@@ -2060,6 +2069,8 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.syncToken = syncToken
         self.syncEmail = syncEmail
         self.syncAccountId = syncAccountId
+        self.ratings = ratings
+        self.ratingsBackfilled = ratingsBackfilled
         self.syncCursor = syncCursor
         self.themeId = themeId
         self.interfaceLanguage = interfaceLanguage
@@ -2103,6 +2114,7 @@ public struct ProfileData: Codable, Equatable, Sendable {
         case addons, library, history, preferredPlayer
         case seekIntervalSeconds, hdrMode, videoFillMode
         case subtitleAppearance, rememberedSeasons
+        case ratings, ratingsBackfilled
         case syncServerURL, syncToken, syncEmail, syncAccountId, syncCursor
         case themeId, interfaceLanguage, spotlightAutoplay, showSpotlight, blurUnwatched
         case showPlayerClock, showPlayerStats, skipSegmentsEnabled, backgroundPlayEnabled, autoplayNextEpisode, nextVideoCountdownSecs
@@ -2131,6 +2143,8 @@ public struct ProfileData: Codable, Equatable, Sendable {
         self.syncToken = try c.decodeIfPresent(String.self, forKey: .syncToken)
         self.syncEmail = try c.decodeIfPresent(String.self, forKey: .syncEmail)
         self.syncAccountId = try c.decodeIfPresent(String.self, forKey: .syncAccountId)
+        ratings = try c.decodeIfPresent([String: SyncRatingRecord].self, forKey: .ratings) ?? [:]
+        ratingsBackfilled = try c.decodeIfPresent(Bool.self, forKey: .ratingsBackfilled) ?? false
         self.syncCursor = try c.decodeIfPresent(Int64.self, forKey: .syncCursor) ?? 0
         self.themeId = try c.decodeIfPresent(String.self, forKey: .themeId) ?? "monochrome"
         self.interfaceLanguage = try c.decodeIfPresent(String.self, forKey: .interfaceLanguage) ?? "en"

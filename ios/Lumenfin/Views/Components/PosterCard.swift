@@ -16,6 +16,7 @@ struct DetailPreview: ViewModifier {
 }
 
 public struct PosterCard: View {
+    @Environment(AppStore.self) private var store
     public let meta: MediaMeta
     public let width: CGFloat?
     public let showWatchedBadge: Bool
@@ -53,6 +54,19 @@ public struct PosterCard: View {
                 .aspectRatio(1.0 / 1.464, contentMode: .fit)
                 .overlay {
                     posterImage
+                }
+                .overlay(alignment: .topTrailing) {
+                    if let stars = store.rating(for: meta) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "star.fill").foregroundStyle(LumenfinTheme.imdbGold)
+                            Text("\(stars.rawValue)/5").foregroundStyle(.white)
+                        }
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                        .background(.black.opacity(0.8), in: Capsule())
+                        .padding(6)
+                    }
                 }
                 .overlay(alignment: .topLeading) {
                     if showWatchedBadge {

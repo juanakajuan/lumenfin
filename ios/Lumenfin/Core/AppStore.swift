@@ -432,6 +432,8 @@ public final class AppStore {
 
     private var syncToken: String?
     private var syncAccountId: String?
+    public private(set) var ratings: [String: SyncRatingRecord] = [:]
+    private var ratingsBackfilled = false
     private var syncCursor: Int64 = 0
     @ObservationIgnored private var syncDirtyInitialized: Bool = false
     @ObservationIgnored private var syncDirty: SyncDirtyState = SyncDirtyState()
@@ -2360,6 +2362,47 @@ public final class AppStore {
         }
     }
 
+    public func rating(for meta: MediaMeta) -> StarRating? {
+        ratings[WatchlistConstants.savedMetaKey(kind: meta.kind, id: meta.id)]?.stars
+    }
+
+    public func shouldPromptRating(for meta: MediaMeta, videoId: String, completed: Bool) -> Bool {
+        guard completed, meta.canRate, rating(for: meta) == nil else { return false }
+        return meta.isCalendarSeries ? meta.videos.last?.id == videoId : meta.kind == "movie"
+    }
+
+    public func setRating(_ stars: StarRating?, for meta: MediaMeta) {
+        guard meta.canRate, stars != nil || rating(for: meta) != nil else { return }
+        let key = WatchlistConstants.savedMetaKey(kind: meta.kind, id: meta.id)
+        let previous = ratings[key]?.updatedAtMs ?? 0
+        let record = SyncRatingRecord(
+            kind: meta.kind, metaId: meta.id,
+            title: stars == nil ? "" : meta.name,
+            poster: stars == nil ? nil : meta.poster?.absoluteString,
+            stars: stars,
+            updatedAtMs: max(Self.epochMilliseconds(Date()), previous == .max ? previous : previous + 1)
+        )
+        ratings[key] = record
+        if stars != nil {
+            upsertSavedMeta(meta)
+        } else {
+            pruneSavedMetaIfOrphaned(kind: meta.kind, id: meta.id)
+        }
+        syncDirty.markRating(key: key)
+        scheduleSave()
+        pullFirstIfNeeded {
+            pushBatchInBackground(ratings: dirtyRatings, ack: SyncPushAck(ratings: ratingAck))
+        }
+    }
+
+    private var dirtyRatings: [SyncRatingRecord] {
+        syncDirty.ratings.keys.compactMap { ratings[$0] }
+    }
+
+    private var ratingAck: [(key: String, seq: UInt64)] {
+        syncDirty.ratings.map { (key: $0.key, seq: $0.value) }
+    }
+
     public func pruneSavedMetaIfOrphaned(kind: String, id: String) {
         let stillInList = listItems.values.contains { item in
             !item.removed
@@ -2372,7 +2415,8 @@ public final class AppStore {
         }
         let colonKey = WatchlistConstants.savedMetaKey(kind: kind, id: id)
         let doubleColonKey = Self.libraryKey(kind: kind, id: id)
-        if episodeNotifications.contains(doubleColonKey)
+        if ratings[colonKey]?.stars != nil
+            || episodeNotifications.contains(doubleColonKey)
             || episodeNotifications.contains(colonKey)
             || releaseNotifications.contains(doubleColonKey)
             || releaseNotifications.contains(colonKey)
@@ -2840,6 +2884,15 @@ public final class AppStore {
             baseEntries = listMetas(for: WatchlistConstants.followingId)
         case .favorites:
             baseEntries = listMetas(for: WatchlistConstants.favoritesId)
+        case .rated:
+            baseEntries = ratings.values.compactMap { record in
+                guard record.stars != nil else { return nil }
+                let meta = savedMetas[record.key] ?? MediaMeta(
+                    id: record.metaId, kind: record.kind, name: record.title,
+                    poster: record.poster.flatMap(URL.init(string:))
+                )
+                return (meta, record.updatedAtMs)
+            }
         case .watched:
             let watched = watchedMetas()
             baseEntries = watched.enumerated().map { idx, meta in
@@ -2872,8 +2925,16 @@ public final class AppStore {
         guard filtered.count > 1 else { return filtered.map(\.meta) }
 
         switch effectiveSort {
-        case .lastAdded, .notWatched:
+        case .highestRated, .lastRated, .lastAdded, .notWatched:
             return filtered.sorted { lhs, rhs in
+                if effectiveSort == .highestRated {
+                    let left = rating(for: lhs.meta)?.rawValue ?? 0
+                    let right = rating(for: rhs.meta)?.rawValue ?? 0
+                    if left != right { return left > right }
+                }
+                if resolvedView == .rated && lhs.addedAtMs == rhs.addedAtMs {
+                    return (lhs.meta.id, lhs.meta.kind) < (rhs.meta.id, rhs.meta.kind)
+                }
                 if lhs.addedAtMs != rhs.addedAtMs {
                     return lhs.addedAtMs > rhs.addedAtMs
                 }
@@ -3867,6 +3928,7 @@ public final class AppStore {
         public let lists: [SyncListRecord]
         public let listItems: [SyncListItemRecord]
         public let releaseNotifications: [SyncReleaseNotificationRecord]
+        public let ratings: [SyncRatingRecord]
 
         public var isEmpty: Bool {
             progress.isEmpty
@@ -3874,6 +3936,7 @@ public final class AppStore {
                 && lists.isEmpty
                 && listItems.isEmpty
                 && releaseNotifications.isEmpty
+                && ratings.isEmpty
         }
     }
 
@@ -3934,7 +3997,8 @@ public final class AppStore {
                         library: payload.library,
                         lists: payload.lists,
                         listItems: payload.listItems,
-                        releaseNotifications: payload.releaseNotifications
+                        releaseNotifications: payload.releaseNotifications,
+                        ratings: payload.ratings
                     )
                     guard syncGeneration == generation else { return }
                     didPush = true
@@ -3959,7 +4023,8 @@ public final class AppStore {
                         library: payload.library,
                         lists: payload.lists,
                         listItems: payload.listItems,
-                        releaseNotifications: payload.releaseNotifications
+                        releaseNotifications: payload.releaseNotifications,
+                        ratings: payload.ratings
                     )
                     guard syncGeneration == generation else { return }
                     didPush = true
@@ -3967,7 +4032,7 @@ public final class AppStore {
                 } else if pushLocal && ack.markInitialized {
                     effectiveAck = ack
                 }
-                resolvedDelta = try await client.pull(since: initialCursor)
+                resolvedDelta = try await client.pull(since: ratingsBackfilled ? initialCursor : 0)
                 guard syncGeneration == generation else { return }
             }
 
@@ -3976,8 +4041,11 @@ public final class AppStore {
                 || !resolvedDelta.lists.isEmpty
                 || !resolvedDelta.listItems.isEmpty
                 || !resolvedDelta.releaseNotifications.isEmpty
+                || !resolvedDelta.ratings.isEmpty
+                || !ratingsBackfilled
             let cursorAdvanced = resolvedDelta.cursor > syncCursor
             let summary = applySyncPull(resolvedDelta)
+            ratingsBackfilled = true
             let dirtyChanged = applySyncPushAck(effectiveAck, followupFullPush: followupFullPush)
             let listsChanged = summary.listsUpdated > 0
                 || summary.listItemsAdded > 0
@@ -4080,9 +4148,10 @@ public final class AppStore {
         lists: [SyncListRecord] = [],
         listItems: [SyncListItemRecord] = [],
         releaseNotifications: [SyncReleaseNotificationRecord] = [],
+        ratings: [SyncRatingRecord] = [],
         ack: SyncPushAck = SyncPushAck()
     ) {
-        guard !progress.isEmpty || !lists.isEmpty || !listItems.isEmpty || !releaseNotifications.isEmpty else {
+        guard !progress.isEmpty || !lists.isEmpty || !listItems.isEmpty || !releaseNotifications.isEmpty || !ratings.isEmpty else {
             return
         }
         pushInBackground { client in
@@ -4091,7 +4160,8 @@ public final class AppStore {
                 library: [],
                 lists: lists,
                 listItems: listItems,
-                releaseNotifications: releaseNotifications
+                releaseNotifications: releaseNotifications,
+                ratings: ratings
             )
         } onResponse: { store, _ in
             store.applySyncPushAck(ack, followupFullPush: false)
@@ -4256,6 +4326,7 @@ public final class AppStore {
                 library: exportedSavedMetas.isEmpty ? stored.data.library : exportedSavedMetas,
                 customLists: stored.data.customLists.filter { !$0.removed },
                 listItems: stored.data.listItems.values.filter { !$0.removed },
+                ratings: stored.data.ratings,
                 history: stored.data.history,
                 searchHistory: stored.data.searchHistory
             )
@@ -4349,6 +4420,7 @@ public final class AppStore {
         syncEmail = nil
         syncAccountId = nil
         syncCursor = 0
+        ratingsBackfilled = false
         syncDirtyInitialized = false
         syncDirty = SyncDirtyState()
         isSyncing = false
@@ -4379,6 +4451,7 @@ public final class AppStore {
         syncEmail = Self.normalizedOptionalString(session.account.email)
         syncAccountId = Self.normalizedOptionalString(session.account.id)
         syncCursor = 0
+        ratingsBackfilled = false
         syncDirtyInitialized = false
         syncDirty = SyncDirtyState()
         syncPending = false
@@ -4408,7 +4481,8 @@ public final class AppStore {
             library: localLibraryRecords(),
             lists: localListRecords(),
             listItems: localListItemRecords(),
-            releaseNotifications: localReleaseNotificationRecords()
+            releaseNotifications: localReleaseNotificationRecords(),
+            ratings: Array(ratings.values)
         )
     }
 
@@ -4451,6 +4525,7 @@ public final class AppStore {
             lists: syncDirty.lists.map { (key: $0.key, seq: $0.value) },
             listItems: syncDirty.listItems.map { (key: $0.key, seq: $0.value) },
             releaseNotifications: syncDirty.releaseNotifications.map { (key: $0.key, seq: $0.value) },
+            ratings: ratingAck,
             markInitialized: true
         )
         for (key, pending) in syncDirty.progressOverrides where !existingProgressKeys.contains(key) {
@@ -4465,7 +4540,8 @@ public final class AppStore {
             library: base.library,
             lists: base.lists,
             listItems: base.listItems,
-            releaseNotifications: base.releaseNotifications
+            releaseNotifications: base.releaseNotifications,
+            ratings: base.ratings
         )
         return (payload, ack)
     }
@@ -4505,7 +4581,8 @@ public final class AppStore {
                 library: [],
                 lists: lists,
                 listItems: listItems,
-                releaseNotifications: releaseNotifications
+                releaseNotifications: releaseNotifications,
+                ratings: dirtyRatings
             )
             let ack = SyncPushAck(
                 fullPushSeq: nil,
@@ -4514,6 +4591,7 @@ public final class AppStore {
                 lists: syncDirty.lists.map { (key: $0.key, seq: $0.value) },
                 listItems: syncDirty.listItems.map { (key: $0.key, seq: $0.value) },
                 releaseNotifications: syncDirty.releaseNotifications.map { (key: $0.key, seq: $0.value) },
+                ratings: ratingAck,
                 markInitialized: true
             )
             return (payload, ack)
@@ -4526,7 +4604,8 @@ public final class AppStore {
                     library: [],
                     lists: [],
                     listItems: [],
-                    releaseNotifications: []
+                    releaseNotifications: [],
+                    ratings: []
                 ),
                 SyncPushAck()
             )
@@ -4567,13 +4646,15 @@ public final class AppStore {
 
         let (releaseRecords, releaseAck) = buildDirtyReleaseNotificationRecords()
         ack.releaseNotifications = releaseAck.releaseNotifications
+        ack.ratings = ratingAck
 
         let payload = SyncPushPayload(
             progress: Array(progressByKey.values),
             library: [],
             lists: lists,
             listItems: listItemRecords,
-            releaseNotifications: releaseRecords
+            releaseNotifications: releaseRecords,
+            ratings: dirtyRatings
         )
         return (payload, ack)
     }
@@ -5137,6 +5218,17 @@ public final class AppStore {
             }
         }
 
+        for record in delta.ratings {
+            guard !record.kind.isEmpty, record.kind != "local", !record.metaId.isEmpty,
+                  record.updatedAtMs > (ratings[record.key]?.updatedAtMs ?? -1) else { continue }
+            ratings[record.key] = record
+            if record.stars != nil {
+                ensureRemoteSavedMeta(kind: record.kind, metaId: record.metaId, title: record.title, poster: record.poster)
+            } else {
+                orphanCandidates.insert(record.key)
+            }
+        }
+
         if !orphanCandidates.isEmpty {
             pruneSavedMetasIfOrphaned(candidates: orphanCandidates)
         }
@@ -5166,7 +5258,7 @@ public final class AppStore {
             }
         }
         for colonKey in candidates {
-            if liveKeys.contains(colonKey) {
+            if liveKeys.contains(colonKey) || ratings[colonKey]?.stars != nil {
                 continue
             }
             let doubleColonKey = colonKey.replacingOccurrences(of: ":", with: "::", options: [], range: colonKey.range(of: ":"))
@@ -6028,6 +6120,8 @@ public final class AppStore {
             syncToken: syncToken,
             syncEmail: syncEmail,
             syncAccountId: syncAccountId,
+            ratings: ratings,
+            ratingsBackfilled: ratingsBackfilled,
             syncCursor: syncCursor,
             subtitleAppearance: subtitleAppearance,
             rememberedSeasons: rememberedSeasons,
@@ -6132,6 +6226,8 @@ public final class AppStore {
         syncToken = Self.normalizedOptionalString(profile.syncToken)
         syncEmail = Self.normalizedOptionalString(profile.syncEmail)
         syncAccountId = Self.normalizedOptionalString(profile.syncAccountId)
+        ratings = profile.ratings
+        ratingsBackfilled = profile.ratingsBackfilled
         syncCursor = max(0, profile.syncCursor)
         syncDirtyInitialized = profile.syncDirtyInitialized
         syncDirty = profile.syncDirty

@@ -441,6 +441,7 @@ public struct ExportProfileSummary: Codable, Sendable, Equatable {
     public let library: [MediaMeta]
     public let customLists: [CustomList]
     public let listItems: [ListMembership]
+    public let ratings: [String: SyncRatingRecord]
     public let history: [WatchHistoryEntry]
     public let searchHistory: [String]
 
@@ -456,6 +457,7 @@ public struct ExportProfileSummary: Codable, Sendable, Equatable {
         library: [MediaMeta],
         customLists: [CustomList] = [],
         listItems: [ListMembership] = [],
+        ratings: [String: SyncRatingRecord] = [:],
         history: [WatchHistoryEntry],
         searchHistory: [String]
     ) {
@@ -470,6 +472,7 @@ public struct ExportProfileSummary: Codable, Sendable, Equatable {
         self.library = library
         self.customLists = customLists
         self.listItems = listItems
+        self.ratings = ratings
         self.history = history
         self.searchHistory = searchHistory
     }
